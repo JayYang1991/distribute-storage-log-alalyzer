@@ -13,9 +13,12 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
+
+var materializationProgressInterval = 15 * time.Second
 
 // TaskBroker connects native CLI tools and scripts to platform data, evidence, and artifact APIs.
 type TaskBroker struct {
@@ -89,7 +92,33 @@ func (b *TaskBroker) requestMaterialization(ctx context.Context, fileID string, 
 	}
 	emit(fmt.Sprintf("  • 向管理端请求日志物化切片: %s (模式: %s)...\n", fileID, modeStr))
 	var manifest model.MaterializationManifest
+	interval := materializationProgressInterval
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	callDone := make(chan struct{})
+	go func() {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		elapsed := 0
+		stepSec := int(interval / time.Second)
+		if stepSec <= 0 {
+			stepSec = 1
+		}
+		for {
+			select {
+			case <-callDone:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				elapsed += stepSec
+				emit(fmt.Sprintf("  ⏳ 管理端正在执行日志物化与时间窗口扫描，已耗时 %ds，运行租约正常保活中...\n", elapsed))
+			}
+		}
+	}()
 	err := b.client.call(ctx, "materializations", reqPayload, &manifest)
+	close(callDone)
 	if err != nil {
 		emit(fmt.Sprintf("  • [FAIL] 物化切片请求失败: %v\n", err))
 		return nil, "", fmt.Errorf("materialization request failed: %w", err)

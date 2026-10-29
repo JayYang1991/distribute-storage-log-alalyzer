@@ -769,6 +769,34 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		task.InstanceID = ws.InstanceID
 	})
 
+	done := make(chan struct{})
+	defer close(done)
+	go func() {
+		ticker := time.NewTicker(20 * time.Second)
+		defer ticker.Stop()
+		consecutiveFailures := 0
+		for {
+			select {
+			case <-done:
+				return
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				if err := checkpoint("", ""); err != nil {
+					consecutiveFailures++
+					c.logf("[AgentClient] heartbeat warning (%d/3) for run %s: %v", consecutiveFailures, t.Run.ID, err)
+					if consecutiveFailures >= 3 {
+						c.logf("[AgentClient] heartbeat lost after 3 retries; cancelling execution for run %s: %v", t.Run.ID, err)
+						cancel()
+						return
+					}
+				} else {
+					consecutiveFailures = 0
+				}
+			}
+		}
+	}()
+
 	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
 	if err := InstallTaskSkills(ws, t.Skills, func(chunk string) {
 		echo(chunk)
@@ -854,33 +882,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, activeCmd)
 	}()
-	done := make(chan struct{})
-	defer close(done)
-	go func() {
-		ticker := time.NewTicker(20 * time.Second)
-		defer ticker.Stop()
-		consecutiveFailures := 0
-		for {
-			select {
-			case <-done:
-				return
-			case <-ctx.Done():
-				return
-			case <-ticker.C:
-				if err := checkpoint("", ""); err != nil {
-					consecutiveFailures++
-					c.logf("[AgentClient] heartbeat warning (%d/3) for run %s: %v", consecutiveFailures, t.Run.ID, err)
-					if consecutiveFailures >= 3 {
-						c.logf("[AgentClient] heartbeat lost after 3 retries; cancelling execution for run %s: %v", t.Run.ID, err)
-						cancel()
-						return
-					}
-				} else {
-					consecutiveFailures = 0
-				}
-			}
-		}
-	}()
+
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
 	apiCallCount := 0

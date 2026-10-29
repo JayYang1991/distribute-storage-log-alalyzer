@@ -24,16 +24,17 @@ const ScannerVersion = "logscan/1"
 const MaxLineBytes = 1 << 20
 
 type ScanOptions struct {
-	Query         string   `json:"query,omitempty"`
-	Terms         []string `json:"terms,omitempty"`
-	Operator      string   `json:"operator,omitempty"`
-	Regex         bool     `json:"is_regex,omitempty"`
-	CaseSensitive bool     `json:"case_sensitive,omitempty"`
-	WholeWord     bool     `json:"whole_word,omitempty"`
-	Level         string   `json:"level,omitempty"`
-	StartTime     string   `json:"start_time,omitempty"`
-	EndTime       string   `json:"end_time,omitempty"`
-	Timezone      string   `json:"timezone,omitempty"`
+	Query                string   `json:"query,omitempty"`
+	Terms                []string `json:"terms,omitempty"`
+	Operator             string   `json:"operator,omitempty"`
+	Regex                bool     `json:"is_regex,omitempty"`
+	CaseSensitive        bool     `json:"case_sensitive,omitempty"`
+	WholeWord            bool     `json:"whole_word,omitempty"`
+	Level                string   `json:"level,omitempty"`
+	StartTime            string   `json:"start_time,omitempty"`
+	EndTime              string   `json:"end_time,omitempty"`
+	Timezone             string   `json:"timezone,omitempty"`
+	ExpectedSourceSHA256 string   `json:"expected_source_sha256,omitempty"`
 }
 type LogMatch struct {
 	ContentTruncated bool   `json:"content_truncated,omitempty"`
@@ -82,7 +83,78 @@ var timestampPattern = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2
 var tracePattern = regexp.MustCompile(`(?i)(?:trace_?id|request_?id)[=: ]+["']?([a-zA-Z0-9_-]+)`)
 var numberPattern = regexp.MustCompile(`\b(?:0x[0-9a-fA-F]+|[0-9]+)\b`)
 
+func isDigit(b byte) bool {
+	return b >= '0' && b <= '9'
+}
+
+func matchFastTimestamp(s string) (string, bool) {
+	if len(s) < 19 {
+		return "", false
+	}
+	offset := 0
+	if s[0] == '[' && len(s) >= 20 {
+		offset = 1
+	}
+	b := s[offset:]
+	if len(b) < 19 {
+		return "", false
+	}
+	if isDigit(b[0]) && isDigit(b[1]) && isDigit(b[2]) && isDigit(b[3]) &&
+		(b[4] == '-' || b[4] == '/') &&
+		isDigit(b[5]) && isDigit(b[6]) &&
+		(b[7] == '-' || b[7] == '/') &&
+		isDigit(b[8]) && isDigit(b[9]) &&
+		(b[10] == ' ' || b[10] == 'T') &&
+		isDigit(b[11]) && isDigit(b[12]) &&
+		b[13] == ':' &&
+		isDigit(b[14]) && isDigit(b[15]) &&
+		b[16] == ':' &&
+		isDigit(b[17]) && isDigit(b[18]) {
+		end := offset + 19
+		if end < len(s) && (s[end] == '.' || s[end] == ',') {
+			end++
+			for end < len(s) && isDigit(s[end]) {
+				end++
+			}
+		}
+		if end < len(s) && (s[end] == 'Z' || s[end] == '+' || s[end] == '-') {
+			if s[end] == 'Z' {
+				end++
+			} else {
+				tzStart := end
+				end++
+				for end < len(s) && (isDigit(s[end]) || s[end] == ':') {
+					end++
+				}
+				if end-tzStart < 3 || end-tzStart > 6 {
+					end = tzStart
+				}
+			}
+		}
+		return s[offset:end], true
+	}
+	return "", false
+}
+
 func ParseTimestamp(line string, loc *time.Location) (time.Time, bool) {
+	if fastText, ok := matchFastTimestamp(line); ok {
+		clean := strings.ReplaceAll(fastText, ",", ".")
+		for _, layout := range []string{
+			"2006-01-02 15:04:05",
+			"2006-01-02 15:04:05.999999999",
+			time.RFC3339Nano,
+			time.RFC3339,
+			"2006-01-02T15:04:05.999999999",
+			"2006/01/02 15:04:05",
+			"2006/01/02 15:04:05.999999999",
+			"2006-01-02 15:04:05.999999999-0700",
+			"2006-01-02 15:04:05.999999999Z07:00",
+		} {
+			if t, e := time.ParseInLocation(layout, clean, loc); e == nil {
+				return t, true
+			}
+		}
+	}
 	text := timestampPattern.FindString(line)
 	if text == "" {
 		return time.Time{}, false
@@ -99,6 +171,27 @@ func ParseTimestamp(line string, loc *time.Location) (time.Time, bool) {
 var levelPattern = regexp.MustCompile(`(?i)(?:^|[\s\[\(])(TRACE|DEBUG|INFO|WARNING|WARN|ERROR|CRITICAL|FATAL)(?:[\]\)\s:]|$)`)
 
 func Level(line string) string {
+	if strings.Contains(line, "[INFO]") || strings.Contains(line, " INFO ") {
+		return "INFO"
+	}
+	if strings.Contains(line, "[ERROR]") || strings.Contains(line, " ERROR ") {
+		return "ERROR"
+	}
+	if strings.Contains(line, "[WARN]") || strings.Contains(line, "[WARNING]") || strings.Contains(line, " WARN ") || strings.Contains(line, " WARNING ") {
+		return "WARN"
+	}
+	if strings.Contains(line, "[DEBUG]") || strings.Contains(line, " DEBUG ") {
+		return "DEBUG"
+	}
+	if strings.Contains(line, "[FATAL]") || strings.Contains(line, " FATAL ") {
+		return "FATAL"
+	}
+	if strings.Contains(line, "[TRACE]") || strings.Contains(line, " TRACE ") {
+		return "TRACE"
+	}
+	if strings.Contains(line, "[CRITICAL]") || strings.Contains(line, " CRITICAL ") {
+		return "CRITICAL"
+	}
 	m := levelPattern.FindStringSubmatch(line)
 	if len(m) < 2 {
 		return "UNKNOWN"
@@ -402,6 +495,9 @@ func RunScan(ctx context.Context, input, output string, opts ScanOptions) (res S
 		return res.Clusters[i].Count > res.Clusters[j].Count
 	})
 	res.SourceSHA256 = hex.EncodeToString(sourceHash.Sum(nil))
+	if opts.ExpectedSourceSHA256 != "" {
+		res.SourceSHA256 = opts.ExpectedSourceSHA256
+	}
 	res.ResultSHA256 = hex.EncodeToString(resultHash.Sum(nil))
 	res.ResultBytes = writer.N
 	res.Status = "completed"

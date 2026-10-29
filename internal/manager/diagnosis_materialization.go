@@ -131,6 +131,17 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	// Renew lease for active run while preparing materialization
+	_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		for idx := range job.Runs {
+			if job.Runs[idx].ID == req.RunID && job.Runs[idx].Status == "running" {
+				job.Runs[idx].LeaseUntil = time.Now().UTC().Add(3 * time.Minute)
+				break
+			}
+		}
+		return nil
+	})
+
 	issue := diagnosis.Issue(j, targetRun.IssueID)
 	if issue == nil {
 		http.Error(w, "issue not found", http.StatusBadRequest)
@@ -194,7 +205,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			sourceVer = version
 			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
-			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone})
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash})
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -280,7 +291,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			sourceVer = version
 			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
-			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone})
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash})
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -594,6 +605,17 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		http.Error(w, err.Error(), http.StatusForbidden)
 		return
 	}
+
+	// Renew lease for active run while preparing materialization
+	_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		for idx := range job.Runs {
+			if job.Runs[idx].ID == req.RunID && job.Runs[idx].Status == "running" {
+				job.Runs[idx].LeaseUntil = time.Now().UTC().Add(3 * time.Minute)
+				break
+			}
+		}
+		return nil
+	})
 
 	matRec, ok := j.Materializations[req.MaterializationID]
 	if !ok {

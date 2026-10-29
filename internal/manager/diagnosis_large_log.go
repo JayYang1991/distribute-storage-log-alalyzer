@@ -201,7 +201,7 @@ func (s *Server) ensureMaterializationSnapshot(ctx context.Context, j *model.Dia
 			return "", fmt.Errorf("source_changed: time window source version")
 		}
 		sel := rec.Manifest.Selection
-		result, hash, size, e := logdata.MaterializeTimeWindow(ctx, src, dst+".matches", dst, logdata.ScanOptions{StartTime: sel.StartTime, EndTime: sel.EndTime, Timezone: sel.Timezone})
+		result, hash, size, e := logdata.MaterializeTimeWindow(ctx, src, dst+".matches", dst, logdata.ScanOptions{StartTime: sel.StartTime, EndTime: sel.EndTime, Timezone: sel.Timezone, ExpectedSourceSHA256: sourceHash})
 		if e != nil {
 			return "", e
 		}

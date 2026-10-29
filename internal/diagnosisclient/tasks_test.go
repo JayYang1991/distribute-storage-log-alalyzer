@@ -438,3 +438,78 @@ func TestPreMaterializeConfiguredInputs_EmptyLogsMessage(t *testing.T) {
 		}
 	})
 }
+
+func TestPreMaterializationProgressAndHeartbeat(t *testing.T) {
+	origInterval := materializationProgressInterval
+	materializationProgressInterval = 20 * time.Millisecond
+	defer func() { materializationProgressInterval = origInterval }()
+
+	logContent := "2026-10-25 10:00:00 [INFO] delayed slice line\n"
+	h := sha256.Sum256([]byte(logContent))
+	expectedSHA256 := hex.EncodeToString(h[:])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/api/diagnosis/client/tool":
+			entries := []map[string]any{
+				{"file": "slow.log", "size_bytes": int64(len(logContent))},
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{"entries": entries})
+		case r.URL.Path == "/api/diagnosis/client/materializations":
+			// Simulate slow materialization slice on Manager
+			time.Sleep(80 * time.Millisecond)
+			manifest := model.MaterializationManifest{
+				MaterializationID:  "mat-slow",
+				SourceRelativePath: "slow.log",
+				ContentSHA256:      expectedSHA256,
+				ContentSize:        int64(len(logContent)),
+				LocalRelativePath:  "slow.log",
+			}
+			_ = json.NewEncoder(w).Encode(manifest)
+		case strings.HasPrefix(r.URL.Path, "/api/diagnosis/client/materializations/"):
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write([]byte(logContent))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	tempDir := t.TempDir()
+	ws, err := NewTaskWorkspace(tempDir, "rt-progress", "job-p", "issue-p", "run-p")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	client := &Client{
+		ManagerURL: server.URL,
+		Token:      "token-p",
+		WorkDir:    tempDir,
+	}
+	broker := NewTaskBroker(client, ws)
+
+	task := diagnosis.Task{
+		JobID:           "job-p",
+		Run:             model.DiagnosisRun{ID: "run-p"},
+		Issue:           model.DiagnosisIssue{ID: "issue-p", Component: "slow-comp"},
+		ConfiguredFiles: []string{"slow.log"},
+		WindowStart:     "2026-10-25 10:00:00",
+		WindowEnd:       "2026-10-25 10:05:00",
+	}
+
+	var logOutput strings.Builder
+	client.preMaterializeConfiguredInputs(context.Background(), task, broker, func(s string) {
+		logOutput.WriteString(s)
+	})
+
+	output := logOutput.String()
+	if !strings.Contains(output, "管理端正在执行日志物化与时间窗口扫描") {
+		t.Fatalf("expected progress notification in log, got: %q", output)
+	}
+	if !strings.Contains(output, "向管理端请求日志物化切片") {
+		t.Fatalf("expected request announcement, got: %q", output)
+	}
+	if !strings.Contains(output, "管理端物化切片就绪") {
+		t.Fatalf("expected slice readiness confirmation, got: %q", output)
+	}
+}
