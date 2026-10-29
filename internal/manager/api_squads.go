@@ -226,9 +226,48 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 			source := diagnosis.Issue(j, view.ID)
 			view.Truncated = false
 			view.Instructions = source.Question
-			if source.Result != nil {
-				view.Report = source.Result.Report
-				view.Summary = source.Result.Summary
+			if source.Result != nil || req.Query == "memory" {
+				report := ""
+				if source.Result != nil {
+					report = source.Result.Report
+				}
+				if req.Query == "memory" {
+					report = source.Memory
+				} else if req.Query != "" && req.Query != "report" {
+					return nil, errors.New("query must be report or memory")
+				}
+				start := req.FileOffset
+				if start < 0 || start > len(report) {
+					return nil, errors.New("invalid report byte offset")
+				}
+				limit := req.Limit
+				if limit <= 0 || limit > 16000 {
+					limit = 16000
+				}
+				end := start + limit
+				if end > len(report) {
+					end = len(report)
+				}
+				for end < len(report) && end > start && (report[end]&0xc0) == 0x80 {
+					end--
+				}
+				if start < len(report) && (report[start]&0xc0) == 0x80 {
+					return nil, errors.New("report offset splits UTF-8 rune")
+				}
+				if end == start && start < len(report) {
+					return nil, errors.New("limit too small for next UTF-8 character")
+				}
+				view.Report = report[start:end]
+				if req.Query == "memory" {
+					view.Memory = view.Report
+					view.Report = ""
+				}
+				view.ReportNextOffset = end
+				view.ReportHasMore = end < len(report)
+				view.Truncated = start > 0 || end < len(report)
+				if source.Result != nil {
+					view.Summary = source.Result.Summary
+				}
 			}
 			items = append(items, view)
 		}

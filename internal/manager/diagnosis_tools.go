@@ -22,7 +22,7 @@ import (
 	"dist-log-analyzer/internal/worker"
 )
 
-func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
+func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
 	timeout := 60 * time.Second
 	if req.Name == "run_log_analysis" {
 		timeout = 2 * time.Hour
@@ -42,6 +42,33 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		return nil, err
 	}
 	if j.Kind == "squad" {
+		defer func() {
+			request, _ := json.Marshal(req)
+			receipt := model.DiagnosisToolReceipt{RunID: runID, Tool: req.Name, Request: string(request), Result: string(output)}
+			if toolErr != nil {
+				receipt.Error = toolErr.Error()
+			}
+			if len(receipt.Result) > 16000 {
+				receipt.Result = receipt.Result[:16000]
+				receipt.Truncated = true
+			}
+			saveErr := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+				run, e := diagnosis.ActiveRun(job, runID, runtime, time.Now())
+				if e != nil {
+					return e
+				}
+				issue := diagnosis.Issue(job, run.IssueID)
+				issue.ToolReceipts = append(issue.ToolReceipts, receipt)
+				if len(issue.ToolReceipts) > 20 {
+					issue.ToolReceipts = issue.ToolReceipts[len(issue.ToolReceipts)-20:]
+				}
+				return nil
+			})
+			if saveErr != nil {
+				output = nil
+				toolErr = fmt.Errorf("persist tool receipt: %w", saveErr)
+			}
+		}()
 		issue := diagnosis.Issue(j, r.IssueID)
 		if req.Name == "list_tools" || diagnosis.FindTool(diagnosis.SquadToolCatalog(), req.Name) != nil {
 			return s.squadTool(j, runID, runtime, req)

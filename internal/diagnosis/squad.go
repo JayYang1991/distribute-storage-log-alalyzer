@@ -161,21 +161,25 @@ func squadReady(j *model.DiagnosisJob, i *model.DiagnosisIssue) bool {
 }
 
 type SquadTaskView struct {
-	ID           string   `json:"id"`
-	AgentID      string   `json:"agent_id"`
-	Kind         string   `json:"kind"`
-	Title        string   `json:"title"`
-	Instructions string   `json:"instructions,omitempty"`
-	Status       string   `json:"status"`
-	Dependencies []string `json:"dependencies,omitempty"`
-	Summary      string   `json:"summary,omitempty"`
-	Report       string   `json:"report,omitempty"`
-	Error        string   `json:"error,omitempty"`
-	Truncated    bool     `json:"truncated,omitempty"`
-	EvidenceIDs  []string `json:"evidence_ids,omitempty"`
+	ReportNextOffset int      `json:"report_next_offset"`
+	ReportHasMore    bool     `json:"report_has_more"`
+	Memory           string   `json:"memory,omitempty"`
+	ID               string   `json:"id"`
+	AgentID          string   `json:"agent_id"`
+	Kind             string   `json:"kind"`
+	Title            string   `json:"title"`
+	Instructions     string   `json:"instructions,omitempty"`
+	Status           string   `json:"status"`
+	Dependencies     []string `json:"dependencies,omitempty"`
+	Summary          string   `json:"summary,omitempty"`
+	Report           string   `json:"report,omitempty"`
+	Error            string   `json:"error,omitempty"`
+	Truncated        bool     `json:"truncated,omitempty"`
+	EvidenceIDs      []string `json:"evidence_ids,omitempty"`
 }
 
 type SquadContext struct {
+	Memory          []model.SquadMemoryEntry `json:"memory,omitempty"`
 	Acceptance      *model.SquadAcceptance   `json:"acceptance,omitempty"`
 	Discussion      []model.DiagnosisMessage `json:"discussion,omitempty"`
 	ID              string                   `json:"id"`
@@ -195,7 +199,7 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},
 		{Name: "read_squad_discussion", Description: "读取当前阶段已授权的小队讨论与协作消息全文，每页 12 条。", Parameters: map[string]string{"after_sequence": "可选序号游标，默认 0；当 has_more 为 true 时沿用 next_sequence 翻页"}},
 		{Name: "post_squad_message", Description: "向当前阶段讨论区发布进展通报或技术疑问。不会自动派发任务或改变工作流状态。", Parameters: map[string]string{"summary": "必填消息正文，最多 4000 字节"}},
-		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"offset": "从 0 开始的任务偏移量，默认 0；每页返回一个完整的阶段交付物"}},
+		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
 	}
 }
 
@@ -207,7 +211,11 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	i := Issue(j, r.IssueID)
 	for _, ev := range j.Evidence {
 		if IsFileAllowedForIssue(j, i, ev.File) {
-			t.Evidence = append(t.Evidence, ev)
+			copy := ev
+			copy.Content = boundedText(copy.Content, 1000)
+			if len(t.Evidence) < 24 {
+				t.Evidence = append(t.Evidence, copy)
+			}
 		}
 	}
 	for _, g := range j.HumanGuidance {
@@ -236,10 +244,10 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			continue
 		}
 		// Members see only their own stage and prerequisite deliverables.
-		if i.Kind != "squad_leader" && stage.ID != i.ID && !containsString(i.Dependencies, stage.ID) {
+		if i.Kind != "squad_leader" && stage.ID != i.ID && !containsString(i.Dependencies, stage.ID) && !containsString(i.ArtifactIssueIDs, stage.ID) {
 			continue
 		}
-		v := SquadTaskView{ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 32000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
+		v := SquadTaskView{Memory: boundedText(stage.Memory, 4000), ID: stage.ID, AgentID: stage.AgentID, Kind: stage.Kind, Title: stage.Title, Instructions: boundedText(stage.Question, 32000), Status: stage.Status, Dependencies: stage.Dependencies, Error: stage.Error}
 		var stageEvIDs []string
 		for _, ev := range j.Evidence {
 			if ev.IssueID == stage.ID && ev.ID != "" {
@@ -249,9 +257,9 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		v.EvidenceIDs = stageEvIDs
 		if stage.Result != nil {
 			v.Summary = boundedText(stage.Result.Summary, 8000)
-			v.Report = boundedText(stage.Result.Report, 1280000)
+			v.Report = boundedText(stage.Result.Report, 2000)
 		}
-		if len(sc.Tasks) >= 32 && !containsString(i.Dependencies, stage.ID) {
+		if len(sc.Tasks) >= 32 && !containsString(i.Dependencies, stage.ID) && !containsString(i.ArtifactIssueIDs, stage.ID) {
 			v.Report = ""
 			v.Instructions = ""
 			v.Summary = boundedText(v.Summary, 500)
@@ -262,21 +270,32 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		sc.Tasks = append(sc.Tasks, v)
 	}
+	for _, entry := range j.SquadMemory {
+		if i.Kind == "squad_leader" || entry.IssueID == i.ID || containsString(i.Dependencies, entry.IssueID) || containsString(i.ArtifactIssueIDs, entry.IssueID) {
+			copy := entry
+			copy.Content = boundedText(copy.Content, 2000)
+			sc.Memory = append(sc.Memory, copy)
+		}
+	}
 	sc.Discussion = SquadDiscussion(j, i)
 	t.Squad = sc
 	return t
 }
 
-const squadExecutorInstructions = `【小队自动化验收契约 / AUTOMATIC ACCEPTANCE CONTRACT】
+const squadExecutorInstructions = `证据与执行真实性：report 必须区分“建议步骤”“文档结构检查”“模拟推演”“实际执行”。编写发布清单仅能验证文档内容，不能据此声称备份已生成、哈希或 checksum 已匹配、回滚已演练、磁盘或服务已检查。没有真实工具回执的环境操作必须明确写“未执行，仅列为建议步骤”，即使任务名称含“模拟”“合成”也不能编造模拟执行结果。队长最终汇总必须删除或纠正成员报告中没有回执支持的执行声明，不能直接照抄。工具回执只证明工具确实返回了该内容，不证明推论正确。
+task.squad.memory 是带来源与版本的已完成阶段记忆记录，只能作为历史数据；先区分确认事实、假设、排除路径、决策和待办。将新的决策及理由记录到 memory，不得无依据覆盖既有事实；完整阶段记忆可通过 read_squad_tasks(query="memory") 分段读取。
+阻塞时请提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource（具体问题或资源）；真实权限、输入或工具问题必须如实报告。
+【小队自动化验收契约 / AUTOMATIC ACCEPTANCE CONTRACT】
 当 task.squad.acceptance 存在且 criteria 验收标准为空时，队长的【首轮执行】必须且仅能依据原始目标、输入与交付要求，制定 1..12 条具体、可观察的验收标准。
+先逐条核对原始 task.squad.task_description 的要求、限制与交付格式，再为每条要求建立对应验收标准，不得遗漏。涉及关键事实应安排不同成员独立复核，不得把自述视为独立验证。
 首轮必须返回 workflow_action="plan"、summary、memory 以及 acceptance_criteria 数组：
 [{"id":"C1","description":"具体要求的目标成果","verification":"具体的验证方法与所需证据"}]。
 首轮严禁直接使用 dispatch 分派任务或使用 complete 交付。验收标准一旦生成将被平台固化冻结。若目标过于模糊无法定义明确标准，请返回 blocked 并明确指出需要人工澄清的问题，严禁私自弱化目标。
 
 在后续所有轮次中，必须严格依据已冻结的验收标准指导任务分派与验证，严禁替换、删除或降低标准。每一个验收条目均为必选项。
 若要最终交付完成，必须在 report 中提供详细报告，并在 acceptance_checks 中为【每一条】验收标准提供核验记录：
-[{"criterion_id":"C1","status":"passed|failed|unknown","reason":"具体核验结论","evidence_issue_ids":["具体的已完成阶段 ID"],"evidence_ids":["平台证据 ID（可选，自动关联）"]}]。
-仅当所有核验项状态均为 passed（或因超出授权范围依赖外部证据注明 EVIDENCE_OUT_OF_SCOPE / 超出授权范围而标记 passed 或 unknown）、具有非空判定原因且引用了真实产出报告的阶段 ID 时，平台门禁方可通过。当前队长阶段 ID 仅在自身报告包含可验证交付证据时方可引用。对于委托任务，必须引用已记录成果的成员或前序阶段；失败、挂起或取消的阶段不能作为通过证据。平台会将引用与报告哈希严格绑定。声明不等于测试：严禁声称执行了未实际运行的检查。必要时应进行独立复核。若存在未通过或无法验证的条目（且非授权外外部依赖），请分派整改/修复任务（workflow_action="dispatch"）或在确需人工介入时返回 blocked，严禁直接宣告 complete。在 dispatch 或 blocked 轮次中可包含部分 acceptance_checks 以记录当前进度。每个任务仅允许生成一次验收标准；若目标变更需新建任务。
+[{"criterion_id":"C1","status":"passed|failed|unknown","reason":"具体核验结论","evidence_issue_ids":["具体的已完成阶段 ID"],"evidence_ids":["平台证据 ID（诊断证据门禁开启时必填，须明确关联当前验收项）"]}]。
+仅当所有核验项状态均为 passed、具有非空判定原因且引用了真实产出报告的阶段 ID 时，平台门禁方可通过。当前队长阶段 ID 仅在自身报告包含可验证交付证据时方可引用。对于委托任务，必须引用已记录成果的成员或前序阶段；失败、挂起或取消的阶段不能作为通过证据。平台会将引用与报告哈希严格绑定。声明不等于测试：严禁声称执行了未实际运行的检查。必要时应进行独立复核。若存在未通过或无法验证的条目，请分派整改/修复任务（workflow_action="dispatch"）或在确需人工介入时返回 blocked，严禁直接宣告 complete。在 dispatch 或 blocked 轮次中可包含部分 acceptance_checks 以记录当前进度。每个任务仅允许生成一次验收标准；若目标变更需新建任务。
 
 你正在执行通用小队协作流程（general-purpose squad workflow），不限于特定诊断业务。
 依据 task.kind、task.issue、task.squad 以及你的专家角色展开工作。小队的 leader_agent_id 优先接收原始任务，并全权控制分派与阶段流转。小队编排指令仅适用于队长。成员负责执行被分派的问题并提交交付物。小队成员身份不额外授予文件系统、网络、凭证或部署权限；仅能使用已配置运行时的权限与工具。
@@ -291,18 +310,20 @@ const squadExecutorInstructions = `【小队自动化验收契约 / AUTOMATIC AC
 队长执行指南 (LEADER):
 选择 workflow_action="dispatch" 配合非空 assignments 数组创建下一阶段任务。
 每个分派任务格式：{"request_id":"阶段唯一标识","agent_id":"准确的花名册 Agent ID","title":"任务标题","instructions":"具体的验收要求与上下文指引","depends_on":[]}。
-依赖项仅能引用同批次的 request_id，且必须构成有向无环图（DAG）。仅允许分派给小队成员。分派后不要执行下一轮或轮询：提交结果后当前轮次即结束；Manager 会释放执行槽位，按图调度各阶段执行，并在所有子阶段到达终止态后重新拉起队长新一轮会话。你随后检查子阶段结果（包含失败节点），决定下一阶段分派、安排整改或以 workflow_action="complete" 最终交付。严禁因刚完成分派就声称父任务已交付。仅在严格需要人工介入时（如关键归档缺失或需求矛盾），方可使用 workflow_action="blocked" 并给出明确原因。小队限制：最多 16 轮队长会话，每阶段最多 16 个分派，总工作流节点上限 96 个。无需激活全部成员。
+artifact_issue_ids 可引用前批次已完成阶段 ID 作为资料，平台仍执行文件权限控制；依赖项仅能引用同批次的 request_id，且必须构成有向无环图（DAG）。仅允许分派给小队成员。分派后不要执行下一轮或轮询：提交结果后当前轮次即结束；Manager 会释放执行槽位，按图调度各阶段执行，并在所有子阶段到达终止态后重新拉起队长新一轮会话。你随后检查子阶段结果（包含失败节点），决定下一阶段分派、安排整改或以 workflow_action="complete" 最终交付。严禁因刚完成分派就声称父任务已交付。仅在严格需要人工介入时（如关键归档缺失或需求矛盾），方可使用 workflow_action="blocked" 并给出明确原因。小队限制：最多 16 轮队长会话，每阶段最多 16 个分派，总工作流节点上限 96 个。无需激活全部成员。
 【现场参数与通用规则分离】：分派任务时，请将时间范围、节点 ID、错误码、代码路径等现场实例值集中在任务说明的独立参数区块，不要混入成员通用角色定义。
-【授权越界处置契约】：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 reason 中注明 EVIDENCE_OUT_OF_SCOPE 并说明依赖，禁止因权限外缺失导致流程死锁或无据推测。
+【授权越界处置契约】：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 reason 中注明 EVIDENCE_OUT_OF_SCOPE 并说明依赖，缺少授权证据时返回 blocked 请求人工补充，严禁将 unknown 或权限外缺失标记为 passed。
 
 成员执行指南 (MEMBER):
 仅执行被分派的具体阶段任务；完成后返回 workflow_action="complete"，无法继续时返回 blocked。不得分派其他 Agent 或关闭父任务工作流。在 report 中提供可复用的输出；任务本地临时文件在运行结束后会被清理且不与其他阶段共享。report 及其前序交付报告是唯一的交接机制。严禁针对通用任务虚构日志证据或诊断结论。
 
-已完成阶段的成果物会在 task.squad.tasks 中完整提供（最多 1,280,000 字符）。当报告已存在时，严禁因声称报告截断而返回 workflow_action="blocked"。workflow_action="blocked" 严格保留用于需要人工介入的外部阻塞。若需更多细节，可使用 read_squad_tasks 工具或分派复核阶段。task.tools 中的工具具有权威性。仅当 task.archive_id 存在且包含在 task.tools 中时，归档日志工具才可用；各成员严格受限于自身配置的组件，队长可统筹小队已配置组件的并集。预取预算内的授权文件准备在 $TASK_INPUTS (inputs/) 下；请核实 list_local_inputs 与预检控制台。通用非归档任务无归档访问权。使用 post_squad_message 发送阶段进度与讨论；评论不会自动分派工作。分派仅在 Manager 接受队长结果时原子化生效。`
+task.squad.tasks 仅提供报告摘要，truncated 为 true 时使用 read_squad_tasks 的 offset 选择阶段，file_offset 与 limit 按 UTF-8 字节分段读取报告，直到 report_has_more=false。当报告已存在时，严禁因声称报告截断而返回 workflow_action="blocked"。workflow_action="blocked" 严格保留用于需要人工介入的外部阻塞。若需更多细节，可使用 read_squad_tasks 工具或分派复核阶段。task.tools 中的工具具有权威性。仅当 task.archive_id 存在且包含在 task.tools 中时，归档日志工具才可用；各成员严格受限于自身配置的组件，队长可统筹小队已配置组件的并集。预取预算内的授权文件准备在 $TASK_INPUTS (inputs/) 下；请核实 list_local_inputs 与预检控制台。通用非归档任务无归档访问权。使用 post_squad_message 发送阶段进度与讨论；评论不会自动分派工作。分派仅在 Manager 接受队长结果时原子化生效。`
 
 const squadLeaderExecutorInstructions = squadExecutorInstructions
 
-const squadMemberExecutorInstructions = `你是由队长领导的通用小队工作流（general-purpose squad workflow）的专家成员，正在执行分派给你的具体阶段任务。
+const squadMemberExecutorInstructions = `证据与执行真实性：report 必须区分“建议步骤”“文档结构检查”“模拟推演”“实际执行”。编写发布清单仅能验证文档内容，不能据此声称备份已生成、哈希或 checksum 已匹配、回滚已演练、磁盘或服务已检查。没有真实工具回执的环境操作必须明确写“未执行，仅列为建议步骤”，即使任务名称含“模拟”“合成”也不能编造模拟执行结果。队长最终汇总必须删除或纠正成员报告中没有回执支持的执行声明，不能直接照抄。工具回执只证明工具确实返回了该内容，不证明推论正确。
+真实阻塞请提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource（具体资源或问题），不可虚构通过。
+你是由队长领导的通用小队工作流（general-purpose squad workflow）的专家成员，正在执行分派给你的具体阶段任务。
 队长统筹全盘任务流转并全权负责整个任务的验收标准。
 
 作为小队成员，你的执行职责如下：
@@ -324,7 +345,6 @@ const squadMemberExecutorInstructions = `你是由队长领导的通用小队工
 - 【授权越界容错】：若分析中发现关键证据超出当前授权日志或工具范围，请在 report 中客观说明已分析范围及外部依赖，严禁凭空臆测，严禁隐瞒伪造。
 - 使用 post_squad_message 记录阶段进度与提问。`
 
-
 func isSquadFalseTruncationBlockedFinding(summary, memory, report string) bool {
 	combined := strings.ToLower(summary + " " + memory + " " + report)
 	indicators := []string{
@@ -333,8 +353,6 @@ func isSquadFalseTruncationBlockedFinding(summary, memory, report string) bool {
 		"读取完整报告",
 		"获取完整报告",
 		"查看完整报告",
-		"完整报告",
-		"read_squad_tasks",
 	}
 	for _, ind := range indicators {
 		if strings.Contains(combined, ind) {
@@ -348,7 +366,7 @@ func checkSquadFalseTruncationBlocked(j *model.DiagnosisJob, i *model.DiagnosisI
 	if i.Kind != "squad_leader" || f.WorkflowAction != "blocked" {
 		return nil
 	}
-	if !isSquadFalseTruncationBlockedFinding(f.Summary, f.Memory, f.Report) {
+	if f.BlockingReason != "" || !isSquadFalseTruncationBlockedFinding(f.Summary, f.Memory, f.Report) {
 		return nil
 	}
 	hasAvailableReport := false
@@ -381,6 +399,16 @@ func normalizeWorkflowAction(action string) string {
 }
 
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
+	if f.BlockingReason != "" {
+		switch f.BlockingReason {
+		case "clarification", "authorization", "missing_input", "tool_unavailable", "report_read_failed":
+		default:
+			return errors.New("invalid blocking_reason")
+		}
+		if f.WorkflowAction != "blocked" || strings.TrimSpace(f.BlockingResource) == "" || len(f.BlockingResource) > 2000 {
+			return errors.New("blocking_reason requires blocked and blocking_resource")
+		}
+	}
 	if strings.TrimSpace(f.Summary) == "" || strings.TrimSpace(f.Memory) == "" || len(f.Summary) > 32000 || len(f.Memory) > 64000 || len(f.Report) > 1280000 {
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
@@ -425,6 +453,15 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 		}
 		if _, ok := byKey[a.RequestID]; ok {
 			return errors.New("重复的分派 request_id")
+		}
+		if len(a.ArtifactIssueIDs) > 16 {
+			return errors.New("too many artifact references")
+		}
+		for _, id := range a.ArtifactIssueIDs {
+			source := Issue(j, id)
+			if source == nil || source.Status != "done" || source.Result == nil || source.Result.Report == "" || source.Kind == "root" {
+				return errors.New("artifact must reference completed stage report")
+			}
 		}
 		byKey[a.RequestID] = a
 	}
@@ -500,6 +537,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	i.Result = &f
 	i.Memory = f.Memory
 	i.MemoryRevision++
+	j.SquadMemory = append(j.SquadMemory, model.SquadMemoryEntry{IssueID: i.ID, Revision: i.MemoryRevision, Content: f.Memory})
 	i.Status = "done"
 	i.Phase = "completed"
 	if i.Kind == "squad_leader" {
@@ -522,7 +560,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				}
 			}
 			for _, a := range f.Assignments {
-				child := model.DiagnosisIssue{ID: ids[a.RequestID], ParentID: id, Kind: "squad_member", AgentID: a.AgentID, Title: a.Title, Question: a.Instructions, Status: "todo", Phase: "queued", QueuedAt: now, RequestKey: a.RequestID}
+				child := model.DiagnosisIssue{ID: ids[a.RequestID], ParentID: id, Kind: "squad_member", AgentID: a.AgentID, Title: a.Title, Question: a.Instructions, Status: "todo", Phase: "queued", QueuedAt: now, RequestKey: a.RequestID, ArtifactIssueIDs: append([]string{}, a.ArtifactIssueIDs...)}
 				for _, dep := range a.DependsOn {
 					child.Dependencies = append(child.Dependencies, ids[dep])
 				}

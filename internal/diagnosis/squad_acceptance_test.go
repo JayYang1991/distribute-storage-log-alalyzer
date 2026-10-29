@@ -230,6 +230,9 @@ func TestSquadDiagnosticWorkflow_QualityGates(t *testing.T) {
 	j.Evidence = append(j.Evidence, evCause, evEffect)
 
 	lead := squadClaim(t, j)
+	for n := range j.Evidence {
+		j.Evidence[n].IssueID = lead.IssueID
+	}
 
 	// 4. Test Anti-Hallucination Evidence Gate: Passing check without EvidenceIDs
 	badEvidenceCheck := squadResult("complete")
@@ -318,7 +321,7 @@ func TestSquadDiagnosticWorkflow_QualityGates(t *testing.T) {
 	}
 }
 
-func TestSquadAcceptanceEvidenceAutoInheritance(t *testing.T) {
+func TestSquadAcceptanceRequiresExplicitEvidence(t *testing.T) {
 	cfg := squadConfig()
 	j, err := NewSquadJobWithArchive("admin", "Investigate storage timeout", "node-c storage failure", "delivery", "arc-1", cfg)
 	if err != nil {
@@ -390,6 +393,10 @@ func TestSquadAcceptanceEvidenceAutoInheritance(t *testing.T) {
 		},
 	}
 
+	if err := Complete(j, leadReviewRun.ID, leadReviewRun.RuntimeID, finalCheck, 0, time.Now()); err == nil {
+		t.Fatal("missing explicit evidence accepted")
+	}
+	finalCheck.AcceptanceChecks[0].EvidenceIDs = []string{"ev-disk-timeout-001"}
 	if err := Complete(j, leadReviewRun.ID, leadReviewRun.RuntimeID, finalCheck, 0, time.Now()); err != nil {
 		t.Fatalf("expected auto-inheritance of EvidenceIDs from member issue, but got: %v", err)
 	}
@@ -401,7 +408,7 @@ func TestSquadAcceptanceEvidenceAutoInheritance(t *testing.T) {
 	}
 }
 
-func TestSquadMakeTask_LargeReportNotTruncated(t *testing.T) {
+func TestSquadMakeTask_LargeReportUsesExplicitPreview(t *testing.T) {
 	j := acceptanceJob(t)
 	r := squadClaim(t, j)
 	finishSquad(t, j, r, acceptancePlan())
@@ -437,10 +444,10 @@ func TestSquadMakeTask_LargeReportNotTruncated(t *testing.T) {
 	if foundMemberTask == nil {
 		t.Fatal("expected member task in squad task views")
 	}
-	if foundMemberTask.Truncated {
+	if !foundMemberTask.Truncated {
 		t.Errorf("expected member task report to not be truncated, got Truncated=true")
 	}
-	if len(foundMemberTask.Report) != len(largeReport) {
+	if len(foundMemberTask.Report) > 2000 || !strings.HasPrefix(largeReport, foundMemberTask.Report) {
 		t.Errorf("expected member task report length %d, got %d", len(largeReport), len(foundMemberTask.Report))
 	}
 }
@@ -629,7 +636,7 @@ func TestSquadMemberCannotPlan(t *testing.T) {
 	}
 }
 
-func TestSquadAcceptanceOutOfScopeEvidenceExemption(t *testing.T) {
+func TestSquadAcceptanceRejectsOutOfScopeExemption(t *testing.T) {
 	cfg := squadConfig()
 	cfg.Squads = append(cfg.Squads, model.AgentSquad{
 		ID:            "diag-squad",
@@ -692,8 +699,8 @@ func TestSquadAcceptanceOutOfScopeEvidenceExemption(t *testing.T) {
 		{CriterionID: "C2", Status: "unknown", Reason: "仅剩网络层直接证据需外部设备日志（超出授权组件范围），不构成阻塞", EvidenceIssueIDs: []string{leadRun.IssueID}},
 	}
 	err2 := validateSquadAcceptance(j, Issue(j, leadRun.IssueID), &f2)
-	if err2 != nil {
-		t.Fatalf("expected out-of-scope check to be exempted and allowed, got: %v", err2)
+	if err2 == nil {
+		t.Fatalf("out-of-scope unknown must not pass: %v", err2)
 	}
 
 	// 3. With out-of-scope exemption for passed without physical EvidenceIDs in diagnostic workflow
@@ -704,8 +711,8 @@ func TestSquadAcceptanceOutOfScopeEvidenceExemption(t *testing.T) {
 		{CriterionID: "C2", Status: "passed", Reason: "外部依赖确认 EVIDENCE_OUT_OF_SCOPE", EvidenceIssueIDs: []string{leadRun.IssueID}},
 	}
 	err3 := validateSquadAcceptance(j, Issue(j, leadRun.IssueID), &f3)
-	if err3 != nil {
-		t.Fatalf("expected out-of-scope passed check to bypass evidence gate, got: %v", err3)
+	if err3 == nil {
+		t.Fatalf("out-of-scope passed must not bypass evidence gate: %v", err3)
 	}
 }
 

@@ -80,7 +80,14 @@ type DiagnosisBinding struct {
 	FileAccess      *ComponentFileAccess `json:"file_access,omitempty"`
 }
 
+type SquadMemoryEntry struct {
+	IssueID  string `json:"issue_id"`
+	Revision int    `json:"revision"`
+	Content  string `json:"content"`
+}
+
 type DiagnosisJob struct {
+	SquadMemory                []SquadMemoryEntry                `json:"squad_memory,omitempty"`
 	LogAnalyses                []LogAnalysisRecord               `json:"log_analyses,omitempty"`
 	Acceptance                 *SquadAcceptance                  `json:"acceptance,omitempty"`
 	Kind                       string                            `json:"kind,omitempty"`
@@ -161,34 +168,45 @@ type DiagnosisProblem struct {
 	At       time.Time `json:"at"`
 }
 
+type DiagnosisToolReceipt struct {
+	RunID     string `json:"run_id"`
+	Tool      string `json:"tool"`
+	Request   string `json:"request"`
+	Result    string `json:"result"`
+	Error     string `json:"error,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
 type DiagnosisIssue struct {
-	ID                   string            `json:"id"`
-	ParentID             string            `json:"parent_id,omitempty"`
-	Kind                 string            `json:"kind"` // root, component, verification, synthesis
-	Title                string            `json:"title"`
-	Question             string            `json:"question,omitempty"`
-	Component            string            `json:"component,omitempty"`
-	AgentID              string            `json:"agent_id"`
-	Dependencies         []string          `json:"dependencies,omitempty"`
-	SourceIssueID        string            `json:"source_issue_id,omitempty"`
-	TargetIssueID        string            `json:"target_issue_id,omitempty"`
-	RequestedEvidenceIDs []string          `json:"requested_evidence_ids,omitempty"`
-	Status               string            `json:"status"` // todo, in_progress, blocked, in_review, done, failed, cancelled
-	Phase                string            `json:"phase"`
-	Error                string            `json:"error,omitempty"`
-	Attempts             int               `json:"attempts"`
-	MemoryRevision       int               `json:"memory_revision"`
-	Memory               string            `json:"memory,omitempty"`
-	Result               *DiagnosisFinding `json:"result,omitempty"`
-	QueuedAt             time.Time         `json:"queued_at,omitempty"`
-	RoutingTried         []string          `json:"routing_tried,omitempty"`
-	Unverified           bool              `json:"unverified,omitempty"`
-	RequestKey           string            `json:"request_key,omitempty"`
-	RequestHash          string            `json:"request_hash,omitempty"`
-	RequestAliases       []string          `json:"request_aliases,omitempty"`
-	TriageOutput         string            `json:"triage_output,omitempty"`
-	TriagePrompt         string            `json:"triage_prompt,omitempty"`
-	TriageSystem         string            `json:"triage_system,omitempty"`
+	ToolReceipts         []DiagnosisToolReceipt `json:"tool_receipts,omitempty"`
+	ID                   string                 `json:"id"`
+	ParentID             string                 `json:"parent_id,omitempty"`
+	Kind                 string                 `json:"kind"` // root, component, verification, synthesis
+	Title                string                 `json:"title"`
+	Question             string                 `json:"question,omitempty"`
+	Component            string                 `json:"component,omitempty"`
+	AgentID              string                 `json:"agent_id"`
+	ArtifactIssueIDs     []string               `json:"artifact_issue_ids,omitempty"`
+	Dependencies         []string               `json:"dependencies,omitempty"`
+	SourceIssueID        string                 `json:"source_issue_id,omitempty"`
+	TargetIssueID        string                 `json:"target_issue_id,omitempty"`
+	RequestedEvidenceIDs []string               `json:"requested_evidence_ids,omitempty"`
+	Status               string                 `json:"status"` // todo, in_progress, blocked, in_review, done, failed, cancelled
+	Phase                string                 `json:"phase"`
+	Error                string                 `json:"error,omitempty"`
+	Attempts             int                    `json:"attempts"`
+	MemoryRevision       int                    `json:"memory_revision"`
+	Memory               string                 `json:"memory,omitempty"`
+	Result               *DiagnosisFinding      `json:"result,omitempty"`
+	QueuedAt             time.Time              `json:"queued_at,omitempty"`
+	RoutingTried         []string               `json:"routing_tried,omitempty"`
+	Unverified           bool                   `json:"unverified,omitempty"`
+	RequestKey           string                 `json:"request_key,omitempty"`
+	RequestHash          string                 `json:"request_hash,omitempty"`
+	RequestAliases       []string               `json:"request_aliases,omitempty"`
+	TriageOutput         string                 `json:"triage_output,omitempty"`
+	TriagePrompt         string                 `json:"triage_prompt,omitempty"`
+	TriageSystem         string                 `json:"triage_system,omitempty"`
 }
 
 type DiagnosisRun struct {
@@ -219,6 +237,8 @@ type DiagnosisUsage struct {
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
+	BlockingReason     string                     `json:"blocking_reason,omitempty"`
+	BlockingResource   string                     `json:"blocking_resource,omitempty"`
 	AcceptanceCriteria []SquadAcceptanceCriterion `json:"acceptance_criteria,omitempty"`
 	AcceptanceChecks   []SquadAcceptanceCheck     `json:"acceptance_checks,omitempty"`
 	WorkflowAction     string                     `json:"workflow_action,omitempty"`
