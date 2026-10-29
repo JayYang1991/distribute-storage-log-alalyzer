@@ -43,17 +43,19 @@
       if (el("ma-history-button")) el("ma-history-button").hidden = false;
       if (el("btn-ma-toggle-new")) el("btn-ma-toggle-new").hidden = false;
       if (el("ma-return-squad-tasks")) el("ma-return-squad-tasks").hidden = !isSquad;
-      el("diag-tab-btn-multi-agent").textContent = isSquad ? "🤖 小队协作工作台" : "🤖 SRE 协同推演工作台";
+      el("diag-tab-btn-multi-agent").textContent = "🤖 Agent 协同工作台";
       el("ma-current-label").textContent = isSquad ? "当前任务:" : "当前诊断:";
-      el("ma-dag-label").textContent = isSquad ? "⚡ 小队阶段依赖流:" : "⚡ SRE 因果依赖流 (DAG Topology Flow):";
+      el("ma-dag-label").textContent = "⚡ 小队阶段因果依赖流 (DAG Topology Flow):";
       el("ma-guidance-title").textContent = isSquad ? "💬 小队讨论与补充说明" : "🧑‍💻 专家在线协同指导（非阻塞 HITL）";
       el("ma-guidance-description").textContent = isSquad ? "讨论会记录到协同对话；运行中的任务会在后续执行中读取。对已结束任务发表评论不会重新执行。" : "运维专家可随时注入现场排查线索或指导建议，系统无缝合并至后续 Agent 思维上下文，不阻塞任务进行。";
       el("ma-guidance-submit").textContent = isSquad ? "发送讨论" : "注入指导";
       el("ma-guidance-input").placeholder = isSquad ? "输入讨论或补充说明" : "输入排查线索或指导建议";
       el("ma-guidance-list").hidden = Boolean(isSquad);
       el("ma-squad-resume-workbench").hidden = !isSquad || this.multiAgentJob?.issues?.[0]?.status !== "blocked";
-      document.querySelector('.ma-inspector-tab-btn[data-tab="evidence"]').hidden = Boolean(isSquad);
-      const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]'); findings.textContent = isSquad ? "📋 交付结果与记忆" : "🧠 结论与推演";
+      const evBtn = document.querySelector('.ma-inspector-tab-btn[data-tab="evidence"]');
+      if (evBtn) evBtn.hidden = Boolean(isSquad);
+      const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]');
+      if (findings) findings.textContent = isSquad ? "📋 交付结果与记忆" : "🧠 结论与推演";
       if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad.name}`;
     },
 

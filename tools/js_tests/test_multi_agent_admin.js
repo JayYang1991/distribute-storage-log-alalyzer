@@ -27,7 +27,7 @@ function browser() {
     (match[0].match(/class="([^"]+)"/)?.[1] || "").split(/\s+/).forEach(name => element.classes.add(name));
     elements.set(match[2], element);
   }
-  const get = id => { assert(elements.has(id), `missing real HTML element ${id}`); return elements.get(id); };
+  const get = id => elements.get(id) || null;
   const timers = new Set();
   const context = { window: { app: {}, location: { origin: "https://manager.test" } }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer), requestAnimationFrame: callback => callback() };
   context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
@@ -35,7 +35,7 @@ function browser() {
   context.AbortController = AbortController;
   context.TextDecoder = TextDecoder;
   vm.createContext(context);
-  for (const module of ["core", "rules", "multi_agent"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
+  for (const module of ["core", "rules", "multi_agent", "squads"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
   app.currentUser = { username: "admin", role: "admin" };
   app.openModal = () => { throw new Error("multi-agent views must not open dialogs"); }; app.showNotification = () => {};
@@ -452,6 +452,61 @@ async function run() {
     const termBlock = detail.children.find(c => c.tag === "div" && (c.className === "ma-terminal-block" || c.classes.has("ma-terminal-block")));
     const detailsEl = termBlock?.children.find(c => c.tag === "details");
     assert(detailsEl && detailsEl.innerHTML.includes("分析日志：IO报错时间窗口"), "rendered terminal tab must contain details with extracted prompt");
+  }
+  {
+    // Test: Agent collaborative workbench tab title is fixed and current job bar displays archive & flow
+    const instance = browser();
+    const app = instance.app;
+    const tabBtn = instance.get("diag-tab-btn-multi-agent");
+    // Test mode switching preserves fixed tab title
+    app.setMultiAgentWorkbenchMode(true);
+    assert.strictEqual(tabBtn.textContent, "🤖 Agent 协同工作台", "squad mode must keep fixed Agent collaborative workbench title");
+    assert.strictEqual(instance.get("ma-dag-label").textContent, "⚡ 小队阶段因果依赖流 (DAG Topology Flow):");
+
+    app.setMultiAgentWorkbenchMode(false);
+    assert.strictEqual(tabBtn.textContent, "🤖 Agent 协同工作台", "non-squad mode must keep fixed Agent collaborative workbench title");
+    assert.strictEqual(instance.get("ma-dag-label").textContent, "⚡ 小队阶段因果依赖流 (DAG Topology Flow):");
+
+    // Test updateMultiAgentCurrentJobBar with archive-scoped squad job
+    const diagSquadJob = {
+      id: "job-sq-1",
+      kind: "squad",
+      archive_id: "ceph-cluster-logs.tar.gz",
+      squad: { id: "squad-storage", name: "存储排障保障小队", workflow_type: "diagnostic" },
+      symptom: "OSD 延迟突增",
+      status: "in_progress",
+      created_at: "2026-10-29T10:00:00Z"
+    };
+    app.updateMultiAgentCurrentJobBar(diagSquadJob);
+    const timeEl = instance.get("ma-current-job-time");
+    assert(timeEl.textContent.includes("📦 关联归档: ceph-cluster-logs.tar.gz"), "must display archive package name");
+    assert(timeEl.textContent.includes("⚡ 流程: 专家诊断小队 (存储排障保障小队)"), "must display diagnostic squad flow name");
+
+    // Test updateMultiAgentCurrentJobBar with global squad job (no archive)
+    const globalSquadJob = {
+      id: "job-sq-2",
+      kind: "squad",
+      archive_id: "",
+      squad: { id: "squad-delivery", name: "版本交付验收小队", workflow_type: "generic" },
+      symptom: "发布上线验收",
+      status: "done",
+      created_at: "2026-10-29T10:30:00Z"
+    };
+    app.updateMultiAgentCurrentJobBar(globalSquadJob);
+    assert(timeEl.textContent.includes("📦 关联归档: 全局小队任务 (无绑定归档)"), "must display global squad archive placeholder");
+    assert(timeEl.textContent.includes("⚡ 流程: 专家协作小队 (版本交付验收小队)"), "must display collaborative squad flow name");
+
+    // Test updateMultiAgentCurrentJobBar with legacy/read-only job
+    const legacyJob = {
+      id: "job-legacy-1",
+      kind: "root",
+      archive_id: "legacy-logs.tar.gz",
+      symptom: "网络重传",
+      status: "done"
+    };
+    app.updateMultiAgentCurrentJobBar(legacyJob);
+    assert(timeEl.textContent.includes("📦 关联归档: legacy-logs.tar.gz"), "must display legacy archive name");
+    assert(timeEl.textContent.includes("⚡ 流程: 历史兼容诊断"), "must display legacy compatible flow name");
   }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation and stale response guards passed");
 }

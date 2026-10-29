@@ -739,8 +739,17 @@
       }
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
-        const arcInfo = job.archive_id ? ` · 📦 归档: ${job.archive_id}` : " · (通用协同)";
-        timeEl.textContent = `· ID: ${job.id}${arcInfo} ${timeStr ? "· " + timeStr : ""}`;
+        const arcInfo = job.archive_id ? ` · 📦 关联归档: ${job.archive_id}` : " · 📦 关联归档: 全局小队任务 (无绑定归档)";
+        let flowName = "专家协作小队";
+        if (job.kind === "squad") {
+          const isDiag = job.squad?.workflow_type === "diagnostic";
+          flowName = isDiag ? `专家诊断小队 (${job.squad?.name || "诊断小队"})` : `专家协作小队 (${job.squad?.name || "协作小队"})`;
+        } else {
+          flowName = "历史兼容诊断";
+        }
+        const flowInfo = ` · ⚡ 流程: ${flowName}`;
+        timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo} ${timeStr ? "· " + timeStr : ""}`;
+        timeEl.title = `任务 ID: ${job.id} | 归档: ${job.archive_id || "全局小队任务"} | 流程: ${flowName}${timeStr ? " | 创建时间: " + timeStr : ""}`;
       }
     },
 
@@ -929,7 +938,7 @@
         btnOpen.className = "btn btn-primary btn-xs";
         btnOpen.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
         btnOpen.textContent = "🔍 载入工作台";
-        btnOpen.title = "在 SRE 协同推演工作台中载入并查看推演细节";
+        btnOpen.title = "在 Agent 协同工作台中载入并查看推演细节";
         btnOpen.onclick = () => {
           if (isSquad) this.openSquadWorkbench(job.id);
           else this.openJobInWorkbench(job.id);
