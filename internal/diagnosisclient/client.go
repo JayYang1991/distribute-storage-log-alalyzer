@@ -1233,6 +1233,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【纠偏提示】：阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。请查阅上下文中的报告内容，直接核对验收标准 C1-C6 并修改输出，严禁再次返回 blocked！"
 				_ = checkpoint("", "截断误报校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 交付报告已完整存在于上下文中，请直接核对验收标准并修改输出。\n", validation.detail))
+			} else if t.Issue.Kind != "squad_leader" || strings.Contains(validation.detail, "只有队长") {
+				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"
+				_ = checkpoint("", "队员输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[队员整改引导] 队员无权制定验收标准、提交验收或分派任务。请在 report 中提供阶段交付成果，并返回 workflow_action='complete'，严禁包含 acceptance_criteria、acceptance_checks 或 assignments。\n", validation.detail))
 			} else {
 				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"

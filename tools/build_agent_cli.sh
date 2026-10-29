@@ -11,7 +11,25 @@ log_message() {
 set -euo pipefail
 agent_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$agent_root"
-agent_version="${AGENT_CLI_VERSION:-$(git describe --tags --always --dirty)}"
+git_commit="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
+is_dirty=""
+if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    is_dirty="-dirty"
+fi
+
+base_ver="${AGENT_CLI_VERSION:-}"
+if [ -z "$base_ver" ]; then
+    base_ver="$(git describe --tags --abbrev=0 2>/dev/null || echo "v1.1.4")"
+fi
+if [[ "$base_ver" != v* ]]; then
+    base_ver="v$base_ver"
+fi
+
+if [ -n "$git_commit" ] && [[ "$base_ver" != *"$git_commit"* ]]; then
+    agent_version="${base_ver}-${git_commit}${is_dirty}"
+else
+    agent_version="${base_ver}${is_dirty}"
+fi
 agent_output="$agent_root/dist/agent-cli"
 mkdir -p "$agent_output"
 # This script does not delete dist/ or other release artifacts.

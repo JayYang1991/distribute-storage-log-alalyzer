@@ -13,6 +13,20 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
+// normalizeClientVersion strips whitespace and optional leading 'v' for canonical comparison.
+func normalizeClientVersion(v string) string {
+	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+}
+
+// clientVersionsMatch compares two client version strings with optional 'v' tolerance while strictly comparing commit ID / suffixes.
+func clientVersionsMatch(v1, v2 string) bool {
+	n1, n2 := normalizeClientVersion(v1), normalizeClientVersion(v2)
+	if n1 == "" || n2 == "" {
+		return false
+	}
+	return n1 == n2
+}
+
 func (s *Server) latestClientRelease(platform string) (model.ClientRelease, string, error) {
 	target := strings.ReplaceAll(platform, "/", "-")
 	if !clientupdate.ValidTarget(target) {
@@ -42,7 +56,7 @@ func (s *Server) decorateClientVersions(runtimes []model.DiagnosisRuntime) {
 			releases[rt.Platform] = release
 		}
 		rt.LatestClientVersion = release.Version
-		rt.UpgradeAvailable = release.Version != "" && release.Version != rt.ClientVersion
+		rt.UpgradeAvailable = release.Version != "" && !clientVersionsMatch(release.Version, rt.ClientVersion)
 	}
 }
 
@@ -116,7 +130,7 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 			skip("没有有效的升级包及版本清单")
 			continue
 		}
-		if release.Version == rt.ClientVersion {
+		if clientVersionsMatch(release.Version, rt.ClientVersion) {
 			skip("已运行服务器版本")
 			continue
 		}
@@ -153,7 +167,7 @@ func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUp
 	if (rt.Upgrade.Status == "queued" || rt.Upgrade.Status == "installing") && report.FromVersion != "" && len(report.FromVersion) <= 80 {
 		// The runtime may have rolled back locally after this instruction was queued.
 		// Only accept its actual source version before the candidate is confirmed.
-		if report.Status == "installing" && report.FromVersion == rt.ClientVersion || report.Status == "verifying" && rt.ClientVersion == rt.Upgrade.Release.Version || (report.Status == "failed" || report.Status == "rolled_back") && report.FromVersion == rt.ClientVersion {
+		if report.Status == "installing" && clientVersionsMatch(report.FromVersion, rt.ClientVersion) || report.Status == "verifying" && clientVersionsMatch(rt.ClientVersion, rt.Upgrade.Release.Version) || (report.Status == "failed" || report.Status == "rolled_back") && clientVersionsMatch(report.FromVersion, rt.ClientVersion) {
 			rt.Upgrade.PreviousVersion = report.FromVersion
 		}
 	}
@@ -163,15 +177,15 @@ func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUp
 			return
 		}
 	case "verifying":
-		if rt.ClientVersion != rt.Upgrade.Release.Version {
+		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.Release.Version) {
 			return
 		}
 	case "succeeded":
-		if rt.ClientVersion != rt.Upgrade.Release.Version {
+		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.Release.Version) {
 			return
 		}
 	case "rolled_back", "failed":
-		if rt.ClientVersion != rt.Upgrade.PreviousVersion {
+		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.PreviousVersion) {
 			return
 		}
 	default:

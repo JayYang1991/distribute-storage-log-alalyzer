@@ -20,7 +20,7 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-var Version = "dev"
+var Version = "v1.1.4-657345b"
 
 func main() {
 	console.ConfigureLog()

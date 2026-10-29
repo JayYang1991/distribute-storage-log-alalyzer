@@ -319,7 +319,7 @@ func stopUpgradeWorker(path string, cmd *exec.Cmd, done <-chan error) {
 	<-done
 }
 func upgradeHealthFailure(st Status, request *upgradeRequest) string {
-	if request == nil || st.Version != request.Upgrade.Release.Version {
+	if request == nil || strings.TrimPrefix(st.Version, "v") != strings.TrimPrefix(request.Upgrade.Release.Version, "v") {
 		return "新版上报版本与升级目标不一致"
 	}
 	available := map[string]model.DiagnosisCapability{}

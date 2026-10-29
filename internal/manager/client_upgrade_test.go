@@ -197,3 +197,63 @@ func TestClientUpgradeRegistrationPersistsOutcomeAndVersion(t *testing.T) {
 		t.Fatal("outcome not durable", saved)
 	}
 }
+
+func TestClientVersionMatchingWithCommitID(t *testing.T) {
+	// 1. Direct helper tests
+	if !clientVersionsMatch("v1.1.4-657345b", "v1.1.4-657345b") {
+		t.Fatal("expected identical versions with commit ID to match")
+	}
+	if !clientVersionsMatch("1.1.4-657345b", "v1.1.4-657345b") {
+		t.Fatal("expected optional 'v' prefix tolerance to match")
+	}
+	if clientVersionsMatch("v1.1.4-657345b", "v1.1.4-38099b3") {
+		t.Fatal("different commit IDs under same tag must not match")
+	}
+	if clientVersionsMatch("v1.1.4", "v1.1.4-657345b") {
+		t.Fatal("version without commit ID must not match version with commit ID")
+	}
+	if clientVersionsMatch("", "v1.1.4-657345b") || clientVersionsMatch("v1.1.4-657345b", "") {
+		t.Fatal("empty version must never match")
+	}
+
+	// 2. Integration with decorateClientVersions
+	s, _ := diagnosisServer(t)
+	upgradePackageFixture(t, s, "v1.1.4-657345b")
+
+	runtimes := []model.DiagnosisRuntime{
+		{
+			ID:            "rt-outdated-commit",
+			Platform:      "linux/amd64",
+			ClientVersion: "v1.1.4-38099b3",
+		},
+		{
+			ID:            "rt-missing-commit",
+			Platform:      "linux/amd64",
+			ClientVersion: "v1.1.4",
+		},
+		{
+			ID:            "rt-up-to-date",
+			Platform:      "linux/amd64",
+			ClientVersion: "v1.1.4-657345b",
+		},
+		{
+			ID:            "rt-prefix-tolerance",
+			Platform:      "linux/amd64",
+			ClientVersion: "1.1.4-657345b",
+		},
+	}
+	s.decorateClientVersions(runtimes)
+
+	if !runtimes[0].UpgradeAvailable {
+		t.Errorf("expected rt-outdated-commit to have upgrade available")
+	}
+	if !runtimes[1].UpgradeAvailable {
+		t.Errorf("expected rt-missing-commit to have upgrade available")
+	}
+	if runtimes[2].UpgradeAvailable {
+		t.Errorf("expected rt-up-to-date to NOT have upgrade available")
+	}
+	if runtimes[3].UpgradeAvailable {
+		t.Errorf("expected rt-prefix-tolerance to NOT have upgrade available")
+	}
+}

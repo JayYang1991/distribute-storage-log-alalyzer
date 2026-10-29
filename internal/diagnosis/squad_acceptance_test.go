@@ -532,3 +532,99 @@ func TestSquadExecutor_InLoopFalseTruncationBlockedCorrection(t *testing.T) {
 		t.Fatalf("expected corrected finding workflow_action complete, got: %s", finding.WorkflowAction)
 	}
 }
+
+func TestSquadMemberDeliverableWithSuperfluousChecksAccepted(t *testing.T) {
+	j := acceptanceJob(t)
+	planRun := squadClaim(t, j)
+	finishSquad(t, j, planRun, acceptancePlan())
+
+	// Leader dispatches to worker
+	dispatchRun := squadClaim(t, j)
+	dispatchFinding := squadResult("dispatch")
+	dispatchFinding.Assignments = []model.SquadAssignment{
+		{
+			RequestID:    "worker-stage-1",
+			AgentID:      "worker",
+			Title:        "Inspect worker logs",
+			Instructions: "Inspect disk timeout in worker logs",
+		},
+	}
+	finishSquad(t, j, dispatchRun, dispatchFinding)
+
+	// Worker claims the stage
+	memberRun := squadClaim(t, j)
+	if Issue(j, memberRun.IssueID).AgentID != "worker" {
+		t.Fatalf("expected worker agent to claim, got %s", Issue(j, memberRun.IssueID).AgentID)
+	}
+
+	// Worker finishes with complete and report, but LLM also included superfluous AcceptanceChecks
+	memberFinding := squadResult("complete")
+	memberFinding.Report = "Worker completed analysis: disk read timeout verified on node-c."
+	memberFinding.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{
+			CriterionID: "C1",
+			Status:      "passed",
+			Reason:      "Worker thinks C1 is passed",
+		},
+	}
+
+	// Must fail with "只有队长可以生成标准或提交任务验收"
+	err := Complete(j, memberRun.ID, memberRun.RuntimeID, memberFinding, 0, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "只有队长可以生成标准或提交任务验收") {
+		t.Fatalf("expected error containing '只有队长可以生成标准或提交任务验收', got: %v", err)
+	}
+
+	// Once member corrects output by removing acceptance checks, Complete must succeed
+	correctedFinding := squadResult("complete")
+	correctedFinding.Report = "Worker completed analysis: disk read timeout verified on node-c."
+	if err := Complete(j, memberRun.ID, memberRun.RuntimeID, correctedFinding, 0, time.Now()); err != nil {
+		t.Fatalf("expected member completion without checks to succeed, got error: %v", err)
+	}
+
+	// Verify member issue is done
+	var memberIssue *model.DiagnosisIssue
+	for idx := range j.Issues {
+		if j.Issues[idx].ID == memberRun.IssueID {
+			memberIssue = &j.Issues[idx]
+			break
+		}
+	}
+	if memberIssue == nil || memberIssue.Status != "done" {
+		t.Fatalf("expected member issue to be done, got: %+v", memberIssue)
+	}
+
+	// Next claim must unblock leader review
+	reviewRun := squadClaim(t, j)
+	if Issue(j, reviewRun.IssueID).AgentID != j.Squad.LeaderAgentID {
+		t.Fatalf("expected leader to claim review stage, got: %s", Issue(j, reviewRun.IssueID).AgentID)
+	}
+}
+
+func TestSquadMemberCannotPlan(t *testing.T) {
+	j := acceptanceJob(t)
+	planRun := squadClaim(t, j)
+	finishSquad(t, j, planRun, acceptancePlan())
+
+	dispatchRun := squadClaim(t, j)
+	dispatchFinding := squadResult("dispatch")
+	dispatchFinding.Assignments = []model.SquadAssignment{
+		{
+			RequestID:    "stage-worker",
+			AgentID:      "worker",
+			Title:        "Worker stage",
+			Instructions: "Analyze logs",
+		},
+	}
+	finishSquad(t, j, dispatchRun, dispatchFinding)
+
+	memberRun := squadClaim(t, j)
+	invalidPlanFinding := squadResult("plan")
+	invalidPlanFinding.AcceptanceCriteria = []model.SquadAcceptanceCriterion{
+		{ID: "C2", Description: "Member trying to plan", Verification: "None"},
+	}
+
+	err := Complete(j, memberRun.ID, memberRun.RuntimeID, invalidPlanFinding, 0, time.Now())
+	if err == nil || !strings.Contains(err.Error(), "只有队长") {
+		t.Fatalf("expected error containing '只有队长', got: %v", err)
+	}
+}

@@ -277,6 +277,29 @@ LEADER: choose workflow_action=dispatch and a nonempty assignments array to crea
 MEMBER: perform only the assigned stage; return workflow_action=complete, or blocked if you cannot proceed. Do not dispatch other agents or close the parent's workflow. Provide reusable output in report; task-local files are cleaned at run end and are not shared with other stages. report and prerequisite reports are the handoff mechanism. Do not invent log evidence or diagnosis verdicts for general tasks.
 Completed task stage deliverables are provided in full in task.squad.tasks (up to 1,280,000 characters). Do not declare truncated or return workflow_action=blocked merely to request full reports when reports are already present. workflow_action=blocked is strictly reserved for external blockers requiring human intervention (such as missing archives or contradictory requirements). If additional details or pagination are ever needed, use read_squad_tasks or dispatch a verification stage. Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components, while the leader may coordinate the union of the squad's configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. Use explicit platform analysis/materialization tools for remaining files. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions; comments never route work automatically. Delegation happens atomically when the Manager accepts the leader's result.`
 
+const squadLeaderExecutorInstructions = squadExecutorInstructions
+
+const squadMemberExecutorInstructions = `You are an expert member of a general-purpose squad workflow executing an assigned stage.
+Your leader coordinates the workflow and manages acceptance criteria for the entire task.
+As a squad member:
+1. Focus exclusively on executing your assigned question and instructions (found in task.issue.question).
+2. Use tools advertised in task.tools and skills available in this task to gather evidence, perform analysis, or generate results.
+3. Deliver your work clearly and thoroughly in the report field. Task-local files are cleaned at run end and not shared; the report is your permanent deliverable to the leader and the platform.
+4. When done, return exactly one JSON envelope:
+   {"result":{"summary":"concise summary of outcome","memory":"notes for context","report":"detailed deliverable and findings","workflow_action":"complete"}}
+5. If and only if you encounter an external blocker strictly requiring human intervention (such as missing archives or contradictory requirements), return:
+   {"result":{"summary":"reason for blocker","memory":"notes","report":"partial progress","workflow_action":"blocked"}}
+
+IMPORTANT MEMBER CONSTRAINTS:
+- You are a squad member, NOT the squad leader.
+- Do NOT generate acceptance_criteria or acceptance_checks (these belong exclusively to the leader).
+- Do NOT output workflow_action="plan" or "dispatch" (only the leader plans and dispatches).
+- Do NOT include assignments (only the leader dispatches to members).
+- Return workflow_action="complete" when your stage is finished. The platform will automatically submit your report to the leader for review.
+- Task-local files are cleaned at run end and are not shared with other stages. The report field is your primary handoff mechanism.
+- Tools advertised in task.tools are authoritative. Archive log tools are available ONLY when task.archive_id is present and listed in task.tools; each member is restricted to its own configured components. Authorized files up to the automatic prefetch budget are prepared under $TASK_INPUTS (inputs/); verify list_local_inputs and the preflight console, because skipped/failed files are not local. A generic task without an archive has no archive access. Use post_squad_message for stage progress and questions.`
+
+
 func isSquadFalseTruncationBlockedFinding(summary, memory, report string) bool {
 	combined := strings.ToLower(summary + " " + memory + " " + report)
 	indicators := []string{

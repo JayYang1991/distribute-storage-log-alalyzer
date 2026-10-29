@@ -10,7 +10,7 @@ var (
 	// Version 基础语义版本号 (可通过 -ldflags 动态覆盖)
 	Version = "1.1.4"
 	// GitCommit Git 短提交哈希 (可通过 -ldflags 动态覆盖)
-	GitCommit = "0eb84b4"
+	GitCommit = "657345b"
 	// BuildTime 构建时间戳 (可通过 -ldflags 动态覆盖)
 	BuildTime = ""
 )

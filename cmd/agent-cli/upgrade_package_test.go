@@ -24,6 +24,9 @@ func TestPublishedClientPackagesHaveVerifiedUpgradeManifest(t *testing.T) {
 			if err != nil || release.Version == "" {
 				t.Fatalf("rebuild client packages with tools/build_agent_cli.sh: %v", err)
 			}
+			if !strings.Contains(release.Version, "-") {
+				t.Fatalf("expected client release version to contain commit id (e.g. v1.1.4-657345b), got: %s", release.Version)
+			}
 		})
 	}
 }

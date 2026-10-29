@@ -655,7 +655,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	// continuations whose system prompt is only sent on their first turn.
 	instructions := executorInstructions
 	if t.Kind == "squad" {
-		instructions = squadExecutorInstructions
+		if t.Issue.Kind == "squad_leader" {
+			instructions = squadLeaderExecutorInstructions
+		} else {
+			instructions = squadMemberExecutorInstructions
+		}
 	}
 	system := instructions + "\nExpert role:\n" + t.Agent.Instructions + "\nVersioned knowledge snapshot:\n" + t.Agent.Knowledge
 	for _, skill := range t.Skills {

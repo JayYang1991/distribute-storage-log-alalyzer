@@ -389,6 +389,10 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}],\"memory\":\"...\"}}"
 				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段只允许制定验收标准。请返回 workflow_action='plan' 并提供 acceptance_criteria，严禁在此轮分派或完成。\n", detail))
+			} else if task.Issue.Kind != "squad_leader" || strings.Contains(detail, "只有队长") {
+				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
+					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"
+				_ = checkpoint("", "队员输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[队员整改引导] 队员无权制定验收标准、提交验收或分派任务。请在 report 中提供阶段交付成果，并返回 workflow_action='complete'，严禁包含 acceptance_criteria、acceptance_checks 或 assignments。\n", detail))
 			} else {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"

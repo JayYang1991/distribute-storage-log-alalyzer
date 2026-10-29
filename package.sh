@@ -62,9 +62,9 @@ rm -rf "$STAGE_DIR"
 mkdir -p "$STAGE_DIR/bin" "$STAGE_DIR/scripts" "$STAGE_DIR/conf" "$STAGE_DIR/rules" "$STAGE_DIR/logs" "$STAGE_DIR/run" "$STAGE_DIR/packages/agent-cli"
 
 # 自动确保 Agent 客户端各平台安装包已编译构建
-if [ ! -d "$PROJECT_ROOT/dist/agent-cli" ] || [ ! -f "$PROJECT_ROOT/dist/agent-cli/agent-cli-windows-amd64.zip" ]; then
-    log_message "  ▶ 自动编译各平台最新 Agent CLI 客户端安装包..."
-    AGENT_CLI_VERSION="${BUILD_VERSION}" bash "$PROJECT_ROOT/tools/build_agent_cli.sh"
+if [ ! -d "$PROJECT_ROOT/dist/agent-cli" ] || [ ! -f "$PROJECT_ROOT/dist/agent-cli/agent-cli-windows-amd64.zip" ] || ! grep -q "$GIT_COMMIT" "$PROJECT_ROOT/dist/agent-cli/linux-amd64/agent-cli-release.json" 2>/dev/null; then
+    log_message "  ▶ 自动编译各平台最新 Agent CLI 客户端安装包 (版本: v${FULL_VERSION})..."
+    AGENT_CLI_VERSION="v${FULL_VERSION}" bash "$PROJECT_ROOT/tools/build_agent_cli.sh"
 fi
 
 # 复制核心二进制

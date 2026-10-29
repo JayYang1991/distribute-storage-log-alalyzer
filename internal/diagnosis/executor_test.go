@@ -227,3 +227,51 @@ func TestExecuteWithToolLogging(t *testing.T) {
 		t.Fatalf("expected [TOOL RESULT] in logs, got:\n%s", allLogs)
 	}
 }
+
+func TestSquadLeaderAndMemberDistinctInstructions(t *testing.T) {
+	leaderTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-leader",
+			Kind: "squad_leader",
+		},
+		Agent: model.DiagnosisAgent{
+			ID:   "leader",
+			Name: "Squad Leader",
+		},
+	}
+
+	memberTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-member",
+			Kind: "squad_member",
+		},
+		Agent: model.DiagnosisAgent{
+			ID:   "worker",
+			Name: "Worker Agent",
+		},
+	}
+
+	var leaderSystem string
+	_, _ = Execute(context.Background(), leaderTask, func(ctx context.Context, system, prompt string) (string, error) {
+		leaderSystem = system
+		return `{"result":{"summary":"done","memory":"done","workflow_action":"complete"}}`, nil
+	}, nil, nil)
+
+	var memberSystem string
+	_, _ = Execute(context.Background(), memberTask, func(ctx context.Context, system, prompt string) (string, error) {
+		memberSystem = system
+		return `{"result":{"summary":"done","memory":"done","workflow_action":"complete"}}`, nil
+	}, nil, nil)
+
+	if !strings.Contains(leaderSystem, "your FIRST leader turn must generate") {
+		t.Errorf("expected leader system instructions to contain leader acceptance protocol, got: %s", leaderSystem)
+	}
+	if !strings.Contains(memberSystem, "You are an expert member of a general-purpose squad workflow") {
+		t.Errorf("expected member system instructions to contain member-specific instructions, got: %s", memberSystem)
+	}
+	if strings.Contains(memberSystem, "your FIRST leader turn must generate") {
+		t.Errorf("member instructions should not contain leader first-turn mandate, got: %s", memberSystem)
+	}
+}
