@@ -295,7 +295,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		startBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
 		startBanner.WriteString(strings.TrimSpace(prompt))
-		startBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n\n")
+		startBanner.WriteString("\n" + strings.Repeat("-", 80) + "\n")
+		startBanner.WriteString("[MODEL OUTPUT START]\n")
+		startBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
 		_ = checkpoint("", "reasoning", startBanner.String())
 
 		// 2. Stream tokens in real time
