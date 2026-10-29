@@ -78,7 +78,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parts[0] == "squad-tasks" {
-		if u.Role != "admin" {
+		if u.Role != "admin" && len(parts) == 1 && r.Method != http.MethodGet {
 			http.Error(w, "小队任务需要管理员权限", http.StatusForbidden)
 			return
 		}
@@ -269,7 +269,16 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无诊断访问权限", 403)
 		return
 	}
+	// Global squad visibility grants read access, never control of another user's job.
+	if j.Kind == "squad" && r.Method != http.MethodGet && !canManageSquadTask(u, j) {
+		http.Error(w, "仅管理员和任务创建者可以操作小队任务", http.StatusForbidden)
+		return
+	}
 	if len(parts) == 5 && parts[2] == "log-analyses" && parts[4] == "content" {
+		if !s.canUserAccessArchive(u, j.ArchiveID) {
+			http.Error(w, "无归档访问权限", http.StatusForbidden)
+			return
+		}
 		s.handleUserLogAnalysis(w, r, j, parts[3], u)
 		return
 	}
@@ -302,6 +311,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) == 3 && parts[2] == "cancel" && r.Method == http.MethodPost {
+		if u.Role != "admin" && j.Owner != u.Username {
+			http.Error(w, "仅管理员和任务创建者可以停止任务", http.StatusForbidden)
+			return
+		}
 		err = s.store.UpdateDiagnosis(j.ID, diagnosis.Cancel)
 		if err != nil {
 			diagnosisError(w, err)
@@ -392,9 +405,13 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
 	if j.Kind == "squad" {
-		return u != nil && u.Status == "active" && u.Role == "admin"
+		return u != nil && u.Status == "active" && u.Role != "guest"
 	}
 	return u != nil && (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
+}
+
+func canManageSquadTask(u *model.User, j *model.DiagnosisJob) bool {
+	return u != nil && u.Status == "active" && (u.Role == "admin" || u.Username == j.Owner)
 }
 
 func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {

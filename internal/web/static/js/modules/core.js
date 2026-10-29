@@ -942,7 +942,7 @@ const app = {
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
     const hasRulePerm = isAdmin || (this.currentUser && this.currentUser.permissions && this.currentUser.permissions.some(p => p.startsWith("rule:")));
     const hasAuditPerm = isAdmin || this.hasPermission("audit:view") || this.hasPermission("upgrade:view");
-    const allowedUserTabs = ["archives", "diff"];
+    const allowedUserTabs = ["archives", "diff", "squad-tasks"];
     allowedUserTabs.push("rules"); // Task access does not grant access to rule or Agent configuration.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
@@ -951,6 +951,8 @@ const app = {
     }
 
     if (tabName !== "rules" && tabName !== "ai-center") this.closeMultiAgentCenter?.();
+    clearTimeout(this.globalSquadTimer);
+    this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
     this.activeTab = tabName;
     document.querySelectorAll(".nav-item").forEach(item => {
       item.classList.toggle("active", item.dataset.tab === tabName);
@@ -963,6 +965,7 @@ const app = {
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
       rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及各类辅助分析脚本与工具库"],
       "ai-center": ["AI 与 Agent 中心", "集中管理大语言模型推理配置、领域专有知识术语库及多 Agent 专家协作小队"],
+      "squad-tasks": ["AI 小队任务", "全局查看所有小队的执行进度、历史任务与交付结果"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
@@ -995,6 +998,8 @@ const app = {
         this.loadTools();
       }
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
+    } else if (tabName === "squad-tasks") {
+      return this.loadGlobalSquadTasks();
     } else if (tabName === "ai-center") {
       return this.switchAICenterSubTab(this.activeAICenterSubTab || 'ai-knowledge');
     } else if (tabName === "audit") {

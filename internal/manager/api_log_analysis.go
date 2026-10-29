@@ -181,7 +181,7 @@ func (s *Server) handleLogAnalysisDownload(w http.ResponseWriter, r *http.Reques
 	}
 	u, e := s.store.GetUserByUsername(user)
 	j, je := s.store.GetDiagnosis(job)
-	if e != nil || je != nil || u.Status != "active" || u.Role == "guest" || !s.canViewDiagnosis(u, j) {
+	if e != nil || je != nil || u.Status != "active" || u.Role == "guest" || !s.canViewDiagnosis(u, j) || !s.canUserAccessArchive(u, j.ArchiveID) {
 		http.Error(w, "access revoked", 403)
 		return
 	}

@@ -1687,7 +1687,8 @@
       if (problems) problems.replaceChildren();
 
       const isRunning = Boolean(job && job.issues && job.issues.length > 0 && job.issues[0].status === "in_progress");
-      const canStop = Boolean(isRunning || (job?.kind === "squad" && job.issues?.[0]?.status === "blocked"));
+      const canManage = job?.kind !== "squad" || this.canManageSquadTask(job);
+      const canStop = Boolean(canManage && (isRunning || (job?.kind === "squad" && job.issues?.[0]?.status === "blocked")));
       const cancelBtn = el("ma-cancel");
       if (cancelBtn) {
         cancelBtn.textContent = "停止任务";
@@ -1695,7 +1696,7 @@
         cancelBtn.style.display = canStop ? "inline-block" : "none";
       }
       const deleteBtn = el("btn-ma-delete-job");
-      if (deleteBtn) deleteBtn.disabled = !job;
+      if (deleteBtn) { deleteBtn.disabled = !job || !canManage; deleteBtn.hidden = !canManage; }
 
       this.updateMultiAgentCurrentJobBar(job);
 

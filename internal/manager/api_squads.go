@@ -22,7 +22,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 			out := []map[string]interface{}{}
-			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
+			for n := len(jobs) - 1; n >= 0; n-- {
 				j := jobs[n]
 				if j.Kind != "squad" || !s.canViewDiagnosis(u, &j) {
 					continue
@@ -30,7 +30,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if archiveFilter != "" && j.ArchiveID != archiveFilter {
 					continue
 				}
-				out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "squad": j.Squad, "status": j.Issues[0].Status, "phase": j.Issues[0].Phase, "created_at": j.CreatedAt})
+				status, phase := "unknown", ""
+				if len(j.Issues) > 0 {
+					status, phase = j.Issues[0].Status, j.Issues[0].Phase
+				}
+				out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "squad": j.Squad, "status": status, "phase": phase, "created_at": j.CreatedAt, "owner": j.Owner, "can_manage": canManageSquadTask(u, &j)})
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
@@ -109,6 +113,15 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		default:
 			w.WriteHeader(405)
 		}
+		return
+	}
+	job, err := s.store.GetDiagnosis(parts[1])
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if job.Kind != "squad" || !canManageSquadTask(u, job) {
+		http.Error(w, "仅管理员和任务创建者可以操作小队任务", http.StatusForbidden)
 		return
 	}
 	if len(parts) == 3 && parts[2] == "resume" && r.Method == http.MethodPost {

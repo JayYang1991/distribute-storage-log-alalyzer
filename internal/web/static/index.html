@@ -49,6 +49,10 @@
           <span class="icon">🤖</span>
           <span>AI 与 Agent 中心</span>
         </div>
+        <div class="nav-item" data-tab="squad-tasks" data-role="all">
+          <span class="icon">👥</span>
+          <span>AI 小队任务</span>
+        </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
           <span>基准差分对比</span>
@@ -1463,6 +1467,22 @@
         </section>
 
         <!-- 8. 基准差分对比 Tab -->
+        <section class="tab-pane" id="pane-squad-tasks" style="display: none;">
+          <div class="card">
+            <div class="card-header"><h3 class="card-title">👥 AI 小队任务 · 全局查看</h3><button class="btn btn-secondary btn-sm" onclick="app.loadGlobalSquadTasks()">刷新任务</button></div>
+            <div class="card-body">
+              <p>查看所有创建者的小队任务、执行进度与交付结果。仅管理员和任务创建者可以停止或删除任务。每 5 秒自动刷新。</p>
+              <div class="ma-actions">
+                <label>任务状态 <select id="global-squad-status" class="form-control" onchange="app.renderGlobalSquadTasks()"><option value="">全部状态</option><option value="in_progress">正在执行</option><option value="done">已完成</option><option value="todo">待执行</option><option value="blocked">等待人工处理</option><option value="failed">执行失败</option><option value="cancelled">已停止</option></select></label>
+                <label>搜索任务 <input id="global-squad-search" class="form-control" placeholder="标题、小队、创建者或任务 ID" oninput="app.renderGlobalSquadTasks()"></label>
+              </div>
+              <p id="global-squad-message" role="status"></p>
+              <div id="global-squad-list"></div>
+              <div class="ma-actions"><button id="global-squad-prev" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(-1)">上一页</button><span id="global-squad-page"></span><button id="global-squad-next" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(1)">下一页</button></div>
+            </div>
+          </div>
+        </section>
+
         <section class="tab-pane" id="pane-diff" style="display: none;">
           <div class="card" style="overflow: visible;">
             <div class="card-header">
@@ -6161,7 +6181,7 @@
 
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
   <script src="/js/console_timestamp.js?v=20261027"></script>
-  <script src="/js/modules/core.js?v=20261021-agent-tabs"></script>
+  <script src="/js/modules/core.js?v=20261029-global-squads"></script>
   <!-- 各业务子模块 (挂载方法至 window.app) -->
   <script src="/js/modules/cluster.js?v=20260917"></script>
   <script src="/js/modules/archives.js?v=20260917"></script>
@@ -6172,8 +6192,8 @@
   <script src="/js/modules/rules.js?v=20261021-agent-tabs"></script>
   <script src="/js/modules/charts.js?v=20260917"></script>
   <script src="/js/modules/ai.js?v=20260917"></script>
-  <script src="/js/modules/multi_agent.js?v=20261027-squad-logs"></script>
-  <script src="/js/modules/squads.js?v=20261027-squad-logs"></script>
+  <script src="/js/modules/multi_agent.js?v=20261029-global-squads"></script>
+  <script src="/js/modules/squads.js?v=20261029-global-squads"></script>
   <script src="/js/modules/audit.js?v=20260929"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=20260917"></script>

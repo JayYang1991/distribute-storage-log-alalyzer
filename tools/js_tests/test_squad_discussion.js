@@ -10,7 +10,7 @@ function fixture() {
   class Element {
     constructor(tag = 'div') { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.value = ''; this.textContent = ''; this.className = ''; this.parent = null; this.classList = {toggle() {}, remove() {}, add() {}}; }
     append(...nodes) { nodes.forEach(node => { node.parent = this; this.children.push(node); }); }
-    replaceChildren(...nodes) { this.children.forEach(node => {node.parent = null;}); this.children = []; this.append(...nodes); }
+    replaceChildren(...nodes) { this.children.forEach(node => {node.parent = null;}); this.children = []; nodes.forEach(node => { node.parent = this; this.children.push(node); }); }
     focus() { document.activeElement = this; }
     setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; }
     scrollIntoView() { this.scrolled = true; }
@@ -22,7 +22,7 @@ function fixture() {
   document.createElement = tag => new Element(tag);
   document.querySelectorAll = () => [];
   document.querySelector = () => null;
-  ['ma-detail', 'ma-selected-issue-title', 'ma-selected-issue-badges', 'ma-tab-count-thread', 'ma-tab-count-evidence', 'ma-tab-count-audit', 'ma-tab-count-terminal', 'ma-guidance-input', 'ma-guidance-card', 'ma-issues', 'ma-view'].forEach(id => {
+  ['ma-detail', 'ma-selected-issue-title', 'ma-selected-issue-badges', 'ma-tab-count-thread', 'ma-tab-count-evidence', 'ma-tab-count-audit', 'ma-tab-count-terminal', 'ma-guidance-input', 'ma-guidance-card', 'ma-issues', 'ma-view', 'ma-cancel', 'btn-ma-delete-job'].forEach(id => {
     const node = new Element(); node.id = id; roots.set(id, node);
   });
   const context = vm.createContext({window:{app:{}}, document, console, setTimeout, clearTimeout, requestAnimationFrame: callback => callback()});
@@ -55,6 +55,16 @@ async function run() {
   assert.equal(document.activeElement.selectionStart, 3);
 
   app.renderMultiAgentJob();
+  assert.equal(get('ma-cancel').style.display, 'none', 'viewers cannot stop tasks in the shared workbench');
+  assert.equal(get('btn-ma-delete-job').hidden, true, 'viewers cannot delete tasks in the shared workbench');
+  app.multiAgentJob.owner = 'creator';
+  for (const currentUser of [{username:'creator', role:'user'}, {username:'admin', role:'admin'}]) {
+    app.currentUser = currentUser;
+    app.renderMultiAgentJob();
+    assert.equal(get('ma-cancel').disabled, false, 'creator and administrator can stop active tasks');
+    assert.equal(get('btn-ma-delete-job').hidden, false);
+    assert.equal(get('btn-ma-delete-job').disabled, false);
+  }
   const descendants = node => [node, ...node.children.flatMap(descendants)];
   const stageButtons = descendants(get('ma-issues')).filter(node => node.textContent === '💬 补充讨论');
   assert.equal(stageButtons.length, 2);

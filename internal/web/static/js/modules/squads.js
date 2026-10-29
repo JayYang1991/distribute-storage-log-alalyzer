@@ -12,6 +12,70 @@
     squadTaskJob: null,
     squadSubmission: null,
 
+    canManageSquadTask(job) {
+      return Boolean(this.currentUser && (this.currentUser.role === "admin" || this.currentUser.username === job?.owner));
+    },
+
+    async loadGlobalSquadTasks() {
+      clearTimeout(this.globalSquadTimer);
+      const user = this.currentUser;
+      const sequence = this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
+      const current = () => this.activeTab === "squad-tasks" && this.currentUser === user && this.globalSquadLoadSequence === sequence;
+      try {
+        const jobs = await this.multiAgentRequest("squad-tasks");
+        if (!current()) return;
+        this.globalSquadJobs = jobs;
+        el("global-squad-message").textContent = `共 ${jobs.length} 个任务 · 自动刷新中`;
+        this.renderGlobalSquadTasks(true);
+      } catch (error) {
+        if (!current()) return;
+        this.globalSquadJobs = [];
+        this.renderGlobalSquadTasks(true);
+        el("global-squad-message").textContent = "任务加载失败：" + error.message;
+      }
+      if (current()) this.globalSquadTimer = setTimeout(() => this.loadGlobalSquadTasks(), 5000);
+    },
+
+    renderGlobalSquadTasks(keepPage = false) {
+      const status = el("global-squad-status").value;
+      const query = el("global-squad-search").value.trim().toLowerCase();
+      const jobs = (this.globalSquadJobs || []).filter(job => (!status || job.status === status) && [job.title, job.squad?.name, job.owner, job.id].join(" ").toLowerCase().includes(query));
+      const pages = Math.max(1, Math.ceil(jobs.length / 25));
+      this.globalSquadPage = keepPage ? Math.max(0, Math.min(this.globalSquadPage || 0, pages - 1)) : 0;
+      const list = el("global-squad-list"); list.replaceChildren();
+      if (!jobs.length) list.append(text("p", "暂无符合条件的小队任务。"));
+      jobs.slice(this.globalSquadPage * 25, (this.globalSquadPage + 1) * 25).forEach(job => {
+        const card = document.createElement("div"); card.className = "card card-body";
+        card.append(text("h4", job.title || job.id), text("p", `${job.squad?.name || "小队"} · ${states[job.status] || job.status} · 创建者：${job.owner || "未知"}`));
+        card.append(text("p", `创建时间：${job.created_at ? new Date(job.created_at).toLocaleString() : "未知"} · ${job.archive_id ? "归档：" + job.archive_id : "通用任务"} · ${job.id}`));
+        const actions = document.createElement("div"); actions.className = "ma-actions";
+        actions.append(button("查看看板与结果", () => this.openSquadWorkbench(job.id)));
+        if (job.can_manage && this.canManageSquadTask(job)) {
+          if (["in_progress", "blocked"].includes(job.status)) actions.append(button("停止任务", () => this.manageGlobalSquadTask(job, "stop")));
+          actions.append(button("删除任务", () => this.manageGlobalSquadTask(job, "delete")));
+        }
+        card.append(actions); list.append(card);
+      });
+      el("global-squad-page").textContent = `第 ${this.globalSquadPage + 1} / ${pages} 页 · 筛选后 ${jobs.length} 个任务`;
+      el("global-squad-prev").disabled = this.globalSquadPage === 0;
+      el("global-squad-next").disabled = this.globalSquadPage >= pages - 1;
+    },
+
+    changeGlobalSquadPage(delta) {
+      this.globalSquadPage = (this.globalSquadPage || 0) + delta;
+      this.renderGlobalSquadTasks(true);
+    },
+
+    async manageGlobalSquadTask(job, action) {
+      if (!this.canManageSquadTask(job)) return;
+      const label = action === "delete" ? "删除" : "停止";
+      if (!confirm(`确认${label}任务“${job.title || job.id}”？${action === "delete" ? "删除后无法恢复。" : ""}`)) return;
+      try {
+        await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : "/cancel"}`, action === "delete" ? "DELETE" : "POST");
+        await this.loadGlobalSquadTasks();
+      } catch (error) { el("global-squad-message").textContent = label + "失败：" + error.message; }
+    },
+
     renderSquadAcceptance(job) {
       const contract = job?.kind === "squad" ? job.acceptance : null;
       el("ma-acceptance-card").hidden = !contract;
@@ -77,7 +141,7 @@
 
     async returnToSquadTasks() {
       this.closeMultiAgentCenter(); this.closeModal("modal-diagnosis");
-      this.switchMultiAgentAdminTab("squads");
+      this.switchTab("squad-tasks");
     },
 
     async refreshMultiAgentWorkbench() {

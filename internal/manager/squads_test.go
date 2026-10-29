@@ -109,8 +109,8 @@ func TestSquadTaskAPIExecutionAndAuthorization(t *testing.T) {
 	s.sessions.Store("member-token", "member-user")
 	for _, path := range []string{"squad-tasks", "jobs/" + job.ID} {
 		w = diagnosisRequest(s, "GET", path, "member-token", nil)
-		if w.Code != 403 {
-			t.Fatalf("nonadmin accessed %s: %d", path, w.Code)
+		if w.Code != 200 {
+			t.Fatalf("nonadmin cannot view global squad task %s: %d", path, w.Code)
 		}
 	}
 }
