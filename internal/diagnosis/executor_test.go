@@ -88,6 +88,50 @@ func TestExtractEnvelopeJSON(t *testing.T) {
 	if err := json.Unmarshal(res4, &env4); err != nil || env4.Result == nil || env4.Result.Summary != "all good" {
 		t.Fatalf("Case 4 failed: %v, extracted=%s", err, string(res4))
 	}
+
+	// Case 5: Trailing commas in object and array
+	trailingCommas := `{"result":{"summary":"plan ready","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"test, with comma } inside string","verification":"verify method",},],"memory":"done",},}`
+	res5 := extractEnvelopeJSON(trailingCommas)
+	var env5 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res5, &env5); err != nil || env5.Result == nil || len(env5.Result.AcceptanceCriteria) != 1 {
+		t.Fatalf("Case 5 trailing commas failed: %v, extracted=%s", err, string(res5))
+	}
+
+	// Case 6: Markdown fenced JSON with trailing commas and unclosed fence
+	fencedWithTrailing := "```json\n{\"result\":{\"summary\":\"unclosed with trailing\",\"workflow_action\":\"plan\",}}\n"
+	res6 := extractEnvelopeJSON(fencedWithTrailing)
+	var env6 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res6, &env6); err != nil || env6.Result == nil || env6.Result.Summary != "unclosed with trailing" {
+		t.Fatalf("Case 6 unclosed fence with trailing comma failed: %v, extracted=%s", err, string(res6))
+	}
+
+	// Case 7: Markdown fenced JSON with syntax error inside does not bleed backticks into error
+	brokenFenced := "```json\n{\"result\": bad-syntax\n```"
+	res7 := extractEnvelopeJSON(brokenFenced)
+	err7 := json.Unmarshal(res7, &env6)
+	if err7 == nil {
+		t.Fatalf("expected error on broken syntax, got nil")
+	}
+	if strings.Contains(err7.Error(), "invalid character '`'") {
+		t.Fatalf("broken markdown must not expose backtick error: %v", err7)
+	}
+}
+
+func TestSanitizeJSONTrailingCommas(t *testing.T) {
+	input := `{"a": 1, "b": [1, 2, ], "c": {"d": "hello, } world", "e": "quote \" inside, }", }, }`
+	expected := `{"a": 1, "b": [1, 2 ], "c": {"d": "hello, } world", "e": "quote \" inside, }" } }`
+	got := sanitizeJSONTrailingCommas(input)
+	if got != expected {
+		t.Fatalf("expected:\n%s\ngot:\n%s", expected, got)
+	}
+	var probe map[string]any
+	if err := json.Unmarshal([]byte(got), &probe); err != nil {
+		t.Fatalf("sanitized json failed to unmarshal: %v\njson: %s", err, got)
+	}
 }
 
 func TestExecuteWithToolLogging(t *testing.T) {

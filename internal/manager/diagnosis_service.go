@@ -295,7 +295,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		startBanner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
 		startBanner.WriteString(strings.TrimSpace(prompt))
-		startBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n\n")
+		startBanner.WriteString("\n" + strings.Repeat("-", 80) + "\n")
+		startBanner.WriteString("[MODEL OUTPUT START]\n")
+		startBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
 		_ = checkpoint("", "reasoning", startBanner.String())
 
 		// 2. Stream tokens in real time
@@ -385,7 +387,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if task.Kind == "squad" {
 			if strings.Contains(detail, "首次执行必须使用 plan") {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
-					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification）。不得在此轮包含 assignments。"
+					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}],\"memory\":\"...\"}}"
 				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段只允许制定验收标准。请返回 workflow_action='plan' 并提供 acceptance_criteria，严禁在此轮分派或完成。\n", detail))
 			} else {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +

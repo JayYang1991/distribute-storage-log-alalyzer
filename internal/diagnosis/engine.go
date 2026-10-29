@@ -420,7 +420,7 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 	if memory != "" && issue.MemoryRevision != revision {
 		return ErrConflict
 	}
-	if len(memory) > 32000 || len(phase) > 160 || len(logChunk) > 64000 {
+	if len(memory) > 64000 || len(phase) > 160 || len(logChunk) > 1280000 {
 		return errors.New("checkpoint too large")
 	}
 	if memory != "" {
@@ -480,7 +480,7 @@ func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model
 	if f.Verdict == "insufficient" {
 		SanitizeInsufficientFinding(&f)
 	}
-	if len(f.Memory) > 32000 || len(f.Summary) > 8000 || len(f.Report) > 64000 || len(f.Observations)+len(f.Hypotheses) > 100 {
+	if len(f.Memory) > 64000 || len(f.Summary) > 32000 || len(f.Report) > 1280000 || len(f.Observations)+len(f.Hypotheses) > 100 {
 		return errors.New("finding exceeds size budget")
 	}
 	for _, a := range f.SuggestedActions {

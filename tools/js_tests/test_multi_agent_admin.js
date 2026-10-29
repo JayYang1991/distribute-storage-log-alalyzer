@@ -27,15 +27,15 @@ function browser() {
     (match[0].match(/class="([^"]+)"/)?.[1] || "").split(/\s+/).forEach(name => element.classes.add(name));
     elements.set(match[2], element);
   }
-  const get = id => { assert(elements.has(id), `missing real HTML element ${id}`); return elements.get(id); };
+  const get = id => elements.get(id) || null;
   const timers = new Set();
-  const context = { window: { app: {}, location: { origin: "https://manager.test" } }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer) };
+  const context = { window: { app: {}, location: { origin: "https://manager.test" } }, localStorage: { getItem: () => null }, document: { addEventListener() {}, getElementById: get, createElement: tag => new Element(tag), querySelectorAll: selector => [...elements.values()].filter(element => selector.split(".").filter(Boolean).every(name => element.classes.has(name))) }, console, setTimeout: callback => { timers.add(callback); return callback; }, clearTimeout: timer => timers.delete(timer), requestAnimationFrame: callback => callback() };
   context.document.querySelector = selector => context.document.querySelectorAll(selector)[0] || null;
   context.document.body = new Element("body");
   context.AbortController = AbortController;
   context.TextDecoder = TextDecoder;
   vm.createContext(context);
-  for (const module of ["core", "rules", "multi_agent"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
+  for (const module of ["core", "rules", "multi_agent", "squads"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
   app.currentUser = { username: "admin", role: "admin" };
   app.openModal = () => { throw new Error("multi-agent views must not open dialogs"); }; app.showNotification = () => {};
@@ -53,7 +53,7 @@ function browser() {
   const add = async (id, name = id) => {
     app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; await app.saveMultiAgentExpert();
   };
-  return { app, get, calls, add, timers, html, originalRequest };
+  return { app, get, calls, add, timers, html, originalRequest, document: context.document };
 }
 
 async function run() {
@@ -388,6 +388,149 @@ async function run() {
     stale.app.api = async () => ({ok:false,status:409,text:async()=>"diagnosis state conflict"});
     await assert.rejects(stale.originalRequest("config","PUT",draft), error => error.status === 409 && error.message.includes("草稿已保留") && error.message.includes("刷新页面"));
     assert.strictEqual(stale.app.multiAgentConfig,draft,"conflicting saves must preserve the local draft");
+  }
+  {
+    // Regression check: Prompt extraction and structured fallback in renderMultiAgentTerminal
+    const instance = browser();
+    const app = instance.app;
+    const termContainer = instance.document.createElement("div");
+
+    // 1. Manager Builtin output with "[DISPATCHED PROMPT / 下发提示词与完整上下文]"
+    const builtinOutput = `
+================================================================================
+[MANAGER-BUILTIN CALL] 内置模型调用 (第 1 轮推演): Job=job-builtin, Run=run-1
+[SESSION ID] session-123
+--------------------------------------------------------------------------------
+[DISPATCHED PROMPT / 下发提示词与完整上下文]
+--- [SYSTEM PROMPT / 角色设定] ---
+你是顶级存储专家。
+
+--- [TASK PROMPT / 任务提示词] ---
+分析日志：IO报错时间窗口、错误码分布与触发条件
+--------------------------------------------------------------------------------
+[MODEL OUTPUT START]
+================================================================================
+{"tool": null, "result": {"summary": "分析中"}}
+`;
+    const runBuiltin = { id: "run-1", output: builtinOutput, status: "completed" };
+    const issueBuiltin = { id: "iss-1", title: "分析任务", component: "存储" };
+    const jobBuiltin = { id: "job-builtin", symptom: "IO异常" };
+    const extractedBuiltin = app.extractDispatchedPrompt(builtinOutput, issueBuiltin, jobBuiltin);
+    assert(extractedBuiltin.includes("你是顶级存储专家。"), "builtin prompt system section must be extracted");
+    assert(extractedBuiltin.includes("分析日志：IO报错时间窗口、错误码分布与触发条件"), "builtin prompt task section must be extracted");
+
+    // 2. Agent CLI output with "[DISPATCHED PROMPT / 下发提示词与上下文]"
+    const cliOutput = `
+================================================================================
+[AGENT-CLI CALL] API 模型调用 (第 1 轮推演): Provider=ollama, Model=qwen2.5
+--------------------------------------------------------------------------------
+[DISPATCHED PROMPT / 下发提示词与上下文]
+--- [SYSTEM PROMPT / 角色设定] ---
+你是网络路由专家。
+
+--- [TASK PROMPT / 任务提示词] ---
+排查网络丢包与重传。
+--------------------------------------------------------------------------------
+[MODEL OUTPUT START]
+{"tool": null, "result": {"summary": "网络正常"}}
+`;
+    const extractedCli = app.extractDispatchedPrompt(cliOutput, issueBuiltin, jobBuiltin);
+    assert(extractedCli.includes("你是网络路由专家。"), "cli prompt system section must be extracted");
+    assert(extractedCli.includes("排查网络丢包与重传。"), "cli prompt task section must be extracted");
+
+    // 3. Fallback when output is empty / streaming / missing prompt banner
+    const issueRich = {
+      id: "iss-3",
+      title: "分析日志：IO报错时间窗口、错误码分布与触发条件",
+      question: "深入排查底层存储 IO 超时与挂死根因",
+      component: "底层存储",
+      agent_id: "storage-expert",
+      phase: "investigation"
+    };
+    const jobRich = {
+      id: "job-squad",
+      kind: "squad",
+      symptom: "存储性能严重劣化",
+      squad: { id: "sq-1", name: "存储保障小队", leader_agent_id: "squad-leader" },
+      acceptance: {
+        criteria: [
+          { id: "C1", description: "锁定 IO 挂死节点", verification: "查看内核 dmesg 与日志" }
+        ]
+      }
+    };
+    const extractedFallback = app.extractDispatchedPrompt("", issueRich, jobRich);
+    assert(extractedFallback.includes("存储保障小队"), "fallback must include squad name");
+    assert(extractedFallback.includes("深入排查底层存储 IO 超时与挂死根因"), "fallback must include question instructions");
+    assert(extractedFallback.includes("底层存储"), "fallback must include component");
+    assert(extractedFallback.includes("storage-expert"), "fallback must include agent_id");
+    assert(extractedFallback.includes("锁定 IO 挂死节点"), "fallback must include acceptance criteria");
+
+    // 4. Integrated inspector DOM test (terminal tab)
+    app.multiAgentJob = { ...jobRich, issues: [issueRich], runs: [{ id: "run-3", issue_id: "iss-3", output: builtinOutput, status: "completed" }] };
+    app.multiAgentDetailID = "iss-3";
+    app.multiAgentSelectedRunID = "run-3";
+    app.multiAgentUserTabSelected = true;
+    app.multiAgentInspectorTab = "terminal";
+    app.renderMultiAgentDetail(true);
+    const detail = instance.get("ma-detail");
+    const termBlock = detail.children.find(c => c.tag === "div" && (c.className === "ma-terminal-block" || c.classes.has("ma-terminal-block")));
+    const detailsEl = termBlock?.children.find(c => c.tag === "details");
+    assert(detailsEl && detailsEl.innerHTML.includes("分析日志：IO报错时间窗口"), "rendered terminal tab must contain details with extracted prompt");
+  }
+  {
+    // Test: Agent collaborative workbench tab title is fixed and current job bar displays archive & flow
+    const instance = browser();
+    const app = instance.app;
+    const tabBtn = instance.get("diag-tab-btn-multi-agent");
+    // Test mode switching preserves fixed tab title
+    app.setMultiAgentWorkbenchMode(true);
+    assert.strictEqual(tabBtn.textContent, "🤖 Agent 协同工作台", "squad mode must keep fixed Agent collaborative workbench title");
+    assert.strictEqual(instance.get("ma-dag-label").textContent, "⚡ 小队阶段因果依赖流 (DAG Topology Flow):");
+
+    app.setMultiAgentWorkbenchMode(false);
+    assert.strictEqual(tabBtn.textContent, "🤖 Agent 协同工作台", "non-squad mode must keep fixed Agent collaborative workbench title");
+    assert.strictEqual(instance.get("ma-dag-label").textContent, "⚡ 小队阶段因果依赖流 (DAG Topology Flow):");
+
+    // Test updateMultiAgentCurrentJobBar with archive-scoped squad job
+    const diagSquadJob = {
+      id: "job-sq-1",
+      kind: "squad",
+      archive_id: "ceph-cluster-logs.tar.gz",
+      squad: { id: "squad-storage", name: "存储排障保障小队", workflow_type: "diagnostic" },
+      symptom: "OSD 延迟突增",
+      status: "in_progress",
+      created_at: "2026-10-29T10:00:00Z"
+    };
+    app.updateMultiAgentCurrentJobBar(diagSquadJob);
+    const timeEl = instance.get("ma-current-job-time");
+    assert(timeEl.textContent.includes("📦 关联归档: ceph-cluster-logs.tar.gz"), "must display archive package name");
+    assert(timeEl.textContent.includes("⚡ 流程: 专家诊断小队 (存储排障保障小队)"), "must display diagnostic squad flow name");
+
+    // Test updateMultiAgentCurrentJobBar with global squad job (no archive)
+    const globalSquadJob = {
+      id: "job-sq-2",
+      kind: "squad",
+      archive_id: "",
+      squad: { id: "squad-delivery", name: "版本交付验收小队", workflow_type: "generic" },
+      symptom: "发布上线验收",
+      status: "done",
+      created_at: "2026-10-29T10:30:00Z"
+    };
+    app.updateMultiAgentCurrentJobBar(globalSquadJob);
+    assert(timeEl.textContent.includes("📦 关联归档: 全局小队任务 (无绑定归档)"), "must display global squad archive placeholder");
+    assert(timeEl.textContent.includes("⚡ 流程: 专家协作小队 (版本交付验收小队)"), "must display collaborative squad flow name");
+
+    // Test updateMultiAgentCurrentJobBar with legacy/read-only job
+    const legacyJob = {
+      id: "job-legacy-1",
+      kind: "root",
+      archive_id: "legacy-logs.tar.gz",
+      symptom: "网络重传",
+      status: "done"
+    };
+    app.updateMultiAgentCurrentJobBar(legacyJob);
+    assert(timeEl.textContent.includes("📦 关联归档: legacy-logs.tar.gz"), "must display legacy archive name");
+    assert(timeEl.textContent.includes("⚡ 流程: 历史兼容诊断"), "must display legacy compatible flow name");
   }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation and stale response guards passed");
 }

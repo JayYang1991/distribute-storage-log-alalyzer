@@ -739,8 +739,17 @@
       }
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
-        const arcInfo = job.archive_id ? ` · 📦 归档: ${job.archive_id}` : " · (通用协同)";
-        timeEl.textContent = `· ID: ${job.id}${arcInfo} ${timeStr ? "· " + timeStr : ""}`;
+        const arcInfo = job.archive_id ? ` · 📦 关联归档: ${job.archive_id}` : " · 📦 关联归档: 全局小队任务 (无绑定归档)";
+        let flowName = "专家协作小队";
+        if (job.kind === "squad") {
+          const isDiag = job.squad?.workflow_type === "diagnostic";
+          flowName = isDiag ? `专家诊断小队 (${job.squad?.name || "诊断小队"})` : `专家协作小队 (${job.squad?.name || "协作小队"})`;
+        } else {
+          flowName = "历史兼容诊断";
+        }
+        const flowInfo = ` · ⚡ 流程: ${flowName}`;
+        timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo} ${timeStr ? "· " + timeStr : ""}`;
+        timeEl.title = `任务 ID: ${job.id} | 归档: ${job.archive_id || "全局小队任务"} | 流程: ${flowName}${timeStr ? " | 创建时间: " + timeStr : ""}`;
       }
     },
 
@@ -929,7 +938,7 @@
         btnOpen.className = "btn btn-primary btn-xs";
         btnOpen.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 3px;";
         btnOpen.textContent = "🔍 载入工作台";
-        btnOpen.title = "在 SRE 协同推演工作台中载入并查看推演细节";
+        btnOpen.title = "在 Agent 协同工作台中载入并查看推演细节";
         btnOpen.onclick = () => {
           if (isSquad) this.openSquadWorkbench(job.id);
           else this.openJobInWorkbench(job.id);
@@ -1447,7 +1456,7 @@
           let triageOut = issue.triage_output;
           if (!triageOut) {
             if (job.kind === "squad") {
-              triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n【任务描述】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n================================================================================\n`;
+              triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [TASK PROMPT / 任务提示词] ---\n【任务总体目标】：\n${job.symptom || issue.title}\n\n【任务详细描述与排查要求】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【阶段进展】：\n小队任务已受理，等待小队长进行规划拆解与验收标准固化。\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
             } else {
               triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
             }
@@ -2300,6 +2309,35 @@
       this.renderMultiAgentDetail();
     },
 
+    extractDispatchedPrompt(output, issue, job) {
+      let extractedPrompt = "";
+      if (output) {
+        const promptMatch = output.match(/\[DISPATCHED PROMPT \/ 下发提示词与(?:完整)?上下文\]\n?([\s\S]*?)(?:\[(?:EXECUTOR|MODEL) OUTPUT START\]|\n={40,}|\n-{40,}|$)/);
+        if (promptMatch && promptMatch[1]) {
+          extractedPrompt = promptMatch[1].trim();
+        }
+      }
+      if (!extractedPrompt && issue) {
+        const parts = [];
+        if (job && job.kind === "squad" && job.squad) {
+          parts.push(`--- [SQUAD / 专家小队] ---\n小队: ${job.squad.name || job.squad.id} (队长: ${job.squad.leader_agent_id || "squad-leader"})`);
+        }
+        parts.push(`--- [TASK / 任务说明] ---\n${issue.title || (job && job.symptom) || "排查任务"}`);
+        if (issue.question && issue.question !== issue.title) {
+          parts.push(`--- [INSTRUCTIONS / 排查重点与要求] ---\n${issue.question}`);
+        } else if (job && job.task_description && job.task_description !== issue.title) {
+          parts.push(`--- [MISSION / 详细任务描述] ---\n${job.task_description}`);
+        }
+        parts.push(`--- [TARGET / 指派与组件] ---\n目标组件: ${issue.component || "通用"}\n执行角色 (Agent): ${issue.agent_id || "自动调度"}\n阶段类型: ${issue.phase || issue.kind || "diagnostic"}`);
+        if (job && job.acceptance?.criteria && job.acceptance.criteria.length > 0) {
+          const critLines = job.acceptance.criteria.map(c => `• [${c.id}] ${c.description} (验证: ${c.verification})`).join("\n");
+          parts.push(`--- [ACCEPTANCE CRITERIA / 固化验收准则] ---\n${critLines}`);
+        }
+        extractedPrompt = parts.join("\n\n");
+      }
+      return extractedPrompt;
+    },
+
     renderMultiAgentDetail(force = false) {
       const job = this.multiAgentJob;
       const issue = job?.issues.find(item => item.id === this.multiAgentDetailID);
@@ -2322,7 +2360,7 @@
         let triageOut = issue.triage_output;
         if (!triageOut) {
           if (job.kind === "squad") {
-            triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n【任务描述】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n================================================================================\n`;
+            triageOut = `\n================================================================================\n[SQUAD WORKFLOW / 小队任务全局总览] ${job.squad?.name || "小队"} (队长: ${job.squad?.leader_agent_id || "leader"})\n[MISSION] ${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [TASK PROMPT / 任务提示词] ---\n【任务总体目标】：\n${job.symptom || issue.title}\n\n【任务详细描述与排查要求】：\n${job.task_description || issue.question || "任务已下发至小队，队长正在规划阶段或协调推进"}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【阶段进展】：\n小队任务已受理，等待小队长进行规划拆解与验收标准固化。\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
           } else {
             triageOut = `\n================================================================================\n[SRE TRIAGE / 第一步任务分发编排] SRE 智能总指挥 (Agent: ${issue.agent_id || "sre"})\n[PHASE] 分布式系统多 Agent 故障分诊、领域专家唤醒与因果依赖拓扑编排\n--------------------------------------------------------------------------------\n[DISPATCHED PROMPT / 下发提示词与上下文]\n--- [SYSTEM PROMPT / 角色设定] ---\n你是负责分布式存储集群的顶级 SRE 专家兼诊断总指挥（Incident Commander）。\n你的核心职责是：针对用户上报的故障现象，调用大模型分析识别故障疑点，动态决定需要唤醒编排哪些组件专家进行排查，为每个专家制定清晰精准的排查重点（focus），并编织因果依赖关系（depends_on）。\n\n--- [TASK PROMPT / 任务提示词] ---\n【故障现象】：\n${job.symptom || issue.title}\n--------------------------------------------------------------------------------\n[EXECUTOR OUTPUT START]\n【SRE 智能体初步因果推测与整体排查思路】：\n${issue.memory || issue.question || "已完成初步分诊与任务下发"}\n[EXECUTOR OUTPUT END]\n================================================================================\n`;
           }
@@ -2417,7 +2455,7 @@
       });
       this.updateMultiAgentDAGRibbonActive();
 
-      if (job.kind === "squad") this.captureSquadDiscussionDraft();
+      if (job.kind === "squad" && typeof this.captureSquadDiscussionDraft === "function") this.captureSquadDiscussionDraft();
       detail.replaceChildren();
 
       // 3. Render active Tab Content
@@ -2601,11 +2639,7 @@
           actions.style.gap = "6px";
 
           // 提取控制台中下发的提示词块
-          const promptMatch = activeRun.output ? activeRun.output.match(/\[DISPATCHED PROMPT \/ 下发提示词与上下文\]([\s\S]*?)\[(?:EXECUTOR|MODEL) OUTPUT START\]/) : null;
-          let extractedPrompt = promptMatch ? promptMatch[1].trim() : "";
-          if (!extractedPrompt && issue) {
-            extractedPrompt = `[TASK / 任务说明]\n${issue.symptom || issue.title || ""}\n\n[COMPONENT / 目标组件]: ${issue.component || "通用"}`;
-          }
+          const extractedPrompt = this.extractDispatchedPrompt(activeRun.output, issue, job);
 
           if (extractedPrompt) {
             const copyPromptBtn = document.createElement("button");

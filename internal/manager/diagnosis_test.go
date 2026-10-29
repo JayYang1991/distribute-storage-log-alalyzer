@@ -433,6 +433,9 @@ func TestDiagnosisBuiltinToolLoopAndSynthesis(t *testing.T) {
 		if !strings.Contains(r.Output, "[DISPATCHED PROMPT / 下发提示词与完整上下文]") {
 			t.Errorf("run %d output missing dispatched prompt: %s", idx, r.Output)
 		}
+		if !strings.Contains(r.Output, "[MODEL OUTPUT START]") {
+			t.Errorf("run %d output missing model output start: %s", idx, r.Output)
+		}
 		if !strings.Contains(r.Output, "[SESSION ID]") {
 			t.Errorf("run %d output missing session id: %s", idx, r.Output)
 		}
@@ -504,6 +507,9 @@ func TestSquadLeaderBuiltinModelOutput(t *testing.T) {
 	}
 	if !strings.Contains(output, "[DISPATCHED PROMPT / 下发提示词与完整上下文]") {
 		t.Fatalf("output missing dispatched prompt banner: %s", output)
+	}
+	if !strings.Contains(output, "[MODEL OUTPUT START]") {
+		t.Fatalf("output missing model output start banner: %s", output)
 	}
 	if !strings.Contains(output, "AUTOMATIC ACCEPTANCE CONTRACT") {
 		t.Fatalf("output missing automatic acceptance contract prompt: %s", output)

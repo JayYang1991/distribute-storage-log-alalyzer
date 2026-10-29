@@ -256,31 +256,88 @@ For completion: {"result":{"summary":"中文结论","verdict":"supported|refuted
 Every claim must cite real platform evidence IDs. Keep memory <8000 chars and summary <2000.
 `
 
+func sanitizeJSONTrailingCommas(raw string) string {
+	var b strings.Builder
+	b.Grow(len(raw))
+	inString := false
+	escape := false
+	runes := []rune(raw)
+	for i := 0; i < len(runes); i++ {
+		r := runes[i]
+		if inString {
+			b.WriteRune(r)
+			if escape {
+				escape = false
+			} else if r == '\\' {
+				escape = true
+			} else if r == '"' {
+				inString = false
+			}
+			continue
+		}
+		if r == '"' {
+			inString = true
+			b.WriteRune(r)
+			continue
+		}
+		if r == ',' {
+			// Look ahead for trailing comma before } or ]
+			j := i + 1
+			for j < len(runes) && (runes[j] == ' ' || runes[j] == '\t' || runes[j] == '\n' || runes[j] == '\r') {
+				j++
+			}
+			if j < len(runes) && (runes[j] == '}' || runes[j] == ']') {
+				// Drop trailing comma
+				continue
+			}
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
 func extractEnvelopeJSON(raw string) []byte {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 {
 		return []byte(trimmed)
 	}
 
-	// 1. Direct unmarshal check
 	var probe map[string]json.RawMessage
+	// 1. Direct unmarshal check
 	if err := json.Unmarshal([]byte(trimmed), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
 		return []byte(trimmed)
 	}
+	sanitized := sanitizeJSONTrailingCommas(trimmed)
+	if err := json.Unmarshal([]byte(sanitized), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+		return []byte(sanitized)
+	}
 
 	// 2. Strip markdown fences if present
+	var strippedCandidate string
 	for _, fence := range []string{"```json", "```JSON", "```"} {
 		idx := strings.Index(trimmed, fence)
 		if idx >= 0 {
 			after := trimmed[idx+len(fence):]
+			candidate := after
 			if endIdx := strings.Index(after, "```"); endIdx >= 0 {
-				candidate := strings.TrimSpace(after[:endIdx])
-				if err := json.Unmarshal([]byte(candidate), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-					return []byte(candidate)
-				}
-				if extracted := extractBracedJSON(candidate); len(extracted) > 0 {
-					return extracted
-				}
+				candidate = after[:endIdx]
+			}
+			candidate = strings.TrimSpace(candidate)
+			if strippedCandidate == "" && candidate != "" {
+				strippedCandidate = candidate
+			}
+			if err := json.Unmarshal([]byte(candidate), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+				return []byte(candidate)
+			}
+			sanitizedCand := sanitizeJSONTrailingCommas(candidate)
+			if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+				return []byte(sanitizedCand)
+			}
+			if extracted := extractBracedJSON(candidate); len(extracted) > 0 {
+				return extracted
+			}
+			if extracted := extractBracedJSON(sanitizedCand); len(extracted) > 0 {
+				return extracted
 			}
 		}
 	}
@@ -289,8 +346,20 @@ func extractEnvelopeJSON(raw string) []byte {
 	if extracted := extractBracedJSON(trimmed); len(extracted) > 0 {
 		return extracted
 	}
+	if extracted := extractBracedJSON(sanitized); len(extracted) > 0 {
+		return extracted
+	}
 
-	return []byte(trimmed)
+	// 4. If we stripped a markdown fence, return stripped candidate to prevent backtick '`' syntax error
+	if strippedCandidate != "" {
+		sanitizedCand := sanitizeJSONTrailingCommas(strippedCandidate)
+		if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil {
+			return []byte(sanitizedCand)
+		}
+		return []byte(sanitizedCand)
+	}
+
+	return []byte(sanitized)
 }
 
 func extractBracedJSON(text string) []byte {
@@ -335,10 +404,18 @@ func extractBracedJSON(text string) []byte {
 								if err := json.Unmarshal([]byte(candidate), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
 									return []byte(candidate)
 								}
+								sanitizedCand := sanitizeJSONTrailingCommas(candidate)
+								if err := json.Unmarshal([]byte(sanitizedCand), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+									return []byte(sanitizedCand)
+								}
 								if strings.HasPrefix(candidate, "{{") && strings.HasSuffix(candidate, "}}") {
 									inner := strings.TrimSpace(candidate[1 : len(candidate)-1])
 									if err := json.Unmarshal([]byte(inner), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
 										return []byte(inner)
+									}
+									sanitizedInner := sanitizeJSONTrailingCommas(inner)
+									if err := json.Unmarshal([]byte(sanitizedInner), &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+										return []byte(sanitizedInner)
 									}
 								}
 							}
@@ -400,7 +477,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	modelTask := t
 	modelTask.Tools = CompactToolCatalog(t.Tools)
 	data, _ := json.Marshal(modelTask)
-	if len(data) > 160000 {
+	if len(data) > 1500000 {
 		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow diagnosis scope")
 	}
 	// The Manager's catalog travels in every task, including native session
@@ -436,7 +513,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			return model.DiagnosisFinding{}, err
 		}
-		if len(answer) > 64000 {
+		if len(answer) > 1280000 {
 			return model.DiagnosisFinding{}, errors.New("expert response exceeds limit")
 		}
 		var envelope struct {
@@ -454,6 +531,10 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			if err != nil {
 				correction += " Decoder error: " + err.Error()
 			}
+			if t.Kind == "squad" && (t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0) {
+				correction += "\n【首轮 plan 格式提示】请直接返回单个合法 JSON 对象，严禁保留多余说明文字或在最后一项末尾使用多余逗号。参考示例:\n" +
+					`{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}],"memory":"规划中"}}`
+			}
 			if incremental {
 				prompt = correction
 				contextBytes += len(prompt)
@@ -464,6 +545,31 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			continue
 		}
 		if envelope.Result != nil {
+			if t.Kind == "squad" && envelope.Result.WorkflowAction == "blocked" && isSquadFalseTruncationBlockedFinding(envelope.Result.Summary, envelope.Result.Memory, envelope.Result.Report) {
+				hasReport := false
+				if t.Squad != nil {
+					for _, stage := range t.Squad.Tasks {
+						if stage.Status == "done" && strings.TrimSpace(stage.Report) != "" {
+							hasReport = true
+							break
+						}
+					}
+				}
+				if hasReport {
+					invalidResponses++
+					if invalidResponses < 3 {
+						correction := "【小队执行提醒与纠偏】阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。严禁因报告截断返回 blocked 中断任务！请直接查阅已有上下文核对验收标准，并修改输出为 complete 或 dispatch。"
+						if incremental {
+							prompt = correction
+							contextBytes += len(prompt)
+						} else {
+							prompt += "\n" + correction
+							contextBytes = len(prompt)
+						}
+						continue
+					}
+				}
+			}
 			if t.Kind != "squad" && step == 0 && isBogusToolMissingResult(envelope.Result) {
 				invalidResponses++
 				if invalidResponses >= 3 {

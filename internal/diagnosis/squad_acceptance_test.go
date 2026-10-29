@@ -1,7 +1,10 @@
 package diagnosis
 
 import (
+	"context"
 	"dist-log-analyzer/internal/model"
+	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -395,5 +398,137 @@ func TestSquadAcceptanceEvidenceAutoInheritance(t *testing.T) {
 	}
 	if len(j.Acceptance.Checks) == 0 || len(j.Acceptance.Checks[0].EvidenceIDs) == 0 || j.Acceptance.Checks[0].EvidenceIDs[0] != "ev-disk-timeout-001" {
 		t.Fatalf("expected check to retain inherited EvidenceID ev-disk-timeout-001, got %+v", j.Acceptance.Checks)
+	}
+}
+
+func TestSquadMakeTask_LargeReportNotTruncated(t *testing.T) {
+	j := acceptanceJob(t)
+	r := squadClaim(t, j)
+	finishSquad(t, j, r, acceptancePlan())
+
+	// Dispatch worker
+	dispatch := squadResult("dispatch")
+	dispatch.Assignments = []model.SquadAssignment{{RequestID: "step1", AgentID: "worker", Title: "analyze logs", Instructions: "analyze"}}
+	finishSquad(t, j, squadClaim(t, j), dispatch)
+
+	// Worker outputs a large report (e.g. 50,000 characters)
+	memberRun := squadClaim(t, j)
+	memberFinding := squadResult("complete")
+	largeReport := "### Detailed Analysis Report\n" + strings.Repeat("Log trace evidence details C1-C6...\n", 1500)
+	memberFinding.Report = largeReport
+	if err := Complete(j, memberRun.ID, memberRun.RuntimeID, memberFinding, 0, time.Now()); err != nil {
+		t.Fatalf("member complete failed: %v", err)
+	}
+
+	// Leader claims review issue
+	leadRun := squadClaim(t, j)
+	task := MakeTask(j, *leadRun)
+	if task.Squad == nil || len(task.Squad.Tasks) == 0 {
+		t.Fatal("expected squad tasks in leader context")
+	}
+
+	var foundMemberTask *SquadTaskView
+	for idx := range task.Squad.Tasks {
+		if task.Squad.Tasks[idx].ID == memberRun.IssueID {
+			foundMemberTask = &task.Squad.Tasks[idx]
+			break
+		}
+	}
+	if foundMemberTask == nil {
+		t.Fatal("expected member task in squad task views")
+	}
+	if foundMemberTask.Truncated {
+		t.Errorf("expected member task report to not be truncated, got Truncated=true")
+	}
+	if len(foundMemberTask.Report) != len(largeReport) {
+		t.Errorf("expected member task report length %d, got %d", len(largeReport), len(foundMemberTask.Report))
+	}
+}
+
+func TestSquadValidateResult_RejectsFalseTruncationBlocked(t *testing.T) {
+	j := acceptanceJob(t)
+	r := squadClaim(t, j)
+	finishSquad(t, j, r, acceptancePlan())
+
+	// Dispatch worker
+	dispatch := squadResult("dispatch")
+	dispatch.Assignments = []model.SquadAssignment{{RequestID: "step1", AgentID: "worker", Title: "analyze logs", Instructions: "analyze"}}
+	finishSquad(t, j, squadClaim(t, j), dispatch)
+
+	// Worker completes with real report
+	memberRun := squadClaim(t, j)
+	memberFinding := squadResult("complete")
+	memberFinding.Report = "C1-C6 full evidence chain analysis complete"
+	if err := Complete(j, memberRun.ID, memberRun.RuntimeID, memberFinding, 0, time.Now()); err != nil {
+		t.Fatalf("member complete failed: %v", err)
+	}
+
+	// Leader attempts to return blocked claiming report was truncated
+	leadRun := squadClaim(t, j)
+	falseBlocked := squadResult("blocked")
+	falseBlocked.Summary = "报告被截断，需读取完整报告以核对C1-C6全部验收标准证据链后决定是否完成或补充排查"
+	falseBlocked.Memory = "因报告截断无法继续"
+
+	err := Complete(j, leadRun.ID, leadRun.RuntimeID, falseBlocked, 0, time.Now())
+	if err == nil {
+		t.Fatal("expected Complete to reject false truncation blocked finding, but got nil")
+	}
+	if !strings.Contains(err.Error(), "阶段交付报告已在平台完整记录") && !strings.Contains(err.Error(), "严禁因报告截断返回 blocked") {
+		t.Fatalf("expected rejection message about full report / false truncation, got: %v", err)
+	}
+	if j.Issues[0].Status == "blocked" {
+		t.Fatal("job status should not have transitioned to blocked")
+	}
+}
+
+func TestSquadExecutor_InLoopFalseTruncationBlockedCorrection(t *testing.T) {
+	// Test that Executor in-loop check catches false truncation blocked and asks for correction
+	task := Task{
+		JobID: "job-1",
+		Kind:  "squad",
+		Agent: model.DiagnosisAgent{ID: "leader", Name: "Leader"},
+		Squad: &SquadContext{
+			Tasks: []SquadTaskView{
+				{
+					ID:      "stage-1",
+					AgentID: "worker",
+					Title:   "worker task",
+					Status:  "done",
+					Report:  "Full C1-C6 evidence report from member specialist",
+				},
+			},
+		},
+	}
+
+	callCount := 0
+	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		callCount++
+		if callCount == 1 {
+			// First turn: mistakenly claims truncation blocked
+			return `{"result":{"workflow_action":"blocked","summary":"报告被截断，需读取完整报告以核对C1-C6全部验收标准证据链","memory":"waiting"}}`, nil
+		}
+		// Second turn: in-loop correction prompt received, correctly completes
+		if !strings.Contains(prompt, "严禁因报告截断返回 blocked") {
+			t.Errorf("expected correction prompt to contain anti-truncation reminder, got: %s", prompt)
+		}
+		return `{"result":{"workflow_action":"complete","summary":"验收通过","memory":"done","report":"final deliverable"}}`, nil
+	}
+
+	tool := func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
+		return nil, errors.New("no tools")
+	}
+	checkpoint := func(memory, phase string, logChunk ...string) error {
+		return nil
+	}
+
+	finding, err := Execute(context.Background(), task, complete, tool, checkpoint)
+	if err != nil {
+		t.Fatalf("expected Execute to succeed after in-loop correction, got error: %v", err)
+	}
+	if callCount != 2 {
+		t.Fatalf("expected 2 complete calls (1 rejected + 1 corrected), got %d", callCount)
+	}
+	if finding.WorkflowAction != "complete" {
+		t.Fatalf("expected corrected finding workflow_action complete, got: %s", finding.WorkflowAction)
 	}
 }
