@@ -191,11 +191,11 @@ type SquadContext struct {
 
 func SquadToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
-		{Name: "list_tools", Description: "List tools available for this general squad workflow.", Parameters: map[string]string{}},
-		{Name: "list_squad_members", Description: "Read the authorized squad roster; membership grants no extra permissions.", Parameters: map[string]string{}},
-		{Name: "read_squad_discussion", Description: "Read authorized stage discussion messages with full content, 12 per page.", Parameters: map[string]string{"after_sequence": "optional sequence cursor, default 0; follow next_sequence while has_more"}},
-		{Name: "post_squad_message", Description: "Post a progress update or question to this stage discussion. Does not dispatch work or change workflow status.", Parameters: map[string]string{"summary": "required message text, at most 4000 bytes"}},
-		{Name: "read_squad_tasks", Description: "Read workflow stage status and results. Only the leader delegates through result.assignments.", Parameters: map[string]string{"offset": "0-based task offset, default 0; returns one complete stage deliverable per page"}},
+		{Name: "list_tools", Description: "列出当前通用小队工作流可用的全部平台工具与参数格式。", Parameters: map[string]string{}},
+		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},
+		{Name: "read_squad_discussion", Description: "读取当前阶段已授权的小队讨论与协作消息全文，每页 12 条。", Parameters: map[string]string{"after_sequence": "可选序号游标，默认 0；当 has_more 为 true 时沿用 next_sequence 翻页"}},
+		{Name: "post_squad_message", Description: "向当前阶段讨论区发布进展通报或技术疑问。不会自动派发任务或改变工作流状态。", Parameters: map[string]string{"summary": "必填消息正文，最多 4000 字节"}},
+		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"offset": "从 0 开始的任务偏移量，默认 0；每页返回一个完整的阶段交付物"}},
 	}
 }
 
