@@ -353,9 +353,17 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			finBanner.WriteString(fmt.Sprintf("- 小队工作流动作: %s\n", result.WorkflowAction))
 		}
 		if len(result.AcceptanceCriteria) > 0 {
-			finBanner.WriteString(fmt.Sprintf("- 固化验收准则项数: %d 项\n", len(result.AcceptanceCriteria)))
+			var validCriteria []model.SquadAcceptanceCriterion
 			for _, crit := range result.AcceptanceCriteria {
-				finBanner.WriteString(fmt.Sprintf("  • [%s] %s (验证: %s)\n", crit.ID, crit.Description, crit.Verification))
+				if strings.TrimSpace(crit.ID) != "" || strings.TrimSpace(crit.Description) != "" {
+					validCriteria = append(validCriteria, crit)
+				}
+			}
+			if len(validCriteria) > 0 {
+				finBanner.WriteString(fmt.Sprintf("- 固化验收准则项数: %d 项\n", len(validCriteria)))
+				for _, crit := range validCriteria {
+					finBanner.WriteString(fmt.Sprintf("  • [%s] %s (验证: %s)\n", crit.ID, crit.Description, crit.Verification))
+				}
 			}
 		}
 		finBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
@@ -387,14 +395,23 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		detail := compErr.Error()
 		lastValidationDetail = detail
 		if task.Kind == "squad" {
-			if strings.Contains(detail, "首次执行必须使用 plan") {
+			isPlanningPhase := task.Issue.Kind == "squad_leader" && (
+				(task.Squad != nil && task.Squad.Acceptance != nil && len(task.Squad.Acceptance.Criteria) == 0) ||
+				strings.Contains(detail, "首次执行必须使用 plan") ||
+				strings.Contains(detail, "制定验收标准") ||
+				strings.Contains(detail, "验收标准需要唯一 ID"))
+			if isPlanningPhase {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
-					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}],\"memory\":\"...\"}}"
-				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段只允许制定验收标准。请返回 workflow_action='plan' 并提供 acceptance_criteria，严禁在此轮分派或完成。\n", detail))
+					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification），同时必须提供完整的 summary 与 memory（建议置于 criteria 之前以防截断）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"memory\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}]}}"
+				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[首轮规划校验驳回]\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段处于首轮验收标准制定阶段。必须返回 workflow_action='plan' 并提供 1..12 条验收标准 acceptance_criteria 以及完整的 summary 与 memory，严禁在此轮分派 dispatch 或交付 complete。\n", detail))
 			} else if task.Issue.Kind != "squad_leader" || strings.Contains(detail, "只有队长") {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"
 				_ = checkpoint("", "队员输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[队员整改引导] 队员无权制定验收标准、提交验收或分派任务。请在 report 中提供阶段交付成果，并返回 workflow_action='complete'，严禁包含 acceptance_criteria、acceptance_checks 或 assignments。\n", detail))
+			} else if strings.Contains(detail, "小队结果需要 summary 和 memory") {
+				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
+					"\n【输出完整性要求】：小队结果必须同时提供有效的 summary 与 memory 字段，并符合内容长度限制。若输出被截断，请精简冗余内容并确保关键字段完整输出。"
+				_ = checkpoint("", "小队输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 小队结果必须包含完整的 summary 与 memory。请补充完整后重新提交。\n", detail))
 			} else {
 				task.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"

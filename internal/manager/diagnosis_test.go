@@ -391,10 +391,7 @@ func TestDiagnosisBuiltinToolLoopAndSynthesis(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
 	}))
 	defer mock.Close()
-	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.aiSvc.ReloadKnowledge(); err != nil {
+	if err := s.aiSvc.UpdateUserConfig("admin", model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
 		t.Fatal(err)
 	}
 	cfg := model.DiagnosisConfig{Agents: []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}}, Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}}, SREAgentID: "expert"}
@@ -457,10 +454,7 @@ func TestSquadLeaderBuiltinModelOutput(t *testing.T) {
 		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
 	}))
 	defer mock.Close()
-	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.aiSvc.ReloadKnowledge(); err != nil {
+	if err := s.aiSvc.UpdateUserConfig("admin", model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -525,6 +519,96 @@ func TestSquadLeaderBuiltinModelOutput(t *testing.T) {
 	}
 	if !strings.Contains(output, "固化验收准则项数") {
 		t.Fatalf("output missing criteria conclusion: %s", output)
+	}
+	if strings.Contains(output, "• []") {
+		t.Fatalf("output must not contain empty criteria bullet: %s", output)
+	}
+}
+
+func TestSquadPlanningPhaseValidation_RejectionGuidance(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	chatCalls := 0
+	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/chat/completions" {
+			w.Header().Set("Content-Type", "application/json")
+			w.Write([]byte(`{}`))
+			return
+		}
+		chatCalls++
+		var answer string
+		if chatCalls <= 3 {
+			// First 3 internal retries in executor lack memory; executor exhausts retries and yields to CompleteSquad validation
+			answer = `{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"检查指标","verification":"Prometheus"}]}}`
+		} else {
+			// Manager correction loop retries with updated instructions; return valid plan with memory
+			answer = `{"result":{"summary":"修复版验收标准","memory":"规划完成","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"检查指标","verification":"Prometheus"}]}}`
+		}
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer mock.Close()
+
+	if err := s.aiSvc.UpdateUserConfig("admin", model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "squad-leader", Name: "交付小队长", Executor: "builtin", Instructions: "负责任务规划与验收准则固化"},
+		},
+		Squads: []model.AgentSquad{
+			{ID: "delivery-squad", Name: "交付保障小队", LeaderAgentID: "squad-leader", MemberIDs: []string{"squad-leader"}},
+		},
+		SREAgentID: "squad-leader",
+	}
+	j, err := diagnosis.NewSquadJob("admin", "部署上线质量验收", "验证生产发布无告警与回滚方案有效", "delivery-squad", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+
+	task, err := s.claimDiagnosis("builtin/0")
+	if err != nil || task == nil {
+		t.Fatalf("claim failed: %v", err)
+	}
+
+	s.executeDiagnosis(context.Background(), *task)
+
+	j, err = s.store.GetDiagnosis(j.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(j.Runs) == 0 {
+		t.Fatal("expected run history")
+	}
+	output := j.Runs[0].Output
+
+	// Must contain the planning-phase rejection guidance, NOT the acceptance check rejection guidance
+	if !strings.Contains(output, "首轮规划校验驳回") {
+		t.Fatalf("output missing planning rejection banner: %s", output)
+	}
+	if !strings.Contains(output, "[首轮整改引导] 当前阶段处于首轮验收标准制定阶段") {
+		t.Fatalf("output missing planning phase guidance: %s", output)
+	}
+	if strings.Contains(output, "小队验收校验驳回") {
+		t.Fatalf("output must NOT contain squad review rejection during planning phase: %s", output)
+	}
+	if strings.Contains(output, "请使用 workflow_action='dispatch'") {
+		t.Fatalf("planning phase guidance must NOT suggest dispatch: %s", output)
+	}
+	if strings.Contains(output, "• []") {
+		t.Fatalf("output must NOT contain empty criteria bullet: %s", output)
+	}
+
+	// The run must have succeeded on correction attempt
+	if j.Runs[0].Status != "succeeded" {
+		t.Fatalf("expected run to succeed after correction, got status: %s", j.Runs[0].Status)
+	}
+	if j.Issues[0].Phase != "acceptance_planned" {
+		t.Fatalf("expected job phase to be acceptance_planned, got %s", j.Issues[0].Phase)
 	}
 }
 

@@ -290,6 +290,7 @@ task.squad.memory 是带来源与版本的已完成阶段记忆记录，只能�
 先逐条核对原始 task.squad.task_description 的要求、限制与交付格式，再为每条要求建立对应验收标准，不得遗漏。涉及关键事实应安排不同成员独立复核，不得把自述视为独立验证。
 首轮必须返回 workflow_action="plan"、summary、memory 以及 acceptance_criteria 数组：
 [{"id":"C1","description":"具体要求的目标成果","verification":"具体的验证方法与所需证据"}]。
+建议在 JSON 中优先书写 summary、memory 和 workflow_action，再书写 acceptance_criteria，避免因条目较多输出过长导致尾部记忆字段被截断：{"result":{"summary":"...","memory":"...","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"...","verification":"..."}]}}。
 首轮严禁直接使用 dispatch 分派任务或使用 complete 交付。验收标准一旦生成将被平台固化冻结。若目标过于模糊无法定义明确标准，请返回 blocked 并明确指出需要人工澄清的问题，严禁私自弱化目标。
 
 在后续所有轮次中，必须严格依据已冻结的验收标准指导任务分派与验证，严禁替换、删除或降低标准。每一个验收条目均为必选项。
@@ -503,6 +504,7 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 // CompleteSquad validates before mutation, is lease-fenced and idempotent. Only
 // this path can create child work and wake the leader after the stage barrier.
 func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	sanitizeFindingArrays(&f)
 	for n := range f.AcceptanceChecks {
 		f.AcceptanceChecks[n].EvidenceHashes = nil
 	}

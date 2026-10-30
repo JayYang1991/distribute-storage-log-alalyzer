@@ -2384,8 +2384,10 @@
         }
         parts.push(`--- [TARGET / 指派与组件] ---\n目标组件: ${issue.component || "通用"}\n执行角色 (Agent): ${issue.agent_id || "自动调度"}\n阶段类型: ${issue.phase || issue.kind || "diagnostic"}`);
         if (job && job.acceptance?.criteria && job.acceptance.criteria.length > 0) {
-          const critLines = job.acceptance.criteria.map(c => `• [${c.id}] ${c.description} (验证: ${c.verification})`).join("\n");
-          parts.push(`--- [ACCEPTANCE CRITERIA / 固化验收准则] ---\n${critLines}`);
+          const critLines = job.acceptance.criteria.filter(c => c && (c.id || c.description)).map(c => `• [${c.id}] ${c.description} (验证: ${c.verification})`).join("\n");
+          if (critLines) {
+            parts.push(`--- [ACCEPTANCE CRITERIA / 固化验收准则] ---\n${critLines}`);
+          }
         }
         extractedPrompt = parts.join("\n\n");
       }

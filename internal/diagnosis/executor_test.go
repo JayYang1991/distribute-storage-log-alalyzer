@@ -162,6 +162,47 @@ func TestExtractEnvelopeJSON(t *testing.T) {
 	if err := json.Unmarshal(res11, &env11); err != nil || env11.Result == nil || len(env11.Result.AcceptanceChecks) != 1 {
 		t.Fatalf("Case 11 truncated array failed: %v, extracted=%s", err, string(res11))
 	}
+
+	// Case 12: Truncated with newline and open brace across elements (must not synthesize empty {})
+	truncatedOpenBrace := "{\"result\":{\"summary\":\"制定验收标准\",\"memory\":\"已规划\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C6\",\"description\":\"提出可验证根因\",\"verification\":\"日志行号\"},\n  {\n"
+	res12 := extractEnvelopeJSON(truncatedOpenBrace)
+	var env12 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res12, &env12); err != nil || env12.Result == nil || len(env12.Result.AcceptanceCriteria) != 1 {
+		t.Fatalf("Case 12 truncated open brace failed: %v, extracted=%s", err, string(res12))
+	}
+	if env12.Result.AcceptanceCriteria[0].ID != "C6" {
+		t.Fatalf("Case 12 expected C6, got %s", env12.Result.AcceptanceCriteria[0].ID)
+	}
+
+	// Case 13: Truncated inside element string: repaired JSON parses, but C7 is missing verification and flagged by checkIncompleteResult
+	truncatedInElement := "{\"result\":{\"summary\":\"制定验收标准\",\"memory\":\"已规划\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C6\",\"description\":\"提出可验证根因\",\"verification\":\"日志行号\"},\n  {\"id\":\"C7\",\"description\":\"半截目标"
+	res13 := extractEnvelopeJSON(truncatedInElement)
+	var env13 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal(res13, &env13); err != nil || env13.Result == nil || len(env13.Result.AcceptanceCriteria) != 2 {
+		t.Fatalf("Case 13 truncated in element failed: %v, extracted=%s", err, string(res13))
+	}
+	if env13.Result.AcceptanceCriteria[1].Verification != "" {
+		t.Fatalf("Case 13 expected empty verification for truncated C7, got: %s", env13.Result.AcceptanceCriteria[1].Verification)
+	}
+	planTask := Task{Kind: "squad", Issue: model.DiagnosisIssue{Kind: "squad_leader"}}
+	if reason := checkIncompleteResult(planTask, env13.Result); !strings.Contains(reason, "残缺项") {
+		t.Fatalf("expected checkIncompleteResult to reject truncated criterion, got: %s", reason)
+	}
+
+	// Case 14: Top-level memory envelope
+	topLevelMem := `{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"目标1","verification":"方法1"}]},"memory":"顶层记忆"}`
+	res14 := extractEnvelopeJSON(topLevelMem)
+	var env14 struct {
+		Result *model.DiagnosisFinding `json:"result"`
+		Memory string                  `json:"memory"`
+	}
+	if err := json.Unmarshal(res14, &env14); err != nil || env14.Memory != "顶层记忆" {
+		t.Fatalf("Case 14 top-level memory failed: %v, extracted=%s", err, string(res14))
+	}
 }
 
 func TestSanitizeJSONTrailingCommas(t *testing.T) {
@@ -273,5 +314,135 @@ func TestSquadLeaderAndMemberDistinctInstructions(t *testing.T) {
 	}
 	if strings.Contains(memberSystem, "队长的【首轮执行】必须且仅能") {
 		t.Errorf("member instructions should not contain leader first-turn mandate, got: %s", memberSystem)
+	}
+}
+
+func TestSanitizeFindingArrays(t *testing.T) {
+	finding := &model.DiagnosisFinding{
+		Summary: "测试数据清洗",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "有效标准", Verification: "核对指标"},
+			{ID: "", Description: "", Verification: ""}, // 空项应该被清洗
+			{ID: "C2", Description: "另一有效标准", Verification: "检查日志"},
+		},
+		AcceptanceChecks: []model.SquadAcceptanceCheck{
+			{CriterionID: "C1", Status: "passed", Reason: "全部正常"},
+			{CriterionID: "", Status: "", Reason: ""}, // 空项应该被清洗
+		},
+		Assignments: []model.SquadAssignment{
+			{RequestID: "req-1", Title: "排查任务", Instructions: "具体说明"},
+			{RequestID: "", Title: "", Instructions: ""}, // 空项应该被清洗
+		},
+	}
+
+	sanitizeFindingArrays(finding)
+
+	if len(finding.AcceptanceCriteria) != 2 {
+		t.Fatalf("expected 2 valid criteria, got %d", len(finding.AcceptanceCriteria))
+	}
+	if finding.AcceptanceCriteria[0].ID != "C1" || finding.AcceptanceCriteria[1].ID != "C2" {
+		t.Errorf("unexpected criteria: %+v", finding.AcceptanceCriteria)
+	}
+
+	if len(finding.AcceptanceChecks) != 1 || finding.AcceptanceChecks[0].CriterionID != "C1" {
+		t.Fatalf("expected 1 valid check, got %d", len(finding.AcceptanceChecks))
+	}
+
+	if len(finding.Assignments) != 1 || finding.Assignments[0].RequestID != "req-1" {
+		t.Fatalf("expected 1 valid assignment, got %d", len(finding.Assignments))
+	}
+}
+
+func TestCheckIncompleteResult(t *testing.T) {
+	planTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-lead",
+			Kind: "squad_leader",
+		},
+		Squad: &SquadContext{
+			Acceptance: &model.SquadAcceptance{Status: "planning", Criteria: nil},
+		},
+	}
+
+	// 1. Missing summary
+	if reason := checkIncompleteResult(planTask, &model.DiagnosisFinding{Memory: "m", WorkflowAction: "plan"}); !strings.Contains(reason, "summary") {
+		t.Errorf("expected missing summary error, got: %s", reason)
+	}
+
+	// 2. Missing memory for squad
+	if reason := checkIncompleteResult(planTask, &model.DiagnosisFinding{Summary: "s", WorkflowAction: "plan"}); !strings.Contains(reason, "memory") {
+		t.Errorf("expected missing memory error, got: %s", reason)
+	}
+
+	// 3. Squad plan missing criteria
+	if reason := checkIncompleteResult(planTask, &model.DiagnosisFinding{Summary: "s", Memory: "m", WorkflowAction: "plan"}); !strings.Contains(reason, "acceptance_criteria") {
+		t.Errorf("expected missing criteria error, got: %s", reason)
+	}
+
+	// 4. Squad plan with incomplete criterion (empty verification)
+	incompleteCritFinding := &model.DiagnosisFinding{
+		Summary:        "s",
+		Memory:         "m",
+		WorkflowAction: "plan",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "desc", Verification: ""},
+		},
+	}
+	if reason := checkIncompleteResult(planTask, incompleteCritFinding); !strings.Contains(reason, "残缺项") {
+		t.Errorf("expected incomplete criterion error, got: %s", reason)
+	}
+
+	// 5. Squad plan complete and valid
+	completePlanFinding := &model.DiagnosisFinding{
+		Summary:        "s",
+		Memory:         "m",
+		WorkflowAction: "plan",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "desc", Verification: "ver"},
+		},
+	}
+	if reason := checkIncompleteResult(planTask, completePlanFinding); reason != "" {
+		t.Errorf("expected complete plan to pass check, got: %s", reason)
+	}
+}
+
+func TestExecute_SquadPlanningTruncationRecovery(t *testing.T) {
+	planTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-lead",
+			Kind: "squad_leader",
+		},
+		Squad: &SquadContext{
+			Acceptance: &model.SquadAcceptance{Status: "planning", Criteria: nil},
+		},
+		Agent: model.DiagnosisAgent{ID: "leader", Name: "Leader"},
+	}
+
+	attempts := 0
+	var receivedPromptTurn2 string
+	finding, err := Execute(context.Background(), planTask, func(ctx context.Context, system, prompt string) (string, error) {
+		attempts++
+		if attempts == 1 {
+			// First turn: model output is truncated during acceptance_criteria, omitting memory and closing brackets
+			return `{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"检查指标","verification":"Prometheus"},` + "\n  {\n", nil
+		}
+		// Second turn: prompt should contain correction about incomplete response
+		receivedPromptTurn2 = prompt
+		return `{"result":{"summary":"制定验收标准完整版","memory":"规划完成并冻结","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"检查指标","verification":"Prometheus"}]}}`, nil
+	}, nil, func(memory, phase string, logChunk ...string) error { return nil })
+
+	if err != nil {
+		t.Fatalf("expected successful recovery in Execute, got: %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("expected 2 attempts for recovery, got %d", attempts)
+	}
+	if finding.Summary != "制定验收标准完整版" || finding.Memory != "规划完成并冻结" || len(finding.AcceptanceCriteria) != 1 {
+		t.Fatalf("unexpected finding: %+v", finding)
+	}
+	if !strings.Contains(receivedPromptTurn2, "INCOMPLETE OR TRUNCATED RESPONSE") {
+		t.Errorf("turn 2 prompt should contain incomplete response warning, got: %s", receivedPromptTurn2)
 	}
 }

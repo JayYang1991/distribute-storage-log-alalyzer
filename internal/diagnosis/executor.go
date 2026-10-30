@@ -373,15 +373,29 @@ func repairTruncatedJSON(raw string) []byte {
 		stack, inString := computeBracketStack(curr)
 		trimmedRight := strings.TrimRight(curr, " \t\r\n")
 		for !inString && len(trimmedRight) > 0 {
-			if strings.HasSuffix(trimmedRight, ",{") || strings.HasSuffix(trimmedRight, ",[") {
-				trimmedRight = strings.TrimRight(trimmedRight[:len(trimmedRight)-2], " \t\r\n")
-			} else if strings.HasSuffix(trimmedRight, ", {") || strings.HasSuffix(trimmedRight, ", [") {
-				trimmedRight = strings.TrimRight(trimmedRight[:len(trimmedRight)-3], " \t\r\n")
-			} else {
-				break
+			// If it ends with an unstarted element after comma or array opening, e.g. ",\n {" or "[\n {"
+			if strings.HasSuffix(trimmedRight, "{") || strings.HasSuffix(trimmedRight, "[") {
+				before := strings.TrimRight(trimmedRight[:len(trimmedRight)-1], " \t\r\n")
+				if strings.HasSuffix(before, ",") {
+					trimmedRight = strings.TrimRight(before[:len(before)-1], " \t\r\n")
+					curr = trimmedRight
+					stack, inString = computeBracketStack(curr)
+					continue
+				}
+				if strings.HasSuffix(before, "[") {
+					trimmedRight = before
+					curr = trimmedRight
+					stack, inString = computeBracketStack(curr)
+					continue
+				}
 			}
-			curr = trimmedRight
-			stack, inString = computeBracketStack(curr)
+			if strings.HasSuffix(trimmedRight, ",") {
+				trimmedRight = strings.TrimRight(trimmedRight[:len(trimmedRight)-1], " \t\r\n")
+				curr = trimmedRight
+				stack, inString = computeBracketStack(curr)
+				continue
+			}
+			break
 		}
 
 		var testStr string
@@ -640,6 +654,89 @@ func isBogusToolMissingResult(f *model.DiagnosisFinding) bool {
 	return false
 }
 
+func sanitizeFindingArrays(f *model.DiagnosisFinding) {
+	if f == nil {
+		return
+	}
+	if len(f.AcceptanceCriteria) > 0 {
+		valid := f.AcceptanceCriteria[:0]
+		for _, c := range f.AcceptanceCriteria {
+			if strings.TrimSpace(c.ID) == "" && strings.TrimSpace(c.Description) == "" && strings.TrimSpace(c.Verification) == "" {
+				continue
+			}
+			valid = append(valid, c)
+		}
+		f.AcceptanceCriteria = valid
+	}
+	if len(f.AcceptanceChecks) > 0 {
+		valid := f.AcceptanceChecks[:0]
+		for _, c := range f.AcceptanceChecks {
+			if strings.TrimSpace(c.CriterionID) == "" && strings.TrimSpace(c.Reason) == "" {
+				continue
+			}
+			valid = append(valid, c)
+		}
+		f.AcceptanceChecks = valid
+	}
+	if len(f.Assignments) > 0 {
+		valid := f.Assignments[:0]
+		for _, a := range f.Assignments {
+			if strings.TrimSpace(a.RequestID) == "" && strings.TrimSpace(a.Title) == "" && strings.TrimSpace(a.Instructions) == "" {
+				continue
+			}
+			valid = append(valid, a)
+		}
+		f.Assignments = valid
+	}
+}
+
+func checkIncompleteResult(t Task, f *model.DiagnosisFinding) string {
+	if f == nil {
+		return "结果对象为空"
+	}
+	if strings.TrimSpace(f.Summary) == "" {
+		return "缺少 summary (阶段任务摘要)"
+	}
+	if t.Kind == "squad" {
+		if strings.TrimSpace(f.Memory) == "" {
+			return "小队结果缺少 memory (阶段记忆与依据)"
+		}
+		act := normalizeWorkflowAction(f.WorkflowAction)
+		if act == "" {
+			return "小队结果缺少 workflow_action 动作声明"
+		}
+		isPlanPhase := t.Issue.Kind == "squad_leader" && (
+			(t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) ||
+			(t.Squad == nil && act == "plan") ||
+			len(f.AcceptanceCriteria) > 0)
+		if isPlanPhase {
+			if act != "plan" && act != "blocked" {
+				return fmt.Sprintf("首次执行必须使用 workflow_action='plan' 制定验收标准（当前值: %q）", f.WorkflowAction)
+			}
+			if act == "plan" {
+				if len(f.AcceptanceCriteria) == 0 {
+					return "首轮规划缺少 acceptance_criteria 验收标准"
+				}
+				for _, c := range f.AcceptanceCriteria {
+					if strings.TrimSpace(c.ID) == "" || strings.TrimSpace(c.Description) == "" || strings.TrimSpace(c.Verification) == "" {
+						return "验收标准包含未完成或残缺项（缺少 ID、目标描述或验证方法）"
+					}
+				}
+			}
+		} else if t.Issue.Kind == "squad_leader" && act == "complete" {
+			if len(f.AcceptanceChecks) == 0 {
+				return "小队复核交付 complete 缺少 acceptance_checks 验收核对结论"
+			}
+			for _, check := range f.AcceptanceChecks {
+				if strings.TrimSpace(check.CriterionID) == "" || strings.TrimSpace(check.Reason) == "" {
+					return "验收核对结论包含未完成项（缺少 CriterionID 或 Reason）"
+				}
+			}
+		}
+	}
+	return ""
+}
+
 func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint CheckpointFunc, incremental bool) (model.DiagnosisFinding, error) {
 	if len(t.Tools) == 0 {
 		t.Tools = ToolCatalog()
@@ -715,11 +812,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				correction += ` Member response: {"result":{"summary":"stage result","memory":"checkpoint","report":"deliverable","workflow_action":"complete"}}. Members must not submit acceptance_checks, acceptance_criteria or assignments.`
 			} else if t.Kind == "squad" {
 				if t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0 {
-					correction += "\n【首轮 plan 格式提示】请直接返回单个合法 JSON 对象，严禁保留多余说明文字或在最后一项末尾使用多余逗号。参考示例:\n" +
-						`{"result":{"summary":"制定验收标准","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}],"memory":"规划中"}}`
+					correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
+						`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
 				} else {
 					correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
-						`{"result":{"summary":"复核总结","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情","memory":"完成复核"}}`
+						`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`
 				}
 			}
 			if incremental {
@@ -732,6 +829,36 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			continue
 		}
 		if envelope.Result != nil {
+			if envelope.Result.Memory == "" && envelope.Memory != "" {
+				envelope.Result.Memory = envelope.Memory
+			}
+			sanitizeFindingArrays(envelope.Result)
+
+			if incompleteReason := checkIncompleteResult(t, envelope.Result); incompleteReason != "" {
+				invalidResponses++
+				if invalidResponses >= 3 {
+					return *envelope.Result, nil
+				}
+				correction := fmt.Sprintf("【输出被截断或缺少必要字段 / INCOMPLETE OR TRUNCATED RESPONSE】\n检测到模型输出不完整: %s。\n请重新输出完整合法的单个 JSON 对象，确保包含完整的 summary、memory、workflow_action 以及当前阶段所需字段，严禁在输出中途中断或遗漏字段。", incompleteReason)
+				if t.Kind == "squad" {
+					isPlanning := t.Issue.Kind == "squad_leader" && ((t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) || (t.Squad == nil && normalizeWorkflowAction(envelope.Result.WorkflowAction) == "plan") || len(envelope.Result.AcceptanceCriteria) > 0)
+					if isPlanning {
+						correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
+							`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
+					} else {
+						correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
+							`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`
+					}
+				}
+				if incremental {
+					prompt = "Previous response was incomplete or truncated. Please correct and return valid JSON:\n" + correction
+					contextBytes += len(prompt)
+				} else {
+					prompt += "\n" + correction
+					contextBytes = len(prompt) + len(system)
+				}
+				continue
+			}
 			if t.Kind == "squad" && envelope.Result.BlockingReason == "" && envelope.Result.WorkflowAction == "blocked" && isSquadFalseTruncationBlockedFinding(envelope.Result.Summary, envelope.Result.Memory, envelope.Result.Report) {
 				hasReport := false
 				if t.Squad != nil {
