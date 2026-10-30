@@ -2111,9 +2111,7 @@ func (c *AIConfig) SyncActiveFields() {
 			if m.TimeoutSec > 0 {
 				c.TimeoutSec = m.TimeoutSec
 			}
-			if m.MaxTokens > 0 {
-				c.MaxTokens = m.MaxTokens
-			}
+			c.MaxTokens = m.MaxTokens
 			return
 		}
 	}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"strings"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnostictools"
 	"dist-log-analyzer/internal/model"
 )
@@ -719,8 +720,7 @@ func checkIncompleteResult(t Task, f *model.DiagnosisFinding, wasTruncated ...bo
 		if act == "" {
 			return "小队结果缺少 workflow_action 动作声明"
 		}
-		isPlanPhase := t.Issue.Kind == "squad_leader" && (
-			(t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) ||
+		isPlanPhase := t.Issue.Kind == "squad_leader" && ((t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) ||
 			(t.Squad == nil && act == "plan") ||
 			len(f.AcceptanceCriteria) > 0)
 		if isPlanPhase {
@@ -797,6 +797,19 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		prompt += "\n\n---\n## [人工专家指导] Human Expert Guidance (High Priority Non-blocking Advice):\n" + strings.Join(guides, "\n")
 	}
+	basePrompt := prompt
+	recoveryMemory := t.Issue.Memory
+	var latestTool string
+	var receipts []recoveryReceipt
+	var prior struct {
+		Version  int               `json:"context_checkpoint_version"`
+		Memory   string            `json:"memory"`
+		Receipts []recoveryReceipt `json:"completed_tool_receipts"`
+	}
+	if json.Unmarshal([]byte(recoveryMemory), &prior) == nil && prior.Version == 1 {
+		recoveryMemory, receipts = prior.Memory, prior.Receipts
+	}
+	recoveries := 0
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
 	for step := 0; step < 20; step++ {
@@ -808,6 +821,18 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		answer, err := complete(ctx, system, prompt)
 		if err != nil {
+			if !incremental && ai.IsContextExceeded(err) && recoveries < 2 && latestTool != "" {
+				recovered := recoveryPrompt(basePrompt, recoverySnapshot(recoveryMemory, receipts), latestTool)
+				if len(recovered) < len(prompt) {
+					if saveErr := checkpoint(recoverySnapshot(recoveryMemory, receipts), "context_recovery", "[CONTEXT RECOVERY] Earlier tool bodies removed; persisted tool receipts remain authoritative.\n"); saveErr != nil {
+						return model.DiagnosisFinding{}, saveErr
+					}
+					prompt = recovered
+					contextBytes = len(prompt) + len(system)
+					recoveries++
+					continue
+				}
+			}
 			return model.DiagnosisFinding{}, err
 		}
 		if len(answer) > 1280000 {
@@ -953,10 +978,15 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			toolResLog = fmt.Sprintf("[TOOL RESULT ERROR] %s\n%s\n\n", envelope.Tool.Name, string(out))
 		}
-		if saveErr := checkpoint("", "工具完成："+envelope.Tool.Name, toolResLog); saveErr != nil {
+		if envelope.Memory != "" {
+			recoveryMemory = envelope.Memory
+		}
+		receipts = append(receipts, newRecoveryReceipt(envelope.Tool.Name, toolReqJSON, out, err))
+		if saveErr := checkpoint(recoverySnapshot(recoveryMemory, receipts), "工具完成："+envelope.Tool.Name, toolResLog); saveErr != nil {
 			return model.DiagnosisFinding{}, fmt.Errorf("persist tool outcome: %w", saveErr)
 		}
 		raw := string(rawBytes)
+		latestTool = "\nAssistant tool request:\n" + raw + "\nTool result:\n" + string(out)
 		if incremental {
 			prompt = "Tool result:\n" + string(out)
 			contextBytes += len(raw) + len(prompt)

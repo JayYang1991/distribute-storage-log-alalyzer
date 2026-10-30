@@ -1072,7 +1072,8 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		}
 
 		// 历史对话动态水池
-		historyBudget := safeInputBudget - coreCost - immediateCost
+		historyBudget := safeInputBudget - coreCost - immediateCost - tokenMgr.EstimateTokens(strings.Join(currentTraces, "\n"))
+		historyBudget -= tokenMgr.EstimateTokens(renderSREToolsPrompt(ctx, step < 3))
 		if stateMachineText != "" {
 			historyBudget -= tokenMgr.EstimateTokens(stateMachineText)
 		} else if rollingSummary != "" {
@@ -1184,11 +1185,7 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 		err = client.StreamChat(ctx, prompt, asm, streamWrapper)
 		if err != nil {
 			errStr := err.Error()
-			lowerErr := strings.ToLower(errStr)
-			isContextExceeded := strings.Contains(lowerErr, "context_length") ||
-				strings.Contains(lowerErr, "context length") ||
-				strings.Contains(lowerErr, "maximum context") ||
-				(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
+			isContextExceeded := IsContextExceeded(err)
 
 			if isContextExceeded && len(usedTurns) > 0 {
 				if learnedLimit, ok := client.learnModelContext(errStr); ok {

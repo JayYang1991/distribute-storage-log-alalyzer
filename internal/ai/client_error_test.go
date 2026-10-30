@@ -225,7 +225,7 @@ func TestStreamChat_AdaptiveParsing_NonStreamingFallback(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
 		// 模拟上游直接返回一次性普通 JSON，不走 SSE
-		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"fallback direct answer"}}]}`)
+		_, _ = fmt.Fprint(w, `{"choices":[{"message":{"content":"fallback direct answer"},"finish_reason":"stop"}]}`)
 	}))
 	defer server.Close()
 

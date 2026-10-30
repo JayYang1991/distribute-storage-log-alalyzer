@@ -66,6 +66,11 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 	if len(opts) > 0 && opts[0].MaxTokens > 0 {
 		maxTokens = opts[0].MaxTokens
 	}
+	if c.cfg.ContextWindow > 0 {
+		if err := c.CheckContext(ctx, system, prompt, maxTokens); err != nil {
+			return nil, err
+		}
+	}
 	request := model.ExecutionModelRequest{System: system, Prompt: prompt, MaxTokens: maxTokens}
 	if c.cfg.APIProxy {
 		target := c.cfg.APITarget()

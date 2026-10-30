@@ -55,21 +55,21 @@ type Client struct {
 	RelayIP          string
 	TargetManagerURL string
 	Token            string
-	Model           model.AIConfig
-	HTTP            *http.Client
-	Executors       []Executor
-	DefaultExecutor string
-	WorkDir         string
-	Version         string
-	MaxRetries      int
-	MaxConcurrency  int
-	OnState         func(string)
-	Logger          *log.Logger
-	ConfigPath      string
-	OnTokenReceived func(string) error
-	OnUpgrade       func(context.Context, *model.ClientUpgrade) error
-	UpgradeReport   func() *model.ClientUpgradeReport
-	OnRegistered    func(model.DiagnosisRuntime)
+	Model            model.AIConfig
+	HTTP             *http.Client
+	Executors        []Executor
+	DefaultExecutor  string
+	WorkDir          string
+	Version          string
+	MaxRetries       int
+	MaxConcurrency   int
+	OnState          func(string)
+	Logger           *log.Logger
+	ConfigPath       string
+	OnTokenReceived  func(string) error
+	OnUpgrade        func(context.Context, *model.ClientUpgrade) error
+	UpgradeReport    func() *model.ClientUpgradeReport
+	OnRegistered     func(model.DiagnosisRuntime)
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
@@ -695,6 +695,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 	var mu sync.Mutex
 	revision := t.Issue.MemoryRevision
+	checkpointMemory := t.Issue.Memory
 	checkpoint := func(memory, phase string, logChunk ...string) error {
 		mu.Lock()
 		defer mu.Unlock()
@@ -716,6 +717,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		err := c.call(ctx, "heartbeat", payload, nil)
 		if err == nil && memory != "" {
 			revision++
+			checkpointMemory = memory
 		}
 		return err
 	}
@@ -886,6 +888,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	llm := ai.NewClient(executor.Model)
 	var usage model.DiagnosisUsage
 	apiCallCount := 0
+	var nativeBootstrap string
+	nativeRecoveries := 0
 	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
 		if selectErr != nil {
 			return "", selectErr
@@ -1021,6 +1025,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					task.CurrentAction = fmt.Sprintf("智能体诊断分析 (重试 %d/%d, 步骤 %d)", attempt, maxRetries, task.Step)
 				}
 			})
+			if nativeBootstrap == "" {
+				nativeBootstrap = prompt
+			}
 			promptToSend := prompt
 			if attempt > 1 && lastErr != nil {
 				promptToSend += fmt.Sprintf("\n\n[PLATFORM RETRY NOTICE]: Previous execution attempt failed with error: %v. Please ensure you output strictly plain text JSON (do not invoke native function calls) following the platform protocol.", lastErr)
@@ -1030,6 +1037,30 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return ans, nil
 			}
 			lastErr = err
+			if ai.IsContextExceeded(err) {
+				if session != nil && nativeRecoveries == 0 {
+					mu.Lock()
+					memory := checkpointMemory
+					mu.Unlock()
+					if memory != "" {
+						bootstrap := nativeRecoveryPrompt(nativeBootstrap, memory, prompt)
+						if executor.Model.ContextWindow > 0 {
+							if budgetErr := llm.CheckContext(ctx, system, bootstrap, 0); budgetErr != nil {
+								return "", budgetErr
+							}
+						}
+						if saveErr := checkpoint(memory, "native_context_recovery"); saveErr != nil {
+							return "", saveErr
+						}
+						if resetErr := session.restartForContext(); resetErr != nil {
+							return "", resetErr
+						}
+						nativeRecoveries++
+						return singleComplete(ctx, system, bootstrap)
+					}
+				}
+				return "", err
+			}
 			if ctx.Err() != nil {
 				if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
 					return "", fmt.Errorf("%w: %v", ctx.Err(), lastErr)
@@ -1227,8 +1258,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		lastValidationDetail = validation.detail
 		c.logf("[AgentClient] run %s validation rejected by manager: %s (attempt %d/3)", t.Run.ID, validation.detail, correction+1)
 		if t.Kind == "squad" {
-			isPlanningPhase := t.Issue.Kind == "squad_leader" && (
-				(t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) ||
+			isPlanningPhase := t.Issue.Kind == "squad_leader" && ((t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) ||
 				strings.Contains(validation.detail, "首次执行必须使用 plan") ||
 				strings.Contains(validation.detail, "制定验收标准") ||
 				strings.Contains(validation.detail, "验收标准需要唯一 ID"))

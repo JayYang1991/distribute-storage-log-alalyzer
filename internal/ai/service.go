@@ -1283,7 +1283,8 @@ func (s *Service) StreamSingleFileChat(
 		}
 
 		// c. 剩余预算 100% 倾斜给历史对话动态水池
-		historyBudget := safeInputBudget - coreCost - immediateCost
+		historyBudget := safeInputBudget - coreCost - immediateCost - tokenMgr.EstimateTokens(strings.Join(currentTraces, "\n"))
+		historyBudget -= tokenMgr.EstimateTokens(renderSREToolsPrompt(ctx, step < 3))
 		if stateMachineText != "" {
 			historyBudget -= tokenMgr.EstimateTokens(stateMachineText)
 		} else if rollingSummary != "" {
@@ -1392,11 +1393,7 @@ func (s *Service) StreamSingleFileChat(
 		err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
 		if err != nil {
 			errStr := err.Error()
-			lowerErr := strings.ToLower(errStr)
-			isContextExceeded := strings.Contains(lowerErr, "context_length") ||
-				strings.Contains(lowerErr, "context length") ||
-				strings.Contains(lowerErr, "maximum context") ||
-				(strings.Contains(lowerErr, "token") && strings.Contains(lowerErr, "exceed"))
+			isContextExceeded := IsContextExceeded(err)
 
 			// 触发 400 上下文超限自愈重试
 			if isContextExceeded && len(usedTurns) > 0 {

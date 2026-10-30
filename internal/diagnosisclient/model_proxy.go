@@ -109,6 +109,11 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 		return "", ai.TokenUsage{}, errors.New("API forwarding targets cannot be sent to command executors")
 	}
 	if executor.Kind != "api" {
+		if executor.Model.ContextWindow > 0 {
+			if err := ai.NewClient(executor.Model).CheckContext(ctx, request.System, request.Prompt, request.MaxTokens); err != nil {
+				return "", ai.TokenUsage{}, err
+			}
+		}
 		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
 		answer, err := c.commandComplete(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt)
 		if len(answer) > 512<<10 {
@@ -157,6 +162,8 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 	if request.Target != nil && err != nil {
 		if ctx.Err() != nil {
 			err = ctx.Err()
+		} else if ai.IsContextExceeded(err) {
+			err = ai.ErrModelContextExceeded
 		} else {
 			err = errors.New("目标 API 请求失败；请检查客户端网络、目标地址、凭据和模型配置")
 		}

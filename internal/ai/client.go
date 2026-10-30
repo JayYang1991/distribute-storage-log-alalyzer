@@ -136,7 +136,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 	if err != nil {
 		return err
 	}
-	if outcome != nil && !outcome.Completed && outcome.Status == "failed" {
+	if outcome != nil && !outcome.Completed {
 		return errors.New("stream chat failed")
 	}
 	return nil
@@ -1077,7 +1077,7 @@ func formatHTTPStatusError(statusCode int, body []byte, modelName string) error 
 			strings.Contains(lowerBody, "context length") ||
 			strings.Contains(lowerBody, "maximum context") ||
 			(strings.Contains(lowerBody, "token") && strings.Contains(lowerBody, "exceed")) {
-			return fmt.Errorf("外部大模型上下文 Token 窗口超限 (%d: %s)。Prompt 长度超过了当前模型允许的最大上下文窗口，请减少单次诊断范围或选用支持更大上下文的模型 (如 32k/64k/128k)", statusCode, bodyStr)
+			return fmt.Errorf("%w: 外部大模型上下文 Token 窗口超限 (%d: %s)。Prompt 长度超过了当前模型允许的最大上下文窗口，请减少单次诊断范围或选用支持更大上下文的模型 (如 32k/64k/128k)", ErrModelContextExceeded, statusCode, bodyStr)
 		}
 		return fmt.Errorf("外部大模型请求参数无效 (%d: %s)。请检查模型名称与请求参数配置", statusCode, bodyStr)
 	case http.StatusUnauthorized, http.StatusForbidden: // 401, 403

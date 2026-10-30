@@ -18,7 +18,7 @@ func (s *Service) CompleteDiagnosisStream(ctx context.Context, username, system,
 	var answer strings.Builder
 	var streamOpts []StreamOptions
 	if cfg.MaxTokens > 0 {
-		streamOpts = append(streamOpts, StreamOptions{MaxTokens: cfg.MaxTokens})
+		streamOpts = append(streamOpts, StreamOptions{MaxTokens: client.effectiveOutput()})
 	}
 	outcome, err := client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 		if answer.Len()+len(chunk) > 1280000 {

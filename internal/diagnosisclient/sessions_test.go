@@ -168,7 +168,7 @@ func TestNativeIssueSessions(t *testing.T) {
 				}
 				return nil
 			})
-			if err != nil || finding.Memory != "round two memory" || memory != "round one memory" || calls != 2 {
+			if err != nil || finding.Memory != "round two memory" || !strings.Contains(memory, `"memory":"round one memory"`) || calls != 2 {
 				t.Fatalf("session loop failed: %+v %v", finding, err)
 			}
 			// A later run of the same issue (for example SRE after verification)
@@ -313,7 +313,7 @@ func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
 						Revision int                    `json:"revision"`
 						Result   model.DiagnosisFinding `json:"result"`
 					}
-					if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != 1 || body.Result.Memory != "round two memory" {
+					if json.NewDecoder(r.Body).Decode(&body) != nil || body.Revision != 2 || body.Result.Memory != "round two memory" {
 						t.Error("native result/checkpoint not submitted")
 					}
 					completed.Store(true)
