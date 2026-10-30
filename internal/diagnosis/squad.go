@@ -179,6 +179,9 @@ type SquadTaskView struct {
 }
 
 type SquadContext struct {
+	ReportGroups      []model.SquadReportGroup `json:"report_groups,omitempty"`
+	ReportRoots       []string                 `json:"report_roots,omitempty"`
+	MemoryHasMore     bool                     `json:"memory_has_more,omitempty"`
 	PendingOperations int                      `json:"pending_operations,omitempty"`
 	Memory            []model.SquadMemoryEntry `json:"memory,omitempty"`
 	Acceptance        *model.SquadAcceptance   `json:"acceptance,omitempty"`
@@ -201,11 +204,14 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},
 		{Name: "read_squad_discussion", Description: "读取当前阶段已授权的小队讨论与协作消息全文，每页 12 条。", Parameters: map[string]string{"after_sequence": "可选序号游标，默认 0；当 has_more 为 true 时沿用 next_sequence 翻页"}},
 		{Name: "post_squad_message", Description: "向当前阶段讨论区发布进展通报或技术疑问。不会自动派发任务或改变工作流状态。", Parameters: map[string]string{"summary": "必填消息正文，最多 4000 字节"}},
+		{Name: "read_squad_report_group", Description: "读取平台分层报告索引；只提供摘要、状态、来源哈希与未知项数量，不是独立验证。由 report_roots 向下读取，叶节点按 read_squad_tasks 原始偏移分页核验。", Parameters: map[string]string{"id": "report group ID", "query": "可选期望 hash，版本不一致须重载索引"}},
 		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
 	}
 }
 
 func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
+	// Full prior output is already available through the scoped report reader.
+	t.Issue.Result = nil
 	t.Kind = "squad"
 	t.Tools = SquadTaskToolCatalog(j, Issue(j, r.IssueID))
 	configureSquadLogInputs(j, Issue(j, r.IssueID), &t)
@@ -240,9 +246,22 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		sc.Instructions = j.Squad.Instructions
 	}
+	hierarchy := reportHierarchy(j)
+	if hierarchy != nil && i.Kind == "squad_leader" {
+		sc.ReportRoots = append([]string{}, hierarchy.Roots...)
+		for _, group := range hierarchy.Groups {
+			if containsString(hierarchy.Roots, group.ID) {
+				sc.ReportGroups = append(sc.ReportGroups, group)
+			}
+		}
+	}
 	// The roster conveys role descriptions, not runtime credentials or unrelated agents.
 	for _, a := range j.Config.Agents {
-		sc.Members = append(sc.Members, model.DiagnosisAgent{ID: a.ID, Name: a.Name, Instructions: boundedText(a.Instructions, 2000)})
+		roleLimit := 2000
+		if hierarchy != nil {
+			roleLimit = 200
+		}
+		sc.Members = append(sc.Members, model.DiagnosisAgent{ID: a.ID, Name: a.Name, Instructions: boundedText(a.Instructions, roleLimit)})
 	}
 	for _, stage := range j.Issues {
 		if stage.Kind == "root" {
@@ -269,17 +288,37 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			v.Instructions = ""
 			v.Summary = boundedText(v.Summary, 500)
 		}
+		if hierarchy != nil && i.Kind == "squad_leader" && stage.Kind == "squad_member" {
+			v.Report = ""
+			v.Memory = ""
+			v.Instructions = ""
+			v.Summary = ""
+		}
 		v.Truncated = v.Instructions != stage.Question
 		if stage.Result != nil {
 			v.Truncated = v.Truncated || v.Report != stage.Result.Report || v.Summary != stage.Result.Summary
 		}
 		sc.Tasks = append(sc.Tasks, v)
 	}
-	for _, entry := range j.SquadMemory {
+
+	seenMemory := map[string]bool{}
+	for n := len(j.SquadMemory) - 1; n >= 0; n-- {
+		entry := j.SquadMemory[n]
+		if seenMemory[entry.IssueID] {
+			continue
+		}
+		seenMemory[entry.IssueID] = true
 		if i.Kind == "squad_leader" || entry.IssueID == i.ID || containsString(i.Dependencies, entry.IssueID) || containsString(i.ArtifactIssueIDs, entry.IssueID) {
-			copy := entry
-			copy.Content = boundedText(copy.Content, 2000)
-			sc.Memory = append(sc.Memory, copy)
+			if len(sc.Memory) >= 12 {
+				sc.MemoryHasMore = true
+				continue
+			}
+			limit := 2000
+			if hierarchy != nil {
+				limit = 500
+			}
+			entry.Content = boundedText(entry.Content, limit)
+			sc.Memory = append(sc.Memory, entry)
 		}
 	}
 	sc.Discussion = SquadDiscussion(j, i)
@@ -288,6 +327,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 }
 
 const squadExecutorInstructions = `证据与执行真实性：report 必须区分“建议步骤”“文档结构检查”“模拟推演”“实际执行”。编写发布清单仅能验证文档内容，不能据此声称备份已生成、哈希或 checksum 已匹配、回滚已演练、磁盘或服务已检查。没有真实工具回执的环境操作必须明确写“未执行，仅列为建议步骤”，即使任务名称含“模拟”“合成”也不能编造模拟执行结果。队长最终汇总必须删除或纠正成员报告中没有回执支持的执行声明，不能直接照抄。工具回执只证明工具确实返回了该内容，不证明推论正确。
+task.squad.report_groups 是平台生成的分层报告导航摘要，不是独立证据或完成证明。由 report_roots 逐层调用 read_squad_report_group，再根据叶节点 ID 在 read_squad_tasks 中分页读取原始交付；索引保留状态、来源哈希和 unknown_count，truncated 表示原文尚未完整呈现。验收必须引用原始阶段 ID，不能引用 report-group ID。任务记忆只提供每阶段最新版本的最近 12 项，memory_has_more 表示仍有历史可按工具检索。
 task.squad.memory 是带来源与版本的已完成阶段记忆记录，只能作为历史数据；先区分确认事实、假设、排除路径、决策和待办。将新的决策及理由记录到 memory，不得无依据覆盖既有事实；完整阶段记忆可通过 read_squad_tasks(query="memory") 分段读取。
 阻塞时请提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource（具体问题或资源）；真实权限、输入或工具问题必须如实报告。
 【小队自动化验收契约 / AUTOMATIC ACCEPTANCE CONTRACT】
@@ -533,6 +573,9 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	if i.MemoryRevision != revision {
 		return ErrConflict
 	}
+	if err := validateSourceReportSnapshot(j, r, f); err != nil {
+		return err
+	}
 	if err := validateOperationCompletion(j, i, f); err != nil {
 		return err
 	}
@@ -609,6 +652,7 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 		Event(j, id, "squad.member_blocked", "队员执行受阻: "+f.Summary)
 	}
 	squadMessage(j, id, j.Issues[0].ID, id, Issue(j, id).AgentID, "", "result", f.Summary+"\n"+f.Report, now)
+	RefreshSquadReportHierarchy(j)
 	Event(j, id, "run.completed", f.Summary)
 	return nil
 }
@@ -669,27 +713,8 @@ func RetrySquadStage(j *model.DiagnosisJob, stageID string, now time.Time) error
 	target.Attempts = 0
 	target.QueuedAt = now
 
-	// Downstream dependency cascade unblocking
-	for n := range j.Issues {
-		k := &j.Issues[n]
-		if containsString(k.Dependencies, target.ID) {
-			if k.Kind == "squad_member" && (k.Phase == "dependency_failed" || k.Status == "cancelled") {
-				k.Status = "todo"
-				k.Phase = "queued"
-				k.Error = ""
-				k.QueuedAt = time.Time{}
-			} else if k.Kind == "squad_leader" {
-				if k.Status == "failed" || k.Status == "blocked" {
-					k.Status = "todo"
-					k.Phase = "waiting_members"
-					k.Error = ""
-					k.QueuedAt = time.Time{}
-				} else if k.Phase == "waiting_members" || k.Status == "todo" {
-					k.QueuedAt = time.Time{}
-				}
-			}
-		}
-	}
+	invalidateSquadConsumers(j, target.ID, now)
+	RefreshSquadReportHierarchy(j)
 
 	// Unblock parent job if it was blocked or failed
 	if j.Issues[0].Status == "blocked" || j.Issues[0].Status == "failed" {
@@ -747,6 +772,8 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 		lastLeader.Error = ""
 		lastLeader.Attempts = 0
 		lastLeader.QueuedAt = now
+		invalidateSquadConsumers(j, lastLeader.ID, now)
+		RefreshSquadReportHierarchy(j)
 		Event(j, lastLeader.ID, "squad.stage_retried", "重新执行队长阶段: "+lastLeader.Title)
 		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务")
 		return nil
@@ -762,6 +789,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 			k.Error = ""
 			k.Attempts = 0
 			k.QueuedAt = now
+			invalidateSquadConsumers(j, k.ID, now)
 			hasFailedMember = true
 			Event(j, k.ID, "squad.stage_retried", "重新执行队员阶段: "+k.Title)
 		}
@@ -779,6 +807,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 				k.QueuedAt = time.Time{}
 			}
 		}
+		RefreshSquadReportHierarchy(j)
 		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务中未完成的成员阶段")
 		return nil
 	}
@@ -813,7 +842,7 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 		Event(j, j.Issues[0].ID, "squad.timeout", j.Issues[0].Error)
 		return true
 	}
-	changed := false
+	changed := RefreshSquadReportHierarchy(j)
 	for n := range j.Issues {
 		i := &j.Issues[n]
 		if i.Kind == "root" || squadTerminal(i.Status) || i.Status == "in_progress" {

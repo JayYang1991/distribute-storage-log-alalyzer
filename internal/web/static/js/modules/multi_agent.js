@@ -9,6 +9,7 @@
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
     renderContextOperationVerification(container, job, issue) {
+      if (job.report_hierarchy) container.append(text("p", `分层报告索引：版本 ${job.report_hierarchy.generation} · ${job.report_hierarchy.groups.length} 个分组；摘要仅作导航，验收引用原始阶段报告。`));
       if (job.inference_budget) {
         const b = job.inference_budget;
         container.append(text("p", `任务累计预留：${b.calls || 0} 次调用 · 输入 ${b.input_tokens || 0} · 输出 ${b.output_tokens || 0} Token · 成本 ${b.cost_microusd || 0} 微美元${b.unknown_cost ? "（成本不完整）" : ""}${b.estimated ? " · Token 含估算" : ""}${b.opaque ? " · 包含不可观测的原生/代理调用" : ""}`));

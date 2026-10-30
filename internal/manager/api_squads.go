@@ -213,6 +213,12 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 	case "list_squad_members":
 		task := diagnosis.MakeTask(j, *run)
 		return json.Marshal(task.Squad.Members)
+	case "read_squad_report_group":
+		group, err := diagnosis.ReadSquadReportGroup(j, diagnosis.Issue(j, run.IssueID), req.ID, req.Query)
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(group)
 	case "read_squad_tasks":
 		task := diagnosis.MakeTask(j, *run)
 		// One stage per page; full deliverables remain available without unbounded context.

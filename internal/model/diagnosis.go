@@ -88,6 +88,7 @@ type SquadMemoryEntry struct {
 }
 
 type DiagnosisJob struct {
+	ReportHierarchy            *SquadReportHierarchy             `json:"report_hierarchy,omitempty"`
 	InferenceBudget            *InferenceBudgetState             `json:"inference_budget,omitempty"`
 	SquadMemory                []SquadMemoryEntry                `json:"squad_memory,omitempty"`
 	LogAnalyses                []LogAnalysisRecord               `json:"log_analyses,omitempty"`
@@ -233,22 +234,23 @@ type DiagnosisIssue struct {
 }
 
 type DiagnosisRun struct {
-	ID                  string         `json:"id"`
-	IssueID             string         `json:"issue_id"`
-	RuntimeID           string         `json:"runtime_id"`
-	Status              string         `json:"status"`
-	StartedAt           time.Time      `json:"started_at"`
-	LeaseUntil          time.Time      `json:"lease_until"`
-	Deadline            time.Time      `json:"deadline"`
-	CompletedAt         time.Time      `json:"completed_at,omitempty"`
-	ResultHash          string         `json:"result_hash,omitempty"`
-	Output              string         `json:"output,omitempty"`
-	Usage               DiagnosisUsage `json:"usage"`
-	MessageSequence     int            `json:"message_sequence,omitempty"`
-	ExecutionInstanceID string         `json:"execution_instance_id,omitempty"`
-	CleanupStatus       string         `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
-	CleanupError        string         `json:"cleanup_error,omitempty"`
-	CleanedAt           time.Time      `json:"cleaned_at,omitempty"`
+	SourceReportHashes  map[string]string `json:"source_report_hashes,omitempty"`
+	ID                  string            `json:"id"`
+	IssueID             string            `json:"issue_id"`
+	RuntimeID           string            `json:"runtime_id"`
+	Status              string            `json:"status"`
+	StartedAt           time.Time         `json:"started_at"`
+	LeaseUntil          time.Time         `json:"lease_until"`
+	Deadline            time.Time         `json:"deadline"`
+	CompletedAt         time.Time         `json:"completed_at,omitempty"`
+	ResultHash          string            `json:"result_hash,omitempty"`
+	Output              string            `json:"output,omitempty"`
+	Usage               DiagnosisUsage    `json:"usage"`
+	MessageSequence     int               `json:"message_sequence,omitempty"`
+	ExecutionInstanceID string            `json:"execution_instance_id,omitempty"`
+	CleanupStatus       string            `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
+	CleanupError        string            `json:"cleanup_error,omitempty"`
+	CleanedAt           time.Time         `json:"cleaned_at,omitempty"`
 }
 
 type DiagnosisUsage struct {

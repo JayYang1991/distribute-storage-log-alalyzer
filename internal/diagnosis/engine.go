@@ -386,6 +386,7 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 		issue.Attempts++
 		agentTimeout := j.Config.GetAgentTimeout()
 		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout)}
+		r.SourceReportHashes = sourceReportSnapshot(j, issue)
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)

@@ -936,6 +936,13 @@ async function run() {
     await ro.children[0].onclick();
     assert(!walk(ro).some(node => node.textContent === "记录未执行，允许重试"), "non-admin must not resolve operations");
   }
+  {
+    const b = browser(); const panel = b.document.createElement("div");
+    b.app.renderContextOperationVerification(panel, { id: "job", report_hierarchy: { generation: 2, groups: [{ id: "group" }] }, inference_budget: { calls: 3, input_tokens: 10, output_tokens: 20, unknown_cost: true, estimated: true, opaque: true } }, { id: "stage" });
+    assert(panel.textContent.includes("分层报告索引：版本 2"));
+    assert(panel.textContent.includes("成本不完整"));
+    assert(panel.textContent.includes("不可观测"));
+  }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, squad UI refactor, and modal/checkbox tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
