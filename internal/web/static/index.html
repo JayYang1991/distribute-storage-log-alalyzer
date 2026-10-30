@@ -978,60 +978,6 @@
                   <div class="card-header"><h4 class="card-title">已配置的 Agent 专家</h4><button class="btn btn-primary btn-sm" id="ma-add-agent" onclick="app.editMultiAgentExpert('')">＋ 新增 Agent</button></div>
                   <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，分别创建组件专家和 SRE 汇总专家。</p></div>
                 </div>
-                <div class="card" id="ma-agent-editor" hidden>
-                  <div class="card-header"><h4 class="card-title" id="ma-agent-editor-title">新增 Agent</h4><button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消编辑</button></div>
-                  <div class="card-body">
-                    <div class="ma-form-grid">
-                      <label>Agent ID（自动生成）
-                        <div style="display: flex; gap: 6px; align-items: center;">
-                          <input id="ma-agent-id" class="form-control" maxlength="80" readonly placeholder="自动生成 Agent ID" style="background: rgba(255, 255, 255, 0.05); font-family: monospace;">
-                          <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-id-regen" onclick="app.regenerateMultiAgentExpertID()" title="重新生成唯一 Agent ID" style="white-space: nowrap; padding: 4px 8px;">🔄 重新生成</button>
-                        </div>
-                      </label>
-                      <label>显示名称<input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
-                      <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
-                    </div>
-                    <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
-                      <label>允许的执行环境（可多选）<select id="ma-agent-runtimes" class="form-control" multiple size="3" aria-describedby="ma-runtime-help"></select><span class="ma-hint" id="ma-runtime-help">按 Ctrl / Command 多选；先在“执行环境”注册并批准客户端。</span></label>
-                      <label>客户端执行器 ID
-                        <div style="display: flex; gap: 6px; align-items: center;">
-                          <select id="ma-agent-local-executor" class="form-control" style="flex: 1;" onchange="app.onMultiAgentExecutorChoiceChange()">
-                            <option value="">-- 留空使用客户端默认执行器 --</option>
-                          </select>
-                          <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-custom-executor-btn" onclick="app.toggleMultiAgentCustomExecutorInput()" title="切换手动输入自定义执行器 ID" style="white-space: nowrap; padding: 4px 8px;">✏️ 手动输入</button>
-                        </div>
-                        <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）">
-                      </label>
-                    </div>
-                    <div class="card">
-                      <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>
-                      <div class="card-body">
-                        <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖；不满足要求时打回重写并再次审核，直到通过。使用当前管理员的 AI 模型。</p>
-                        <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
-                        <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
-                        <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
-                        <details id="ma-agent-design-process" class="ma-design-process" hidden>
-                        <summary id="ma-agent-design-process-summary">生成与审核详细过程</summary>
-                        <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
-                        <div id="ma-agent-design-process-steps"></div>
-                      </details>
-                      <div id="ma-agent-design-preview" hidden>
-                          <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
-                          <p id="ma-agent-design-review" class="ma-multiline"></p>
-                          <p id="ma-agent-design-history" class="ma-multiline"></p>
-                          <p id="ma-agent-design-notes" class="ma-multiline"></p>
-                          <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
-                          <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>
-                        </div>
-                      </div>
-                    </div>
-                    <label class="ma-field">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
-                    <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
-                    <label class="ma-field">添加共享技能（可多选）<select id="ma-agent-skills" class="form-control" multiple size="4"></select><span class="ma-hint">从共享技能库添加；取消选择即可移除。技能文件随新任务下发并加载。</span></label>
-                    <p id="ma-agent-editor-message" role="status"></p>
-                    <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
-                  </div>
-                </div>
               </section>
               <section id="ma-panel-squads" role="tabpanel" aria-labelledby="ma-tab-squads" hidden>
                 <!-- 小队态势 KPI 概览胶囊栏 -->
@@ -1072,31 +1018,6 @@
                     <div id="ma-squad-list" class="ma-squad-card-grid"></div>
                   </div>
                 </div>
-
-                <!-- 小队编辑卡片 -->
-                <div class="card" id="ma-squad-editor" hidden style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.4);"><div class="card-body">
-                  <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
-                    <h4 class="card-title" style="margin: 0; font-size: 14px; font-weight: 700;">🛠️ 编辑小队配置</h4>
-                    <button type="button" class="btn btn-secondary btn-xs" onclick="document.getElementById('ma-squad-editor').hidden=true">✖ 关闭</button>
-                  </div>
-                  <label class="ma-field">小队名称<input id="ma-squad-name" class="form-control" maxlength="100" placeholder="例如 分布式存储排障小队"></label>
-                  <label class="ma-field">小队用途<input id="ma-squad-description" class="form-control" maxlength="1000" placeholder="说明这个小队适合处理哪些任务"></label>
-                  <label class="ma-field">工作流模式 (Workflow Type)
-                    <select id="ma-squad-workflow-type" class="form-control">
-                      <option value="generic">通用协作流程（自由协作、阶段交付报告）</option>
-                      <option value="diagnostic">专业日志诊断流程（反幻觉物理证据门禁、因果时序审查、自动分诊）</option>
-                    </select>
-                    <span class="ma-hint">专业日志诊断模式下，阶段交付必须引用真实日志证据（EvidenceID），并满足因果时序一致性约束。</span>
-                  </label>
-                  <label class="ma-field">默认接收任务的智能体<select id="ma-squad-leader" class="form-control"></select><span class="ma-hint">由该智能体接收任务、分派阶段工作、复核结果并决定后续流程，保存时自动加入成员。</span></label>
-                  <label class="ma-field">小队成员（可多选）<select id="ma-squad-member-picker" class="form-control" multiple size="5"></select></label>
-                  <label class="ma-field">队长调度规则<textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea><span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span></label>
-                  <p id="ma-squad-editor-message" role="status"></p>
-                  <div style="display: flex; gap: 8px; margin-top: 10px;">
-                    <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
-                    <button class="btn btn-secondary btn-sm" onclick="document.getElementById('ma-squad-editor').hidden=true">取消编辑</button>
-                  </div>
-                </div></div>
 
                 <!-- 小队任务现代化数据表格 -->
                 <div class="card" style="margin-bottom: 16px;">
@@ -1159,39 +1080,6 @@
               <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
                   <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent。保存后的更新随新诊断任务下发到客户端工作空间；运行中的任务保留原版本。</p><div id="ma-skill-list"></div></div></div>
-                <div class="card" id="ma-skill-editor" hidden><div class="card-body">
-                  <div class="card">
-                    <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
-                    <div class="card-body">
-                      <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家独立审核，未通过时自动打回修改再审。最多 5 轮、10 分钟，仅通过的草稿可以回填。</p>
-                      <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
-                      <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
-                      <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
-                      <details id="ma-skill-design-process" class="ma-design-process" hidden>
-                        <summary id="ma-skill-design-process-summary">生成与审核详细过程</summary>
-                        <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
-                        <div id="ma-skill-design-process-steps"></div>
-                      </details>
-                      <div id="ma-skill-design-preview" hidden>
-                        <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
-                        <p id="ma-skill-design-review" class="ma-multiline"></p>
-                        <p id="ma-skill-design-history" class="ma-multiline"></p>
-                        <p id="ma-skill-design-notes" class="ma-multiline"></p>
-                        <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-apply" onclick="app.applyMultiAgentSkillDraft()" disabled>回填已审核草稿</button>
-                        <span class="ma-hint">回填后可编辑，点击“保存共享技能”才会保存。生成的脚本不会自动执行。</span>
-                      </div>
-                    </div>
-                  </div>
-                  <label class="ma-field">技能 ID<input id="ma-skill-id" class="form-control" maxlength="64" placeholder="例如 storage-review（小写字母、数字、连字符）"></label>
-                  <label class="ma-field">技能名称<input id="ma-skill-name" class="form-control" maxlength="100"></label>
-                  <label class="ma-field">适用场景 / 描述<input id="ma-skill-description" class="form-control" maxlength="1000"></label>
-                  <label class="ma-field">SKILL.md 正文<textarea id="ma-skill-content" class="form-control" rows="10" maxlength="32000" placeholder="填写适用场景、检查步骤、执行方法及交付要求。客户端自动添加 name / description 元数据。"></textarea></label>
-                  <label class="ma-field">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
-                  <label class="ma-field">分享给 Agent（可多选）<select id="ma-skill-agents" class="form-control" multiple size="4"></select></label>
-                  <p id="ma-skill-message" role="status"></p>
-                  <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
-                  <button class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
-                </div></div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">
@@ -6278,6 +6166,181 @@
       </div>
     </div>
   </div>
+
+  <!-- 模态框: 创建与编辑专家小队 -->
+  <div class="modal-overlay" id="modal-squad-editor" style="z-index: 1100;">
+    <div class="modal-content modal-workbench-md" id="ma-squad-editor" style="max-width: 780px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>🛠️</span> <span id="ma-squad-editor-title">编辑小队配置</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeAgentSquadEditor()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
+        <label class="ma-field">小队名称 <span style="color: var(--danger-color, #ef4444);">*</span>
+          <input id="ma-squad-name" class="form-control" maxlength="100" placeholder="例如 分布式存储排障小队">
+        </label>
+        <label class="ma-field">小队用途
+          <input id="ma-squad-description" class="form-control" maxlength="1000" placeholder="说明这个小队适合处理哪些任务">
+        </label>
+        <label class="ma-field">工作流模式 (Workflow Type)
+          <select id="ma-squad-workflow-type" class="form-control">
+            <option value="generic">通用协作流程（自由协作、阶段交付报告）</option>
+            <option value="diagnostic">专业日志诊断流程（反幻觉物理证据门禁、因果时序审查、自动分诊）</option>
+          </select>
+          <span class="ma-hint">专业日志诊断模式下，阶段交付必须引用真实日志证据（EvidenceID），并满足因果时序一致性约束。</span>
+        </label>
+        <label class="ma-field">默认接收任务的智能体 (队长) <span style="color: var(--danger-color, #ef4444);">*</span>
+          <select id="ma-squad-leader" class="form-control" onchange="app.onSquadLeaderChange()"></select>
+          <span class="ma-hint">由该智能体接收任务、分派阶段工作、复核结果并决定后续流程，选择队长时自动将其加入小队成员并锁定。</span>
+        </label>
+        <label class="ma-field">小队成员（勾选加入）
+          <div id="ma-squad-members-checkboxes" class="ma-checkbox-grid"></div>
+          <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
+          <select id="ma-squad-member-picker" multiple size="5" style="display: none;"></select>
+          <span class="ma-hint">点击卡片即可勾选或取消小队成员，队长作为核心成员默认高亮。</span>
+        </label>
+        <label class="ma-field">队长调度规则
+          <textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea>
+          <span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span>
+        </label>
+        <p id="ma-squad-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeAgentSquadEditor()">取消</button>
+        <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveAgentSquad()">保存小队</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 创建与编辑共享技能 -->
+  <div class="modal-overlay" id="modal-skill-editor" style="z-index: 1100;">
+    <div class="modal-content modal-workbench-md" id="ma-skill-editor" style="max-width: 820px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>💡</span> <span id="ma-skill-editor-title">编辑共享技能</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeMultiAgentSkillEditor()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
+        <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3);">
+          <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
+          <div class="card-body">
+            <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家独立审核，未通过时自动打回修改再审。最多 5 轮、10 分钟，仅通过的草稿可以回填。</p>
+            <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
+            <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
+            <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
+            <details id="ma-skill-design-process" class="ma-design-process" hidden>
+              <summary id="ma-skill-design-process-summary">生成与审核详细过程</summary>
+              <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
+              <div id="ma-skill-design-process-steps"></div>
+            </details>
+            <div id="ma-skill-design-preview" hidden>
+              <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
+              <p id="ma-skill-design-review" class="ma-multiline"></p>
+              <p id="ma-skill-design-history" class="ma-multiline"></p>
+              <p id="ma-skill-design-notes" class="ma-multiline"></p>
+              <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-apply" onclick="app.applyMultiAgentSkillDraft()" disabled>回填已审核草稿</button>
+              <span class="ma-hint">回填后可编辑，点击“保存共享技能”才会保存。生成的脚本不会自动执行。</span>
+            </div>
+          </div>
+        </div>
+        <label class="ma-field">技能 ID <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-skill-id" class="form-control" maxlength="64" placeholder="例如 storage-review（小写字母、数字、连字符）"></label>
+        <label class="ma-field">技能名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-skill-name" class="form-control" maxlength="100"></label>
+        <label class="ma-field">适用场景 / 描述<input id="ma-skill-description" class="form-control" maxlength="1000"></label>
+        <label class="ma-field">SKILL.md 正文 <span style="color: var(--danger-color, #ef4444);">*</span><textarea id="ma-skill-content" class="form-control" rows="8" maxlength="32000" placeholder="填写适用场景、检查步骤、执行方法及交付要求。客户端自动添加 name / description 元数据。"></textarea></label>
+        <label class="ma-field">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
+        <label class="ma-field">分享给 Agent（勾选分配）
+          <div id="ma-skill-agents-checkboxes" class="ma-checkbox-grid"></div>
+          <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
+          <select id="ma-skill-agents" multiple size="4" style="display: none;"></select>
+          <span class="ma-hint">勾选对应的 Agent 专家以共享此技能，新发起的诊断任务将自动分发该技能包。</span>
+        </label>
+        <p id="ma-skill-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
+        <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 创建与编辑 Agent 专家 -->
+  <div class="modal-overlay" id="modal-agent-editor" style="z-index: 1100;">
+    <div class="modal-content modal-workbench-md" id="ma-agent-editor" style="max-width: 860px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>🤖</span> <span id="ma-agent-editor-title">新增 Agent</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeMultiAgentExpertEditor()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
+        <div class="ma-form-grid">
+          <label>Agent ID（自动生成）
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <input id="ma-agent-id" class="form-control" maxlength="80" readonly placeholder="自动生成 Agent ID" style="background: rgba(255, 255, 255, 0.05); font-family: monospace;">
+              <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-id-regen" onclick="app.regenerateMultiAgentExpertID()" title="重新生成唯一 Agent ID" style="white-space: nowrap; padding: 4px 8px;">🔄 重新生成</button>
+            </div>
+          </label>
+          <label>显示名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
+          <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
+        </div>
+        <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
+          <label style="grid-column: 1 / -1;">允许的执行环境（勾选配置）
+            <div id="ma-agent-runtimes-checkboxes" class="ma-checkbox-grid"></div>
+            <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
+            <select id="ma-agent-runtimes" multiple size="3" style="display: none;" aria-describedby="ma-runtime-help"></select>
+            <span class="ma-hint" id="ma-runtime-help">勾选允许调度的宿主机/沙箱执行环境；先在“执行环境”注册并批准客户端。</span>
+          </label>
+          <label style="grid-column: 1 / -1;">客户端执行器 ID
+            <div style="display: flex; gap: 6px; align-items: center;">
+              <select id="ma-agent-local-executor" class="form-control" style="flex: 1;" onchange="app.onMultiAgentExecutorChoiceChange()">
+                <option value="">-- 留空使用客户端默认执行器 --</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-custom-executor-btn" onclick="app.toggleMultiAgentCustomExecutorInput()" title="切换手动输入自定义执行器 ID" style="white-space: nowrap; padding: 4px 8px;">✏️ 手动输入</button>
+            </div>
+            <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）">
+          </label>
+        </div>
+        <div class="card" style="margin-top: 14px; border: 1px solid rgba(99, 102, 241, 0.3);">
+          <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>
+          <div class="card-body">
+            <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖；不满足要求时打回重写并再次审核，直到通过。使用当前管理员的 AI 模型。</p>
+            <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
+            <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
+            <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
+            <details id="ma-agent-design-process" class="ma-design-process" hidden>
+              <summary id="ma-agent-design-process-summary">生成与审核详细过程</summary>
+              <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
+              <div id="ma-agent-design-process-steps"></div>
+            </details>
+            <div id="ma-agent-design-preview" hidden>
+              <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
+              <p id="ma-agent-design-review" class="ma-multiline"></p>
+              <p id="ma-agent-design-history" class="ma-multiline"></p>
+              <p id="ma-agent-design-notes" class="ma-multiline"></p>
+              <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
+              <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>
+            </div>
+          </div>
+        </div>
+        <label class="ma-field" style="margin-top: 14px;">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
+        <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
+        <label class="ma-field">添加共享技能（勾选装载）
+          <div id="ma-agent-skills-checkboxes" class="ma-checkbox-grid"></div>
+          <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
+          <select id="ma-agent-skills" multiple size="4" style="display: none;"></select>
+          <span class="ma-hint">从共享技能库勾选添加；取消勾选即可卸载。技能文件随新任务下发并加载。</span>
+        </label>
+        <p id="ma-agent-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消</button>
+        <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
+      </div>
+    </div>
+  </div>
+
 
   <!-- 🤖 日志包专属 AI Copilot 伴随工作区分栏 (Sidecar Split Workbench & Drawer) -->
   <aside id="copilot-workbench-panel" class="copilot-workbench-panel" style="display: none;">

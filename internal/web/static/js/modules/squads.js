@@ -321,7 +321,7 @@
               if (!confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`)) return;
               cfg.squads = squads.filter(item => item.id !== squad.id);
               this.multiAgentConfigDirty = true;
-              if (el("ma-squad-editor")) el("ma-squad-editor").hidden = true;
+              this.closeAgentSquadEditor();
               await this.publishMultiAgentConfig();
               this.renderAgentSquads();
             });
@@ -378,21 +378,112 @@
       const cfg = this.multiAgentConfig;
       const squad = (cfg.squads || []).find(item => item.id === id);
       this.squadEditingID = squad?.id || null;
-      el("ma-squad-editor").hidden = false;
+      this.openModal("modal-squad-editor");
+      const editor = el("ma-squad-editor");
+      if (editor) editor.hidden = false;
+      const titleEl = el("ma-squad-editor-title");
+      if (titleEl) titleEl.textContent = squad ? `编辑专家小队：${squad.name}` : "创建专家小队";
       el("ma-squad-name").value = squad?.name || "";
       el("ma-squad-description").value = squad?.description || "";
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       el("ma-squad-instructions").value = squad?.instructions || "";
       el("ma-squad-editor-message").textContent = "";
-      const leader = el("ma-squad-leader"); leader.replaceChildren();
-      const members = el("ma-squad-member-picker"); members.replaceChildren();
+
+      const leader = el("ma-squad-leader");
+      leader.replaceChildren();
       cfg.agents.forEach(agent => {
         const label = `${agent.name || agent.id} (${agent.id})`;
-        const option = text("option", label); option.value = agent.id; leader.append(option);
-        const member = text("option", label); member.value = agent.id; member.selected = (squad?.member_ids || []).includes(agent.id); members.append(member);
+        const option = text("option", label);
+        option.value = agent.id;
+        leader.append(option);
       });
-      if (squad) leader.value = squad.leader_agent_id;
-      el("ma-squad-name").focus();
+      if (squad && squad.leader_agent_id) {
+        leader.value = squad.leader_agent_id;
+      } else if (cfg.agents.length > 0) {
+        leader.value = cfg.agents[0].id;
+      }
+
+      this.renderSquadMemberCheckboxes(squad?.member_ids || [], leader.value);
+      setTimeout(() => {
+        const nameInput = el("ma-squad-name");
+        if (nameInput) nameInput.focus();
+      }, 50);
+    },
+
+    onSquadLeaderChange() {
+      const leader = el("ma-squad-leader")?.value;
+      const picker = el("ma-squad-member-picker");
+      const selected = picker ? Array.from(picker.selectedOptions).map(o => o.value) : [];
+      if (leader && !selected.includes(leader)) selected.push(leader);
+      this.renderSquadMemberCheckboxes(selected, leader);
+    },
+
+    renderSquadMemberCheckboxes(selectedIds, leaderId) {
+      const cfg = this.multiAgentConfig;
+      const picker = el("ma-squad-member-picker");
+      const container = el("ma-squad-members-checkboxes");
+      if (picker) picker.replaceChildren();
+      if (container) container.replaceChildren();
+
+      const selectedSet = new Set(selectedIds || []);
+      if (leaderId) selectedSet.add(leaderId);
+
+      cfg.agents.forEach(agent => {
+        const isSelected = selectedSet.has(agent.id);
+        const isLeader = agent.id === leaderId;
+
+        if (picker) {
+          const opt = text("option", `${agent.name || agent.id} (${agent.id})`);
+          opt.value = agent.id;
+          opt.selected = isSelected;
+          picker.append(opt);
+        }
+
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `ma-cb-squad-member-${agent.id}`;
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `ma-cb-squad-member-${agent.id}`;
+          cb.value = agent.id;
+          cb.checked = isSelected;
+
+          const labelSpan = text("span", agent.name || agent.id);
+          labelSpan.className = "ma-cb-label";
+
+          const badgeSpan = text("span", isLeader ? "👑 队长" : agent.id);
+          badgeSpan.className = "ma-cb-badge";
+          if (isLeader) {
+            badgeSpan.style.background = "rgba(245, 158, 11, 0.2)";
+            badgeSpan.style.color = "#f59e0b";
+          }
+
+          cb.onchange = () => {
+            if (isLeader && !cb.checked) {
+              cb.checked = true;
+              return;
+            }
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (picker) {
+              const opt = Array.from(picker.options).find(o => o.value === agent.id);
+              if (opt) opt.selected = cb.checked;
+            }
+          };
+
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
+      });
+    },
+
+    closeAgentSquadEditor() {
+      this.closeModal("modal-squad-editor");
+      const editor = el("ma-squad-editor");
+      if (editor) editor.hidden = true;
+      this.squadEditingID = null;
     },
 
     async saveAgentSquad() {
@@ -409,7 +500,7 @@
       this.squadEditingID = squad.id;
       this.multiAgentConfigDirty = true;
       await this.publishMultiAgentConfig();
-      if (!this.multiAgentConfigDirty) el("ma-squad-editor").hidden = true;
+      if (!this.multiAgentConfigDirty) this.closeAgentSquadEditor();
       else el("ma-squad-editor-message").textContent = "小队尚未保存，请处理下方配置错误。";
       this.renderAgentSquads();
     },

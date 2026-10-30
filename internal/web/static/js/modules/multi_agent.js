@@ -3378,25 +3378,79 @@
       const cfg = this.multiAgentConfig;
       const skill = (cfg.skills || []).find(item => item.id === id);
       this.multiAgentEditingSkillID = skill?.id || null;
-      el("ma-skill-editor").hidden = false;
+      this.openModal("modal-skill-editor");
+      const editor = el("ma-skill-editor");
+      if (editor) editor.hidden = false;
+      const titleEl = el("ma-skill-editor-title");
+      if (titleEl) titleEl.textContent = skill ? `编辑共享技能：${skill.name || skill.id}` : "创建共享技能";
       el("ma-skill-id").value = skill?.id || ""; el("ma-skill-id").disabled = !!skill;
       el("ma-skill-name").value = skill?.name || "";
       el("ma-skill-description").value = skill?.description || "";
       el("ma-skill-content").value = skill?.content || "";
       el("ma-skill-files").value = JSON.stringify(skill?.files || {}, null, 2);
       el("ma-skill-message").textContent = "";
-      const select = el("ma-skill-agents"); select.replaceChildren();
+      this.renderMultiAgentSkillAgentCheckboxes(id);
+      setTimeout(() => {
+        const target = el("ma-skill-id").disabled ? el("ma-skill-name") : el("ma-skill-id");
+        if (target) target.focus();
+      }, 50);
+    },
+
+    renderMultiAgentSkillAgentCheckboxes(skillId) {
+      const cfg = this.multiAgentConfig;
+      const select = el("ma-skill-agents");
+      const container = el("ma-skill-agents-checkboxes");
+      if (select) select.replaceChildren();
+      if (container) container.replaceChildren();
+
       cfg.agents.forEach(agent => {
-        const option = text("option", agent.name || agent.id); option.value = agent.id;
-        option.selected = (agent.skill_ids || []).includes(id); select.append(option);
+        const isSelected = skillId ? (agent.skill_ids || []).includes(skillId) : false;
+
+        if (select) {
+          const option = text("option", agent.name || agent.id);
+          option.value = agent.id;
+          option.selected = isSelected;
+          select.append(option);
+        }
+
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `ma-cb-skill-agent-${agent.id}`;
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `ma-cb-skill-agent-${agent.id}`;
+          cb.value = agent.id;
+          cb.checked = isSelected;
+
+          const labelSpan = text("span", agent.name || agent.id);
+          labelSpan.className = "ma-cb-label";
+
+          const badgeSpan = text("span", agent.id);
+          badgeSpan.className = "ma-cb-badge";
+
+          cb.onchange = () => {
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (select) {
+              const opt = Array.from(select.options).find(o => o.value === agent.id);
+              if (opt) opt.selected = cb.checked;
+            }
+          };
+
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
       });
-      el("ma-skill-name").focus();
     },
 
     closeMultiAgentSkillEditor() {
       this.resetMultiAgentSkillDesign();
       this.multiAgentEditingSkillID = null;
-      el("ma-skill-editor").hidden = true;
+      this.closeModal("modal-skill-editor");
+      const editor = el("ma-skill-editor");
+      if (editor) editor.hidden = true;
     },
 
     resetMultiAgentSkillDesign() {
@@ -3571,8 +3625,11 @@
       this.resetMultiAgentExpertDesign();
       const agent = this.multiAgentConfig.agents.find(item => item.id === id);
       this.multiAgentEditingID = agent?.id || null;
-      el("ma-agent-editor").hidden = false;
-      el("ma-agent-editor-title").textContent = agent ? `编辑 Agent：${agent.name || agent.id}` : "新增 Agent";
+      this.openModal("modal-agent-editor");
+      const editor = el("ma-agent-editor");
+      if (editor) editor.hidden = false;
+      const titleEl = el("ma-agent-editor-title");
+      if (titleEl) titleEl.textContent = agent ? `编辑 Agent：${agent.name || agent.id}` : "新增 Agent";
       el("ma-save-agent").textContent = agent ? "保存 Agent 修改" : "添加 Agent 到配置";
       el("ma-agent-editor-message").textContent = "";
 
@@ -3587,11 +3644,7 @@
         if (regenBtn) regenBtn.style.display = "inline-block";
       }
 
-      const skillSelect = el("ma-agent-skills"); skillSelect.replaceChildren();
-      (this.multiAgentConfig.skills || []).forEach(skill => {
-        const option = text("option", `${skill.name} · ${skill.id}`); option.value = skill.id;
-        option.selected = (agent?.skill_ids || []).includes(skill.id); skillSelect.append(option);
-      });
+      this.renderMultiAgentAgentSkillChoices(agent?.skill_ids || []);
       el("ma-agent-name").value = agent?.name || "";
       el("ma-agent-instructions").value = agent?.instructions || "";
       el("ma-agent-knowledge").value = agent?.knowledge || "";
@@ -3599,13 +3652,66 @@
       this.renderMultiAgentRuntimeChoices(agent?.runtime_ids || []);
       this.renderMultiAgentExecutorChoices(agent?.executor_id || "");
       this.toggleMultiAgentExecutor();
-      el("ma-agent-editor").scrollIntoView({ block: "nearest", behavior: "smooth" });
-      el("ma-agent-name").focus();
+      setTimeout(() => {
+        const nameInput = el("ma-agent-name");
+        if (nameInput) nameInput.focus();
+      }, 50);
+    },
+
+    renderMultiAgentAgentSkillChoices(selectedSkillIDs) {
+      const select = el("ma-agent-skills");
+      const container = el("ma-agent-skills-checkboxes");
+      const chosen = new Set(selectedSkillIDs || []);
+      if (select) select.replaceChildren();
+      if (container) container.replaceChildren();
+
+      (this.multiAgentConfig.skills || []).forEach(skill => {
+        const isSelected = chosen.has(skill.id);
+
+        if (select) {
+          const option = text("option", `${skill.name} · ${skill.id}`);
+          option.value = skill.id;
+          option.selected = isSelected;
+          select.append(option);
+        }
+
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `ma-cb-agent-skill-${skill.id}`;
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `ma-cb-agent-skill-${skill.id}`;
+          cb.value = skill.id;
+          cb.checked = isSelected;
+
+          const labelSpan = text("span", skill.name || skill.id);
+          labelSpan.className = "ma-cb-label";
+
+          const badgeSpan = text("span", skill.id);
+          badgeSpan.className = "ma-cb-badge";
+
+          cb.onchange = () => {
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (select) {
+              const opt = Array.from(select.options).find(o => o.value === skill.id);
+              if (opt) opt.selected = cb.checked;
+            }
+          };
+
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
+      });
     },
 
     closeMultiAgentExpertEditor() {
       this.resetMultiAgentExpertDesign();
-      el("ma-agent-editor").hidden = true;
+      this.closeModal("modal-agent-editor");
+      const editor = el("ma-agent-editor");
+      if (editor) editor.hidden = true;
       this.multiAgentEditingID = null;
     },
 
@@ -3698,6 +3804,7 @@
       el("ma-agent-instructions").value = draft.instructions;
       el("ma-agent-knowledge").value = draft.knowledge || "";
       Array.from(el("ma-agent-skills").options).forEach(option => { option.selected = selected.has(option.value); });
+      this.renderMultiAgentAgentSkillChoices(Array.from(selected));
       el("ma-agent-design-apply").disabled = true;
       this.multiAgentDesignResult = null;
       el("ma-agent-design-status").textContent = "已回填审核通过的草稿。请检查后保存 Agent 配置。";
@@ -3709,13 +3816,58 @@
 
     renderMultiAgentRuntimeChoices(selectedIDs) {
       const select = el("ma-agent-runtimes");
-      const chosen = selectedIDs || Array.from(select.selectedOptions).map(option => option.value);
-      select.replaceChildren();
+      const container = el("ma-agent-runtimes-checkboxes");
+      const chosen = selectedIDs || (select ? Array.from(select.selectedOptions).map(option => option.value) : []);
+      if (select) select.replaceChildren();
+      if (container) container.replaceChildren();
+
       const ids = new Set([...this.multiAgentRuntimes.map(runtime => runtime.id), ...chosen]);
       ids.forEach(id => {
         const runtime = this.multiAgentRuntimes.find(item => item.id === id);
-        const option = text("option", `${runtime?.name || id} · ${runtime?.approved ? "已批准" : "未批准 / 不可用"} · ${id}`);
-        option.value = id; option.selected = chosen.includes(id); select.append(option);
+        const isApproved = runtime?.approved;
+        const rtName = runtime?.name || id;
+        const isSelected = chosen.includes(id);
+
+        if (select) {
+          const option = text("option", `${rtName} · ${isApproved ? "已批准" : "未批准 / 不可用"} · ${id}`);
+          option.value = id;
+          option.selected = isSelected;
+          select.append(option);
+        }
+
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `ma-cb-runtime-${id}`;
+
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `ma-cb-runtime-${id}`;
+          cb.value = id;
+          cb.checked = isSelected;
+
+          const labelSpan = text("span", rtName);
+          labelSpan.className = "ma-cb-label";
+
+          const badgeSpan = text("span", isApproved ? "已批准" : "未批准");
+          badgeSpan.className = "ma-cb-badge";
+          if (!isApproved) {
+            badgeSpan.style.background = "rgba(239, 68, 68, 0.2)";
+            badgeSpan.style.color = "#ef4444";
+          }
+
+          cb.onchange = () => {
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (select) {
+              const opt = Array.from(select.options).find(o => o.value === id);
+              if (opt) opt.selected = cb.checked;
+            }
+          };
+
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
       });
     },
 
@@ -3793,6 +3945,7 @@
               opt.selected = true;
             }
           }
+          this.renderMultiAgentRuntimeChoices();
         }
       }
     },

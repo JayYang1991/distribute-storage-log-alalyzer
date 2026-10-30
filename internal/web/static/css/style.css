@@ -5856,3 +5856,69 @@ th.sortable-th.sorted-desc .sort-indicator {
   #pane-ai-center .ma-form-grid { grid-template-columns: minmax(0, 1fr); }
   #pane-ai-center #input-know-filter { width: 100% !important; }
 }
+
+/* ========================================================
+   复选框网格与卡片流 (小队成员 / Skill分享 / Runtime环境)
+   ======================================================== */
+.ma-checkbox-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 8px;
+  max-height: 190px;
+  overflow-y: auto;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.ma-checkbox-card {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.ma-checkbox-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(99, 102, 241, 0.3);
+}
+
+.ma-checkbox-card.checked {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: rgba(99, 102, 241, 0.5);
+  color: var(--text-primary);
+}
+
+.ma-checkbox-card input[type="checkbox"] {
+  cursor: pointer;
+  accent-color: #6366f1;
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.ma-checkbox-card .ma-cb-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.ma-checkbox-card .ma-cb-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  background: rgba(99, 102, 241, 0.2);
+  color: #818cf8;
+  flex-shrink: 0;
+}

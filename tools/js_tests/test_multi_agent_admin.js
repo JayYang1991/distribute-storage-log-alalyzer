@@ -24,12 +24,19 @@ function browser() {
     setAttribute(name, value) { this.attributes[name] = value; }
     scrollIntoView() {} focus() {}
     classes = new Set();
+    get className() { return [...this.classes].join(" "); }
+    set className(v) { this.classes = new Set(String(v || "").split(/\s+/).filter(Boolean)); }
     classList = {
+      add: (...names) => names.forEach(n => this.classes.add(n)),
+      remove: (...names) => names.forEach(n => this.classes.delete(n)),
       toggle: (name, enabled) => {
-        if (enabled) this.classes.add(name); else this.classes.delete(name);
+        if (enabled !== undefined) {
+          if (enabled) this.classes.add(name); else this.classes.delete(name);
+        } else {
+          if (this.classes.has(name)) this.classes.delete(name); else this.classes.add(name);
+        }
       },
       contains: name => this.classes.has(name),
-      remove: name => this.classes.delete(name)
     };
   }
   const elements = new Map();
@@ -49,7 +56,30 @@ function browser() {
   for (const module of ["core", "rules", "multi_agent", "squads"]) vm.runInContext(fs.readFileSync(path.join(__dirname, `../../internal/web/static/js/modules/${module}.js`), "utf8"), context);
   const app = context.window.app;
   app.currentUser = { username: "admin", role: "admin" };
-  app.openModal = () => { throw new Error("multi-agent views must not open dialogs"); }; app.showNotification = () => {};
+  const originalOpenModal = app.openModal ? app.openModal.bind(app) : null;
+  const originalCloseModal = app.closeModal ? app.closeModal.bind(app) : null;
+  app.activeModals = new Set();
+  app.openModal = id => {
+    app.activeModals.add(id);
+    const m = get(id);
+    if (m) {
+      m.classes.add("active");
+      m.style.display = "flex";
+      m.hidden = false;
+    }
+    if (originalOpenModal) originalOpenModal(id);
+  };
+  app.closeModal = id => {
+    app.activeModals.delete(id);
+    const m = get(id);
+    if (m) {
+      m.classes.delete("active");
+      m.style.display = "none";
+      m.hidden = true;
+    }
+    if (originalCloseModal) originalCloseModal(id);
+  };
+  app.showNotification = () => {};
   for (const method of ["loadRules", "loadNoiseRules", "loadPreprocessRules", "loadChartScripts", "loadExtractScripts", "loadTools", "loadAIKnowledgeInline"]) app[method] = () => {};
   let published = { revision: 0, agents: [], bindings: [], sre_agent_id: "", general_agent_id: "" };
   const calls = [];
@@ -710,8 +740,10 @@ async function run() {
     // 3. Test openCreateSquadTaskModal and closeCreateSquadTaskModal
     let openedModalId = null;
     let closedModalId = null;
-    app.openModal = id => { openedModalId = id; };
-    app.closeModal = id => { closedModalId = id; };
+    const prevOpen = app.openModal.bind(app);
+    const prevClose = app.closeModal.bind(app);
+    app.openModal = id => { openedModalId = id; prevOpen(id); };
+    app.closeModal = id => { closedModalId = id; prevClose(id); };
 
     app.openCreateSquadTaskModal("squad-net");
     assert.equal(openedModalId, "modal-create-squad-task");
@@ -793,7 +825,91 @@ async function run() {
     app.filterSquadTasksTable();
     assert.equal(tbody.children.length, 1);
     assert(tbody.children[0].textContent.includes("没有符合当前筛选条件的小队任务"));
+
+    // 6. Test Modal Dialogs and Checkbox Cards for Squads, Skills, and Agents
+    // 6.1 Squad Editor Modal and Checkbox Grid
+    app.editAgentSquad("");
+    assert(app.activeModals.has("modal-squad-editor"), "opening squad editor must activate modal-squad-editor");
+    assert.equal(get("modal-squad-editor").classes.has("active"), true);
+    assert.equal(get("ma-squad-editor-title").textContent, "创建专家小队");
+
+    const squadCbContainer = get("ma-squad-members-checkboxes");
+    assert.equal(squadCbContainer.children.length, 3, "must render a checkbox card for each configured agent");
+    // SRE is the first agent (default leader)
+    assert(squadCbContainer.children[0].textContent.includes("👑 队长"));
+    assert(squadCbContainer.children[0].classes.has("checked"));
+
+    // Toggle the second agent (存储专家)
+    const cardAgentStorage = squadCbContainer.children[1];
+    const cbAgentStorage = cardAgentStorage.children[0];
+    assert.equal(cbAgentStorage.checked, false);
+    cbAgentStorage.checked = true;
+    cbAgentStorage.onchange();
+    assert(cardAgentStorage.classes.has("checked"));
+    const memberPicker = get("ma-squad-member-picker");
+    const optStorage = Array.from(memberPicker.options).find(o => o.value === "agent-storage");
+    assert.equal(optStorage.selected, true, "toggling checkbox card must sync to hidden select");
+
+    // Close squad editor
+    app.closeAgentSquadEditor();
+    assert(!app.activeModals.has("modal-squad-editor"), "closing squad editor must deactivate modal");
+
+    // 6.2 Skill Editor Modal and Checkbox Grid
+    app.editMultiAgentSkill("");
+    assert(app.activeModals.has("modal-skill-editor"), "opening skill editor must activate modal-skill-editor");
+    assert.equal(get("modal-skill-editor").classes.has("active"), true);
+    assert.equal(get("ma-skill-editor-title").textContent, "创建共享技能");
+
+    const skillCbContainer = get("ma-skill-agents-checkboxes");
+    assert.equal(skillCbContainer.children.length, 3, "must render a checkbox card for each agent");
+    // Check first agent for skill sharing
+    const skillCard0 = skillCbContainer.children[0];
+    const skillCb0 = skillCard0.children[0];
+    assert.equal(skillCb0.checked, false);
+    skillCb0.checked = true;
+    skillCb0.onchange();
+    assert(skillCard0.classes.has("checked"));
+    const skillAgentsSelect = get("ma-skill-agents");
+    assert.equal(skillAgentsSelect.children[0].selected, true, "toggling skill checkbox must sync hidden select");
+
+    app.closeMultiAgentSkillEditor();
+    assert(!app.activeModals.has("modal-skill-editor"), "closing skill editor must deactivate modal");
+
+    // 6.3 Agent Editor Modal and Checkbox Grid
+    app.multiAgentConfig.skills = [
+      { id: "skill-osd", name: "OSD排查技能" },
+      { id: "skill-net", name: "网络抓包技能" }
+    ];
+    app.editMultiAgentExpert("");
+    assert(app.activeModals.has("modal-agent-editor"), "opening agent editor must activate modal-agent-editor");
+    assert.equal(get("modal-agent-editor").classes.has("active"), true);
+    assert.equal(get("ma-agent-editor-title").textContent, "新增 Agent");
+
+    const agentSkillsContainer = get("ma-agent-skills-checkboxes");
+    assert.equal(agentSkillsContainer.children.length, 2, "must render checkbox card for each configured skill");
+    const agentSkillCard0 = agentSkillsContainer.children[0];
+    const agentSkillCb0 = agentSkillCard0.children[0];
+    agentSkillCb0.checked = true;
+    agentSkillCb0.onchange();
+    assert(agentSkillCard0.classes.has("checked"));
+    assert.equal(get("ma-agent-skills").children[0].selected, true);
+
+    // Runtime checkboxes
+    app.multiAgentRuntimes = [
+      { id: "rt-node1", name: "存储宿主节点1", approved: true },
+      { id: "rt-node2", name: "计算测试节点2", approved: false }
+    ];
+    app.renderMultiAgentRuntimeChoices(["rt-node1"]);
+    const runtimesContainer = get("ma-agent-runtimes-checkboxes");
+    assert.equal(runtimesContainer.children.length, 2);
+    assert(runtimesContainer.children[0].classes.has("checked"));
+    assert(!runtimesContainer.children[1].classes.has("checked"));
+    assert(runtimesContainer.children[0].textContent.includes("已批准"));
+    assert(runtimesContainer.children[1].textContent.includes("未批准"));
+
+    app.closeMultiAgentExpertEditor();
+    assert(!app.activeModals.has("modal-agent-editor"), "closing agent editor must deactivate modal");
   }
-  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, and squad UI refactor tests passed");
+  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, squad UI refactor, and modal/checkbox tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
