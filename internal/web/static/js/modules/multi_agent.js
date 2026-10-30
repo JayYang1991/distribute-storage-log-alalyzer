@@ -3323,12 +3323,16 @@
           return this.switchAICenterSubTab("runtimes");
         }
       }
-      if (!["agents", "squads", "skills", "bindings"].includes(tab)) tab = "agents";
+      if (tab === "squads") {
+        if (typeof this.switchTab === "function") {
+          return this.switchTab("squad-tasks");
+        }
+      }
+      if (!["agents", "skills", "bindings"].includes(tab)) tab = "agents";
       this.activeMultiAgentAdminTab = tab;
       clearTimeout(this.squadTaskTimer);
-      if (tab === "squads" && this.multiAgentConfig && typeof this.renderAgentSquads === "function") this.renderAgentSquads();
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
-      ["agents", "squads", "skills", "bindings"].forEach(name => {
+      ["agents", "skills", "bindings"].forEach(name => {
         const active = name === tab;
         const panel = el("ma-panel-" + name);
         if (panel) panel.hidden = !active;
@@ -3338,7 +3342,6 @@
           control.setAttribute("aria-selected", String(active));
         }
       });
-      if (tab === "squads" && this.multiAgentConfig) { this.loadSquadTasks(); this.populateSquadTaskArchives(); }
     },
 
     captureMultiAgentPolicy() {
@@ -3440,6 +3443,26 @@
         bindings.append(row);
       });
       this.populateMultiAgentPreviewArchives();
+      if (el("ma-kpi-binding-count")) el("ma-kpi-binding-count").textContent = `${cfg.bindings.length} 项`;
+      if (el("ma-binding-count-badge")) el("ma-binding-count-badge").textContent = `${cfg.bindings.length} 项分工`;
+      if (el("ma-kpi-sre-agent")) {
+        const sreAgent = cfg.agents.find(a => a.id === cfg.sre_agent_id);
+        el("ma-kpi-sre-agent").textContent = sreAgent ? (sreAgent.name || sreAgent.id) : "未配置";
+        el("ma-kpi-sre-agent").style.color = sreAgent ? "#10b981" : "var(--text-muted)";
+      }
+      if (el("ma-kpi-fallback-agent")) {
+        const fbAgent = cfg.agents.find(a => a.id === cfg.general_agent_id);
+        el("ma-kpi-fallback-agent").textContent = fbAgent ? (fbAgent.name || fbAgent.id) : "未配置";
+        el("ma-kpi-fallback-agent").style.color = fbAgent ? "#0284c7" : "var(--text-muted)";
+      }
+      if (el("ma-kpi-governance-summary")) {
+        const hours = cfg.job_timeout_hours || 12;
+        const calls = (cfg.inference_budget || {}).max_calls || 512;
+        el("ma-kpi-governance-summary").textContent = `全局 ${hours}h · ${calls}次`;
+      }
+      if (el("ma-bindings-empty")) {
+        el("ma-bindings-empty").style.display = cfg.bindings.length ? "none" : "block";
+      }
       this.renderMultiAgentConfigState();
     },
 
@@ -4145,11 +4168,33 @@
       this.markMultiAgentConfigDirty();
     },
 
+    openMultiAgentBindingEditor() {
+      const container = el("ma-binding-editor-container");
+      if (container) container.style.display = "block";
+      this.cancelMultiAgentBindingEdit();
+      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 新增组件分工配置";
+      const compInput = el("ma-binding-component");
+      if (compInput) compInput.focus();
+    },
+
+    toggleMultiAgentBindingPreview() {
+      const container = el("ma-binding-preview-container");
+      if (!container) return;
+      const isHidden = container.style.display === "none";
+      container.style.display = isHidden ? "block" : "none";
+      const btn = el("btn-toggle-binding-preview");
+      if (btn) btn.classList.toggle("btn-primary", isHidden);
+    },
+
     editMultiAgentBinding(index) {
       const cfg = this.multiAgentConfig;
       if (!cfg || !cfg.bindings || !cfg.bindings[index]) return;
       const binding = cfg.bindings[index];
       this.multiAgentEditingBindingIndex = index;
+
+      const container = el("ma-binding-editor-container");
+      if (container) container.style.display = "block";
+      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = `✏️ 编辑组件分工：${binding.component}`;
 
       el("ma-binding-component").value = binding.component || "";
       el("ma-binding-agent").value = binding.agent_id || "";
@@ -4180,6 +4225,7 @@
     },
 
     cancelMultiAgentBindingEdit() {
+      const wasEditing = this.multiAgentEditingBindingIndex >= 0;
       this.multiAgentEditingBindingIndex = -1;
       el("ma-binding-component").value = "";
       el("ma-binding-agent").value = "";
@@ -4188,6 +4234,10 @@
       el("ma-binding-include").value = "";
       el("ma-binding-exclude").value = "";
       this.onMultiAgentBindingModeChange();
+
+      const container = el("ma-binding-editor-container");
+      if (container && wasEditing) container.style.display = "none";
+      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 编辑组件分工配置";
 
       const btnSave = el("btn-save-binding");
       if (btnSave) btnSave.textContent = "添加 / 保存组件分工";

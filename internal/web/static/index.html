@@ -47,7 +47,7 @@
         </div>
         <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
           <span class="icon">🤖</span>
-          <span>AI 与 Agent 中心</span>
+          <span>AI 配置中心</span>
         </div>
         <div class="nav-item" data-tab="squad-tasks" data-role="all">
           <span class="icon">👥</span>
@@ -898,10 +898,10 @@
 
       </section>
 
-        <!-- 6. AI 与 Agent 中心 Tab (新建分组) -->
+        <!-- 6. AI 配置中心 Tab (原 AI 与 Agent 中心) -->
         <section class="tab-pane" id="pane-ai-center" style="display: none;">
-          <!-- AI 与 Agent 中心 顶部分段子导航 -->
-          <div class="ai-center-subtab-bar" role="tablist" aria-label="AI 与 Agent 中心分类" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
+          <!-- AI 配置中心 顶部分段子导航 -->
+          <div class="ai-center-subtab-bar" role="tablist" aria-label="AI 配置中心分类" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
             <button type="button" id="ai-subtab-btn-ai-knowledge" role="tab" aria-selected="true" aria-controls="rules-view-ai-knowledge" class="btn btn-sm btn-primary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('ai-knowledge')">
               🤖 AI 模型与知识配置
             </button>
@@ -969,7 +969,6 @@
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar ai-admin-navigation" role="tablist" aria-label="Agent 与协作分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
-                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-squads" role="tab" aria-selected="false" aria-controls="ma-panel-squads" onclick="app.switchMultiAgentAdminTab('squads')">小队与任务</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库</button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
               </div>
@@ -979,210 +978,235 @@
                   <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，分别创建组件专家和 SRE 汇总专家。</p></div>
                 </div>
               </section>
-              <section id="ma-panel-squads" role="tabpanel" aria-labelledby="ma-tab-squads" hidden>
-                <!-- 小队态势 KPI 概览胶囊栏 -->
-                <div id="ma-squad-kpi-ribbon" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
-                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(99, 102, 241, 0.04); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: var(--radius-sm);">
-                    <span style="font-size: 22px;">👥</span>
-                    <div>
-                      <div style="font-size: 11px; color: var(--text-muted);">已配置小队</div>
-                      <div style="font-size: 16px; font-weight: 700; color: #6366f1;" id="ma-kpi-squads-count">0</div>
-                    </div>
-                  </div>
-                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(16, 185, 129, 0.04); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: var(--radius-sm);">
-                    <span style="font-size: 22px;">⚡</span>
-                    <div>
-                      <div style="font-size: 11px; color: var(--text-muted);">进行中任务</div>
-                      <div style="font-size: 16px; font-weight: 700; color: #10b981;" id="ma-kpi-tasks-running">0</div>
-                    </div>
-                  </div>
-                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(14, 165, 233, 0.04); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: var(--radius-sm);">
-                    <span style="font-size: 22px;">✅</span>
-                    <div>
-                      <div style="font-size: 11px; color: var(--text-muted);">已完成任务</div>
-                      <div style="font-size: 16px; font-weight: 700; color: #0284c7;" id="ma-kpi-tasks-done">0</div>
-                    </div>
-                  </div>
-                </div>
-
-                <!-- 协作与诊断小队自适应卡片网格 -->
-                <div class="card" style="margin-bottom: 16px;">
-                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                      <h4 class="card-title" style="margin: 0;">👥 协作与诊断小队</h4>
-                      <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
-                    </div>
-                    <button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button>
-                  </div>
-                  <div class="card-body" style="padding: 14px;">
-                    <div id="ma-squad-list" class="ma-squad-card-grid"></div>
-                  </div>
-                </div>
-
-                <!-- 小队任务现代化数据表格 -->
-                <div class="card" style="margin-bottom: 16px;">
-                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                      <h4 class="card-title" style="margin: 0;">📋 小队协同任务档案</h4>
-                      <span id="ma-squad-tasks-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 条任务</span>
-                    </div>
-                    <div style="display: flex; gap: 8px; align-items: center;">
-                      <button class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
-                      <button class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
-                    </div>
-                  </div>
-                  <div class="card-body" style="padding: 12px 14px;">
-                    <!-- 搜索与筛选工具栏 -->
-                    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
-                      <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 快速搜索任务标题、ID、小队..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
-                      <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 140px; font-size: 12px; padding: 5px 10px;">
-                        <option value="all">全部执行状态</option>
-                        <option value="in_progress">🟢 执行中</option>
-                        <option value="done">⚪ 已完成</option>
-                        <option value="failed">🔴 失败</option>
-                        <option value="blocked">⚠️ 阻塞</option>
-                      </select>
-                    </div>
-                    <!-- 表格容器 -->
-                    <div class="table-responsive" style="margin: 0; border: 1px solid var(--border-color); border-radius: 4px;">
-                      <table class="data-table" id="ma-squad-task-table" style="width: 100%; font-size: 12.5px; border-collapse: collapse;">
-                        <thead>
-                          <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
-                            <th style="padding: 8px 12px; width: 130px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务 ID</th>
-                            <th style="padding: 8px 12px; min-width: 200px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务标题与目标</th>
-                            <th style="padding: 8px 12px; width: 150px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行小队</th>
-                            <th style="padding: 8px 12px; width: 160px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">关联归档</th>
-                            <th style="padding: 8px 12px; width: 90px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态</th>
-                            <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">创建时间</th>
-                            <th style="padding: 8px 12px; width: 190px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
-                          </tr>
-                        </thead>
-                        <tbody id="ma-squad-tasks">
-                          <!-- JS 动态渲染行 -->
-                        </tbody>
-                      </table>
-                      <div id="ma-squad-tasks-empty" style="display: none; padding: 36px 20px; text-align: center;">
-                        <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
-                        <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
-                        <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-
-                <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
-                  <p id="ma-squad-task-status" role="status"></p>
-                  <pre id="ma-squad-task-result" style="white-space:pre-wrap; max-height:400px; overflow:auto;"></pre>
-                  <div id="ma-squad-task-stages"></div>
-                  <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
-                </div></div>
-              </section>
               <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
                 <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
                   <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent。保存后的更新随新诊断任务下发到客户端工作空间；运行中的任务保留原版本。</p><div id="ma-skill-list"></div></div></div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
-                <div class="card"><div class="card-header"><h4 class="card-title">组件与 Agent 分工</h4></div><div class="card-body">
-                  <p class="ma-hint">组件名称与业务流阶段一致；未填写组件时，业务流依次使用目标模块或阶段名称。可为每个组件独立配置日志文件访问范围（包含与排除规则）。</p>
-                  <div class="ma-form-grid">
-                    <label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD"></label>
-                    <label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label>
-                    <label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label>
-                    <label>规则模式<select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()"><option value="custom">自定义规则（推荐）</option><option value="legacy">旧版自动匹配（兼容模式）</option></select></label>
-                  </div>
-                  <div id="ma-binding-custom-rules" style="margin-top: 10px;">
-                    <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;">
-                      <span class="ma-hint" style="margin: 0; font-weight: 500;">文件访问范围规则（基于归档相对路径，多条允许取并集，排除优先）：</span>
-                      <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-add-common-presets" onclick="app.addMultiAgentCommonPresets()">➕ 添加公共日志预设 (messages/syslog/dmesg/conf)</button>
-                    </div>
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                      <div>
-                        <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
-                          <textarea id="ma-binding-include" class="form-control" rows="4" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
-                        </label>
-                      </div>
-                      <div>
-                        <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
-                          <textarea id="ma-binding-exclude" class="form-control" rows="4" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
-                        </label>
-                      </div>
+                <!-- 分工态势概览胶囊栏 (参考小队与任务优化) -->
+                <div id="ma-binding-kpi-ribbon" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
+                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(99, 102, 241, 0.04); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: var(--radius-sm);">
+                    <span style="font-size: 22px;">🧩</span>
+                    <div>
+                      <div style="font-size: 11px; color: var(--text-muted);">已覆盖组件</div>
+                      <div style="font-size: 16px; font-weight: 700; color: #6366f1;" id="ma-kpi-binding-count">0 项</div>
                     </div>
                   </div>
-                  <div style="display: flex; gap: 8px; align-items: center; margin-top: 10px; flex-wrap: wrap;">
-                    <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
-                    <button class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.cancelMultiAgentBindingEdit()" style="display: none;">取消编辑</button>
-                    <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
+                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(16, 185, 129, 0.04); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: var(--radius-sm);">
+                    <span style="font-size: 22px;">🛡️</span>
+                    <div>
+                      <div style="font-size: 11px; color: var(--text-muted);">SRE 汇总专家</div>
+                      <div style="font-size: 14px; font-weight: 700; color: #10b981; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="ma-kpi-sre-agent">未配置</div>
+                    </div>
                   </div>
+                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(14, 165, 233, 0.04); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: var(--radius-sm);">
+                    <span style="font-size: 22px;">⚖️</span>
+                    <div>
+                      <div style="font-size: 11px; color: var(--text-muted);">通用兜底专家</div>
+                      <div style="font-size: 14px; font-weight: 700; color: #0284c7; max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" id="ma-kpi-fallback-agent">未配置</div>
+                    </div>
+                  </div>
+                  <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(245, 158, 11, 0.04); border: 1px solid rgba(245, 158, 11, 0.2); border-radius: var(--radius-sm);">
+                    <span style="font-size: 22px;">⏱️</span>
+                    <div>
+                      <div style="font-size: 11px; color: var(--text-muted);">治理时限与上限</div>
+                      <div style="font-size: 13px; font-weight: 700; color: #f59e0b;" id="ma-kpi-governance-summary">全局 12h · 512次</div>
+                    </div>
+                  </div>
+                </div>
 
-                  <!-- 规则匹配预览与迁移对比面板 -->
-                  <div class="card" style="margin-top: 16px; border: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.4);">
-                    <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                      <h5 class="card-title" style="margin: 0; font-size: 0.95rem;">🔍 文件访问匹配预览与迁移对比</h5>
-                      <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                        <label style="margin: 0; display: flex; align-items: center; gap: 6px; font-size: 0.85rem;">
-                          选择归档：
-                          <select id="ma-preview-archive" class="form-control" style="width: auto; min-width: 180px; padding: 4px 8px; height: 32px;"></select>
-                        </label>
-                        <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-run-preview" onclick="app.runMultiAgentFilePreview(1)">执行匹配预览</button>
-                      </div>
+                <!-- 卡片 1: 业务组件分工与责任链 -->
+                <div class="card" style="margin-bottom: 16px;">
+                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <h4 class="card-title" style="margin: 0;">🧩 业务组件与 Agent 责任链分工</h4>
+                      <span id="ma-binding-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 项分工</span>
                     </div>
-                    <div class="card-body" id="ma-preview-panel" style="display: none;">
-                      <div id="ma-preview-summary" style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: 0.85rem;"></div>
-                      <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
-                        <div class="btn-group" role="group" aria-label="预览过滤">
-                          <button type="button" class="btn btn-secondary btn-xs active" id="btn-prev-filter-all" onclick="app.setMultiAgentPreviewFilter('all')">全部文件</button>
-                          <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-allowed" onclick="app.setMultiAgentPreviewFilter('allowed')">仅允许</button>
-                          <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-denied" onclick="app.setMultiAgentPreviewFilter('denied')">仅拒绝</button>
+                    <div style="display: flex; gap: 8px; align-items: center;">
+                      <button type="button" class="btn btn-secondary btn-sm" id="btn-toggle-binding-preview" onclick="app.toggleMultiAgentBindingPreview()">🔍 文件匹配预览</button>
+                      <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-open-binding-editor" onclick="app.openMultiAgentBindingEditor()">＋ 添加组件分工</button>
+                    </div>
+                  </div>
+                  <div class="card-body" style="padding: 14px;">
+                    <p class="ma-hint" style="margin-top: 0; margin-bottom: 12px;">业务组件与业务流阶段一致；未填写组件时依次使用目标模块或阶段名称。支持为每个组件独立配置日志文件访问范围白名单与排除规则。</p>
+
+                    <!-- 可折叠/按需聚焦的组件分工编辑卡片 -->
+                    <div id="ma-binding-editor-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3); background: rgba(99, 102, 241, 0.03);">
+                      <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: rgba(0, 0, 0, 0.1);">
+                        <h5 class="card-title" id="ma-binding-editor-title" style="font-size: 13px; margin: 0;">➕ 编辑组件分工配置</h5>
+                        <button type="button" class="btn btn-secondary btn-xs" onclick="app.cancelMultiAgentBindingEdit()">✖ 关闭</button>
+                      </div>
+                      <div class="card-body" style="padding: 14px;">
+                        <div class="ma-form-grid">
+                          <label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD"></label>
+                          <label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label>
+                          <label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label>
+                          <label>规则模式<select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()"><option value="custom">自定义规则（推荐）</option><option value="legacy">旧版自动匹配（兼容模式）</option></select></label>
                         </div>
-                        <div id="ma-preview-pagination" style="display: flex; gap: 6px; align-items: center; font-size: 0.85rem;"></div>
+                        <div id="ma-binding-custom-rules" style="margin-top: 10px;">
+                          <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;">
+                            <span class="ma-hint" style="margin: 0; font-weight: 500;">文件访问范围规则（基于归档相对路径，多条允许取并集，排除优先）：</span>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-add-common-presets" onclick="app.addMultiAgentCommonPresets()">➕ 添加公共日志预设 (messages/syslog/dmesg/conf)</button>
+                          </div>
+                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+                            <div>
+                              <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
+                                <textarea id="ma-binding-include" class="form-control" rows="4" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
+                              </label>
+                            </div>
+                            <div>
+                              <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
+                                <textarea id="ma-binding-exclude" class="form-control" rows="4" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
+                              </label>
+                            </div>
+                          </div>
+                        </div>
+                        <div style="display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap;">
+                          <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
+                          <button class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.cancelMultiAgentBindingEdit()" style="display: none;">取消编辑</button>
+                          <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
+                        </div>
                       </div>
-                      <div class="table-responsive" style="max-height: 280px; overflow-y: auto;">
-                        <table style="font-size: 0.82rem;">
-                          <thead>
-                            <tr>
-                              <th style="width: 45%;">相对路径</th>
-                              <th style="width: 12%;">状态</th>
-                              <th style="width: 28%;">命中规则 / 原因</th>
-                              <th style="width: 15%;">旧规则对比</th>
-                            </tr>
-                          </thead>
-                          <tbody id="ma-preview-table-body"></tbody>
-                        </table>
+                    </div>
+
+                    <!-- 规则匹配预览与迁移对比面板 (可按需展开) -->
+                    <div id="ma-binding-preview-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.4);">
+                      <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                        <h5 class="card-title" style="margin: 0; font-size: 0.95rem;">🔍 文件访问匹配预览与迁移对比</h5>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                          <label style="margin: 0; display: flex; align-items: center; gap: 6px; font-size: 0.85rem;">
+                            选择归档：
+                            <select id="ma-preview-archive" class="form-control" style="width: auto; min-width: 180px; padding: 4px 8px; height: 32px;"></select>
+                          </label>
+                          <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-run-preview" onclick="app.runMultiAgentFilePreview(1)">执行匹配预览</button>
+                        </div>
+                      </div>
+                      <div class="card-body" id="ma-preview-panel" style="display: none;">
+                        <div id="ma-preview-summary" style="display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; font-size: 0.85rem;"></div>
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 8px;">
+                          <div class="btn-group" role="group" aria-label="预览过滤">
+                            <button type="button" class="btn btn-secondary btn-xs active" id="btn-prev-filter-all" onclick="app.setMultiAgentPreviewFilter('all')">全部文件</button>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-allowed" onclick="app.setMultiAgentPreviewFilter('allowed')">仅允许</button>
+                            <button type="button" class="btn btn-secondary btn-xs" id="btn-prev-filter-denied" onclick="app.setMultiAgentPreviewFilter('denied')">仅拒绝</button>
+                          </div>
+                          <div id="ma-preview-pagination" style="display: flex; gap: 6px; align-items: center; font-size: 0.85rem;"></div>
+                        </div>
+                        <div class="table-responsive" style="max-height: 280px; overflow-y: auto;">
+                          <table style="font-size: 0.82rem;">
+                            <thead>
+                              <tr>
+                                <th style="width: 45%;">相对路径</th>
+                                <th style="width: 12%;">状态</th>
+                                <th style="width: 28%;">命中规则 / 原因</th>
+                                <th style="width: 15%;">旧规则对比</th>
+                              </tr>
+                            </thead>
+                            <tbody id="ma-preview-table-body"></tbody>
+                          </table>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!-- 现代化组件分工列表表格 -->
+                    <div class="table-responsive" style="border: 1px solid var(--border-color); border-radius: 4px;">
+                      <table class="data-table" id="ma-binding-table" style="width: 100%; font-size: 12.5px; border-collapse: collapse;">
+                        <thead>
+                          <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
+                            <th style="padding: 8px 12px; width: 180px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">业务组件</th>
+                            <th style="padding: 8px 12px; width: 170px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">主分析 Agent</th>
+                            <th style="padding: 8px 12px; width: 170px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">备用 Agent</th>
+                            <th style="padding: 8px 12px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">文件访问范围规则</th>
+                            <th style="padding: 8px 12px; width: 120px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
+                          </tr>
+                        </thead>
+                        <tbody id="ma-bindings"></tbody>
+                      </table>
+                      <div id="ma-bindings-empty" style="display: none; padding: 32px 20px; text-align: center;">
+                        <div style="font-size: 26px; margin-bottom: 6px;">🧩</div>
+                        <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无组件分工配置</p>
+                        <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“＋ 添加组件分工”为系统组件指定主备分析 Agent 与访问范围</p>
                       </div>
                     </div>
                   </div>
+                </div>
 
-                  <div class="table-responsive" style="margin-top: 16px;">
-                    <table>
-                      <thead>
-                        <tr>
-                          <th>业务组件</th>
-                          <th>主分析 Agent</th>
-                          <th>备用 Agent</th>
-                          <th>文件访问范围</th>
-                          <th>操作</th>
-                        </tr>
-                      </thead>
-                      <tbody id="ma-bindings"></tbody>
-                    </table>
+                <!-- 卡片 2: SRE 全局汇总与韧性兜底策略 (参考小队与任务优化为三列参数卡片) -->
+                <div class="card" style="margin-bottom: 16px;">
+                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <h4 class="card-title" style="margin: 0;">🛡️ SRE 全局汇总与韧性兜底策略</h4>
+                      <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 11px;">全局治理</span>
+                    </div>
                   </div>
-                </div></div>
-                <div class="card"><div class="card-header"><h4 class="card-title">SRE 汇总与兜底策略</h4></div><div class="card-body">
-                  <div class="ma-form-grid">
-                    <label>SRE 汇总 Agent<select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
-                    <label>通用兜底 Agent<select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select></label>
-                    <label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>单次 Agent 执行超时（秒）<input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>全局诊断总时限（小时）<input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="12" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>任务模型调用上限<input id="ma-budget-calls" class="form-control" type="number" min="1" max="100000" value="512" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>任务累计输入 Token 预留上限<input id="ma-budget-input" class="form-control" type="number" min="1" max="1000000000" value="16000000" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>任务累计输出 Token 预留上限<input id="ma-budget-output" class="form-control" type="number" min="1" max="1000000000" value="4000000" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <label>任务成本预留上限（微美元，0 关闭）<input id="ma-budget-cost" class="form-control" type="number" min="0" max="1000000000000" value="0" onchange="app.markMultiAgentConfigDirty()"></label>
-                    <small>额度为各 Agent 共用的累计预留，失败请求不返还。原生 CLI 仅计平台可见调用；硬成本上限要求精确计数和已配置单价。保存预算配置后客户端需支持协议 v3。</small>
-                    <label>互证辩论轮次上限（1~5 轮）<input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()"></label>
+                  <div class="card-body" style="padding: 14px;">
+                    <div class="ma-sre-policy-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
+                      <!-- 组 1: 核心角色指派 -->
+                      <div class="card" style="background: rgba(0, 0, 0, 0.12); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color);">
+                          <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #10b981;">🎯 核心指派 (Core Roles)</h5>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+                          <label class="ma-field" style="margin: 0;">SRE 汇总 Agent
+                            <select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select>
+                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 3px; display: block;">负责多组件分析汇总与最终因果收敛</span>
+                          </label>
+                          <label class="ma-field" style="margin: 0;">通用兜底 Agent
+                            <select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select>
+                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 3px; display: block;">未命中组件或主备均失效时的应急专家</span>
+                          </label>
+                        </div>
+                      </div>
+
+                      <!-- 组 2: 执行时限控制 -->
+                      <div class="card" style="background: rgba(0, 0, 0, 0.12); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color);">
+                          <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #0284c7;">⏱️ 执行时限控制 (Timeouts & SLAs)</h5>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+                          <label class="ma-field" style="margin: 0;">每级排队时限（秒）
+                            <input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()">
+                          </label>
+                          <label class="ma-field" style="margin: 0;">单次 Agent 执行超时（秒）
+                            <input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()">
+                          </label>
+                          <label class="ma-field" style="margin: 0;">全局诊断总时限（小时）
+                            <input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="12" onchange="app.markMultiAgentConfigDirty()">
+                          </label>
+                        </div>
+                      </div>
+
+                      <!-- 组 3: 预算预留与辩论门禁 -->
+                      <div class="card" style="background: rgba(0, 0, 0, 0.12); border: 1px solid var(--border-color); border-radius: 4px;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color);">
+                          <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #f59e0b;">💰 预算预留与辩论门禁 (Guards)</h5>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                            <label class="ma-field" style="margin: 0;">调用上限 (次)
+                              <input id="ma-budget-calls" class="form-control" type="number" min="1" max="100000" value="512" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;">辩论轮次上限 (轮)
+                              <input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                          </div>
+                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                            <label class="ma-field" style="margin: 0;">输入 Token 上限
+                              <input id="ma-budget-input" class="form-control" type="number" min="1" max="1000000000" value="16000000" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;">输出 Token 上限
+                              <input id="ma-budget-output" class="form-control" type="number" min="1" max="1000000000" value="4000000" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                          </div>
+                          <label class="ma-field" style="margin: 0;">成本预留上限 (微美元，0 关闭)
+                            <input id="ma-budget-cost" class="form-control" type="number" min="0" max="1000000000000" value="0" onchange="app.markMultiAgentConfigDirty()">
+                          </label>
+                        </div>
+                      </div>
+                    </div>
+
+                    <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 7200 秒/2 小时），全局时限控制全流程最长耗时（默认 12 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
                   </div>
-                  <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 7200 秒/2 小时），全局时限控制全流程最长耗时（默认 12 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
-                </div></div>
+                </div>
               </section>
               </fieldset>
             </div>
@@ -1446,21 +1470,122 @@
           </div>
         </section>
 
-        <!-- 8. 基准差分对比 Tab -->
+        <!-- 8. AI 小队任务 Tab (整合原 Agent 与协作中的小队与任务) -->
         <section class="tab-pane" id="pane-squad-tasks" style="display: none;">
-          <div class="card">
-            <div class="card-header"><h3 class="card-title">👥 AI 小队任务 · 全局查看</h3><button class="btn btn-secondary btn-sm" onclick="app.loadGlobalSquadTasks()">刷新任务</button></div>
-            <div class="card-body">
-              <p>查看所有创建者的小队任务、执行进度与交付结果。仅管理员和任务创建者可以停止或删除任务。每 5 秒自动刷新。</p>
-              <div class="ma-actions">
-                <label>任务状态 <select id="global-squad-status" class="form-control" onchange="app.renderGlobalSquadTasks()"><option value="">全部状态</option><option value="in_progress">正在执行</option><option value="done">已完成</option><option value="todo">待执行</option><option value="blocked">等待人工处理</option><option value="failed">执行失败</option><option value="cancelled">已停止</option></select></label>
-                <label>搜索任务 <input id="global-squad-search" class="form-control" placeholder="标题、小队、创建者或任务 ID" oninput="app.renderGlobalSquadTasks()"></label>
+          <section id="ma-panel-squads" aria-label="AI 小队任务与协同中心">
+            <!-- 小队态势 KPI 概览胶囊栏 -->
+            <div id="ma-squad-kpi-ribbon" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
+              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(99, 102, 241, 0.04); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: var(--radius-sm);">
+                <span style="font-size: 22px;">👥</span>
+                <div>
+                  <div style="font-size: 11px; color: var(--text-muted);">已配置小队</div>
+                  <div style="font-size: 16px; font-weight: 700; color: #6366f1;" id="ma-kpi-squads-count">0</div>
+                </div>
               </div>
-              <p id="global-squad-message" role="status"></p>
-              <div id="global-squad-list"></div>
-              <div class="ma-actions"><button id="global-squad-prev" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(-1)">上一页</button><span id="global-squad-page"></span><button id="global-squad-next" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(1)">下一页</button></div>
+              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(16, 185, 129, 0.04); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: var(--radius-sm);">
+                <span style="font-size: 22px;">⚡</span>
+                <div>
+                  <div style="font-size: 11px; color: var(--text-muted);">进行中任务</div>
+                  <div style="font-size: 16px; font-weight: 700; color: #10b981;" id="ma-kpi-tasks-running">0</div>
+                </div>
+              </div>
+              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(14, 165, 233, 0.04); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: var(--radius-sm);">
+                <span style="font-size: 22px;">✅</span>
+                <div>
+                  <div style="font-size: 11px; color: var(--text-muted);">已完成任务</div>
+                  <div style="font-size: 16px; font-weight: 700; color: #0284c7;" id="ma-kpi-tasks-done">0</div>
+                </div>
+              </div>
             </div>
-          </div>
+
+            <!-- 协作与诊断小队自适应卡片网格 -->
+            <div class="card" style="margin-bottom: 16px;">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <h4 class="card-title" style="margin: 0;">👥 协作与诊断小队</h4>
+                  <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
+                </div>
+                <button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button>
+              </div>
+              <div class="card-body" style="padding: 14px;">
+                <div id="ma-squad-list" class="ma-squad-card-grid"></div>
+              </div>
+            </div>
+
+            <!-- 小队任务现代化数据表格 -->
+            <div class="card" style="margin-bottom: 16px;">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <h4 class="card-title" style="margin: 0;">📋 小队协同任务档案</h4>
+                  <span id="ma-squad-tasks-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 条任务</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
+                  <button class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
+                </div>
+              </div>
+              <div class="card-body" style="padding: 12px 14px;">
+                <!-- 搜索与筛选工具栏 -->
+                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
+                  <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 快速搜索任务标题、ID、小队..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
+                  <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 140px; font-size: 12px; padding: 5px 10px;">
+                    <option value="all">全部执行状态</option>
+                    <option value="in_progress">🟢 执行中</option>
+                    <option value="done">⚪ 已完成</option>
+                    <option value="failed">🔴 失败</option>
+                    <option value="blocked">⚠️ 阻塞</option>
+                  </select>
+                </div>
+                <!-- 表格容器 -->
+                <div class="table-responsive" style="margin: 0; border: 1px solid var(--border-color); border-radius: 4px;">
+                  <table class="data-table" id="ma-squad-task-table" style="width: 100%; font-size: 12.5px; border-collapse: collapse;">
+                    <thead>
+                      <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
+                        <th style="padding: 8px 12px; width: 130px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务 ID</th>
+                        <th style="padding: 8px 12px; min-width: 200px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务标题与目标</th>
+                        <th style="padding: 8px 12px; width: 150px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行小队</th>
+                        <th style="padding: 8px 12px; width: 160px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">关联归档</th>
+                        <th style="padding: 8px 12px; width: 90px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态</th>
+                        <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">创建时间</th>
+                        <th style="padding: 8px 12px; width: 190px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
+                      </tr>
+                    </thead>
+                    <tbody id="ma-squad-tasks">
+                      <!-- JS 动态渲染行 -->
+                    </tbody>
+                  </table>
+                  <div id="ma-squad-tasks-empty" style="display: none; padding: 36px 20px; text-align: center;">
+                    <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
+                    <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
+                    <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 任务详情与执行结果 -->
+            <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
+              <p id="ma-squad-task-status" role="status"></p>
+              <pre id="ma-squad-task-result" style="white-space:pre-wrap; max-height:400px; overflow:auto;"></pre>
+              <div id="ma-squad-task-stages"></div>
+              <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
+            </div></div>
+
+            <!-- 全局小队任务列表与历史分页兼容区域 -->
+            <details style="margin-top: 14px; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px 14px; background: rgba(0, 0, 0, 0.08);">
+              <summary style="font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none;">🌐 全局任务原始查看与审计流水 (点击展开)</summary>
+              <div style="margin-top: 10px;">
+                <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">全局查看所有创建者的小队任务、执行进度与交付结果。仅管理员和任务创建者可以停止或删除任务。每 5 秒自动刷新。</p>
+                <div class="ma-actions" style="display: flex; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
+                  <label style="font-size: 12px;">任务状态 <select id="global-squad-status" class="form-control" onchange="app.renderGlobalSquadTasks()"><option value="">全部状态</option><option value="in_progress">正在执行</option><option value="done">已完成</option><option value="todo">待执行</option><option value="blocked">等待人工处理</option><option value="failed">执行失败</option><option value="cancelled">已停止</option></select></label>
+                  <label style="font-size: 12px;">搜索任务 <input id="global-squad-search" class="form-control" placeholder="标题、小队、创建者或任务 ID" oninput="app.renderGlobalSquadTasks()"></label>
+                </div>
+                <p id="global-squad-message" role="status" style="font-size: 11.5px; color: var(--text-muted);"></p>
+                <div id="global-squad-list"></div>
+                <div class="ma-actions" style="display: flex; gap: 8px; align-items: center; margin-top: 8px;"><button id="global-squad-prev" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(-1)">上一页</button><span id="global-squad-page" style="font-size: 11.5px;"></span><button id="global-squad-next" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(1)">下一页</button></div>
+              </div>
+            </details>
+          </section>
         </section>
 
         <section class="tab-pane" id="pane-diff" style="display: none;">
@@ -3476,7 +3601,7 @@
                 🎉 步骤 5：在 Manager 界面确认连接
               </div>
               <div style="font-size: 12px; color: var(--text-primary);">
-                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“AI 与 Agent 中心” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
+                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“AI 配置中心” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
               </div>
             </div>
 

@@ -564,12 +564,18 @@
 
     async loadSquadTasks() {
       clearTimeout(this.squadTaskTimer);
-      if (!this.currentUser || el("ma-panel-squads").hidden) return;
+      const isVisible = () => {
+        const pane = el("pane-squad-tasks");
+        if (pane && pane.style.display !== "none" && !pane.hidden) return true;
+        const panel = el("ma-panel-squads");
+        return Boolean(panel && !panel.hidden && panel.style.display !== "none");
+      };
+      if (!this.currentUser || !isVisible()) return;
       const owner = this.currentUser.username;
       const sequence = (this.squadLoadSequence || 0) + 1; this.squadLoadSequence = sequence;
       try {
         const jobs = await this.multiAgentRequest("squad-tasks");
-        if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
+        if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || !isVisible()) return;
         this.allSquadJobs = jobs || [];
 
         const running = (this.allSquadJobs || []).filter(j => j.status === "in_progress").length;
@@ -582,7 +588,7 @@
 
         if (this.squadTaskID) {
           const job = await this.multiAgentRequest(`jobs/${encodeURIComponent(this.squadTaskID)}`);
-          if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || el("ma-panel-squads").hidden) return;
+          if (!this.currentUser || this.currentUser.username !== owner || this.squadLoadSequence !== sequence || !isVisible()) return;
           this.squadTaskJob = job; this.renderSquadTask(job);
         }
         el("ma-squad-task-message").textContent = "";

@@ -104,18 +104,22 @@ async function run() {
   await navigation.app.openMultiAgentAdmin();
   navigation.app.loadSquadTasks = () => {};
   navigation.app.populateSquadTaskArchives = () => {};
-  for (const selected of ["skills", "bindings", "squads"]) {
+  for (const selected of ["skills", "bindings"]) {
     navigation.app.switchMultiAgentAdminTab(selected);
     navigation.app.switchAICenterSubTab("ai-knowledge");
     await navigation.app.switchAICenterSubTab("multi-agent-admin");
     assert.equal(navigation.app.activeMultiAgentAdminTab, selected);
-    for (const name of ["agents", "skills", "bindings", "squads"]) {
+    for (const name of ["agents", "skills", "bindings"]) {
       assert.equal(navigation.get("ma-panel-" + name).hidden, name !== selected);
       assert.equal(navigation.get("ma-tab-" + name).attributes["aria-selected"], String(name === selected));
     }
     assert.equal(navigation.get("ai-subtab-btn-multi-agent-admin").attributes["aria-selected"], "true");
     assert.equal(navigation.get("ai-subtab-btn-ai-knowledge").attributes["aria-selected"], "false");
   }
+  let switchedToSquadTasks = false;
+  navigation.app.switchTab = tab => { if (tab === "squad-tasks") switchedToSquadTasks = true; };
+  navigation.app.switchMultiAgentAdminTab("squads");
+  assert.equal(switchedToSquadTasks, true, "switching to squads must forward to squad-tasks main tab");
   navigation.app.switchMultiAgentAdminTab("unknown");
   assert.equal(navigation.get("ma-panel-agents").hidden, false, "invalid category must not leave an empty page");
   assert(navigation.html.indexOf('id="ma-runtimes"') < navigation.html.indexOf('id="agent-cli-template-settings"'), "environment list takes precedence over advanced JSON settings");
