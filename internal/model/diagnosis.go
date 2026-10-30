@@ -91,6 +91,7 @@ type SquadMemoryEntry struct {
 }
 
 type DiagnosisJob struct {
+	WorkContinuations          int                               `json:"work_continuations,omitempty"`
 	ReportHierarchy            *SquadReportHierarchy             `json:"report_hierarchy,omitempty"`
 	InferenceBudget            *InferenceBudgetState             `json:"inference_budget,omitempty"`
 	SquadMemory                []SquadMemoryEntry                `json:"squad_memory,omitempty"`

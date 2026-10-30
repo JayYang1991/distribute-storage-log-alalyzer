@@ -790,6 +790,9 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	}
 	r.Status, r.CompletedAt = "failed", now
 	i := Issue(j, r.IssueID)
+	if resumeWorkSlice(j, i, message, now) {
+		return nil
+	}
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
 	if model.IsInferenceBudgetError(errors.New(message)) {
 		i.Phase = "inference_budget_exhausted"

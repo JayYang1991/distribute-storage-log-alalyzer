@@ -873,7 +873,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
-	for step := 0; step < 20; step++ {
+	for step := 0; step < ToolSliceLimit(t); step++ {
 		if err := ctx.Err(); err != nil {
 			return model.DiagnosisFinding{}, err
 		}
@@ -1092,5 +1092,5 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			return model.DiagnosisFinding{}, fmt.Errorf("expert context budget exhausted")
 		}
 	}
-	return model.DiagnosisFinding{}, errors.New("expert tool-call budget exhausted")
+	return model.DiagnosisFinding{}, ErrWorkSlice
 }
