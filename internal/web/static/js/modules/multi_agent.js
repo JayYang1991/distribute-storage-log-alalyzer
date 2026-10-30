@@ -71,6 +71,7 @@
 
   getDiagnosisContextStatus(issue) {
     if (Number(issue.unverified_operations) > 0) return `有 ${Number(issue.unverified_operations)} 项操作待核验`;
+    if (issue.phase === "inference_budget_exhausted") return "推理预算耗尽，已暂停";
     const phases = { context_checkpoint_resume: "正在从检查点恢复", context_resuming: "正在恢复执行", context_recovered: "已恢复继续执行", context_recovery_failed: "恢复失败，已暂停", context_compaction: "正在整理历史", context_recovery: "正在恢复上下文", native_context_recovery: "正在重建会话" };
     if (issue.status === "in_progress" && phases[issue.phase]) return phases[issue.phase];
     const recovered = Math.max(0, Number(issue.context_recoveries) || 0);

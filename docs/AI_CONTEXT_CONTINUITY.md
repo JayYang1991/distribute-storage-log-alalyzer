@@ -87,3 +87,25 @@ Manager 的状态工具使用操作日志。客户端协议 v2 为日志物化�
 成员阶段超过 6 个时，平台生成持久化 `report_hierarchy`，按每组最多 4 个来源建立多层报告索引。摘要保留状态、来源哈希、未知项数量和截断标记，原始报告不被覆盖。队长上下文只装入根层索引和阶段元数据；通过 `read_squad_report_group` 逐层读取，再通过 `read_squad_tasks` 按原始阶段分页核验。分组不是另一个 Agent 的结论，也不能充当独立证据或直接用于验收。组读取沿用原始阶段可见性；成员不能借分组访问兄弟阶段。记忆上下文去重后保留最近 12 个阶段的最新版本，较早记忆仍由工具分页读取。
 
 阶段认领时冻结已可见报告的哈希，交付时重新验证。来源在执行期间变化则拒绝旧交付，须从刷新后的任务重试。重试来源会递归作废依赖、成果引用及后续派生阶段，取消其活动运行并把已有验收结论降为 unknown；历史报告保留但不再具备已完成状态，预算与操作账本不重置。报告索引不改变既有阶段数与流程轮数限制，不引入额外模型调用。
+
+
+## 持续验收矩阵与运维边界
+
+以下是需持续维护的自动化验收场景及代码入口，并非某次测试运行的结果记录。
+
+| 异常场景 | 连续性规则 | 回归入口 |
+| --- | --- | --- |
+| 输入超限、部署计数与估算偏差 | 先预算检查；有界压缩；仅向已批准且能力匹配的更大窗口降级 | `internal/ai/context_policy_test.go`、`inference_budget_test.go` |
+| 401/403、429、503、超时 | 不误判为容量故障；重试计入总预算；取消遵守截止时间 | `internal/ai/continuity_fault_matrix_test.go` |
+| 已输出后的错误、EOF、缺少结束信号、长度截断 | 保留 partial 状态，不能自动视为完整交付，不能拼接不同模型输出 | `internal/ai/context_recovery_test.go`、`continuity_fault_matrix_test.go` |
+| 原生会话超限、恢复中断与进程取消 | 保存恢复阶段；只终止所属会话；使用新会话从平台检查点继续 | `internal/diagnosisclient/context_session_regression_test.go`、`internal/diagnosis/recovery_state_test.go` |
+| 工具成功但回执保存失败、未知执行结果 | 中止自动重放；保持核验门禁；管理员用匹配回执或明确标记的人工观察核验 | `internal/diagnosis/context_recovery_test.go`、`internal/store/context_operations_test.go` |
+| 结果损坏、事务回滚、跨阶段读取 | 校验结果哈希；事务失败不提交孤立引用；沿用阶段访问范围 | `internal/store/context_results_test.go`、`context_operations_test.go` |
+| 并发任务、重试、快照或进程重启 | 原子预留调用/Token/成本额度；不退款、不归零；额度耗尽不换 Agent 绕过 | `internal/store/inference_budget_test.go`、`internal/manager/inference_budget_test.go` |
+| 混合协议版本与旧 Manager | 无凭据能力探测；按版本协商；显式预算拒绝旧客户端领取 | `internal/diagnosisclient/context_protocol_test.go`、`internal/diagnosis/inference_budget_test.go` |
+| 大报告、多成员、长轮次 | 四路分层索引、最近记忆窗口、完整报告分页；序列化后仍连续 | `internal/diagnosis/report_hierarchy_test.go` |
+| 来源重试或报告变更 | 取消活动下游、递归失效成果与验收；旧执行结果不能交付 | `internal/diagnosis/report_hierarchy_test.go`、`internal/manager/report_hierarchy_test.go` |
+
+分层索引的 unknown_count 为报告显式列出的未知项数量；0 不代表已验证、没有矛盾或没有遗漏。任务预算耗尽时保留已有阶段成果，明确显示预算原因并停止自动换 Agent；管理员应检查已有成果、缩小新任务范围并重新配置额度。人工核验引用的回执必须匹配原操作，其他查询结果需作为有来源的人工观察提交，不能冒充原始操作响应。
+
+平台可保证已登记操作的意图持久化、重放门禁和结果核验；无法对原生 CLI 内部任意外部命令保证 exactly-once，也无法观测其隐藏 Token 与计费。多 Agent 调度仍受 standalone 限制；未实现跨 Manager 租约仲裁前不得宣称支持 HA 执行接管。故障注入采用本地可丢弃的模拟服务，正常 AGY 端到端流程不能替代模型供应商真实故障验收。

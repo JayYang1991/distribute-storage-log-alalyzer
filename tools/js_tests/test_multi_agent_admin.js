@@ -98,6 +98,7 @@ function browser() {
 }
 
 async function run() {
+  assert.equal(browser().app.getDiagnosisContextStatus({ phase: "inference_budget_exhausted", status: "blocked" }), "推理预算耗尽，已暂停");
   // Returning from environment/model settings must preserve the user's category.
   const navigation = browser();
   await navigation.app.openMultiAgentAdmin();

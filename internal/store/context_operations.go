@@ -192,6 +192,12 @@ func (s *Store) FinishContextOperation(job, key, run, ref, operationError string
 			}
 			raw := results.Bucket([]byte(job)).Get([]byte(ref))
 			var result ContextResult
+			if raw != nil {
+				sum := sha256.Sum256(raw)
+				if hex.EncodeToString(sum[:]) != ref {
+					return fmt.Errorf("%w: operation result checksum mismatch", aicontext.ErrPersistence)
+				}
+			}
 			if raw == nil || json.Unmarshal(raw, &result) != nil || result.IssueID != op.IssueID || result.Request != op.Request || (result.Tool != op.Tool && result.Tool != "client:"+op.Tool) {
 				return ErrDiagnosisNotFound
 			}
@@ -311,7 +317,13 @@ func (s *Store) ResolveContextOperation(job, key, outcome, ref, actor, reason st
 			}
 			var result ContextResult
 			raw := results.Bucket([]byte(job)).Get([]byte(ref))
-			if raw == nil || json.Unmarshal(raw, &result) != nil || result.IssueID != op.IssueID {
+			if raw != nil {
+				sum := sha256.Sum256(raw)
+				if hex.EncodeToString(sum[:]) != ref {
+					return fmt.Errorf("%w: verified result checksum mismatch", aicontext.ErrPersistence)
+				}
+			}
+			if raw == nil || json.Unmarshal(raw, &result) != nil || result.IssueID != op.IssueID || result.Request != op.Request || (result.Tool != op.Tool && result.Tool != "client:"+op.Tool && result.Tool != "operator_verification") {
 				return ErrDiagnosisNotFound
 			}
 			op.ResultRef = ref

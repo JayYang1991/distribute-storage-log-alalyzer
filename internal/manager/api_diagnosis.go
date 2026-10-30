@@ -933,14 +933,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		// Legacy runtimes retain v1 result persistence but are never assumed to
 		// implement intent-before-dispatch for host operations.
 		protocol := diagnosis.ContextProtocolVersion
+		matchedCapability := false
 		for _, capability := range rt.Agents {
 			if capability.Available && (task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID) {
+				matchedCapability = true
 				if capability.ContextProtocolVersion < protocol {
 					protocol = capability.ContextProtocolVersion
 				}
 			}
 		}
-		if protocol < 1 {
+		if protocol < 1 || !matchedCapability {
 			protocol = 1
 		}
 		task.ExecutionCapabilities.ContextProtocolVersion = protocol

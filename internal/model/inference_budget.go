@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -110,4 +111,8 @@ func ReserveInference(j *DiagnosisJob, req InferenceReservation, now time.Time) 
 	next.UpdatedAt = now.UTC()
 	j.InferenceBudget = &next
 	return nil
+}
+
+func IsInferenceBudgetError(err error) bool {
+	return errors.Is(err, ErrInferenceBudget) || (err != nil && strings.Contains(err.Error(), ErrInferenceBudget.Error()))
 }

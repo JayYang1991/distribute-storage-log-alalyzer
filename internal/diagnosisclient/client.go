@@ -201,7 +201,7 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		// Completion validation errors explain how an expert's finding violated
 		// the protocol. Preserve a bounded diagnostic instead of hiding the cause
 		// behind a bare HTTP 400; never include the runtime credential.
-		if (op == "complete" || op == "tool") && resp.StatusCode == http.StatusBadRequest {
+		if (op == "complete" || op == "tool" || op == "inference-budget") && resp.StatusCode == http.StatusBadRequest {
 			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
 			detail := strings.TrimSpace(string(body))
 			if c.Token != "" {
@@ -211,7 +211,7 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 				if op == "complete" {
 					return &completionValidationError{detail: detail}
 				}
-				return fmt.Errorf("manager tool returned HTTP 400: %s", detail)
+				return fmt.Errorf("manager %s returned HTTP 400: %s", op, detail)
 			}
 		}
 		return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)

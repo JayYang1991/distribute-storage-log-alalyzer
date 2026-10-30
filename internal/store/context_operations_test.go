@@ -5,6 +5,7 @@ import (
 	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 	"encoding/json"
+	bolt "go.etcd.io/bbolt"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -124,5 +125,45 @@ func TestManualCompletionRequiresProofAndClearsCompletionGate(t *testing.T) {
 	job, _ := s.GetDiagnosis("job")
 	if job.Issues[0].UnverifiedOperations != 0 {
 		t.Fatal("verification did not clear gate")
+	}
+}
+
+func TestOperationVerificationRejectsUnrelatedReceiptAndCorruption(t *testing.T) {
+	s, cleanup, validate := operationFixture(t)
+	defer cleanup()
+	request := []byte(`{"name":"post_squad_message","summary":"uncertain"}`)
+	op, _, err := s.BeginContextOperation("job", "stage", "run", "post_squad_message", request, validate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var unrelated string
+	if err := s.SaveContextResult("job", ContextResult{IssueID: "stage", Tool: "search_logs", Request: `{"name":"search_logs"}`, Content: []byte(`{"matches":[]}`)}, func(j *model.DiagnosisJob, ref string) error { unrelated = ref; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ResolveContextOperation("job", op.Key, "completed", unrelated, "admin", "reviewed a different query", nil, validate); err == nil {
+		t.Fatal("unrelated read receipt impersonated operation result")
+	}
+	var ref string
+	result := ContextResult{IssueID: "stage", Tool: "post_squad_message", Request: string(request), Content: []byte(`{"ok":true}`)}
+	if err := s.SaveContextResult("job", result, func(j *model.DiagnosisJob, id string) error { ref = id; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.update(func(tx *bolt.Tx) error {
+		return tx.Bucket(contextResultsBucket).Bucket([]byte("job")).Put([]byte(ref), []byte(`{"issue_id":"stage","content":"Y29ycnVwdA=="}`))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.FinishContextOperation("job", op.Key, "run", ref, "", false, validate); !aicontext.IsPersistence(err) {
+		t.Fatal("corrupt result completed operation", err)
+	}
+	if err := s.ResolveContextOperation("job", op.Key, "completed", ref, "admin", "reviewed", nil, validate); !aicontext.IsPersistence(err) {
+		t.Fatal("corrupt receipt verified", err)
+	}
+	if _, err := s.ReadContextResult("job", "stage", ref); !aicontext.IsPersistence(err) {
+		t.Fatal("corrupt result was readable", err)
+	}
+	job, _ := s.GetDiagnosis("job")
+	if job.Issues[0].UnverifiedOperations != 1 {
+		t.Fatal("corruption cleared business gate")
 	}
 }

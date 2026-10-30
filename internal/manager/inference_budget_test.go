@@ -79,3 +79,34 @@ func TestBudgetProtocolFencesRuntimeAndSurvivesStageRetry(t *testing.T) {
 		t.Fatal(saved.InferenceBudget)
 	}
 }
+
+func TestClaimWithoutMatchingCapabilityNeverAssumesNewProtocol(t *testing.T) {
+	s, cfg := squadServer(t)
+	for n := range cfg.Agents {
+		cfg.Agents[n].ExecutorID = ""
+	}
+	runtimes, _ := s.store.ListDiagnosisRuntimes()
+	for _, rt := range runtimes {
+		if rt.ID == "squad-runtime" {
+			rt.Agents = nil
+			if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	j, err := diagnosis.NewSquadJob("admin", "legacy protocol", "synthetic", "delivery", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	response := diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	var task diagnosis.Task
+	if response.Code != 200 || json.Unmarshal(response.Body.Bytes(), &task) != nil {
+		t.Fatal(response.Code, response.Body)
+	}
+	if task.ExecutionCapabilities.ContextProtocolVersion != 1 {
+		t.Fatal("unknown client assumed v3", task.ExecutionCapabilities)
+	}
+}

@@ -22,3 +22,19 @@ func TestBudgetRequiresCompatibleRuntime(t *testing.T) {
 		t.Fatal(reason)
 	}
 }
+
+func TestInferenceBudgetFailureCannotRedispatchToFallback(t *testing.T) {
+	j := fixture(t)
+	r, err := Claim(j, "builtin", time.Now())
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	before := Issue(j, r.IssueID).AgentID
+	if err := Fail(j, r.ID, r.RuntimeID, model.ErrInferenceBudget.Error(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stage := Issue(j, r.IssueID)
+	if stage.AgentID != before || stage.Status != "blocked" || stage.Phase != "inference_budget_exhausted" {
+		t.Fatal(stage)
+	}
+}

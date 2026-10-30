@@ -791,8 +791,11 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	r.Status, r.CompletedAt = "failed", now
 	i := Issue(j, r.IssueID)
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
+	if model.IsInferenceBudgetError(errors.New(message)) {
+		i.Phase = "inference_budget_exhausted"
+	}
 	pauseRecovery(i, message, now)
-	ReportProblem(j, i, "execution_failed", "warning", message, now)
+	ReportProblem(j, i, i.Phase, "warning", message, now)
 	useFallback(j, i, now)
 	Event(j, i.ID, "run.failed", message)
 	return nil
@@ -807,7 +810,7 @@ func isUnrecoverableMissingData(errStr string) bool {
 }
 
 func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) {
-	if i.Attempts >= 3 || isUnrecoverableMissingData(i.Error) || aicontext.IsPersistence(errors.New(i.Error)) {
+	if i.Attempts >= 3 || isUnrecoverableMissingData(i.Error) || aicontext.IsPersistence(errors.New(i.Error)) || model.IsInferenceBudgetError(errors.New(i.Error)) {
 		return
 	}
 	advanceRoute(j, i, now)
