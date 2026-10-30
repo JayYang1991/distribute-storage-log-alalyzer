@@ -464,3 +464,17 @@ func TestRelayConfigPersistence(t *testing.T) {
 	}
 }
 
+func TestProtocolDiscoveryDoesNotCreateRelayClientRoute(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, `{"context_protocol_version":2}`) }))
+	defer upstream.Close()
+	relay := NewRelayServer(upstream.URL, "127.0.0.1:0", nil)
+	request := httptest.NewRequest(http.MethodGet, "/api/diagnosis/client/capabilities", nil)
+	response := httptest.NewRecorder()
+	relay.handleForward(response, request)
+	if response.Code != 200 {
+		t.Fatal(response.Code, response.Body)
+	}
+	if len(relay.Router.GetRoutes()) != 0 {
+		t.Fatal("capability metadata created phantom client route")
+	}
+}

@@ -109,6 +109,13 @@ func TestPrepareUpgradeRejectsTamperingAndRedirect(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				requests++
+				if r.URL.Path == "/api/diagnosis/client/capabilities" && r.Method == http.MethodGet {
+					if r.Header.Get("Authorization") != "" {
+						t.Error("protocol probe leaked credentials")
+					}
+					http.NotFound(w, r)
+					return
+				}
 				if r.Header.Get("Authorization") != "Bearer test" {
 					t.Error("missing runtime auth")
 				}
@@ -178,6 +185,13 @@ func TestSupervisedClientUpgradeAndRollback(t *testing.T) {
 			prematureClaims := 0
 			upgrade := model.ClientUpgrade{ID: "upgrade-test", Status: "queued", PreviousVersion: "old", Release: release}
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/diagnosis/client/capabilities" {
+					if r.Header.Get("Authorization") != "" {
+						t.Error("public capability probe leaked credentials")
+					}
+					w.WriteHeader(404)
+					return
+				}
 				if r.Header.Get("Authorization") != "Bearer test" {
 					t.Error("missing auth")
 					w.WriteHeader(401)

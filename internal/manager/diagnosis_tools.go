@@ -44,6 +44,30 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	var operationKey, savedResultRef string
+	if managedMutation(req.Name) {
+		op, acquired, e := s.beginManagedOperation(jobID, r.IssueID, runID, runtime, req)
+		if e != nil {
+			return nil, e
+		}
+		if !acquired {
+			return s.replayManagedOperation(jobID, r.IssueID, op.ResultRef)
+		}
+		operationKey = op.Key
+		defer func() {
+			operationError := ""
+			if toolErr != nil {
+				operationError = toolErr.Error()
+			}
+			// These Manager mutations use atomic bbolt callbacks. A rejected callback
+			// has no committed effect; a receipt persistence failure is uncertain.
+			rejected := toolErr != nil && !aicontext.IsPersistence(toolErr)
+			if e := s.store.FinishContextOperation(jobID, operationKey, runID, savedResultRef, operationError, rejected, s.operationValidator(runID, runtime, r.IssueID)); e != nil {
+				output = nil
+				toolErr = fmt.Errorf("%w: operation journal completion: %v", aicontext.ErrPersistence, e)
+			}
+		}()
+	}
 	if req.Name == "read_tool_result" {
 		result, e := s.store.ReadContextResult(jobID, r.IssueID, req.ID)
 		if e != nil {
@@ -71,7 +95,6 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	{
 		defer func() {
 			request, _ := json.Marshal(req)
-			var savedResultRef string
 			receipt := model.DiagnosisToolReceipt{RunID: runID, Tool: req.Name, Request: string(request), Result: string(output)}
 			if toolErr != nil {
 				receipt.Error = toolErr.Error()

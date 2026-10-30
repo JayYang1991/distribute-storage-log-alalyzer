@@ -17,6 +17,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -62,7 +63,7 @@ func (c *Client) localExecutors() []Executor {
 func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 	items := []model.DiagnosisCapability{}
 	for _, e := range c.localExecutors() {
-		cap := model.DiagnosisCapability{ID: e.ID, Name: e.Name, Kind: e.Kind}
+		cap := model.DiagnosisCapability{ContextProtocolVersion: diagnosis.ContextProtocolVersion, ID: e.ID, Name: e.Name, Kind: e.Kind}
 		if e.Kind == "api" {
 			cap.APIForward = true
 			cap.APIStream = true

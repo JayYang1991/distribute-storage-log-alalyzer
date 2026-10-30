@@ -10,7 +10,7 @@ import (
 )
 
 // Client results are runtime observations, never automatically registered evidence.
-func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagnosis.ToolRequest, output json.RawMessage) (string, error) {
+func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagnosis.ToolRequest, output json.RawMessage, operationKeys ...string) (string, error) {
 	switch req.Name {
 	case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
 	default:
@@ -47,5 +47,8 @@ func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagn
 		ref = id
 		return nil
 	})
+	if err == nil && len(operationKeys) > 0 && operationKeys[0] != "" {
+		err = s.store.FinishContextOperation(jobID, operationKeys[0], runID, ref, "", false, s.operationValidator(runID, runtime, run.IssueID))
+	}
 	return ref, err
 }

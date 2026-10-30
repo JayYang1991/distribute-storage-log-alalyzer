@@ -77,6 +77,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无权执行诊断操作", http.StatusForbidden)
 		return
 	}
+	if parts[0] == "operations" {
+		s.handleContextOperations(w, r, parts, u)
+		return
+	}
 	if parts[0] == "squad-tasks" {
 		if u.Role != "admin" && len(parts) == 1 && r.Method != http.MethodGet {
 			http.Error(w, "小队任务需要管理员权限", http.StatusForbidden)
@@ -607,6 +611,11 @@ func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisR
 }
 
 func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, parts []string) {
+	if len(parts) == 1 && parts[0] == "capabilities" && r.Method == http.MethodGet {
+		diagnosisJSON(w, 200, map[string]int{"context_protocol_version": diagnosis.ContextProtocolVersion})
+		return
+	}
+
 	if len(parts) == 0 {
 		w.WriteHeader(405)
 		return
@@ -916,22 +925,36 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			diagnosisError(w, e)
 			return
 		}
+		// Legacy runtimes retain v1 result persistence but are never assumed to
+		// implement intent-before-dispatch for host operations.
+		protocol := diagnosis.ContextProtocolVersion
+		for _, capability := range rt.Agents {
+			if task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID {
+				if capability.ContextProtocolVersion < protocol {
+					protocol = capability.ContextProtocolVersion
+				}
+			}
+		}
+		if protocol < diagnosis.ContextProtocolVersion {
+			task.ExecutionCapabilities.ContextProtocolVersion = 1
+		}
 		diagnosisJSON(w, 200, task)
 		return
 	}
 	var body struct {
-		JobID      string                 `json:"job_id"`
-		IssueID    string                 `json:"issue_id"`
-		RunID      string                 `json:"run_id"`
-		Revision   int                    `json:"revision"`
-		Memory     string                 `json:"memory"`
-		Phase      string                 `json:"phase"`
-		Error      string                 `json:"error"`
-		LogChunk   string                 `json:"log_chunk,omitempty"`
-		Tool       diagnosis.ToolRequest  `json:"tool"`
-		ToolOutput json.RawMessage        `json:"tool_output,omitempty"`
-		Result     model.DiagnosisFinding `json:"result"`
-		Usage      model.DiagnosisUsage   `json:"usage"`
+		JobID        string                 `json:"job_id"`
+		IssueID      string                 `json:"issue_id"`
+		RunID        string                 `json:"run_id"`
+		Revision     int                    `json:"revision"`
+		Memory       string                 `json:"memory"`
+		Phase        string                 `json:"phase"`
+		Error        string                 `json:"error"`
+		LogChunk     string                 `json:"log_chunk,omitempty"`
+		Tool         diagnosis.ToolRequest  `json:"tool"`
+		ToolOutput   json.RawMessage        `json:"tool_output,omitempty"`
+		OperationKey string                 `json:"operation_key,omitempty"`
+		Result       model.DiagnosisFinding `json:"result"`
+		Usage        model.DiagnosisUsage   `json:"usage"`
 	}
 	if err = diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -978,8 +1001,25 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisJSON(w, 200, map[string]interface{}{"status": j.Issues[0].Status, "terminal": terminal})
 		return
 	}
+	if parts[0] == "begin-operation" {
+		operation, acquired, e := s.beginClientOperation(body.JobID, body.RunID, rt.ID, body.Tool)
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		var cached json.RawMessage
+		if !acquired {
+			cached, e = s.replayManagedOperation(body.JobID, operation.IssueID, operation.ResultRef)
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+		}
+		diagnosisJSON(w, 200, map[string]any{"key": operation.Key, "state": operation.State, "output": cached})
+		return
+	}
 	if parts[0] == "context-result" {
-		ref, e := s.persistClientToolResult(body.JobID, body.RunID, rt.ID, body.Tool, body.ToolOutput)
+		ref, e := s.persistClientToolResult(body.JobID, body.RunID, rt.ID, body.Tool, body.ToolOutput, body.OperationKey)
 		if e != nil {
 			diagnosisError(w, e)
 			return

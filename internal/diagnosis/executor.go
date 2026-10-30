@@ -26,7 +26,7 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 	if executor == "remote" {
 		host = "executor_dependent; inspect native runtime configuration"
 	}
-	return TaskExecutionCapabilities{ContextProtocolVersion: 1, PlatformTools: true, HostTools: host, InputAccess: "authorized platform tools; native files require verified materialization"}
+	return TaskExecutionCapabilities{ContextProtocolVersion: ContextProtocolVersion, PlatformTools: true, HostTools: host, InputAccess: "authorized platform tools; native files require verified materialization"}
 }
 
 type Task struct {
@@ -842,6 +842,13 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	recoveries := t.Issue.ContextRecoveries
 	compactions := t.Issue.ContextCompactions
+	recoveryPending := false
+	if priorState := t.Issue.Recovery; priorState != nil && priorState.RunID != t.Run.ID && priorState.State != "completed" && t.Issue.Memory != "" {
+		if err := checkpoint(recoverySnapshot(recoveryMemory, receipts), "context_checkpoint_resume"); err != nil {
+			return model.DiagnosisFinding{}, err
+		}
+		recoveryPending = true
+	}
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
 	for step := 0; step < 20; step++ {
@@ -861,10 +868,26 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 					prompt = compact
 					contextBytes = len(prompt) + len(system)
 					compactions++
+					recoveryPending = true
 				}
 			}
 		}
+		if recoveryPending {
+			if e := checkpoint("", "context_resuming"); e != nil {
+				return model.DiagnosisFinding{}, e
+			}
+		}
 		answer, err := complete(ctx, system, prompt)
+		if recoveryPending {
+			phase := "context_recovered"
+			if err != nil {
+				phase = "context_recovery_failed"
+			}
+			if e := checkpoint("", phase); e != nil {
+				return model.DiagnosisFinding{}, e
+			}
+			recoveryPending = false
+		}
 		if err != nil {
 			if !incremental && aicontext.IsExceeded(err) && recoveries < 2 && latestTool != "" {
 				recovered := recoveryPrompt(basePrompt, recoverySnapshot(recoveryMemory, receipts), latestTool)
@@ -875,6 +898,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 					prompt = recovered
 					contextBytes = len(prompt) + len(system)
 					recoveries++
+					recoveryPending = true
 					continue
 				}
 			}

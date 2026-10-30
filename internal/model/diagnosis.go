@@ -178,12 +178,26 @@ type DiagnosisToolReceipt struct {
 	Truncated bool   `json:"truncated,omitempty"`
 }
 
+// DiagnosisRecovery is platform state; model memory cannot replace it.
+type DiagnosisRecovery struct {
+	Version    int       `json:"version"`
+	Generation int       `json:"generation"`
+	State      string    `json:"state"`
+	Action     string    `json:"action"`
+	RunID      string    `json:"run_id"`
+	StartedAt  time.Time `json:"started_at"`
+	UpdatedAt  time.Time `json:"updated_at"`
+	LastError  string    `json:"last_error,omitempty"`
+}
+
 type DiagnosisIssue struct {
-	ContextCompactions   int    `json:"context_compactions,omitempty"`
-	ContextRecoveries    int    `json:"context_recoveries,omitempty"`
-	LastRecoveryRun      string `json:"last_recovery_run,omitempty"`
-	LastRecoveryRevision int    `json:"last_recovery_revision,omitempty"`
-	LastRecoveryPhase    string `json:"last_recovery_phase,omitempty"`
+	UnverifiedOperations int                `json:"unverified_operations,omitempty"`
+	Recovery             *DiagnosisRecovery `json:"recovery,omitempty"`
+	ContextCompactions   int                `json:"context_compactions,omitempty"`
+	ContextRecoveries    int                `json:"context_recoveries,omitempty"`
+	LastRecoveryRun      string             `json:"last_recovery_run,omitempty"`
+	LastRecoveryRevision int                `json:"last_recovery_revision,omitempty"`
+	LastRecoveryPhase    string             `json:"last_recovery_phase,omitempty"`
 
 	ToolReceipts         []DiagnosisToolReceipt `json:"tool_receipts,omitempty"`
 	ID                   string                 `json:"id"`
@@ -329,13 +343,14 @@ type DiagnosisRuntime struct {
 }
 
 type DiagnosisCapability struct {
-	APIStream  bool   `json:"api_stream,omitempty"`
-	APIForward bool   `json:"api_forward,omitempty"`
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	Kind       string `json:"kind"`
-	Available  bool   `json:"available"`
-	Version    string `json:"version,omitempty"`
+	ContextProtocolVersion int    `json:"context_protocol_version,omitempty"`
+	APIStream              bool   `json:"api_stream,omitempty"`
+	APIForward             bool   `json:"api_forward,omitempty"`
+	ID                     string `json:"id"`
+	Name                   string `json:"name"`
+	Kind                   string `json:"kind"`
+	Available              bool   `json:"available"`
+	Version                string `json:"version,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.

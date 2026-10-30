@@ -173,6 +173,11 @@ func (s *Store) DeleteDiagnosis(id string) error {
 		if b.Get([]byte(id)) == nil {
 			return ErrDiagnosisNotFound
 		}
+		if root := tx.Bucket(contextOperationsBucket); root != nil && root.Bucket([]byte(id)) != nil {
+			if err := root.DeleteBucket([]byte(id)); err != nil {
+				return err
+			}
+		}
 		if root := tx.Bucket(contextResultsBucket); root != nil && root.Bucket([]byte(id)) != nil {
 			if err := root.DeleteBucket([]byte(id)); err != nil {
 				return err

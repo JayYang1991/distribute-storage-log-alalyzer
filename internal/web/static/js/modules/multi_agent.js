@@ -8,8 +8,65 @@
   const states = { todo: "待开始", in_progress: "进行中", blocked: "阻塞", in_review: "待 SRE 审阅", done: "已完成", failed: "失败，需人工处理", cancelled: "已取消" };
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
+    renderContextOperationVerification(container, job, issue) {
+      if (issue.recovery) container.append(text("p", `平台恢复状态：${issue.recovery.state} · ${issue.recovery.action} · 第 ${issue.recovery.generation} 代`));
+      const button = document.createElement("button");
+      button.className = "btn btn-secondary btn-xs";
+      button.textContent = "查看操作回执与人工核验";
+      const panel = document.createElement("div");
+      container.append(button, panel);
+      const load = async () => {
+        panel.replaceChildren();
+        try {
+          const data = await this.multiAgentRequest(`operations/${job.id}`, "GET");
+          const operations = (data.operations || []).filter(op => issue.kind === "root" || op.issue_id === issue.id);
+          if (!operations.length) { panel.append(text("p", "暂无需要持久化的状态操作")); return; }
+          operations.forEach(op => {
+            const row = document.createElement("div");
+            row.className = "ma-audit-card";
+            row.append(text("p", `${op.tool} · ${op.state} · ${op.key}`));
+            row.append(text("pre", op.request || ""));
+            if (op.result_ref) {
+              const view = document.createElement("button");
+              view.className = "btn btn-secondary btn-xs"; view.textContent = "读取持久化结果";
+              view.onclick = async () => {
+                try { const result = await this.multiAgentRequest(`operations/${job.id}?issue_id=${encodeURIComponent(op.issue_id)}&result_ref=${encodeURIComponent(op.result_ref)}`, "GET"); row.append(text("pre", result.content || "")); }
+                catch (error) { this.showNotification(error.message, "danger"); }
+              }; row.append(view);
+            }
+            (op.resolutions || []).forEach(record => row.append(text("p", `管理员 ${record.actor} 核验为 ${record.outcome}：${record.reason}`)));
+            if (["executing", "uncertain"].includes(op.state)) {
+              row.append(text("p", "执行结果不确定，禁止自动重放；请先停止执行并核验外部结果。人工记录不等于平台自动验证。"));
+              if (this.currentUser?.role === "admin") {
+                ["not_executed", "completed"].forEach(outcome => {
+                  const resolve = document.createElement("button"); resolve.className = "btn btn-secondary btn-xs";
+                  resolve.textContent = outcome === "completed" ? "记录已核验完成" : "记录未执行，允许重试";
+                  resolve.disabled = (job.runs || []).some(run => run.issue_id === op.issue_id && run.status === "running");
+                  resolve.onclick = async () => {
+                    const reason = window.prompt("请填写实际核验方法和依据；不要将模型推测作为执行证明。"); if (!reason?.trim()) return;
+                    const body = { key: op.key, outcome, reason: reason.trim() };
+                    if (outcome === "completed") {
+                      const ref = window.prompt("已检查的同阶段结果引用（没有原始回执可留空）", op.result_ref || ""); if (ref === null) return;
+                      body.result_ref = ref.trim();
+                      if (!body.result_ref) { const observed = window.prompt("请填写实际观察到的外部执行结果。"); if (!observed?.trim()) return; body.proof = { source: "administrator inspection", observed_result: observed.trim() }; }
+                    }
+                    if (!window.confirm("确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。")) return;
+                    try { await this.multiAgentRequest(`operations/${job.id}`, "POST", body); await load(); }
+                    catch (error) { this.showNotification(error.message, "danger"); }
+                  }; row.append(resolve);
+                });
+              }
+            }
+            panel.append(row);
+          });
+        } catch (error) { panel.append(text("p", error.message)); }
+      };
+      button.onclick = load;
+    },
+
   getDiagnosisContextStatus(issue) {
-    const phases = { context_compaction: "正在整理历史", context_recovery: "正在恢复上下文", native_context_recovery: "正在重建会话" };
+    if (Number(issue.unverified_operations) > 0) return `有 ${Number(issue.unverified_operations)} 项操作待核验`;
+    const phases = { context_checkpoint_resume: "正在从检查点恢复", context_resuming: "正在恢复执行", context_recovered: "已恢复继续执行", context_recovery_failed: "恢复失败，已暂停", context_compaction: "正在整理历史", context_recovery: "正在恢复上下文", native_context_recovery: "正在重建会话" };
     if (issue.status === "in_progress" && phases[issue.phase]) return phases[issue.phase];
     const recovered = Math.max(0, Number(issue.context_recoveries) || 0);
     const compacted = Math.max(0, Number(issue.context_compactions) || 0);
@@ -2047,7 +2104,7 @@
         const contextStatus = this.getDiagnosisContextStatus(issue);
         if (contextStatus) {
           statusPill.title = contextStatus;
-          if (["context_compaction", "context_recovery", "native_context_recovery"].includes(issue.phase) && issue.status === "in_progress") statusPill.textContent = contextStatus;
+          if (["context_checkpoint_resume", "context_resuming", "context_recovered", "context_recovery_failed", "context_compaction", "context_recovery", "native_context_recovery"].includes(issue.phase) && issue.status === "in_progress") statusPill.textContent = contextStatus;
         }
         badgesWrap.append(kindBadge, statusPill);
         if (contextStatus && issue.status !== "in_progress") {
@@ -3209,6 +3266,7 @@
             auditList.append(card);
           });
           detail.append(auditList);
+          this.renderContextOperationVerification(detail, job, issue);
         }
       }
     },

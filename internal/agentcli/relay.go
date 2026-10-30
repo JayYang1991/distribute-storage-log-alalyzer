@@ -43,9 +43,9 @@ type ClientRoute struct {
 type ForwardingRouter struct {
 	mu            sync.RWMutex
 	routes        map[string]*ClientRoute // clientID -> route
-	tokenToClient map[string]string      // tokenHash -> clientID
-	runToClient   map[string]string      // runID -> clientID
-	ipToClient    map[string]string      // clientIP -> clientID
+	tokenToClient map[string]string       // tokenHash -> clientID
+	runToClient   map[string]string       // runID -> clientID
+	ipToClient    map[string]string       // clientIP -> clientID
 }
 
 // NewForwardingRouter creates an initialized ForwardingRouter.
@@ -427,9 +427,13 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 		_ = n
 	}
 
-	clientID, _ := s.Router.IdentifyClient(req, bodyBytes)
 	endpoint := req.URL.Path
-	s.Router.RecordRequest(clientID, req.RemoteAddr, endpoint, int64(len(bodyBytes)))
+	trackRoute := !(req.Method == http.MethodGet && endpoint == "/api/diagnosis/client/capabilities")
+	clientID := ""
+	if trackRoute {
+		clientID, _ = s.Router.IdentifyClient(req, bodyBytes)
+		s.Router.RecordRequest(clientID, req.RemoteAddr, endpoint, int64(len(bodyBytes)))
+	}
 
 	// Build target URL pointing to Manager
 	targetURL := strings.TrimRight(s.ManagerURL, "/") + req.URL.RequestURI()
@@ -469,7 +473,9 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 
 	resp, err := client.Do(upstreamReq)
 	if err != nil {
-		s.Router.RecordResponse(clientID, endpoint, http.StatusBadGateway, 0, nil, bodyBytes)
+		if trackRoute {
+			s.Router.RecordResponse(clientID, endpoint, http.StatusBadGateway, 0, nil, bodyBytes)
+		}
 		http.Error(w, "upstream manager unreachable: "+err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -492,7 +498,9 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 
 	if !isStreaming {
 		respBodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
-		s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, int64(len(respBodyBytes)), respBodyBytes, bodyBytes)
+		if trackRoute {
+			s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, int64(len(respBodyBytes)), respBodyBytes, bodyBytes)
+		}
 		_, _ = w.Write(respBodyBytes)
 		if flusher != nil {
 			flusher.Flush()
@@ -521,5 +529,7 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 			break
 		}
 	}
-	s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, totalCopied, nil, bodyBytes)
+	if trackRoute {
+		s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, totalCopied, nil, bodyBytes)
+	}
 }

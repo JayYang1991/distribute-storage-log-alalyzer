@@ -315,6 +315,7 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 		r.Status = "timed_out"
 		r.CompletedAt = now
 		issue := Issue(j, r.IssueID)
+		pauseRecovery(issue, "execution lease expired", now)
 		issue.Status, issue.Phase = "todo", "retry_queued"
 		issue.QueuedAt = now
 		if issue.Attempts >= 3 {
@@ -409,20 +410,21 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 		return err
 	}
 	issue := Issue(j, r.IssueID)
-	if memory != "" && issue.MemoryRevision != revision {
+	if (memory != "" || recoveryPhase(phase)) && issue.MemoryRevision != revision {
 		return ErrConflict
 	}
 	if len(memory) > 64000 || len(phase) > 160 || len(logChunk) > 1280000 {
 		return errors.New("checkpoint too large")
 	}
-	if phase == "context_compaction" {
+	repeatedPreparation := issue.Recovery != nil && issue.Recovery.RunID == runID && issue.Recovery.Action == phase && issue.Recovery.State == "prepared"
+	if phase == "context_compaction" && !repeatedPreparation {
 		if issue.ContextCompactions >= 4 {
 			return errors.New("context compaction budget exhausted")
 		}
 		issue.ContextCompactions++
 	}
 	if phase == "context_recovery" || phase == "native_context_recovery" {
-		duplicate := issue.LastRecoveryRun == runID && issue.LastRecoveryRevision == revision && issue.LastRecoveryPhase == phase
+		duplicate := repeatedPreparation || (issue.LastRecoveryRun == runID && issue.LastRecoveryRevision == revision && issue.LastRecoveryPhase == phase)
 		if !duplicate {
 			if issue.ContextRecoveries >= 2 {
 				return errors.New("context recovery budget exhausted")
@@ -430,6 +432,9 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 			issue.ContextRecoveries++
 			issue.LastRecoveryRun, issue.LastRecoveryRevision, issue.LastRecoveryPhase = runID, revision, phase
 		}
+	}
+	if err := recoveryTransition(issue, runID, phase, now); err != nil {
+		return err
 	}
 	if memory != "" {
 		issue.Memory = memory
@@ -710,6 +715,9 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 	if revision != issue.MemoryRevision {
 		return ErrConflict
 	}
+	if err := validateOperationCompletion(j, issue, f); err != nil {
+		return err
+	}
 	f.SchedulingProblems = nil
 	if issue.Kind == "synthesis" {
 		applySchedulingGaps(j, &f)
@@ -759,6 +767,12 @@ func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFin
 			Event(j, j.Issues[0].ID, "job.completed", f.Summary)
 		}
 	}
+	if issue.Recovery != nil {
+		issue.Recovery.State = "completed"
+		issue.Recovery.RunID = runID
+		issue.Recovery.LastError = ""
+		issue.Recovery.UpdatedAt = now.UTC()
+	}
 	Event(j, issue.ID, "run.completed", f.Summary)
 	return nil
 }
@@ -771,6 +785,7 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	r.Status, r.CompletedAt = "failed", now
 	i := Issue(j, r.IssueID)
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
+	pauseRecovery(i, message, now)
 	ReportProblem(j, i, "execution_failed", "warning", message, now)
 	useFallback(j, i, now)
 	Event(j, i.ID, "run.failed", message)

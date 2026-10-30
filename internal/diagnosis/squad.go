@@ -179,18 +179,19 @@ type SquadTaskView struct {
 }
 
 type SquadContext struct {
-	Memory          []model.SquadMemoryEntry `json:"memory,omitempty"`
-	Acceptance      *model.SquadAcceptance   `json:"acceptance,omitempty"`
-	Discussion      []model.DiagnosisMessage `json:"discussion,omitempty"`
-	ID              string                   `json:"id"`
-	Name            string                   `json:"name"`
-	LeaderAgentID   string                   `json:"leader_agent_id"`
-	WorkflowType    string                   `json:"workflow_type,omitempty"`
-	Instructions    string                   `json:"instructions,omitempty"`
-	TaskDescription string                   `json:"task_description"`
-	Members         []model.DiagnosisAgent   `json:"members"`
-	Tasks           []SquadTaskView          `json:"tasks"`
-	RoundLimit      int                      `json:"round_limit"`
+	PendingOperations int                      `json:"pending_operations,omitempty"`
+	Memory            []model.SquadMemoryEntry `json:"memory,omitempty"`
+	Acceptance        *model.SquadAcceptance   `json:"acceptance,omitempty"`
+	Discussion        []model.DiagnosisMessage `json:"discussion,omitempty"`
+	ID                string                   `json:"id"`
+	Name              string                   `json:"name"`
+	LeaderAgentID     string                   `json:"leader_agent_id"`
+	WorkflowType      string                   `json:"workflow_type,omitempty"`
+	Instructions      string                   `json:"instructions,omitempty"`
+	TaskDescription   string                   `json:"task_description"`
+	Members           []model.DiagnosisAgent   `json:"members"`
+	Tasks             []SquadTaskView          `json:"tasks"`
+	RoundLimit        int                      `json:"round_limit"`
 }
 
 func SquadToolCatalog() []ToolDefinition {
@@ -234,6 +235,9 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	}
 	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
+		for _, stage := range j.Issues {
+			sc.PendingOperations += stage.UnverifiedOperations
+		}
 		sc.Instructions = j.Squad.Instructions
 	}
 	// The roster conveys role descriptions, not runtime credentials or unrelated agents.
@@ -319,7 +323,7 @@ artifact_issue_ids 可引用前批次已完成阶段 ID 作为资料，平台仍
 成员执行指南 (MEMBER):
 仅执行被分派的具体阶段任务；完成后返回 workflow_action="complete"，无法继续时返回 blocked。不得分派其他 Agent 或关闭父任务工作流。在 report 中提供可复用的输出；任务本地临时文件在运行结束后会被清理且不与其他阶段共享。report 及其前序交付报告是唯一的交接机制。严禁针对通用任务虚构日志证据或诊断结论。
 
-task.squad.tasks 仅提供报告摘要，truncated 为 true 时使用 read_squad_tasks 的 offset 选择阶段，file_offset 与 limit 按 UTF-8 字节分段读取报告，直到 report_has_more=false。当报告已存在时，严禁因声称报告截断而返回 workflow_action="blocked"。workflow_action="blocked" 严格保留用于需要人工介入的外部阻塞。若需更多细节，可使用 read_squad_tasks 工具或分派复核阶段。task.tools 中的工具具有权威性。仅当 task.archive_id 存在且包含在 task.tools 中时，归档日志工具才可用；各成员严格受限于自身配置的组件，队长可统筹小队已配置组件的并集。预取预算内的授权文件准备在 $TASK_INPUTS (inputs/) 下；请核实 list_local_inputs 与预检控制台。通用非归档任务无归档访问权。使用 post_squad_message 发送阶段进度与讨论；评论不会自动分派工作。分派仅在 Manager 接受队长结果时原子化生效。`
+task.squad.pending_operations 大于零表示存在执行结果不确定的操作，必须请求管理员核验（workflow_action="blocked", blocking_reason="authorization"），不得通过重新分派绕过核验。task.squad.tasks 仅提供报告摘要，truncated 为 true 时使用 read_squad_tasks 的 offset 选择阶段，file_offset 与 limit 按 UTF-8 字节分段读取报告，直到 report_has_more=false。当报告已存在时，严禁因声称报告截断而返回 workflow_action="blocked"。workflow_action="blocked" 严格保留用于需要人工介入的外部阻塞。若需更多细节，可使用 read_squad_tasks 工具或分派复核阶段。task.tools 中的工具具有权威性。仅当 task.archive_id 存在且包含在 task.tools 中时，归档日志工具才可用；各成员严格受限于自身配置的组件，队长可统筹小队已配置组件的并集。预取预算内的授权文件准备在 $TASK_INPUTS (inputs/) 下；请核实 list_local_inputs 与预检控制台。通用非归档任务无归档访问权。使用 post_squad_message 发送阶段进度与讨论；评论不会自动分派工作。分派仅在 Manager 接受队长结果时原子化生效。`
 
 const squadLeaderExecutorInstructions = squadExecutorInstructions
 
@@ -529,6 +533,9 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	if i.MemoryRevision != revision {
 		return ErrConflict
 	}
+	if err := validateOperationCompletion(j, i, f); err != nil {
+		return err
+	}
 	if err = validateSquadResult(j, i, &f); err != nil {
 		return err
 	}
@@ -538,6 +545,12 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	r.CompletedAt = now
 	r.ResultHash = hash
 	i.Result = &f
+	if i.Recovery != nil {
+		i.Recovery.State = "completed"
+		i.Recovery.RunID = runID
+		i.Recovery.LastError = ""
+		i.Recovery.UpdatedAt = now.UTC()
+	}
 	i.Memory = f.Memory
 	i.MemoryRevision++
 	j.SquadMemory = append(j.SquadMemory, model.SquadMemoryEntry{IssueID: i.ID, Revision: i.MemoryRevision, Content: f.Memory})

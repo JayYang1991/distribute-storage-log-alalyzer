@@ -227,6 +227,10 @@ func TestRegistrationRecoversAfterManagerFailure(t *testing.T) {
 	defer cancel()
 	var registrations atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/diagnosis/client/capabilities" {
+			http.NotFound(w, r)
+			return
+		}
 		if strings.HasSuffix(r.URL.Path, "register") {
 			if registrations.Add(1) == 1 {
 				w.WriteHeader(503)

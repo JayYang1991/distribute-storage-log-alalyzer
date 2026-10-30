@@ -94,7 +94,7 @@ function browser() {
   const add = async (id, name = id) => {
     app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; await app.saveMultiAgentExpert();
   };
-  return { app, get, calls, add, timers, html, originalRequest, document: context.document };
+  return { app, get, calls, add, timers, html, originalRequest, document: context.document, window: context.window };
 }
 
 async function run() {
@@ -913,6 +913,28 @@ async function run() {
 
     app.closeMultiAgentExpertEditor();
     assert(!app.activeModals.has("modal-agent-editor"), "closing agent editor must deactivate modal");
+  }
+  {
+    const b = browser(); const panel = b.document.createElement("div");
+    const op = { key: "operation-key", issue_id: "stage", tool: "post_squad_message", state: "uncertain", request: '<img src=x onerror="bad()">', resolutions: [] };
+    const calls = [];
+    b.app.multiAgentRequest = async (path, method, body) => { calls.push({ path, method, body }); if (method === "POST") { op.state = "not_executed"; return { ok: true }; } return { operations: [op] }; };
+    b.window.prompt = () => "checked external state"; b.window.confirm = () => true;
+    b.app.renderContextOperationVerification(panel, { id: "job", runs: [] }, { id: "stage" });
+    await panel.children[0].onclick();
+    assert(panel.textContent.includes("执行结果不确定"));
+    assert(panel.textContent.includes("<img"), "request must be literal text");
+    const walk = node => [node, ...(node.children || []).flatMap(child => typeof child === "string" ? [] : walk(child))];
+    const resolve = walk(panel).find(node => node.textContent === "记录未执行，允许重试");
+    assert(resolve && !resolve.disabled);
+    await resolve.onclick();
+    const saved = calls.find(call => call.method === "POST");
+    assert.equal(saved.body.outcome, "not_executed"); assert.equal(saved.body.reason, "checked external state");
+    const readonly = browser(); readonly.app.currentUser.role = "user";
+    readonly.app.multiAgentRequest = async () => ({ operations: [{ ...op, state: "uncertain" }] });
+    const ro = readonly.document.createElement("div"); readonly.app.renderContextOperationVerification(ro, { id: "job", runs: [] }, { id: "stage" });
+    await ro.children[0].onclick();
+    assert(!walk(ro).some(node => node.textContent === "记录未执行，允许重试"), "non-admin must not resolve operations");
   }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, squad UI refactor, and modal/checkbox tests passed");
 }

@@ -18,6 +18,12 @@ func TestRecoveryBudgetSurvivesMemoryReplacementAndReload(t *testing.T) {
 		if err := Checkpoint(j, r.ID, "builtin", "model memory overwritten", "context_recovery", "", i.MemoryRevision, now); err != nil {
 			t.Fatal(err)
 		}
+		if err := Checkpoint(j, r.ID, "builtin", "", "context_resuming", "", i.MemoryRevision, now); err != nil {
+			t.Fatal(err)
+		}
+		if err := Checkpoint(j, r.ID, "builtin", "", "context_recovery_failed", "", i.MemoryRevision, now); err != nil {
+			t.Fatal(err)
+		}
 	}
 	raw, _ := json.Marshal(j)
 	if err := json.Unmarshal(raw, j); err != nil {

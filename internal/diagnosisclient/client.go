@@ -353,11 +353,18 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if maxConcurrency <= 0 {
 		maxConcurrency = 4
 	}
+	capabilities := c.Discover(ctx)
+	protocol := c.contextProtocol(ctx)
+	for n := range capabilities {
+		if capabilities[n].ContextProtocolVersion > protocol {
+			capabilities[n].ContextProtocolVersion = protocol
+		}
+	}
 	payload := map[string]interface{}{
 		"model_proxy":    true,
 		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
 		"client_version": c.Version,
-		"agents":         c.Discover(ctx),
+		"agents":         capabilities,
 		"host_capability": &model.HostExecutionCapability{
 			ProtocolVersions: []string{"host_native/v1", "materialization_v2", "resumable_download", "local_scan_v1", "coverage_v2"},
 			HostNative:       true,
@@ -1057,7 +1064,18 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 							return "", resetErr
 						}
 						nativeRecoveries++
-						return singleComplete(ctx, system, bootstrap)
+						if e := checkpoint("", "context_resuming"); e != nil {
+							return "", e
+						}
+						answer, recoveryErr := singleComplete(ctx, system, bootstrap)
+						phase := "context_recovered"
+						if recoveryErr != nil {
+							phase = "context_recovery_failed"
+						}
+						if e := checkpoint("", phase); e != nil {
+							return "", e
+						}
+						return answer, recoveryErr
 					}
 				}
 				return "", err
@@ -1099,9 +1117,30 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
+		operationKey := ""
+		if t.ExecutionCapabilities.ContextProtocolVersion >= diagnosis.ContextProtocolVersion && diagnosis.LocalToolNeedsJournal(req.Name) {
+			var operation struct {
+				Key    string          `json:"key"`
+				State  string          `json:"state"`
+				Output json.RawMessage `json:"output"`
+			}
+			if err := c.call(ctx, "begin-operation", map[string]any{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req}, &operation); err != nil {
+				return nil, fmt.Errorf("%w: acquire local operation: %v", aicontext.ErrPersistence, err)
+			}
+			if operation.State == "completed" {
+				return operation.Output, nil
+			}
+			if operation.State != "executing" || operation.Key == "" {
+				return nil, fmt.Errorf("%w: invalid operation grant", aicontext.ErrPersistence)
+			}
+			operationKey = operation.Key
+		}
 		if t.ExecutionCapabilities.ContextProtocolVersion >= 1 {
 			defer func() {
 				if toolErr != nil {
+					if operationKey != "" {
+						toolErr = fmt.Errorf("%w: local operation outcome requires verification: %v", aicontext.ErrPersistence, toolErr)
+					}
 					return
 				}
 				switch req.Name {
@@ -1112,7 +1151,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				var saved struct {
 					Ref string `json:"result_ref"`
 				}
-				if err := c.call(ctx, "context-result", map[string]any{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req, "tool_output": output}, &saved); err != nil {
+				resultPayload := map[string]any{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req, "tool_output": output}
+				if operationKey != "" {
+					resultPayload["operation_key"] = operationKey
+				}
+				if err := c.call(ctx, "context-result", resultPayload, &saved); err != nil {
 					output = nil
 					toolErr = fmt.Errorf("%w: %v", aicontext.ErrPersistence, err)
 					return
