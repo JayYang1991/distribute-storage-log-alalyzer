@@ -179,6 +179,7 @@ type DiagnosisToolReceipt struct {
 }
 
 type DiagnosisIssue struct {
+	ContextCompactions   int    `json:"context_compactions,omitempty"`
 	ContextRecoveries    int    `json:"context_recoveries,omitempty"`
 	LastRecoveryRun      string `json:"last_recovery_run,omitempty"`
 	LastRecoveryRevision int    `json:"last_recovery_revision,omitempty"`

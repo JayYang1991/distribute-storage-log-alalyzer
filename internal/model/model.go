@@ -1952,21 +1952,22 @@ type AINoiseProposal struct {
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
-	APIProxy      bool     `json:"api_proxy,omitempty"`
-	RuntimeID     string   `json:"runtime_id,omitempty"`
-	ExecutorID    string   `json:"executor_id,omitempty"`
-	ID            string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
-	Name          string   `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
-	Provider      string   `json:"provider"`                 // openai, ollama, vllm, mock
-	BaseURL       string   `json:"base_url"`                 // 接口端点地址
-	APIKey        string   `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
-	Model         string   `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
-	Temperature   *float64 `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	TimeoutSec    int      `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
-	ContextWindow int      `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
-	MaxTokens     int      `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
-	CreatedAt     string   `json:"created_at,omitempty"`
-	UpdatedAt     string   `json:"updated_at,omitempty"`
+	ContextFallback bool     `json:"context_fallback,omitempty"`
+	APIProxy        bool     `json:"api_proxy,omitempty"`
+	RuntimeID       string   `json:"runtime_id,omitempty"`
+	ExecutorID      string   `json:"executor_id,omitempty"`
+	ID              string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
+	Name            string   `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider        string   `json:"provider"`                 // openai, ollama, vllm, mock
+	BaseURL         string   `json:"base_url"`                 // 接口端点地址
+	APIKey          string   `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
+	Model           string   `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
+	Temperature     *float64 `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	TimeoutSec      int      `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
+	ContextWindow   int      `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
+	MaxTokens       int      `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
+	CreatedAt       string   `json:"created_at,omitempty"`
+	UpdatedAt       string   `json:"updated_at,omitempty"`
 }
 
 // AIConfig 大模型配置

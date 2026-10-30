@@ -34,6 +34,7 @@ func CompactToolCatalog(catalog []ToolDefinition) []ToolDefinition {
 
 func ToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
+		{Name: "read_tool_result", Description: "按结果引用读取当前阶段的完整工具结果，返回UTF-8分页正文。", Parameters: map[string]string{"id": "result_ref", "offset": "字节偏移，默认0", "limit": "4..16000"}},
 		{"list_tools", "发现 Manager 管理节点支持的全部只读诊断工具及精确参数规范。所有文件路径均相对于当前任务归档；绝非宿主机真实绝对路径。组件专家受限于已分配文件；SRE 专家可统筹全工作流并集。原生客户端宿主工具取决于其执行器配置；内置/API 模型仅具备平台工具。原生分析前需物化授权输入，并在分析后登记原始日志证据。", map[string]string{"query": "可选工具名称；用于展开指定工具的完整帮助说明"}, &ToolRequest{Name: "list_tools", Query: "global_search"}},
 		{"list_component_logs", "列出已分配的日志文件路径（兼容旧接口）；对于大型归档建议使用分页的 list_directory/find_files。", map[string]string{}, &ToolRequest{Name: "list_component_logs"}},
 		{"list_directory", "浏览已授权归档目录下的条目。目录范围仅派生自已许可的文件；不包含隐藏目录。返回 entries、total、next_offset、has_more 及授权范围。", map[string]string{"path": "可选相对目录，默认根目录", "recursive": "布尔值，是否递归，默认 false", "offset": "整数 >=0", "limit": "1..200，默认 100"}, &ToolRequest{Name: "list_directory", Path: "", Limit: 100}},

@@ -18,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
@@ -43,7 +44,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
-	if j.Kind == "squad" && req.Name == "read_tool_result" {
+	if req.Name == "read_tool_result" {
 		result, e := s.store.ReadContextResult(jobID, r.IssueID, req.ID)
 		if e != nil {
 			return nil, e
@@ -67,7 +68,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		}
 		return json.Marshal(map[string]any{"result_ref": req.ID, "content": string(result.Content[offset:end]), "next_offset": end, "has_more": end < len(result.Content), "total_bytes": len(result.Content)})
 	}
-	if j.Kind == "squad" {
+	{
 		defer func() {
 			request, _ := json.Marshal(req)
 			var savedResultRef string
@@ -95,7 +96,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			})
 			if saveErr != nil {
 				output = nil
-				toolErr = fmt.Errorf("persist tool receipt: %w", saveErr)
+				toolErr = fmt.Errorf("%w: %v", aicontext.ErrPersistence, saveErr)
 			} else if toolErr == nil {
 				var object map[string]json.RawMessage
 				if json.Unmarshal(output, &object) == nil && object != nil {
@@ -104,6 +105,8 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				}
 			}
 		}()
+	}
+	if j.Kind == "squad" {
 		issue := diagnosis.Issue(j, r.IssueID)
 		if req.Name == "list_tools" || diagnosis.FindTool(diagnosis.SquadToolCatalog(), req.Name) != nil {
 			return s.squadTool(j, runID, runtime, req)

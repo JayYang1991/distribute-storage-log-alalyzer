@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
@@ -414,6 +415,12 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 	if len(memory) > 64000 || len(phase) > 160 || len(logChunk) > 1280000 {
 		return errors.New("checkpoint too large")
 	}
+	if phase == "context_compaction" {
+		if issue.ContextCompactions >= 4 {
+			return errors.New("context compaction budget exhausted")
+		}
+		issue.ContextCompactions++
+	}
 	if phase == "context_recovery" || phase == "native_context_recovery" {
 		duplicate := issue.LastRecoveryRun == runID && issue.LastRecoveryRevision == revision && issue.LastRecoveryPhase == phase
 		if !duplicate {
@@ -779,7 +786,7 @@ func isUnrecoverableMissingData(errStr string) bool {
 }
 
 func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) {
-	if i.Attempts >= 3 || isUnrecoverableMissingData(i.Error) {
+	if i.Attempts >= 3 || isUnrecoverableMissingData(i.Error) || aicontext.IsPersistence(errors.New(i.Error)) {
 		return
 	}
 	advanceRoute(j, i, now)

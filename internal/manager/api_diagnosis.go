@@ -920,17 +920,18 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	var body struct {
-		JobID    string                 `json:"job_id"`
-		IssueID  string                 `json:"issue_id"`
-		RunID    string                 `json:"run_id"`
-		Revision int                    `json:"revision"`
-		Memory   string                 `json:"memory"`
-		Phase    string                 `json:"phase"`
-		Error    string                 `json:"error"`
-		LogChunk string                 `json:"log_chunk,omitempty"`
-		Tool     diagnosis.ToolRequest  `json:"tool"`
-		Result   model.DiagnosisFinding `json:"result"`
-		Usage    model.DiagnosisUsage   `json:"usage"`
+		JobID      string                 `json:"job_id"`
+		IssueID    string                 `json:"issue_id"`
+		RunID      string                 `json:"run_id"`
+		Revision   int                    `json:"revision"`
+		Memory     string                 `json:"memory"`
+		Phase      string                 `json:"phase"`
+		Error      string                 `json:"error"`
+		LogChunk   string                 `json:"log_chunk,omitempty"`
+		Tool       diagnosis.ToolRequest  `json:"tool"`
+		ToolOutput json.RawMessage        `json:"tool_output,omitempty"`
+		Result     model.DiagnosisFinding `json:"result"`
+		Usage      model.DiagnosisUsage   `json:"usage"`
 	}
 	if err = diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -975,6 +976,15 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		}
 		terminal := len(j.Issues) > 0 && (j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed")
 		diagnosisJSON(w, 200, map[string]interface{}{"status": j.Issues[0].Status, "terminal": terminal})
+		return
+	}
+	if parts[0] == "context-result" {
+		ref, e := s.persistClientToolResult(body.JobID, body.RunID, rt.ID, body.Tool, body.ToolOutput)
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]string{"result_ref": ref})
 		return
 	}
 	if parts[0] == "tool" {

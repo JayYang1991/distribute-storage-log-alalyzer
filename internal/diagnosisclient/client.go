@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -1097,7 +1098,33 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		return "", lastErr
 	}
-	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
+	tool := func(ctx context.Context, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
+		if t.ExecutionCapabilities.ContextProtocolVersion >= 1 {
+			defer func() {
+				if toolErr != nil {
+					return
+				}
+				switch req.Name {
+				case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
+				default:
+					return
+				}
+				var saved struct {
+					Ref string `json:"result_ref"`
+				}
+				if err := c.call(ctx, "context-result", map[string]any{"job_id": t.JobID, "run_id": t.Run.ID, "tool": req, "tool_output": output}, &saved); err != nil {
+					output = nil
+					toolErr = fmt.Errorf("%w: %v", aicontext.ErrPersistence, err)
+					return
+				}
+				var object map[string]json.RawMessage
+				if saved.Ref != "" && json.Unmarshal(output, &object) == nil && object != nil {
+					object["_result_ref"], _ = json.Marshal(saved.Ref)
+					output, _ = json.Marshal(object)
+				}
+			}()
+		}
+
 		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 			task.Phase = "tool"
 			brief := formatToolBrief(req)
@@ -1222,6 +1249,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return out, err
 		}
 	}
+	// Native executors use an explicitly estimated budget for platform-visible
+	// input; their hidden history is never presented as a precise measurement.
+	executionCtx := aicontext.WithPlanner(ctx, func(ctx context.Context, system, prompt string) aicontext.Budget {
+		return llm.RequestBudget(ctx, []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, 0)
+	})
 	execute := diagnosis.Execute
 	if session != nil {
 		execute = diagnosis.ExecuteSession
@@ -1230,7 +1262,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	var lastValidationDetail string
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
-		result, err = execute(ctx, t, complete, tool, checkpoint)
+		result, err = execute(executionCtx, t, complete, tool, checkpoint)
 		if err != nil {
 			break
 		}

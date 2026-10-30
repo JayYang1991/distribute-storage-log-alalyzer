@@ -16,7 +16,6 @@ import (
 	"sync"
 	"time"
 
-	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -25,6 +24,8 @@ type StreamCallback func(chunk string) error
 
 // StreamChatOutcome 描述流式对话推理的执行结果、终态类型与资源消耗
 type StreamChatOutcome struct {
+	ModelName         string     `json:"model_name,omitempty"`
+	ModelID           string     `json:"model_id,omitempty"`
 	Status            string     `json:"status"` // "completed", "partial", "failed", "cancelled"
 	Completed         bool       `json:"completed"`
 	FinishReason      string     `json:"finish_reason"` // "stop", "length", "loop", "eof_without_done", "client_abort", "canceled", "error"
@@ -144,7 +145,7 @@ func (c *Client) StreamChat(ctx context.Context, prompt string, asm AssemblyResu
 }
 
 // StreamChatWithOutcome 发起流式对话推理并返回细粒度的终态类型、Token 累积消耗与告警
-func (c *Client) StreamChatWithOutcome(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback, opts ...StreamOptions) (*StreamChatOutcome, error) {
+func (c *Client) streamChatAttempt(ctx context.Context, prompt string, asm AssemblyResult, onChunk StreamCallback, opts ...StreamOptions) (*StreamChatOutcome, error) {
 	if c.cfg.UsesExecutionProxy() {
 		return c.streamExecutionProxy(ctx, prompt, asm, onChunk, opts...)
 	}
@@ -447,19 +448,8 @@ func (c *Client) streamSingleRound(
 ) (singleRoundResult, error) {
 	c.resolveModelSpec(ctx)
 	// 关键防护: Client 边界统一 Token 预算校验 (在发起任何单轮网络请求前拦截)
-	tokenMgr := GetDefaultTokenSpecManager()
 	spec := c.modelSpec()
 	if spec.ContextWindow > 0 {
-		sysTokens := 0
-		promptTokens := 0
-		for _, msg := range messages {
-			content := msg["content"]
-			if msg["role"] == "system" {
-				sysTokens += tokenMgr.EstimateTokens(content)
-			} else {
-				promptTokens += tokenMgr.EstimateTokens(content)
-			}
-		}
 
 		hasExplicitMaxTokens := (len(opts) > 0 && opts[0].MaxTokens > 0) || c.cfg.MaxTokens > 0
 		effOutput := maxTokens
@@ -470,8 +460,8 @@ func (c *Client) streamSingleRound(
 			effOutput = c.effectiveOutput()
 		}
 
-		reserve := 512
-		budget := aicontext.Budget{Window: spec.ContextWindow, System: sysTokens, Input: promptTokens, Output: effOutput, Reserve: reserve, Estimated: true}
+		budget := c.RequestBudget(ctx, messages, effOutput)
+		sysTokens, promptTokens, reserve := budget.System, budget.Input, budget.Reserve
 		totalEstimated := budget.Total()
 		if totalEstimated > spec.ContextWindow {
 			if !hasExplicitMaxTokens {
@@ -638,6 +628,7 @@ func (c *Client) streamSingleRound(
 	finishReason := ""
 	sawDone := false
 	var roundUsage TokenUsage
+	defer func() { c.observePromptTokens(messages, roundUsage.PromptTokens) }()
 	inReasoning := false
 
 	notifyFirstToken := func() {
@@ -1078,7 +1069,7 @@ func formatHTTPStatusError(statusCode int, body []byte, modelName string) error 
 		if strings.Contains(lowerBody, "context_length") ||
 			strings.Contains(lowerBody, "context length") ||
 			strings.Contains(lowerBody, "maximum context") ||
-			(strings.Contains(lowerBody, "token") && strings.Contains(lowerBody, "exceed")) {
+			(strings.Contains(lowerBody, "token") && strings.Contains(lowerBody, "exceed") && (strings.Contains(lowerBody, "context") || strings.Contains(lowerBody, "prompt") || strings.Contains(lowerBody, "input"))) {
 			return fmt.Errorf("%w: 外部大模型上下文 Token 窗口超限 (%d: %s)。Prompt 长度超过了当前模型允许的最大上下文窗口，请减少单次诊断范围或选用支持更大上下文的模型 (如 32k/64k/128k)", ErrModelContextExceeded, statusCode, bodyStr)
 		}
 		return fmt.Errorf("外部大模型请求参数无效 (%d: %s)。请检查模型名称与请求参数配置", statusCode, bodyStr)

@@ -1,11 +1,20 @@
 // Durable diagnostic issue center. Model/log content is always rendered as text.
 (function () {
   const app = window.app;
+
+
   const el = (id) => document.getElementById(id);
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
   const states = { todo: "待开始", in_progress: "进行中", blocked: "阻塞", in_review: "待 SRE 审阅", done: "已完成", failed: "失败，需人工处理", cancelled: "已取消" };
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
+  getDiagnosisContextStatus(issue) {
+    const phases = { context_compaction: "正在整理历史", context_recovery: "正在恢复上下文", native_context_recovery: "正在重建会话" };
+    if (issue.status === "in_progress" && phases[issue.phase]) return phases[issue.phase];
+    const recovered = Math.max(0, Number(issue.context_recoveries) || 0);
+    const compacted = Math.max(0, Number(issue.context_compactions) || 0);
+    return recovered || compacted ? `已恢复 ${recovered} 次 · 整理历史 ${compacted} 次` : "";
+  },
     canManageMultiAgentJob(job) {
       const user = this.currentUser;
       return Boolean(job && user && (user.role === "admin" || (user.username && user.username === job.owner)));
@@ -2035,7 +2044,18 @@
           statusPill.textContent = "⏳ 待开始";
         }
 
+        const contextStatus = this.getDiagnosisContextStatus(issue);
+        if (contextStatus) {
+          statusPill.title = contextStatus;
+          if (["context_compaction", "context_recovery", "native_context_recovery"].includes(issue.phase) && issue.status === "in_progress") statusPill.textContent = contextStatus;
+        }
         badgesWrap.append(kindBadge, statusPill);
+        if (contextStatus && issue.status !== "in_progress") {
+          const recoveryBadge = document.createElement("span");
+          recoveryBadge.className = "ma-badge-pill";
+          recoveryBadge.textContent = contextStatus;
+          badgesWrap.append(recoveryBadge);
+        }
         top.append(idTag, badgesWrap);
 
         // Title

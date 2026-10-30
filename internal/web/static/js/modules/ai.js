@@ -735,6 +735,7 @@
     if (timeoutInput) timeoutInput.value = m.timeout_sec || 600;
     if (maxTokensInput) maxTokensInput.value = m.max_tokens || 8192;
     if (contextInput) contextInput.value = m.context_window || 0;
+    document.getElementById("ai-cfg-contextfallback").checked = !!m.context_fallback;
 
     const tempVal = (m.temperature != null) ? m.temperature : (data.temperature != null ? data.temperature : 0.35);
     this.updateAITemperatureDisplay(tempVal);
@@ -781,6 +782,7 @@
     if (timeoutInput) timeoutInput.value = 600;
     if (maxTokensInput) maxTokensInput.value = 8192;
     if (contextInput) contextInput.value = 0;
+    document.getElementById("ai-cfg-contextfallback").checked = false;
 
     this.updateAITemperatureDisplay(0.35);
 
@@ -1525,6 +1527,7 @@
         context_window: contextWindow,
         max_tokens: maxTokens,
       };
+      targetProfile.context_fallback = document.getElementById("ai-cfg-contextfallback").checked;
       models.push(targetProfile);
       // 若当前没有激活的生效模型，或者这是唯一一个模型，则默认激活它
       if (!activeId || models.length === 1) {
@@ -1543,6 +1546,7 @@
       targetProfile.timeout_sec = timeoutSec;
       targetProfile.max_tokens = maxTokens;
       targetProfile.context_window = contextWindow;
+      targetProfile.context_fallback = document.getElementById("ai-cfg-contextfallback").checked;
     }
 
     if (!activeId && models.length > 0) {

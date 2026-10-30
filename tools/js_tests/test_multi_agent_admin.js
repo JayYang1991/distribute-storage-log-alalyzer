@@ -212,6 +212,10 @@ async function run() {
   trace.app.api = async () => responseFor(new Uint8Array());
   await assert.rejects(trace.originalRequest("config/agent-design", "POST", {}, { onDesignEvent() {} }), /未收到最终结果/);
   const b = browser(); const { app, get, add } = b;
+  assert.equal(app.getDiagnosisContextStatus({status:"in_progress",phase:"context_compaction"}), "正在整理历史");
+  assert.equal(app.getDiagnosisContextStatus({status:"in_progress",phase:"native_context_recovery"}), "正在重建会话");
+  assert.equal(app.getDiagnosisContextStatus({status:"done",phase:"native_context_recovery",context_recoveries:1}), "已恢复 1 次 · 整理历史 0 次");
+  assert.equal(app.getDiagnosisContextStatus({status:"done"}), "");
   await app.openMultiAgentAdmin();
   assert.equal(app.activeTab, "ai-center");
   assert.equal(app.activeAICenterSubTab, "multi-agent-admin");

@@ -342,7 +342,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	var lastValidationDetail string
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
-		result, err = diagnosis.Execute(ctx, task, complete, tool, checkpoint)
+		result, err = diagnosis.Execute(s.aiSvc.DiagnosisBudgetContext(ctx, j.Owner), task, complete, tool, checkpoint)
 		if err != nil {
 			break
 		}
@@ -375,8 +375,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		detail := compErr.Error()
 		lastValidationDetail = detail
 		if task.Kind == "squad" {
-			isPlanningPhase := task.Issue.Kind == "squad_leader" && (
-				(task.Squad != nil && task.Squad.Acceptance != nil && len(task.Squad.Acceptance.Criteria) == 0) ||
+			isPlanningPhase := task.Issue.Kind == "squad_leader" && ((task.Squad != nil && task.Squad.Acceptance != nil && len(task.Squad.Acceptance.Criteria) == 0) ||
 				strings.Contains(detail, "首次执行必须使用 plan") ||
 				strings.Contains(detail, "制定验收标准") ||
 				strings.Contains(detail, "验收标准需要唯一 ID"))

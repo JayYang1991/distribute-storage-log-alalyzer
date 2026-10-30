@@ -303,7 +303,7 @@ func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username s
 	// 构造持久化分析结果
 	result := &model.AIAnalysisResult{
 		Status:           "completed",
-		ModelName:        cfg.Model,
+		ModelName:        outcomeModel(outcome, cfg.Model),
 		IgnoredNoises:    asm.IgnoredNoises,
 		MetricAnomalies:  anomalies,
 		CacheHitTokens:   usage.PromptCacheHitTokens,
@@ -313,6 +313,9 @@ func (s *Service) StreamAnalyzeReportWithOptions(ctx context.Context, username s
 		CompletionTokens: completionTokens,
 	}
 
+	if outcome != nil && !outcome.Completed {
+		result.Status = outcome.Status
+	}
 	if err != nil {
 		result.Status = "failed"
 		if rawMarkdown == "" {
@@ -1092,7 +1095,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 
 	aiResult := &model.AIAnalysisResult{
 		Status:            aiStatus,
-		ModelName:         cfg.Model,
+		ModelName:         outcomeModel(outcome, cfg.Model),
 		Confidence:        confidence,
 		SuggestedActions:  actions,
 		RawMarkdown:       rawMarkdown,

@@ -26,7 +26,11 @@ func TestTaskWorkspaceCreationAndCleanup(t *testing.T) {
 	}
 
 	// Verify sanitized keys
-	if strings.Contains(ws1.RootDir, ":") || strings.Contains(ws1.RootDir, "invalid/key") {
+	relativeRoot, err := filepath.Rel(tempBase, ws1.RootDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(relativeRoot, ":") || strings.Contains(relativeRoot, "invalid/key") {
 		t.Fatalf("workspace root contains unsanitized key: %s", ws1.RootDir)
 	}
 

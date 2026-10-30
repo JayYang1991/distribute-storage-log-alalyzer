@@ -18,10 +18,12 @@ import (
 // Capabilities belong to a deployment and credential, not just a model name.
 // Two customers can serve the same model with different runtime limits.
 type capabilityEntry struct {
-	mu      sync.Mutex
-	spec    ModelSpec
-	expires time.Time
-	loading chan struct{}
+	tokenizerUnsupportedUntil time.Time
+	tokenScale                float64
+	mu                        sync.Mutex
+	spec                      ModelSpec
+	expires                   time.Time
+	loading                   chan struct{}
 }
 
 var modelCapabilities sync.Map

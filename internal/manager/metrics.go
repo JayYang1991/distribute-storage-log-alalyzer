@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"dist-log-analyzer/internal/aicontext"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -84,6 +85,25 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	aicontext.WriteMetrics(w)
+	var contextRecoveries, contextCompactions, completedRecovered, blockedRecovered int
+	if jobs, err := s.store.ListDiagnoses(); err == nil {
+		for _, job := range jobs {
+			for _, issue := range job.Issues {
+				contextRecoveries += issue.ContextRecoveries
+				contextCompactions += issue.ContextCompactions
+				if issue.ContextRecoveries > 0 {
+					if issue.Status == "done" {
+						completedRecovered++
+					}
+					if issue.Status == "blocked" || issue.Status == "failed" {
+						blockedRecovered++
+					}
+				}
+			}
+		}
+	}
+	fmt.Fprintf(w, "# TYPE ai_context_retained_recoveries gauge\nai_context_retained_recoveries %d\n# TYPE ai_context_retained_compactions gauge\nai_context_retained_compactions %d\n# TYPE ai_context_recovered_stages gauge\nai_context_recovered_stages{status=\"done\"} %d\nai_context_recovered_stages{status=\"blocked_or_failed\"} %d\n", contextRecoveries, contextCompactions, completedRecovered, blockedRecovered)
 
 	nodes, _ := s.store.ListNodes()
 	var onlineNodes, totalCapacity, totalUsed int64

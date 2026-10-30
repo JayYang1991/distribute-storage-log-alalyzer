@@ -124,12 +124,14 @@ async function run() {
   {
     const b = browser(inherited);
     b.app._aiConfigData = { models: [
-      { id: "64k", base_url: "http://model", model: "custom", context_window: 65536 },
+      { id: "64k", base_url: "http://model", model: "custom", context_window: 65536, context_fallback: true },
       { id: "auto", base_url: "http://other", model: "other", context_window: 0 }
     ] };
     b.app.editAIModelProfile("64k");
     assert.equal(b.getElement("ai-cfg-contextwindow").value, 65536);
+    assert.equal(b.getElement("ai-cfg-contextfallback").checked, true);
     b.app.editAIModelProfile("auto");
+    assert.equal(b.getElement("ai-cfg-contextfallback").checked, false);
     assert.equal(b.getElement("ai-cfg-contextwindow").value, 0, "switching profiles must clear the previous model's context limit");
     b.app.editAIModelProfile("64k");
     b.app._aiConfigData.active_model_id = "64k";
@@ -138,6 +140,7 @@ async function run() {
     const saved = b.calls.find(c => c.method === "POST");
     assert(saved, "configuration was not saved");
     assert.equal(saved.body.context_window, 65536);
+    assert.equal(saved.body.models.find(m => m.id === "64k").context_fallback, true);
     assert.equal(saved.body.models.find(m => m.id === "64k").context_window, 65536);
     b.app.addNewAIModelProfile();
     assert.equal(b.getElement("ai-cfg-contextwindow").value, 0, "new profiles must start with automatic discovery");

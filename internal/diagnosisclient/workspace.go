@@ -2,13 +2,16 @@ package diagnosisclient
 
 import (
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 var safeKeyPattern = regexp.MustCompile(`[^a-zA-Z0-9_\-]+`)
@@ -69,8 +72,14 @@ func NewTaskWorkspace(baseDir, runtimeID, jobID, issueID, runID string, logFn ..
 	issueKey := sanitizeTaskKey(issueID)
 	runKey := sanitizeTaskKey(runID)
 
+	if runtime.GOOS == "windows" {
+		rtKey, jobKey, issueKey, runKey = compactWindowsTaskKeys(runtimeID, jobID, issueID, runID)
+	}
 	instanceID := fmt.Sprintf("%s-%s", runKey, attemptUUID)
 	taskRoot := filepath.Join(baseDir, "tasks", rtKey, jobKey, issueKey, instanceID)
+	if runtime.GOOS == "windows" && len(utf16.Encode([]rune(filepath.Join(taskRoot, "workspace")))) > 240 {
+		return nil, fmt.Errorf("Windows task working directory exceeds safe process path length; configure a shorter state_dir")
+	}
 	emit(fmt.Sprintf("  • 规划隔离工作根路径: %s\n", taskRoot))
 
 	ws := &TaskWorkspace{
@@ -231,4 +240,11 @@ func ReapOrphanedWorkspaces(baseDir string, activeInstanceIDs map[string]bool, m
 	})
 
 	return reaped, err
+}
+
+// Compact filesystem keys preserve the original identities in the manifest.
+// CreateProcess's working-directory limit is stricter than Go filesystem I/O.
+func compactWindowsTaskKeys(runtimeID, jobID, issueID, runID string) (string, string, string, string) {
+	key := func(id string) string { sum := sha256.Sum256([]byte(id)); return hex.EncodeToString(sum[:10]) }
+	return key(runtimeID), key(jobID), key(issueID), key(runID)
 }

@@ -15,9 +15,10 @@ import (
 // Task is the portable execution contract. It never contains credentials or
 // Manager/Worker filesystem paths. Context is bounded before being dispatched.
 type TaskExecutionCapabilities struct {
-	PlatformTools bool   `json:"platform_tools"`
-	HostTools     string `json:"host_tools"`
-	InputAccess   string `json:"input_access"`
+	ContextProtocolVersion int    `json:"context_protocol_version,omitempty"`
+	PlatformTools          bool   `json:"platform_tools"`
+	HostTools              string `json:"host_tools"`
+	InputAccess            string `json:"input_access"`
 }
 
 func TaskCapabilities(executor string) TaskExecutionCapabilities {
@@ -25,7 +26,7 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 	if executor == "remote" {
 		host = "executor_dependent; inspect native runtime configuration"
 	}
-	return TaskExecutionCapabilities{PlatformTools: true, HostTools: host, InputAccess: "authorized platform tools; native files require verified materialization"}
+	return TaskExecutionCapabilities{ContextProtocolVersion: 1, PlatformTools: true, HostTools: host, InputAccess: "authorized platform tools; native files require verified materialization"}
 }
 
 type Task struct {
@@ -805,6 +806,28 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		prompt += "\n\n---\n## [人工专家指导] Human Expert Guidance (High Priority Non-blocking Advice):\n" + strings.Join(guides, "\n")
 	}
+	// Historical stage bodies are retrievable data, not immutable task constraints.
+	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*8/10 && modelTask.Squad != nil {
+		compactSquad := *modelTask.Squad
+		compactSquad.Tasks = append([]SquadTaskView{}, modelTask.Squad.Tasks...)
+		for n := range compactSquad.Tasks {
+			v := &compactSquad.Tasks[n]
+			if v.ID == t.Issue.ID {
+				continue
+			}
+			v.Report = ""
+			v.Summary = boundedText(v.Summary, 600)
+			v.Instructions = ""
+			v.Memory = boundedText(v.Memory, 600)
+			v.Truncated = true
+		}
+		modelTask.Squad = &compactSquad
+		compactData, err := json.Marshal(modelTask)
+		if err != nil {
+			return model.DiagnosisFinding{}, err
+		}
+		prompt = strings.Replace(prompt, string(data), string(compactData), 1)
+	}
 	basePrompt := prompt
 	recoveryMemory := t.Issue.Memory
 	var latestTool string
@@ -818,6 +841,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		recoveryMemory, receipts = prior.Memory, prior.Receipts
 	}
 	recoveries := t.Issue.ContextRecoveries
+	compactions := t.Issue.ContextCompactions
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
 	for step := 0; step < 20; step++ {
@@ -826,6 +850,19 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		if contextBytes > 1500000 {
 			return model.DiagnosisFinding{}, errors.New("expert context budget exhausted; use report pagination or narrow scope")
+		}
+		if !incremental && latestTool != "" && compactions < 4 {
+			if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*8/10 {
+				compact := recoveryPrompt(basePrompt, recoverySnapshot(recoveryMemory, receipts), latestTool)
+				if len(compact) < len(prompt) {
+					if err := checkpoint(recoverySnapshot(recoveryMemory, receipts), "context_compaction", "[CONTEXT COMPACTION] Persisted result references retained.\n"); err != nil {
+						return model.DiagnosisFinding{}, err
+					}
+					prompt = compact
+					contextBytes = len(prompt) + len(system)
+					compactions++
+				}
+			}
 		}
 		answer, err := complete(ctx, system, prompt)
 		if err != nil {
@@ -962,6 +999,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			return model.DiagnosisFinding{}, err
 		}
 		out, err := tool(ctx, *envelope.Tool)
+		if aicontext.IsPersistence(err) {
+			return model.DiagnosisFinding{}, err
+		}
 		if err != nil {
 			help := FindTool(t.Tools, envelope.Tool.Name)
 			recoveryMsg := "Use the task.tools catalog or list_tools. Correct parameters."
