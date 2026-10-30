@@ -3322,19 +3322,23 @@
           faCell
         );
 
+        const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td");
         const group = document.createElement("div");
         group.className = "ma-actions";
-        group.append(button("编辑", () => this.editMultiAgentBinding(idx)));
-        group.append(button("移除", async () => {
-          this.captureMultiAgentPolicy();
-          cfg.bindings = cfg.bindings.filter(item => item !== binding);
-          if (this.multiAgentEditingBindingIndex === idx) this.cancelMultiAgentBindingEdit();
-          this.renderMultiAgentConfig();
-          await this.publishMultiAgentConfig();
-        }));
+        if (canManageDiag) {
+          group.append(button("编辑", () => this.editMultiAgentBinding(idx)));
+          group.append(button("移除", async () => {
+            this.captureMultiAgentPolicy();
+            cfg.bindings = cfg.bindings.filter(item => item !== binding);
+            if (this.multiAgentEditingBindingIndex === idx) this.cancelMultiAgentBindingEdit();
+            this.renderMultiAgentConfig();
+            await this.publishMultiAgentConfig();
+          }));
+        } else {
+          group.append(button("查看", () => this.editMultiAgentBinding(idx)));
+        }
         actions.append(group);
-        group.children[group.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
         row.append(actions);
         bindings.append(row);
       });
@@ -3351,16 +3355,20 @@
         card.append(text("h4", `${skill.name} (${skill.id})`), text("p", skill.description));
         const members = cfg.agents.filter(agent => (agent.skill_ids || []).includes(skill.id));
         card.append(text("p", "已分享：" + (members.map(agent => agent.name || agent.id).join("、") || "尚未添加到 Agent")));
+        const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("div"); actions.className = "ma-actions";
-        actions.append(button("编辑 / 分享", () => this.editMultiAgentSkill(skill.id)), button("删除技能", async () => {
-          if (!confirm(`删除技能“${skill.name}”并移除所有 Agent 绑定？`)) return;
-          this.multiAgentConfigDirty = true;
-          cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
-          cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
-          this.closeMultiAgentSkillEditor();
-          await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
-        }));
-        actions.children[actions.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
+        if (canManageDiag) {
+          actions.append(button("编辑 / 分享", () => this.editMultiAgentSkill(skill.id)), button("删除技能", async () => {
+            if (!confirm(`删除技能“${skill.name}”并移除所有 Agent 绑定？`)) return;
+            this.multiAgentConfigDirty = true;
+            cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
+            cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
+            this.closeMultiAgentSkillEditor();
+            await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
+          }));
+        } else {
+          actions.append(button("查看", () => this.editMultiAgentSkill(skill.id)));
+        }
         card.append(actions); list.append(card);
       });
     },
@@ -3548,8 +3556,14 @@
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
         const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
         row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "")));
+        const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
-        group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id))); group.children[group.children.length - 1].disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin"); actions.append(group); row.append(actions); agents.append(row);
+        if (canManageDiag) {
+          group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id)));
+        } else {
+          group.append(button("查看", () => this.editMultiAgentExpert(agent.id)));
+        }
+        actions.append(group); row.append(actions); agents.append(row);
       });
     },
 
@@ -4228,8 +4242,11 @@
       this.clientUpgradeSelection ||= new Set();
       const eligibleIDs = new Set(runtimes.filter(runtime => this.clientUpgradeEligible(runtime)).map(runtime => runtime.id));
       this.clientUpgradeSelection.forEach(id => { if (!eligibleIDs.has(id)) this.clientUpgradeSelection.delete(id); });
-      el("ma-upgrade-all").disabled = this.currentUser?.role !== "admin" || eligibleIDs.size === 0;
-      el("ma-upgrade-selected").disabled = this.currentUser?.role !== "admin" || this.clientUpgradeSelection.size === 0;
+      const isAdmin = this.currentUser?.role === "admin";
+      el("ma-upgrade-all").disabled = !isAdmin || eligibleIDs.size === 0;
+      el("ma-upgrade-selected").disabled = !isAdmin || this.clientUpgradeSelection.size === 0;
+      const upgradeToolbar = el("ma-upgrade-toolbar");
+      if (upgradeToolbar) upgradeToolbar.style.display = isAdmin ? "flex" : "none";
       this.renderMultiAgentRuntimeChoices();
       this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       if (this.multiAgentConfig) this.renderMultiAgentExpertList();

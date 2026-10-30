@@ -387,7 +387,7 @@
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <span class="card-title">📦 日志包管理列表</span>
-                <button class="btn btn-secondary btn-sm" id="btn-retention-settings" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与全局合并前缀配置</button>
+                <button data-config-permission="retention:manage" class="btn btn-secondary btn-sm" id="btn-retention-settings" onclick="app.openRetentionModal()" style="font-size: 11px; padding: 4px 8px;">⚙️ 存储生命周期与全局合并前缀配置</button>
                 <button class="btn btn-secondary btn-sm" id="btn-redetect-all-categories" onclick="app.redetectAllArchiveCategories()" style="font-size: 11px; padding: 4px 8px;" title="根据最新分类规则重新检测所有日志包的分类">🔄 重新检测分类</button>
               </div>
               <div style="display: flex; align-items: center; gap: 8px;">
@@ -1302,7 +1302,7 @@
               <section id="ma-panel-runtimes" aria-label="远程执行环境与客户端">
                 <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
                   <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
-                  <div class="ma-toolbar" aria-label="客户端升级操作">
+                  <div class="ma-toolbar" id="ma-upgrade-toolbar" aria-label="客户端升级操作">
                     <button data-config-permission="admin" type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
                     <button data-config-permission="admin" type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
                     <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>

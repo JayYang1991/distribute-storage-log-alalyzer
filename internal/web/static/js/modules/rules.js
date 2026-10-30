@@ -325,18 +325,21 @@
       return;
     }
 
+    const canManageCat = this.currentUser?.role === "admin" || (typeof this.hasPermission === "function" && this.hasPermission("category:manage"));
+
     cats.forEach(c => {
       const tr = document.createElement("tr");
       const isBuiltin = !!c.is_builtin || c.name === "Generic";
+      const actionsHtml = canManageCat ? `
+        <button data-config-permission="category:manage" class="btn btn-secondary btn-xs" onclick="app.openEditCategoryModal('${c.id}')" title="编辑分类备注与识别特征">✏️ 编辑</button>
+        ${!isBuiltin ? `<button data-config-permission="category:manage" class="btn btn-danger btn-xs" onclick="app.deleteCategory('${c.id}', '${this.escape(c.name)}')" title="删除该分类" style="margin-left: 4px;">🗑️ 删除</button>` : `<button class="btn btn-secondary btn-xs" disabled style="opacity: 0.5; margin-left: 4px;" title="系统内置基础分类不可删除">🔒 内置</button>`}
+      ` : `<span style="font-size: 11px; color: var(--text-dim);">只读</span>`;
       tr.innerHTML = `
         <td><strong>${this.escape(c.name)}</strong></td>
         <td>${this.escape(c.remark || '-')}</td>
         <td><code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(c.detect_pattern || '-')}</code></td>
         <td>${isBuiltin ? '<span class="badge badge-primary">系统内置基础</span>' : '<span class="badge badge-info">用户自定义</span>'}</td>
-        <td>
-          <button class="btn btn-secondary btn-xs" onclick="app.openEditCategoryModal('${c.id}')" title="编辑分类备注与识别特征">✏️ 编辑</button>
-          ${!isBuiltin ? `<button data-config-permission="category:manage" class="btn btn-danger btn-xs" onclick="app.deleteCategory('${c.id}', '${this.escape(c.name)}')" title="删除该分类" style="margin-left: 4px;">🗑️ 删除</button>` : `<button class="btn btn-secondary btn-xs" disabled style="opacity: 0.5; margin-left: 4px;" title="系统内置基础分类不可删除">🔒 内置</button>`}
-        </td>
+        <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -1659,9 +1662,25 @@
         targetHtml = `<span class="badge badge-${sevClass}">${this.escape(targetVal)}</span>`;
       }
 
-      const enabledBadge = r.enabled
-        ? `<span data-config-permission="preprocess:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span data-config-permission="preprocess:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+      const canManagePreprocess = this.currentUser?.role === "admin" || (typeof this.hasPermission === "function" && this.hasPermission("preprocess:manage"));
+      const enabledBadge = canManagePreprocess
+        ? (r.enabled
+          ? `<span data-config-permission="preprocess:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', false)" title="点击快速禁用">已启用</span>`
+          : `<span data-config-permission="preprocess:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.togglePreprocessRule('${r.id}', true)" title="点击快速启用">已禁用</span>`)
+        : (r.enabled
+          ? `<span class="badge badge-success" style="cursor: default;" title="当前用户只读">已启用</span>`
+          : `<span class="badge badge-muted" style="cursor: default;" title="当前用户只读">已禁用</span>`);
+
+      const actionsHtml = canManagePreprocess ? `
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">查看 / 编辑</button>
+          <button data-config-permission="preprocess:manage" class="btn btn-danger btn-sm" onclick="app.deletePreprocessRule('${r.id}')">删除</button>
+        </div>
+      ` : `
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">查看详情</button>
+        </div>
+      `;
 
       tr.innerHTML = `
         <td><strong>${this.escape(r.name)}</strong></td>
@@ -1671,12 +1690,7 @@
         <td><span style="font-family: monospace; font-size: 12px;">${r.priority ?? r.order ?? 10}</span></td>
         <td style="max-width: 260px; font-size: 12px; color: var(--text-muted);">${this.escape(r.description || "-")}</td>
         <td>${enabledBadge}</td>
-        <td>
-          <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditPreprocessRuleModal('${r.id}')">查看 / 编辑</button>
-              <button data-config-permission="preprocess:manage" class="btn btn-danger btn-sm" onclick="app.deletePreprocessRule('${r.id}')">删除</button>
-            </div>
-        </td>
+        <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -1912,9 +1926,14 @@
 
     list.forEach(r => {
       const tr = document.createElement("tr");
-      const enabledBadge = r.enabled
-        ? `<span data-config-permission="extract_script:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span data-config-permission="extract_script:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', true)" title="点击快速启用">已禁用</span>`;
+      const canManageExtract = this.currentUser?.role === "admin" || (typeof this.hasPermission === "function" && this.hasPermission("extract_script:manage"));
+      const enabledBadge = canManageExtract
+        ? (r.enabled
+          ? `<span data-config-permission="extract_script:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', false)" title="点击快速禁用">已启用</span>`
+          : `<span data-config-permission="extract_script:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleExtractScript('${r.id}', true)" title="点击快速启用">已禁用</span>`)
+        : (r.enabled
+          ? `<span class="badge badge-success" style="cursor: default;" title="当前用户只读">已启用</span>`
+          : `<span class="badge badge-muted" style="cursor: default;" title="当前用户只读">已禁用</span>`);
 
       const scriptTag = r.script_name 
         ? `<code style="color: #38bdf8; font-size: 11px;">${this.escape(r.script_name)}</code>`
@@ -1923,6 +1942,17 @@
       const nestedBadge = r.auto_unpack_nested
         ? `<span class="badge badge-info" style="font-size: 11px;" title="解包后自动递归解压内部释放的子压缩包">递归子包</span>`
         : `<span class="badge badge-muted" style="font-size: 11px;" title="仅解压外层，不对内部嵌套包递归">单层解压</span>`;
+
+      const actionsHtml = canManageExtract ? `
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">查看 / 编辑</button>
+          <button data-config-permission="extract_script:manage" class="btn btn-danger btn-sm" onclick="app.deleteExtractScript('${r.id}')">删除</button>
+        </div>
+      ` : `
+        <div style="display: flex; gap: 6px;">
+          <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">查看脚本</button>
+        </div>
+      `;
 
       tr.innerHTML = `
         <td><strong style="color: #f59e0b; font-size: 13px;">${r.priority || 0}</strong></td>
@@ -1936,12 +1966,7 @@
         <td>${nestedBadge}</td>
         <td><span style="font-size: 12px; color: var(--text-dim);">${r.timeout_seconds || 600}s</span></td>
         <td>${enabledBadge}</td>
-        <td>
-          <div style="display: flex; gap: 6px;">
-              <button class="btn btn-secondary btn-sm" onclick="app.openEditExtractScriptModal('${r.id}')">查看 / 编辑</button>
-              <button data-config-permission="extract_script:manage" class="btn btn-danger btn-sm" onclick="app.deleteExtractScript('${r.id}')">删除</button>
-            </div>
-        </td>
+        <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
     });
@@ -2243,9 +2268,14 @@
     this.tools.forEach(t => {
       const tr = document.createElement("tr");
 
-      const enabledBadge = t.enabled
-        ? `<span data-config-permission="tool:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', false)" title="点击快速禁用">已启用</span>`
-        : `<span data-config-permission="tool:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', true)" title="点击快速启用">已禁用</span>`;
+      const canManageTool = this.currentUser?.role === "admin" || (typeof this.hasPermission === "function" && this.hasPermission("tool:manage"));
+      const enabledBadge = canManageTool
+        ? (t.enabled
+          ? `<span data-config-permission="tool:manage" class="badge badge-success" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', false)" title="点击快速禁用">已启用</span>`
+          : `<span data-config-permission="tool:manage" class="badge badge-muted" style="cursor: pointer;" onclick="app.toggleTool('${t.id}', true)" title="点击快速启用">已禁用</span>`)
+        : (t.enabled
+          ? `<span class="badge badge-success" style="cursor: default;" title="当前用户只读">已启用</span>`
+          : `<span class="badge badge-muted" style="cursor: default;" title="当前用户只读">已禁用</span>`);
 
       // 计算节点同步状态概览
       const syncStatuses = Object.values(t.sync_status || {});
@@ -2266,6 +2296,18 @@
 
       const updatedStr = t.updated_at ? new Date(t.updated_at).toLocaleString() : "-";
 
+      const actionsHtml = canManageTool ? `
+        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+          <button data-config-permission="tool:manage" class="btn btn-secondary btn-xs" onclick="app.syncTool('${t.id}')" title="立即重新向目标节点分发">分发</button>
+          <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">查看 / 编辑</button>
+          <button data-config-permission="tool:manage" class="btn btn-danger btn-xs" onclick="app.deleteTool('${t.id}')">删除</button>
+        </div>
+      ` : `
+        <div style="display: flex; gap: 4px; flex-wrap: wrap;">
+          <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">查看详情</button>
+        </div>
+      `;
+
       tr.innerHTML = `
         <td>
           <div style="font-weight: 600; color: var(--text-primary);">${this.escape(t.name)}</div>
@@ -2283,13 +2325,7 @@
         </td>
         <td>${enabledBadge}</td>
         <td><span style="font-size: 11px; color: var(--text-dim);">${updatedStr}</span></td>
-        <td>
-                      <div style="display: flex; gap: 4px; flex-wrap: wrap;">
-              <button data-config-permission="tool:manage" class="btn btn-secondary btn-xs" onclick="app.syncTool('${t.id}')" title="立即重新向目标节点分发">分发</button>
-              <button class="btn btn-secondary btn-xs" onclick="app.openEditToolModal('${t.id}')">查看 / 编辑</button>
-              <button data-config-permission="tool:manage" class="btn btn-danger btn-xs" onclick="app.deleteTool('${t.id}')">删除</button>
-            </div>
-        </td>
+        <td>${actionsHtml}</td>
       `;
       tbody.appendChild(tr);
     });

@@ -902,8 +902,13 @@
   },
 
   async openRetentionModal() {
-    if (this.currentUser && this.currentUser.role !== "admin") {
-      alert("仅管理员可查看和配置全局存储生命周期与文件合并规则");
+    const canRetention = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("retention:manage"));
+    if (!canRetention) {
+      if (typeof this.showNotification === "function") {
+        this.showNotification("仅管理员或具备 retention:manage 权限的用户可查看和配置全局存储生命周期与合并规则", "warning");
+      } else {
+        alert("仅管理员或具备 retention:manage 权限的用户可查看和配置全局存储生命周期与合并规则");
+      }
       return;
     }
     try {

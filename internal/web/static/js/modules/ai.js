@@ -978,8 +978,8 @@
     const configToken = this.token;
     const configEpoch = this._aiConfigEpoch || 0;
     try {
-      const canUseSystemScope = this.currentUser && ["admin", "user"].includes(this.currentUser.role);
-      // 普通用户可查看系统范围，保存时仍校验系统 AI 配置权限。
+      const canUseSystemScope = Boolean(this.currentUser && (this.currentUser.role === "admin" || (typeof this.hasPermission === "function" && this.hasPermission("ai:manage"))));
+      // 仅系统管理员与具备 ai:manage 权限的用户可切换和配置系统全局范围
       if (!canUseSystemScope) {
         this._currentAIScope = "user";
       }

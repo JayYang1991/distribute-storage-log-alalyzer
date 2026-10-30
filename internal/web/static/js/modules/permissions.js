@@ -29,23 +29,43 @@
       if (root.matches?.("[data-config-permission]")) nodes.push(root);
       nodes.forEach(node => {
         const allowed = this.hasConfigurationPermission(node.dataset.configPermission);
-        // A disabled form ancestor also disables its Cancel controls for assistive
-        // technology. Lock only editable fields and submit buttons below it.
         node.setAttribute("aria-disabled", String(!allowed && !node.matches("form")));
-        const lock = control => {
+        const lock = (control, hide = false) => {
           if (!allowed) {
             if (!control.dataset.permissionLocked) control.dataset.permissionWasDisabled = String(control.disabled);
             control.dataset.permissionLocked = "true";
             control.disabled = true;
+            if (hide) {
+              control.hidden = true;
+              if (control.style) control.style.display = "none";
+            }
           } else if (control.dataset.permissionLocked) {
             control.disabled = control.dataset.permissionWasDisabled === "true";
+            if (hide) {
+              control.hidden = false;
+              if (control.style && control.style.display === "none") control.style.display = "";
+            }
             delete control.dataset.permissionLocked; delete control.dataset.permissionWasDisabled;
           }
         };
         if (node.matches("form")) {
-          node.querySelectorAll("input, textarea, select, button[type=submit], button:not([type])").forEach(lock);
-        } else if ("disabled" in node) lock(node);
-        else node.style.pointerEvents = allowed ? "" : "none";
+          node.querySelectorAll("input, textarea, select").forEach(c => lock(c, false));
+          node.querySelectorAll("button[type=submit], button:not([type])").forEach(c => lock(c, true));
+        } else if ("disabled" in node || node.tag === "button" || node.matches?.("button, input, select, textarea")) {
+          // 独立设置与管理操作按钮：无权限时坚决隐藏，严禁展示后点击无响应
+          lock(node, true);
+        } else {
+          node.style = node.style || {};
+          node.style.pointerEvents = allowed ? "" : "none";
+          node.style.cursor = allowed ? "" : "default";
+          if (!allowed) {
+            if (node.title && !node.dataset.origTitle) node.dataset.origTitle = node.title;
+            if (node.title) node.title = "当前用户只读（无修改权限）";
+          } else if (node.dataset?.origTitle) {
+            node.title = node.dataset.origTitle;
+            delete node.dataset.origTitle;
+          }
+        }
       });
     },
     initConfigurationPermissions() {

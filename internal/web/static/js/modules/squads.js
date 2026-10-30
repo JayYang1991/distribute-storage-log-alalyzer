@@ -309,25 +309,27 @@
           btnDispatch.style.color = "#fff";
           footer.append(btnDispatch);
 
-          const btnEdit = button("✏️ 编辑", () => this.editAgentSquad(squad.id));
-          btnEdit.className = "btn btn-secondary btn-xs";
-          btnEdit.style.padding = "3px 8px";
-          btnEdit.style.fontSize = "11.5px";
-          footer.append(btnEdit);
+          const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
+          if (canManageDiag) {
+            const btnEdit = button("✏️ 编辑", () => this.editAgentSquad(squad.id));
+            btnEdit.className = "btn btn-secondary btn-xs";
+            btnEdit.style.padding = "3px 8px";
+            btnEdit.style.fontSize = "11.5px";
+            footer.append(btnEdit);
 
-          const btnRemove = button("🗑️ 移除", async () => {
-            if (!confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`)) return;
-            cfg.squads = squads.filter(item => item.id !== squad.id);
-            this.multiAgentConfigDirty = true;
-            if (el("ma-squad-editor")) el("ma-squad-editor").hidden = true;
-            await this.publishMultiAgentConfig();
-            this.renderAgentSquads();
-          });
-          btnRemove.className = "btn btn-secondary btn-xs";
-          btnRemove.style.padding = "3px 8px";
-          btnRemove.style.fontSize = "11.5px";
-          btnRemove.disabled = !(this.hasPermission?.("diagnosis:manage") || this.currentUser?.role === "admin");
-          footer.append(btnRemove);
+            const btnRemove = button("🗑️ 移除", async () => {
+              if (!confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`)) return;
+              cfg.squads = squads.filter(item => item.id !== squad.id);
+              this.multiAgentConfigDirty = true;
+              if (el("ma-squad-editor")) el("ma-squad-editor").hidden = true;
+              await this.publishMultiAgentConfig();
+              this.renderAgentSquads();
+            });
+            btnRemove.className = "btn btn-secondary btn-xs";
+            btnRemove.style.padding = "3px 8px";
+            btnRemove.style.fontSize = "11.5px";
+            footer.append(btnRemove);
+          }
 
           card.append(footer);
           list.append(card);

@@ -894,7 +894,11 @@ const app = {
     if (btnNoiseImport) btnNoiseImport.style.display = this.hasPermission("noise:add") ? "inline-block" : "none";
 
     const btnRetention = document.getElementById("btn-retention-settings");
-    if (btnRetention) btnRetention.style.display = "inline-block";
+    if (btnRetention) {
+      const canRetention = isAdmin || (typeof this.hasPermission === "function" && this.hasPermission("retention:manage"));
+      btnRetention.style.display = canRetention ? "inline-block" : "none";
+      btnRetention.hidden = !canRetention;
+    }
     this.initConfigurationPermissions?.();
 
     // 4. 路由隔离与默认着陆页：

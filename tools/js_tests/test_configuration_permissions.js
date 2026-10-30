@@ -28,10 +28,13 @@ async function run() {
   assert.equal(app.hasPermission('audit:view'), false, 'audit must not be granted by default');
   app.initConfigurationPermissions();
   assert.equal(write.disabled, true); assert.equal(upgrade.disabled, true);
+  assert.equal(write.hidden, true, 'unauthorized action buttons must be hidden');
+  assert.equal(upgrade.hidden, true, 'unauthorized upgrade button must be hidden');
   assert.ok(form.children.every(node => node.disabled));
   assert.equal(form.attributes['aria-disabled'], 'false', 'read-only forms must not semantically disable Cancel or Close descendants');
   const dynamic = new Element('button', 'category:manage'); dynamic.nodeType = 1;
   observed([{addedNodes: [dynamic]}]); assert.equal(dynamic.disabled, true, 'newly rendered controls must remain read-only');
+  assert.equal(dynamic.hidden, true, 'newly rendered unauthorized action button must be hidden');
   await assert.rejects(app.api('/api/categories', 'POST', {name: 'blocked'}), /变更权限/);
   assert.equal(fetches.length, 0);
   for (const [url, body, permission] of [
@@ -43,7 +46,9 @@ async function run() {
   ]) assert.equal(app.configurationWritePermission(url, 'POST', body), permission, url);
   app.currentUser.permissions = ['category:manage', 'runtime:manage']; app.applyConfigurationPermissions();
   assert.equal(write.disabled, false); assert.equal(pending.disabled, true, 'authorization must preserve a business-disabled control');
+  assert.equal(write.hidden, false, 'authorized action button must be visible');
   assert.equal(upgrade.disabled, true);
+  assert.equal(upgrade.hidden, true, 'upgrade stays hidden for ordinary users');
   await app.api('/api/categories', 'POST', {name: 'allowed'}); assert.equal(fetches.length, 1);
   app.currentUser.permissions = ['*']; app.applyConfigurationPermissions(); assert.equal(upgrade.disabled, true, 'configuration grants never authorize upgrades');
   for (const method of ['loadNodes', 'loadArchives', 'fetchAlarmSummary', 'loadRules', 'loadNoiseRules', 'loadPreprocessRules', 'loadChartScripts', 'loadExtractScripts', 'loadTools', 'loadAuditModules', 'switchAuditSubTab', 'switchRulesSubTab', 'switchAICenterSubTab', 'loadGlobalSquadTasks', 'fetchAlarms']) app[method] = () => {};
