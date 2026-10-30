@@ -628,6 +628,172 @@ async function run() {
     assert(idxFinalPanel < idxIssuesPanel, "final diagnosis panel MUST be placed BEFORE issues panel for top prominence");
     assert(idxLogDataProcess > idxGuidanceCard, "log data process MUST be placed AFTER guidance card (at the bottom)");
   }
-  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout and DAG stage title tests passed");
+
+  // Squad UI layout, card grid, modal dialog, and data table regression tests
+  {
+    const instance = browser();
+    const app = instance.app;
+    const get = instance.get;
+
+    // 1. Verify index.html contains the new structural elements
+    const indexHtml = fs.readFileSync(path.join(__dirname, "../../internal/web/static/index.html"), "utf8");
+    assert(indexHtml.includes('id="ma-squad-kpi-ribbon"'), "must include KPI ribbon");
+    assert(indexHtml.includes('id="ma-kpi-squads-count"'), "must include squads KPI count");
+    assert(indexHtml.includes('id="ma-kpi-tasks-running"'), "must include running tasks KPI count");
+    assert(indexHtml.includes('id="ma-kpi-tasks-done"'), "must include done tasks KPI count");
+    assert(indexHtml.includes('id="ma-squad-list"'), "must include squad list grid container");
+    assert(indexHtml.includes('id="ma-squad-task-table"'), "must include squad tasks table");
+    assert(indexHtml.includes('id="ma-squad-tasks-search"'), "must include tasks search input");
+    assert(indexHtml.includes('id="ma-squad-tasks-filter-status"'), "must include status filter");
+    assert(indexHtml.includes('id="modal-create-squad-task"'), "must include create squad task modal");
+    assert(indexHtml.includes('id="ma-squad-task-squad"'), "must include squad selector");
+    assert(indexHtml.includes('id="ma-squad-task-archive"'), "must include archive selector");
+    assert(indexHtml.includes('id="ma-squad-task-title"'), "must include title input");
+    assert(indexHtml.includes('id="ma-squad-task-description"'), "must include description textarea");
+    assert(indexHtml.includes('id="ma-squad-task-submit"'), "must include submit button");
+
+    // 2. Test renderAgentSquads() with multiple squads
+    app.multiAgentConfig = {
+      agents: [
+        { id: "agent-sre", name: "SRE专家" },
+        { id: "agent-storage", name: "存储专家" },
+        { id: "agent-net", name: "网络专家" }
+      ],
+      squads: [
+        {
+          id: "squad-diag",
+          name: "存储内核诊断组",
+          workflow_type: "diagnostic",
+          description: "排查 OSD 异常宕机",
+          leader_agent_id: "agent-sre",
+          member_ids: ["agent-sre", "agent-storage"]
+        },
+        {
+          id: "squad-net",
+          name: "网络与路由协同组",
+          workflow_type: "generic",
+          description: "排查交换机与网卡丢包",
+          leader_agent_id: "agent-net",
+          member_ids: ["agent-net", "agent-sre"]
+        }
+      ]
+    };
+
+    app.renderAgentSquads();
+
+    // Verify KPI and badge updates
+    assert.equal(get("ma-kpi-squads-count").textContent, "2");
+    assert.equal(get("ma-squad-count-badge").textContent, "2 支小队");
+
+    // Verify squad cards rendered in ma-squad-list
+    const squadList = get("ma-squad-list");
+    assert.equal(squadList.children.length, 2);
+    const card0 = squadList.children[0];
+    assert.equal(card0.className, "ma-squad-card");
+    assert(card0.textContent.includes("存储内核诊断组"));
+    assert(card0.textContent.includes("诊断流程"));
+    assert(card0.textContent.includes("SRE专家"));
+    assert(card0.textContent.includes("存储专家"));
+    assert(card0.textContent.includes("排查 OSD 异常宕机"));
+
+    const card1 = squadList.children[1];
+    assert.equal(card1.className, "ma-squad-card");
+    assert(card1.textContent.includes("网络与路由协同组"));
+    assert(card1.textContent.includes("通用协作"));
+
+    // Verify modal squad options populated
+    const squadSelect = get("ma-squad-task-squad");
+    assert.equal(squadSelect.children.length, 2);
+    assert.equal(squadSelect.children[0].value, "squad-diag");
+    assert.equal(squadSelect.children[1].value, "squad-net");
+
+    // 3. Test openCreateSquadTaskModal and closeCreateSquadTaskModal
+    let openedModalId = null;
+    let closedModalId = null;
+    app.openModal = id => { openedModalId = id; };
+    app.closeModal = id => { closedModalId = id; };
+
+    app.openCreateSquadTaskModal("squad-net");
+    assert.equal(openedModalId, "modal-create-squad-task");
+    assert.equal(squadSelect.value, "squad-net");
+
+    app.closeCreateSquadTaskModal();
+    assert.equal(closedModalId, "modal-create-squad-task");
+
+    // 4. Test squad tasks loading, KPI counting, and data table rendering
+    const mockJobs = [
+      {
+        id: "task-001",
+        title: "分析 OSD 宕机主因",
+        description: "检查磁盘 I/O 延迟与心跳超期",
+        squad: { id: "squad-diag", name: "存储内核诊断组" },
+        archive_id: "cluster-log-20261030.tar.gz",
+        status: "in_progress",
+        created_at: "2026-10-30T02:00:00Z"
+      },
+      {
+        id: "task-002",
+        title: "分析网络波动对集群同步的影响",
+        description: "抓包排查网卡重传",
+        squad: { id: "squad-net", name: "网络与路由协同组" },
+        archive_id: "",
+        status: "done",
+        created_at: "2026-10-30T01:00:00Z"
+      },
+      {
+        id: "task-003",
+        title: "修复日志归档异常",
+        description: "处理索引损坏",
+        squad: { id: "squad-diag", name: "存储内核诊断组" },
+        archive_id: "corrupted.tar.gz",
+        status: "failed",
+        created_at: "2026-10-30T00:30:00Z"
+      }
+    ];
+
+    app.multiAgentRequest = async endpoint => {
+      if (endpoint === "squad-tasks") return mockJobs;
+      return [];
+    };
+
+    get("ma-panel-squads").hidden = false;
+    await app.loadSquadTasks();
+
+    // Verify task KPIs
+    assert.equal(get("ma-kpi-tasks-running").textContent, "1");
+    assert.equal(get("ma-kpi-tasks-done").textContent, "1");
+    assert.equal(get("ma-squad-tasks-badge").textContent, "3 条任务");
+
+    // Verify table rows in ma-squad-tasks
+    const tbody = get("ma-squad-tasks");
+    assert.equal(tbody.children.length, 3, "must render 3 table rows");
+    const row0 = tbody.children[0];
+    assert(row0.textContent.includes("task-001"));
+    assert(row0.textContent.includes("分析 OSD 宕机主因"));
+    assert(row0.textContent.includes("存储内核诊断组"));
+    assert(row0.textContent.includes("cluster-log-202"));
+    assert(row0.textContent.includes("进行中"));
+    assert(row0.textContent.includes("看板与讨论"));
+    assert(row0.textContent.includes("阶段摘要"));
+
+    // 5. Test filterSquadTasksTable by status and query
+    get("ma-squad-tasks-filter-status").value = "done";
+    app.filterSquadTasksTable();
+    assert.equal(tbody.children.length, 1);
+    assert(tbody.children[0].textContent.includes("task-002"));
+
+    get("ma-squad-tasks-filter-status").value = "all";
+    get("ma-squad-tasks-search").value = "OSD";
+    app.filterSquadTasksTable();
+    assert.equal(tbody.children.length, 1);
+    assert(tbody.children[0].textContent.includes("task-001"));
+
+    // Empty search match
+    get("ma-squad-tasks-search").value = "nonexistent-query-xyz";
+    app.filterSquadTasksTable();
+    assert.equal(tbody.children.length, 1);
+    assert(tbody.children[0].textContent.includes("没有符合当前筛选条件的小队任务"));
+  }
+  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, and squad UI refactor tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });
