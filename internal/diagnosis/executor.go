@@ -352,20 +352,25 @@ func closeBracketStack(stack []byte) string {
 
 // repairTruncatedJSON attempts to auto-repair JSON that was truncated prematurely (e.g. by token budget).
 func repairTruncatedJSON(raw string) []byte {
+	data, _ := repairTruncatedJSONDetailed(raw)
+	return data
+}
+
+func repairTruncatedJSONDetailed(raw string) ([]byte, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return nil
+		return nil, false
 	}
 
 	startIdx := strings.IndexByte(trimmed, '{')
 	if startIdx < 0 {
-		return nil
+		return nil, false
 	}
 	candidate := trimmed[startIdx:]
 
 	var probe map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(candidate), &probe); err == nil && len(probe) > 0 {
-		return []byte(candidate)
+		return []byte(candidate), false
 	}
 
 	curr := candidate
@@ -407,10 +412,10 @@ func repairTruncatedJSON(raw string) []byte {
 
 		sanitized := sanitizeJSONTrailingCommas(testStr)
 		if err := json.Unmarshal([]byte(sanitized), &probe); err == nil && len(probe) > 0 {
-			return []byte(sanitized)
+			return []byte(sanitized), true
 		}
 		if err := json.Unmarshal([]byte(testStr), &probe); err == nil && len(probe) > 0 {
-			return []byte(testStr)
+			return []byte(testStr), true
 		}
 
 		curr = strings.TrimRight(curr, " \t\r\n")
@@ -429,7 +434,7 @@ func repairTruncatedJSON(raw string) []byte {
 			}
 		}
 	}
-	return nil
+	return nil, false
 }
 
 func wrapDirectFindingIfApplicable(data []byte) []byte {
@@ -454,9 +459,14 @@ func wrapDirectFindingIfApplicable(data []byte) []byte {
 }
 
 func extractEnvelopeJSON(raw string) []byte {
+	data, _ := extractEnvelopeJSONDetailed(raw)
+	return data
+}
+
+func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if len(trimmed) == 0 {
-		return []byte(trimmed)
+		return []byte(trimmed), false
 	}
 
 	// 0. Strip thinking tags if present
@@ -466,11 +476,11 @@ func extractEnvelopeJSON(raw string) []byte {
 	// 1. Direct unmarshal check
 	candidate := wrapDirectFindingIfApplicable([]byte(trimmed))
 	if err := json.Unmarshal(candidate, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-		return candidate
+		return candidate, false
 	}
 	sanitized := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(candidate))))
 	if err := json.Unmarshal(sanitized, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-		return sanitized
+		return sanitized, false
 	}
 
 	// 2. Strip markdown fences if present
@@ -489,24 +499,24 @@ func extractEnvelopeJSON(raw string) []byte {
 			}
 			wrappedCand := wrapDirectFindingIfApplicable([]byte(cand))
 			if err := json.Unmarshal(wrappedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-				return wrappedCand
+				return wrappedCand, false
 			}
 			sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrappedCand))))
 			if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-				return sanitizedCand
+				return sanitizedCand, false
 			}
 			if extracted := extractBracedJSON(cand); len(extracted) > 0 {
 				wrappedExt := wrapDirectFindingIfApplicable(extracted)
-				return wrappedExt
+				return wrappedExt, false
 			}
 			if extracted := extractBracedJSON(string(sanitizedCand)); len(extracted) > 0 {
 				wrappedExt := wrapDirectFindingIfApplicable(extracted)
-				return wrappedExt
+				return wrappedExt, false
 			}
-			if repaired := repairTruncatedJSON(cand); len(repaired) > 0 {
+			if repaired, wasTrunc := repairTruncatedJSONDetailed(cand); len(repaired) > 0 {
 				wrappedRep := wrapDirectFindingIfApplicable(repaired)
 				if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-					return wrappedRep
+					return wrappedRep, wasTrunc
 				}
 			}
 		}
@@ -514,10 +524,10 @@ func extractEnvelopeJSON(raw string) []byte {
 
 	// 3. Search for balanced JSON object containing "tool", "result", or direct finding fields
 	if extracted := extractBracedJSON(trimmed); len(extracted) > 0 {
-		return wrapDirectFindingIfApplicable(extracted)
+		return wrapDirectFindingIfApplicable(extracted), false
 	}
 	if extracted := extractBracedJSON(string(sanitized)); len(extracted) > 0 {
-		return wrapDirectFindingIfApplicable(extracted)
+		return wrapDirectFindingIfApplicable(extracted), false
 	}
 
 	// 4. Auto-repair truncated JSON
@@ -525,10 +535,10 @@ func extractEnvelopeJSON(raw string) []byte {
 	if strippedCandidate != "" {
 		targetForRepair = strippedCandidate
 	}
-	if repaired := repairTruncatedJSON(targetForRepair); len(repaired) > 0 {
+	if repaired, wasTrunc := repairTruncatedJSONDetailed(targetForRepair); len(repaired) > 0 {
 		wrappedRep := wrapDirectFindingIfApplicable(repaired)
 		if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
-			return wrappedRep
+			return wrappedRep, wasTrunc
 		}
 	}
 
@@ -536,12 +546,12 @@ func extractEnvelopeJSON(raw string) []byte {
 	if strippedCandidate != "" {
 		sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(strippedCandidate)))
 		if err := json.Unmarshal(sanitizedCand, &probe); err == nil {
-			return sanitizedCand
+			return sanitizedCand, false
 		}
-		return sanitizedCand
+		return sanitizedCand, false
 	}
 
-	return sanitized
+	return sanitized, false
 }
 
 func extractBracedJSON(text string) []byte {
@@ -654,14 +664,16 @@ func isBogusToolMissingResult(f *model.DiagnosisFinding) bool {
 	return false
 }
 
-func sanitizeFindingArrays(f *model.DiagnosisFinding) {
+func sanitizeFindingArrays(f *model.DiagnosisFinding) int {
 	if f == nil {
-		return
+		return 0
 	}
+	droppedCriteria := 0
 	if len(f.AcceptanceCriteria) > 0 {
 		valid := f.AcceptanceCriteria[:0]
 		for _, c := range f.AcceptanceCriteria {
 			if strings.TrimSpace(c.ID) == "" && strings.TrimSpace(c.Description) == "" && strings.TrimSpace(c.Verification) == "" {
+				droppedCriteria++
 				continue
 			}
 			valid = append(valid, c)
@@ -688,15 +700,17 @@ func sanitizeFindingArrays(f *model.DiagnosisFinding) {
 		}
 		f.Assignments = valid
 	}
+	return droppedCriteria
 }
 
-func checkIncompleteResult(t Task, f *model.DiagnosisFinding) string {
+func checkIncompleteResult(t Task, f *model.DiagnosisFinding, wasTruncated ...bool) string {
 	if f == nil {
 		return "结果对象为空"
 	}
 	if strings.TrimSpace(f.Summary) == "" {
 		return "缺少 summary (阶段任务摘要)"
 	}
+	truncated := len(wasTruncated) > 0 && wasTruncated[0]
 	if t.Kind == "squad" {
 		if strings.TrimSpace(f.Memory) == "" {
 			return "小队结果缺少 memory (阶段记忆与依据)"
@@ -714,6 +728,9 @@ func checkIncompleteResult(t Task, f *model.DiagnosisFinding) string {
 				return fmt.Sprintf("首次执行必须使用 workflow_action='plan' 制定验收标准（当前值: %q）", f.WorkflowAction)
 			}
 			if act == "plan" {
+				if truncated {
+					return "首轮规划输出发生物理截断（验收准则未完成输出），请精简表述并重新输出完整清单"
+				}
 				if len(f.AcceptanceCriteria) == 0 {
 					return "首轮规划缺少 acceptance_criteria 验收标准"
 				}
@@ -724,6 +741,9 @@ func checkIncompleteResult(t Task, f *model.DiagnosisFinding) string {
 				}
 			}
 		} else if t.Issue.Kind == "squad_leader" && act == "complete" {
+			if truncated {
+				return "小队复核交付输出发生物理截断（验收核对未完成输出），请精简表述并重新输出完整交付结果"
+			}
 			if len(f.AcceptanceChecks) == 0 {
 				return "小队复核交付 complete 缺少 acceptance_checks 验收核对结论"
 			}
@@ -798,7 +818,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			Result *model.DiagnosisFinding `json:"result"`
 			Memory string                  `json:"memory"`
 		}
-		rawBytes := extractEnvelopeJSON(answer)
+		rawBytes, wasTruncated := extractEnvelopeJSONDetailed(answer)
 		if err = json.Unmarshal(rawBytes, &envelope); err != nil || (envelope.Tool == nil) == (envelope.Result == nil) {
 			invalidResponses++
 			if invalidResponses >= 3 {
@@ -832,9 +852,10 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			if envelope.Result.Memory == "" && envelope.Memory != "" {
 				envelope.Result.Memory = envelope.Memory
 			}
-			sanitizeFindingArrays(envelope.Result)
+			droppedCriteria := sanitizeFindingArrays(envelope.Result)
+			isTruncated := wasTruncated || droppedCriteria > 0
 
-			if incompleteReason := checkIncompleteResult(t, envelope.Result); incompleteReason != "" {
+			if incompleteReason := checkIncompleteResult(t, envelope.Result, isTruncated); incompleteReason != "" {
 				invalidResponses++
 				if invalidResponses >= 3 {
 					return *envelope.Result, nil

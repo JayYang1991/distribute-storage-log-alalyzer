@@ -828,3 +828,48 @@ func TestDiagnosisJobsFilterByArchiveAndDelete(t *testing.T) {
 		t.Fatalf("expected 404 for deleted job, got %d", recGet.Code)
 	}
 }
+
+func TestFormatTaskConclusionBanner_TruncationDetection(t *testing.T) {
+	// Case 1: Normal finding with complete criteria
+	findingNormal := model.DiagnosisFinding{
+		Summary:        "分析完成",
+		Verdict:        "root_cause_found",
+		WorkflowAction: "plan",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "目标1", Verification: "验证1"},
+			{ID: "C2", Description: "目标2", Verification: "验证2"},
+		},
+	}
+	bannerNormal := formatTaskConclusionBanner(findingNormal)
+	if strings.Contains(bannerNormal, "TRUNCATION DETECTED") {
+		t.Fatalf("expected no truncation warning for normal finding, got:\n%s", bannerNormal)
+	}
+	if !strings.Contains(bannerNormal, "固化验收准则项数: 2 项") {
+		t.Fatalf("expected 2 valid criteria displayed, got:\n%s", bannerNormal)
+	}
+	if !strings.Contains(bannerNormal, "• [C1] 目标1 (验证: 验证1)") || !strings.Contains(bannerNormal, "• [C2] 目标2 (验证: 验证2)") {
+		t.Fatalf("expected criteria lines rendered, got:\n%s", bannerNormal)
+	}
+
+	// Case 2: Finding with empty / truncated criteria items
+	findingTruncated := model.DiagnosisFinding{
+		Summary:        "制定规划中途中断",
+		Verdict:        "in_progress",
+		WorkflowAction: "plan",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "提出可验证假设", Verification: "日志行号证据"},
+			{ID: "", Description: "", Verification: ""}, // 截断导致的空项
+		},
+	}
+	bannerTruncated := formatTaskConclusionBanner(findingTruncated)
+	if !strings.Contains(bannerTruncated, "TRUNCATION DETECTED") {
+		t.Fatalf("expected truncation alert for empty criteria item, got:\n%s", bannerTruncated)
+	}
+	if !strings.Contains(bannerTruncated, "检测到 1 个残缺/空验收准则项") {
+		t.Fatalf("expected count 1 reported, got:\n%s", bannerTruncated)
+	}
+	// Defensively ensure that the ugly `• []  (验证: )` is NOT printed
+	if strings.Contains(bannerTruncated, "• []") {
+		t.Fatalf("empty criterion should not be rendered as bullet, got:\n%s", bannerTruncated)
+	}
+}

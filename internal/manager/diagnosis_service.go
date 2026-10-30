@@ -346,28 +346,8 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if err != nil {
 			break
 		}
-		var finBanner strings.Builder
-		finBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
-		finBanner.WriteString(fmt.Sprintf("[TASK CONCLUSION / 阶段任务结论]\n- 摘要: %s\n- 裁定: %s\n", result.Summary, result.Verdict))
-		if result.WorkflowAction != "" {
-			finBanner.WriteString(fmt.Sprintf("- 小队工作流动作: %s\n", result.WorkflowAction))
-		}
-		if len(result.AcceptanceCriteria) > 0 {
-			var validCriteria []model.SquadAcceptanceCriterion
-			for _, crit := range result.AcceptanceCriteria {
-				if strings.TrimSpace(crit.ID) != "" || strings.TrimSpace(crit.Description) != "" {
-					validCriteria = append(validCriteria, crit)
-				}
-			}
-			if len(validCriteria) > 0 {
-				finBanner.WriteString(fmt.Sprintf("- 固化验收准则项数: %d 项\n", len(validCriteria)))
-				for _, crit := range validCriteria {
-					finBanner.WriteString(fmt.Sprintf("  • [%s] %s (验证: %s)\n", crit.ID, crit.Description, crit.Verification))
-				}
-			}
-		}
-		finBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
-		_ = checkpoint(result.Memory, "reporting", finBanner.String())
+		conclusionBanner := formatTaskConclusionBanner(result)
+		_ = checkpoint(result.Memory, "reporting", conclusionBanner)
 		if j.Kind != "squad" {
 			result.Report = diagnosisReport(&result)
 		}
@@ -509,4 +489,35 @@ func diagnosisReport(f *model.DiagnosisFinding) string {
 		b.WriteString("```\n")
 	}
 	return b.String()
+}
+
+func formatTaskConclusionBanner(result model.DiagnosisFinding) string {
+	var finBanner strings.Builder
+	finBanner.WriteString("\n" + strings.Repeat("=", 80) + "\n")
+	finBanner.WriteString(fmt.Sprintf("[TASK CONCLUSION / 阶段任务结论]\n- 摘要: %s\n- 裁定: %s\n", result.Summary, result.Verdict))
+	if result.WorkflowAction != "" {
+		finBanner.WriteString(fmt.Sprintf("- 小队工作流动作: %s\n", result.WorkflowAction))
+	}
+	if len(result.AcceptanceCriteria) > 0 {
+		var validCriteria []model.SquadAcceptanceCriterion
+		droppedCount := 0
+		for _, crit := range result.AcceptanceCriteria {
+			if strings.TrimSpace(crit.ID) != "" || strings.TrimSpace(crit.Description) != "" {
+				validCriteria = append(validCriteria, crit)
+			} else {
+				droppedCount++
+			}
+		}
+		if len(validCriteria) > 0 {
+			finBanner.WriteString(fmt.Sprintf("- 固化验收准则项数: %d 项\n", len(validCriteria)))
+			for _, crit := range validCriteria {
+				finBanner.WriteString(fmt.Sprintf("  • [%s] %s (验证: %s)\n", crit.ID, crit.Description, crit.Verification))
+			}
+		}
+		if droppedCount > 0 {
+			finBanner.WriteString(fmt.Sprintf("\n⚠️ [TRUNCATION DETECTED / 截断告警] 检测到 %d 个残缺/空验收准则项（疑似模型输出达到 MaxTokens 上限被截断），请检查 AI 设置或提高模型输出 Token 上限！\n", droppedCount))
+		}
+	}
+	finBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
+	return finBanner.String()
 }

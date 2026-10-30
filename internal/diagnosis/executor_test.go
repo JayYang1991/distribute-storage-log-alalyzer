@@ -446,3 +446,119 @@ func TestExecute_SquadPlanningTruncationRecovery(t *testing.T) {
 		t.Errorf("turn 2 prompt should contain incomplete response warning, got: %s", receivedPromptTurn2)
 	}
 }
+
+func TestExtractEnvelopeJSONDetailed_TruncationDetection(t *testing.T) {
+	// Case 1: Complete JSON should not be marked as truncated
+	completeJSON := `{"result":{"summary":"正常摘要","memory":"正常记忆","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"目标1","verification":"方法1"}]}}`
+	rawBytes, wasTruncated := extractEnvelopeJSONDetailed(completeJSON)
+	if wasTruncated {
+		t.Fatalf("expected wasTruncated=false for complete JSON, got true")
+	}
+	if len(rawBytes) == 0 {
+		t.Fatalf("expected valid bytes extracted")
+	}
+
+	// Case 2: Truncated JSON inside array requiring bracket completion should be marked as wasTruncated=true
+	truncatedJSON := `{"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"完整目标","verification":"完整验证"},` + "\n  {\"id\":\"C2\","
+	rawBytes2, wasTruncated2 := extractEnvelopeJSONDetailed(truncatedJSON)
+	if !wasTruncated2 {
+		t.Fatalf("expected wasTruncated=true for truncated JSON repaired by bracket stack, got false")
+	}
+	if len(rawBytes2) == 0 {
+		t.Fatalf("expected repaired JSON bytes")
+	}
+
+	// Case 3: Truncated inside markdown fence
+	truncatedMarkdown := "```json\n" + `{"result":{"summary":"制定标准","memory":"记忆","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"D","verification":"V"}]`
+	rawBytes3, wasTruncated3 := extractEnvelopeJSONDetailed(truncatedMarkdown)
+	if !wasTruncated3 {
+		t.Fatalf("expected wasTruncated=true for truncated markdown fence JSON, got false")
+	}
+	if len(rawBytes3) == 0 {
+		t.Fatalf("expected repaired markdown bytes")
+	}
+}
+
+func TestSanitizeFindingArrays_DroppedCount(t *testing.T) {
+	f := &model.DiagnosisFinding{
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "有效目标", Verification: "有效验证"},
+			{ID: "", Description: "", Verification: ""}, // 空项，应被剔除
+			{ID: "C2", Description: "有效目标2", Verification: "有效验证2"},
+			{ID: "   ", Description: "  ", Verification: " "}, // 空白字符项，应被剔除
+		},
+	}
+	dropped := sanitizeFindingArrays(f)
+	if dropped != 2 {
+		t.Fatalf("expected dropped=2, got %d", dropped)
+	}
+	if len(f.AcceptanceCriteria) != 2 {
+		t.Fatalf("expected 2 valid criteria remaining, got %d", len(f.AcceptanceCriteria))
+	}
+	if f.AcceptanceCriteria[0].ID != "C1" || f.AcceptanceCriteria[1].ID != "C2" {
+		t.Fatalf("unexpected remaining criteria: %+v", f.AcceptanceCriteria)
+	}
+}
+
+func TestCheckIncompleteResult_TruncationGuard(t *testing.T) {
+	planTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-lead",
+			Kind: "squad_leader",
+		},
+		Squad: &SquadContext{
+			Acceptance: &model.SquadAcceptance{Status: "planning", Criteria: nil},
+		},
+	}
+
+	finding := &model.DiagnosisFinding{
+		Summary:        "制定规划摘要",
+		Memory:         "已完成规划依据",
+		WorkflowAction: "plan",
+		AcceptanceCriteria: []model.SquadAcceptanceCriterion{
+			{ID: "C1", Description: "目标1", Verification: "验证1"},
+		},
+	}
+
+	// When wasTruncated is false, check passes
+	if reason := checkIncompleteResult(planTask, finding, false); reason != "" {
+		t.Fatalf("expected check to pass when not truncated, got: %s", reason)
+	}
+
+	// When wasTruncated is true, check must fail with truncation reason
+	if reason := checkIncompleteResult(planTask, finding, true); !strings.Contains(reason, "物理截断") {
+		t.Fatalf("expected check to reject truncated plan output, got: %s", reason)
+	}
+
+	// For squad_leader complete stage, truncation should also be rejected
+	reviewTask := Task{
+		Kind: "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-lead",
+			Kind: "squad_leader",
+		},
+		Squad: &SquadContext{
+			Acceptance: &model.SquadAcceptance{
+				Status: "reviewing",
+				Criteria: []model.SquadAcceptanceCriterion{
+					{ID: "C1", Description: "目标1", Verification: "验证1"},
+				},
+			},
+		},
+	}
+	completeFinding := &model.DiagnosisFinding{
+		Summary:        "复核摘要",
+		Memory:         "复核记忆",
+		WorkflowAction: "complete",
+		AcceptanceChecks: []model.SquadAcceptanceCheck{
+			{CriterionID: "C1", Status: "passed", Reason: "验证通过"},
+		},
+	}
+	if reason := checkIncompleteResult(reviewTask, completeFinding, false); reason != "" {
+		t.Fatalf("expected review check to pass when not truncated, got: %s", reason)
+	}
+	if reason := checkIncompleteResult(reviewTask, completeFinding, true); !strings.Contains(reason, "物理截断") {
+		t.Fatalf("expected review check to reject truncated complete output, got: %s", reason)
+	}
+}
