@@ -45,7 +45,7 @@
     }
   },
 
-  // ================= AI 与 Agent 中心 分段子导航切换 =================
+  // ================= AI 配置中心 分段子导航切换 =================
 
   switchAICenterSubTab(tabId) {
     const validTabs = ['ai-knowledge', 'multi-agent-admin', 'runtimes'];

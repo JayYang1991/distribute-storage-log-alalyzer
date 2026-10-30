@@ -970,8 +970,8 @@ const app = {
       users: ["用户与存储空间", "多租户权限控制与用户独立存储空间沙箱配额管理"],
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
       rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及各类辅助分析脚本与工具库"],
-      "ai-center": ["AI 与 Agent 中心", "集中管理大语言模型推理配置、领域专有知识术语库及多 Agent 专家协作小队"],
-      "squad-tasks": ["AI 小队任务", "全局查看所有小队的执行进度、历史任务与交付结果"],
+      "ai-center": ["AI 配置中心", "集中管理大语言模型推理配置、领域专有知识术语库、Agent 专家与组件分工策略"],
+      "squad-tasks": ["AI 小队任务", "一站式协同中心：查看小队态势、管理专家小队、发起协同与跟踪任务交付"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
@@ -1005,6 +1005,15 @@ const app = {
       this.loadTools();
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "squad-tasks") {
+      if (this.multiAgentConfig && typeof this.renderAgentSquads === "function") {
+        this.renderAgentSquads();
+      }
+      if (typeof this.loadSquadTasks === "function") {
+        this.loadSquadTasks();
+      }
+      if (typeof this.populateSquadTaskArchives === "function") {
+        this.populateSquadTaskArchives();
+      }
       return this.loadGlobalSquadTasks();
     } else if (tabName === "ai-center") {
       return this.switchAICenterSubTab(this.activeAICenterSubTab || 'ai-knowledge');

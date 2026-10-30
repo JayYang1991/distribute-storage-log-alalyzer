@@ -5922,3 +5922,30 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: #818cf8;
   flex-shrink: 0;
 }
+
+/* ========================================================
+   组件分工与汇总优化布局 (参考小队与任务)
+   ======================================================== */
+.ma-binding-kpi-ribbon {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.ma-sre-policy-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+}
+
+.ma-policy-group-card {
+  background: rgba(0, 0, 0, 0.12);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  transition: border-color 0.2s ease;
+}
+
+.ma-policy-group-card:hover {
+  border-color: rgba(99, 102, 241, 0.4);
+}
