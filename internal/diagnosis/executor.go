@@ -908,6 +908,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			if e := checkpoint("", phase); e != nil {
 				return model.DiagnosisFinding{}, e
 			}
+			aicontext.RecordRecovery(err == nil)
 			recoveryPending = false
 		}
 		if err != nil {

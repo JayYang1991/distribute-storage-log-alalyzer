@@ -63,7 +63,7 @@ func (c *Client) localExecutors() []Executor {
 func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 	items := []model.DiagnosisCapability{}
 	for _, e := range c.localExecutors() {
-		cap := model.DiagnosisCapability{ContextProtocolVersion: diagnosis.ContextProtocolVersion, ID: e.ID, Name: e.Name, Kind: e.Kind}
+		cap := model.DiagnosisCapability{ContextProtocolVersion: diagnosis.ContextProtocolVersion, ID: e.ID, Name: e.Name, Kind: e.Kind, ContextSupport: executorContextSupport(e)}
 		if e.Kind == "api" {
 			cap.APIForward = true
 			cap.APIStream = true
@@ -871,4 +871,17 @@ func (w *providerErrorWriter) Write(p []byte) (int, error) {
 		w.tail = w.tail[len(w.tail)-4096:]
 	}
 	return n, e
+}
+
+func executorContextSupport(e Executor) *model.DiagnosisContextSupport {
+	c := &model.DiagnosisContextSupport{Version: 1, Window: e.Model.ContextWindow, Visibility: "platform_input_only", Recovery: "unknown", TokenAccounting: "estimated_platform_input", NativeCompaction: "unknown"}
+	switch e.Kind {
+	case "api":
+		c.Visibility = "platform_request"
+		c.Recovery = "request_reassembly"
+		c.NativeCompaction = "not_applicable"
+	case "codex", "claude", "opencode", "command":
+		c.Recovery = "checkpoint_restart"
+	}
+	return c
 }

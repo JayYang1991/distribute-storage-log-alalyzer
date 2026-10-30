@@ -1083,6 +1083,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 						if e := checkpoint("", phase); e != nil {
 							return "", e
 						}
+						aicontext.RecordRecovery(recoveryErr == nil)
 						return answer, recoveryErr
 					}
 				}

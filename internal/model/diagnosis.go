@@ -352,14 +352,15 @@ type DiagnosisRuntime struct {
 }
 
 type DiagnosisCapability struct {
-	ContextProtocolVersion int    `json:"context_protocol_version,omitempty"`
-	APIStream              bool   `json:"api_stream,omitempty"`
-	APIForward             bool   `json:"api_forward,omitempty"`
-	ID                     string `json:"id"`
-	Name                   string `json:"name"`
-	Kind                   string `json:"kind"`
-	Available              bool   `json:"available"`
-	Version                string `json:"version,omitempty"`
+	ContextSupport         *DiagnosisContextSupport `json:"context_support,omitempty"`
+	ContextProtocolVersion int                      `json:"context_protocol_version,omitempty"`
+	APIStream              bool                     `json:"api_stream,omitempty"`
+	APIForward             bool                     `json:"api_forward,omitempty"`
+	ID                     string                   `json:"id"`
+	Name                   string                   `json:"name"`
+	Kind                   string                   `json:"kind"`
+	Available              bool                     `json:"available"`
+	Version                string                   `json:"version,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.
@@ -662,4 +663,14 @@ type DiagnosisMemoryRecord struct {
 	Revision    int       `json:"revision"`
 	RunID       string    `json:"run_id"`
 	CreatedAt   time.Time `json:"created_at"`
+}
+
+// DiagnosisContextSupport describes platform guarantees, not unobservable native runtime internals.
+type DiagnosisContextSupport struct {
+	Version          int    `json:"version"`
+	Window           int    `json:"window,omitempty"`
+	Visibility       string `json:"visibility"`
+	Recovery         string `json:"recovery"`
+	TokenAccounting  string `json:"token_accounting"`
+	NativeCompaction string `json:"native_compaction"`
 }
