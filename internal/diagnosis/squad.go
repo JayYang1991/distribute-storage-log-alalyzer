@@ -203,6 +203,8 @@ type SquadContext struct {
 
 func SquadToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
+		{Name: "append_memory", Description: "追加当前阶段结构化记忆；不会替换旧事实。fact 必须引用授权证据。重复 ID 必须内容一致。", Parameters: map[string]string{"memory_record": "{id,kind:fact|hypothesis|excluded|decision|todo|unknown|legacy,content,evidence_ids,supersedes}"}},
+		{Name: "read_memory", Description: "分页读取授权阶段结构化记忆，保留被替代的旧版本；摘要不代表验证完成。", Parameters: map[string]string{"id": "可选阶段 ID，仅当前阶段及其授权依赖可读取，队长可读取所有阶段", "offset": "记录偏移，默认0"}},
 		{Name: "read_tool_result", Description: "按 result_ref 读取当前阶段已持久化工具结果。通过 task.issue.tool_receipts 的 result_ref 回查完整正文，不能读取其他阶段结果。", Parameters: map[string]string{"id": "result_ref", "offset": "UTF-8字节偏移，默认0", "limit": "每页最多16000字节"}},
 		{Name: "list_tools", Description: "列出当前通用小队工作流可用的全部平台工具与参数格式。", Parameters: map[string]string{}},
 		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},

@@ -197,13 +197,14 @@ type DiagnosisRecovery struct {
 }
 
 type DiagnosisIssue struct {
-	UnverifiedOperations int                `json:"unverified_operations,omitempty"`
-	Recovery             *DiagnosisRecovery `json:"recovery,omitempty"`
-	ContextCompactions   int                `json:"context_compactions,omitempty"`
-	ContextRecoveries    int                `json:"context_recoveries,omitempty"`
-	LastRecoveryRun      string             `json:"last_recovery_run,omitempty"`
-	LastRecoveryRevision int                `json:"last_recovery_revision,omitempty"`
-	LastRecoveryPhase    string             `json:"last_recovery_phase,omitempty"`
+	MemoryRecords        []DiagnosisMemoryRecord `json:"memory_records,omitempty"`
+	UnverifiedOperations int                     `json:"unverified_operations,omitempty"`
+	Recovery             *DiagnosisRecovery      `json:"recovery,omitempty"`
+	ContextCompactions   int                     `json:"context_compactions,omitempty"`
+	ContextRecoveries    int                     `json:"context_recoveries,omitempty"`
+	LastRecoveryRun      string                  `json:"last_recovery_run,omitempty"`
+	LastRecoveryRevision int                     `json:"last_recovery_revision,omitempty"`
+	LastRecoveryPhase    string                  `json:"last_recovery_phase,omitempty"`
 
 	ToolReceipts         []DiagnosisToolReceipt `json:"tool_receipts,omitempty"`
 	ID                   string                 `json:"id"`
@@ -648,4 +649,16 @@ type LogAnalysisRecord struct {
 	ResultKey         string             `json:"result_key"`
 	Result            logdata.ScanResult `json:"result"`
 	CreatedAt         time.Time          `json:"created_at"`
+}
+
+// DiagnosisMemoryRecord is an append-only, issue-scoped assertion, not an automatic verification.
+type DiagnosisMemoryRecord struct {
+	ID          string    `json:"id"`
+	Kind        string    `json:"kind"`
+	Content     string    `json:"content"`
+	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
+	Supersedes  string    `json:"supersedes,omitempty"`
+	Revision    int       `json:"revision"`
+	RunID       string    `json:"run_id"`
+	CreatedAt   time.Time `json:"created_at"`
 }

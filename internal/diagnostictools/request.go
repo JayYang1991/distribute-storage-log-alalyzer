@@ -8,6 +8,7 @@ import (
 )
 
 type ToolRequest struct {
+	MemoryRecord             *model.DiagnosisMemoryRecord    `json:"memory_record,omitempty"`
 	SourceHash               string                          `json:"source_hash,omitempty"`
 	Timezone                 string                          `json:"timezone,omitempty"`
 	Name                     string                          `json:"name"`

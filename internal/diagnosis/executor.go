@@ -767,6 +767,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		t.Tools = ToolCatalog()
 	}
 	modelTask := t
+	modelTask.Issue.MemoryRecords = nil
 	modelTask.Issue.ToolReceipts = append([]model.DiagnosisToolReceipt{}, t.Issue.ToolReceipts...)
 	for n := range modelTask.Issue.ToolReceipts {
 		receipt := &modelTask.Issue.ToolReceipts[n]
@@ -794,7 +795,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	for _, skill := range t.Skills {
 		system += "\n\n---\n## [共享技能 / SHARED SKILL: " + skill.Name + " (" + skill.ID + ")]\n" + skill.Content
 	}
+	if FindTool(t.Tools, "append_memory") != nil {
+		system += "\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。"
+	}
 	system += "\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
+
 	prompt := "## [任务上下文与历史记忆 / TASK CONTEXT & MEMORY]\n" + string(data)
 	if len(t.ConfiguredFiles) > 0 {
 		prompt += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n这些授权日志文件可在本地 $TASK_INPUTS (inputs/) 目录下直接访问，或通过 request_log_materialization 按需获取。\n"

@@ -188,6 +188,42 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 	// No diagnostic/file APIs are exposed merely by joining a squad.
 	catalog := diagnosis.SquadTaskToolCatalog(j, diagnosis.Issue(j, run.IssueID))
 	switch req.Name {
+	case "append_memory":
+		if req.MemoryRecord == nil {
+			return nil, errors.New("memory_record required")
+		}
+		err := s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			return diagnosis.AppendMemory(job, runID, runtime, *req.MemoryRecord, time.Now().UTC())
+		})
+		if err != nil {
+			return nil, err
+		}
+		return json.Marshal(map[string]bool{"ok": true})
+	case "read_memory":
+		target := run.IssueID
+		if req.ID != "" && req.ID != target {
+			allowed := false
+			for _, stage := range diagnosis.MakeTask(j, *run).Squad.Tasks {
+				if stage.ID == req.ID {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				return nil, errors.New("memory stage unavailable or unauthorized")
+			}
+			target = req.ID
+		}
+		records := diagnosis.Issue(j, target).MemoryRecords
+		if req.Offset < 0 || req.Offset > len(records) {
+			return nil, errors.New("invalid memory offset")
+		}
+		end := req.Offset + 1
+		if end > len(records) {
+			end = len(records)
+		}
+		return json.Marshal(map[string]interface{}{"records": records[req.Offset:end], "next_offset": end, "has_more": end < len(records)})
+
 	case "list_tools":
 		if req.Query != "" {
 			if help := diagnosis.FindTool(catalog, req.Query); help != nil {
