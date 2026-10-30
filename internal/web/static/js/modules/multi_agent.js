@@ -525,9 +525,23 @@
         const agent = job.config?.agents?.find(a => a.id === issue.agent_id);
         const agentName = agent?.name || issue.agent_id || "专家";
 
+        // 依赖流展示：主显阶段名称（issue.title），辅以角色弱化角标，彻底去除冗余 issue.id
+        const stageTitle = issue.title || agentName || "阶段任务";
         const iconNode = text("span", icon);
-        const nameNode = text("span", `#${issue.id} ${agentName}`); nameNode.title = `#${issue.id} ${issue.title}`;
-        nameNode.style.cssText = "font-weight:600;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap";
+        const nameNode = document.createElement("span");
+        nameNode.className = "ma-dag-node-text";
+        nameNode.style.cssText = "display:inline-flex;align-items:center;gap:6px;font-weight:600;white-space:nowrap;";
+
+        const titleSpan = text("span", stageTitle);
+        titleSpan.style.cssText = "color:var(--text-primary);max-width:260px;overflow:hidden;text-overflow:ellipsis;";
+        nameNode.append(titleSpan);
+
+        if (agentName && agentName !== stageTitle && agentName !== "专家") {
+          const roleBadge = text("span", agentName);
+          roleBadge.style.cssText = "font-size:10.5px;font-weight:normal;color:var(--text-dim);background:rgba(0,0,0,0.05);padding:1px 5px;border-radius:3px;";
+          nameNode.append(roleBadge);
+        }
+        nameNode.title = `${stageTitle} · ${agentName} (#${issue.id})`;
         const statusNode = document.createElement("span"); statusNode.innerHTML = statusHtml;
         node.append(iconNode, nameNode, statusNode);
         node.onclick = () => {
@@ -1692,6 +1706,178 @@
       }
     },
 
+    renderMultiAgentFinalDiagnosis(job) {
+      const panel = el("ma-final-diagnosis-panel");
+      const body = el("ma-final-diagnosis-body");
+      const badge = el("ma-final-verdict-badge");
+      if (!panel || !body) return;
+
+      if (!job || !job.issues || !job.issues.length) {
+        panel.style.display = "none";
+        body.replaceChildren();
+        return;
+      }
+
+      // 寻找最终结论承载 Issue：
+      // 1. 若存在 kind === "synthesis" 且有 result 的 Issue，优先选用（SRE 综合根因）
+      // 2. 若存在 kind === "squad_leader" 且有 result 的 Issue，选用小队长复核交付结果
+      // 3. 若 root issue 或任意已完成 Issue 拥有交付 report/summary，选用最后一个
+      let finalIssue = job.issues.find(i => i.kind === "synthesis" && i.result && (i.result.report || i.result.summary || i.result.verdict));
+      if (!finalIssue && job.kind === "squad") {
+        const leaders = job.issues.filter(i => i.kind === "squad_leader" && i.result && (i.result.report || i.result.summary));
+        finalIssue = leaders.slice(-1)[0];
+      }
+      if (!finalIssue) {
+        const withResults = job.issues.filter(i => i.result && (i.result.report || i.result.summary));
+        finalIssue = withResults.slice(-1)[0];
+      }
+
+      const isCompleted = job.status === "done" || (finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis"));
+
+      if (!finalIssue || !finalIssue.result || !isCompleted) {
+        panel.style.display = "none";
+        body.replaceChildren();
+        return;
+      }
+
+      this.currentFinalDiagnosisIssueID = finalIssue.id;
+      const res = finalIssue.result;
+      panel.style.display = "block";
+      body.replaceChildren();
+
+      // 1. 顶部裁定 Badge 样式与文案
+      if (badge) {
+        let verdictLabel = "⚪ 已完成交付";
+        let verdictBg = "rgba(16, 185, 129, 0.15)";
+        let verdictColor = "#059669";
+        const v = (res.verdict || "").toLowerCase();
+        if (v === "root_cause_found" || v === "supported") {
+          verdictLabel = "🎯 核心根因已确证";
+          verdictBg = "rgba(16, 185, 129, 0.2)";
+          verdictColor = "#047857";
+        } else if (v === "refuted") {
+          verdictLabel = "❌ 根因假说已排除";
+          verdictBg = "rgba(239, 68, 68, 0.15)";
+          verdictColor = "#dc2626";
+        } else if (v === "partial") {
+          verdictLabel = "⚠️ 部分因果关联成立";
+          verdictBg = "rgba(245, 158, 11, 0.15)";
+          verdictColor = "#d97706";
+        } else if (v === "insufficient") {
+          verdictLabel = "❓ 证据不足需补充日志";
+          verdictBg = "rgba(100, 116, 139, 0.15)";
+          verdictColor = "#475569";
+        } else if (job.kind === "squad") {
+          verdictLabel = "✅ 小队验收交付完成";
+          verdictBg = "rgba(14, 165, 233, 0.15)";
+          verdictColor = "#0284c7";
+        }
+        badge.textContent = verdictLabel;
+        badge.style.background = verdictBg;
+        badge.style.color = verdictColor;
+        badge.style.fontWeight = "600";
+      }
+
+      // 2. 核心结论与根因组件高亮横幅
+      const summaryBox = document.createElement("div");
+      summaryBox.className = "ma-final-summary-callout";
+      summaryBox.style.cssText = "padding: 10px 14px; background: rgba(14, 165, 233, 0.05); border-left: 4px solid #0ea5e9; border-radius: 4px; margin-bottom: 12px;";
+
+      const agent = job.config?.agents?.find(a => a.id === finalIssue.agent_id);
+      const agentName = agent?.name || finalIssue.agent_id || "诊断专家";
+      const rootComp = res.root_cause_component ? `<span style="display: inline-flex; align-items: center; gap: 4px; background: rgba(239, 68, 68, 0.12); color: #dc2626; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 11.5px; margin-left: 8px;">🎯 根因组件: ${this.escape(res.root_cause_component)}</span>` : "";
+
+      summaryBox.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px;">
+          <div style="font-size: 12px; color: var(--text-muted); font-weight: 500;">
+            责任阶段: <strong>${this.escape(finalIssue.title)}</strong> · 报告撰写: <strong>${this.escape(agentName)}</strong>
+            ${rootComp}
+          </div>
+          <span style="font-size: 11px; color: var(--text-dim);">完成时间: ${finalIssue.completed_at ? new Date(finalIssue.completed_at).toLocaleString() : new Date().toLocaleString()}</span>
+        </div>
+        <div style="font-size: 13.5px; font-weight: 600; color: var(--text-primary); line-height: 1.5;">${this.escape(res.summary || "诊断已顺利完成，详见下方完整报告。")}</div>
+      `;
+      body.append(summaryBox);
+
+      // 3. 建议处置动作 (Suggested Actions)
+      if (Array.isArray(res.suggested_actions) && res.suggested_actions.length > 0) {
+        const actionsCard = document.createElement("div");
+        actionsCard.style.cssText = "margin-bottom: 12px; padding: 10px 14px; background: rgba(16, 185, 129, 0.05); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 6px;";
+        actionsCard.innerHTML = `<h5 style="margin: 0 0 8px 0; font-size: 12.5px; font-weight: 600; color: #059669; display: flex; align-items: center; gap: 6px;"><span>🛠️ 专家建议排障动作 (Suggested Actions):</span></h5>`;
+        const list = document.createElement("div");
+        list.style.cssText = "display: flex; flex-direction: column; gap: 8px;";
+        res.suggested_actions.forEach((act, idx) => {
+          const row = document.createElement("div");
+          row.style.cssText = "font-size: 12px; line-height: 1.5; color: var(--text-primary);";
+          const riskColor = act.risk_level === "high" ? "#dc2626" : act.risk_level === "medium" ? "#d97706" : "#059669";
+          const riskLabel = act.risk_level ? `<span style="font-size: 10px; padding: 1px 5px; border-radius: 3px; background: ${riskColor}15; color: ${riskColor}; font-weight: 600; margin-left: 6px;">[${this.escape(act.risk_level)}]</span>` : "";
+          const cmdBlock = act.command ? `<pre style="margin: 4px 0 0 0; padding: 4px 8px; background: rgba(0, 0, 0, 0.06); border-radius: 4px; font-size: 11px; white-space: pre-wrap; font-family: monospace;">${this.escape(act.command)}</pre>` : "";
+          row.innerHTML = `<strong style="color: #059669;">${idx + 1}.</strong> <strong>${this.escape(act.title || "")}</strong>${riskLabel} ${this.escape(act.description || "")}${cmdBlock}`;
+          list.append(row);
+        });
+        actionsCard.append(list);
+        body.append(actionsCard);
+      }
+
+      // 4. 小队验收标准核对结果 (Acceptance Checks)
+      if (Array.isArray(res.acceptance_checks) && res.acceptance_checks.length > 0) {
+        const checksCard = document.createElement("div");
+        checksCard.style.cssText = "margin-bottom: 12px; padding: 10px 14px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px;";
+        checksCard.innerHTML = `<h5 style="margin: 0 0 8px 0; font-size: 12.5px; font-weight: 600; color: #6366f1; display: flex; align-items: center; gap: 6px;"><span>📋 验收准则核对结论 (Acceptance Checks):</span></h5>`;
+        const checkList = document.createElement("div");
+        checkList.style.cssText = "display: flex; flex-direction: column; gap: 6px;";
+        res.acceptance_checks.forEach(chk => {
+          const chkRow = document.createElement("div");
+          chkRow.style.cssText = "font-size: 12px; display: flex; align-items: flex-start; gap: 8px;";
+          const passed = chk.status === "passed";
+          const tag = passed ? `<span style="color:#059669; font-weight:600;">[通过]</span>` : `<span style="color:#dc2626; font-weight:600;">[未通过]</span>`;
+          chkRow.innerHTML = `${tag} <strong>${this.escape(chk.criterion_id)}</strong>: ${this.escape(chk.reason || "")}`;
+          checkList.append(chkRow);
+        });
+        checksCard.append(checkList);
+        body.append(checksCard);
+      }
+
+      // 5. 完整交付报告 (Markdown Content)
+      const reportText = res.report || res.summary || "";
+      if (reportText) {
+        const reportWrap = document.createElement("div");
+        reportWrap.className = "ma-final-report-markdown";
+        reportWrap.style.cssText = "font-size: 13px; line-height: 1.65; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 12px; max-height: 520px; overflow-y: auto;";
+        reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
+        body.append(reportWrap);
+      }
+    },
+
+    async copyFinalDiagnosisReport() {
+      const job = this.multiAgentJob;
+      let finalIssue = job?.issues?.find(i => i.id === this.currentFinalDiagnosisIssueID);
+      if (!finalIssue && job?.issues) {
+        finalIssue = job.issues.find(i => i.kind === "synthesis" && i.result) || job.issues.slice().reverse().find(i => i.result);
+      }
+      const textToCopy = finalIssue?.result?.report || finalIssue?.result?.summary || "";
+      if (!textToCopy) {
+        this.showNotification("暂无交付报告可复制", "warning");
+        return;
+      }
+      const ok = await this.copyToClipboard(textToCopy);
+      if (ok) {
+        this.showNotification("最终诊断交付报告已复制到剪贴板", "success");
+      }
+    },
+
+    locateFinalDiagnosisIssue() {
+      if (!this.currentFinalDiagnosisIssueID) return;
+      this.multiAgentDetailID = this.currentFinalDiagnosisIssueID;
+      this.multiAgentSelectedRunID = null;
+      this.multiAgentUserTabSelected = false;
+      document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === this.currentFinalDiagnosisIssueID));
+      this.updateMultiAgentDAGRibbonActive();
+      this.renderMultiAgentDetail(true);
+      const targetCard = document.querySelector(`.ma-issue-card[data-issue-id="${this.currentFinalDiagnosisIssueID}"]`);
+      if (targetCard) targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    },
+
     async downloadMultiAgentMatches(jobID, analysisID) {
       try {
         const ticket = await this.multiAgentRequest(`jobs/${encodeURIComponent(jobID)}/log-analyses/${encodeURIComponent(analysisID)}/content`);
@@ -1722,10 +1908,14 @@
         el("ma-detail")?.replaceChildren();
         el("ma-squad-ribbon") && (el("ma-squad-ribbon").style.display = "none");
         el("ma-metrics-ribbon")?.replaceChildren();
+        el("ma-final-diagnosis-panel") && (el("ma-final-diagnosis-panel").style.display = "none");
         return;
       }
 
       this.setMultiAgentMessage("");
+
+      // 0. 置顶呈现：最终诊断结论与交付报告 (诊断完成时自动展开)
+      this.renderMultiAgentFinalDiagnosis(job);
 
       // 1. Squad Cockpit Ribbon & Pipeline Metrics
       this.renderMultiAgentSquadRibbon(job);

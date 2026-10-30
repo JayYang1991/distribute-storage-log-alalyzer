@@ -7,7 +7,12 @@ const vm = require("vm");
 function browser() {
   const html = fs.readFileSync(path.join(__dirname, "../../internal/web/static/index.html"), "utf8");
   class Element {
-    constructor(tag = "div") { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.hidden = false; this.disabled = false; this._value = ""; this.selected = false; this.attributes = {}; this.textContent = ""; }
+    constructor(tag = "div") { this.tag = tag; this.children = []; this.style = {}; this.dataset = {}; this.hidden = false; this.disabled = false; this._value = ""; this.selected = false; this.attributes = {}; this._textContent = ""; }
+    get textContent() {
+      if (this.children.length > 0) return this.children.map(c => (typeof c === "string" ? c : (c.textContent || (c.innerHTML ? c.innerHTML.replace(/<[^>]+>/g, " ") : "")))).join(" ");
+      return this._textContent || (this.innerHTML ? this.innerHTML.replace(/<[^>]+>/g, " ") : "") || "";
+    }
+    set textContent(v) { this._textContent = String(v ?? ""); }
     get value() { return this.tag === "select" && this.children.length ? (this.children.find(option => option.selected)?.value || this.children[0]?.value || "") : this._value; }
     set value(value) { this._value = String(value); if (this.tag === "select") this.children.forEach(option => { option.selected = option.value === String(value); }); }
     get selectedOptions() { return this.children.filter(option => option.selected); }
@@ -15,7 +20,7 @@ function browser() {
     get firstChild() { return this.children[0]; }
     get childElementCount() { return this.children.length; }
     append(...nodes) { this.children.push(...nodes); }
-    replaceChildren(...nodes) { this.children = [...nodes]; this.textContent = ""; }
+    replaceChildren(...nodes) { this.children = [...nodes]; this._textContent = ""; }
     setAttribute(name, value) { this.attributes[name] = value; }
     scrollIntoView() {} focus() {}
     classes = new Set();
@@ -538,7 +543,91 @@ async function run() {
     app.updateMultiAgentCurrentJobBar(legacyJob);
     assert(timeEl.textContent.includes("📦 关联归档: legacy-logs.tar.gz"), "must display legacy archive name");
     assert(timeEl.textContent.includes("⚡ 流程: 历史兼容诊断"), "must display legacy compatible flow name");
+
+    // Test 1: renderMultiAgentDAGRibbon displays stage name without #issue-id
+    const dagJob = {
+      id: "job-dag-test",
+      kind: "squad",
+      status: "in_progress",
+      config: { agents: [{ id: "storage-agent", name: "存储专家" }, { id: "squad-leader", name: "小队长" }] },
+      issues: [
+        { id: "stage-1", kind: "component", agent_id: "storage-agent", title: "分析存储节点超时原因", status: "in_progress" },
+        { id: "stage-2", kind: "squad_leader", agent_id: "squad-leader", title: "复核并汇总小队交付成果", status: "todo", dependencies: ["stage-1"] }
+      ]
+    };
+    app.renderMultiAgentDAGRibbon(dagJob);
+    const dagNodes = instance.get("ma-dag-nodes");
+    assert(dagNodes.children.length > 0, "DAG nodes must be populated");
+    const node1Text = dagNodes.children[0].textContent;
+    assert(node1Text.includes("分析存储节点超时原因"), "DAG node must display stage title: " + node1Text);
+    assert(!node1Text.includes("stage-1"), "DAG node must NOT include raw issue-id: " + node1Text);
+    assert(!node1Text.includes("#"), "DAG node must NOT include # tag: " + node1Text);
+    assert(node1Text.includes("存储专家"), "DAG node should include agent role badge: " + node1Text);
+
+    // Test 2: renderMultiAgentFinalDiagnosis when job is completed
+    const completedSquadJob = {
+      id: "job-sq-done",
+      kind: "squad",
+      status: "done",
+      config: { agents: [{ id: "leader", name: "小队长" }] },
+      issues: [
+        {
+          id: "stage-final",
+          kind: "squad_leader",
+          agent_id: "leader",
+          title: "最终交付与复核",
+          status: "done",
+          result: {
+            summary: "确认为磁盘坏道导致写入超时",
+            verdict: "root_cause_found",
+            root_cause_component: "osd.3",
+            report: "### 最终复核交付报告\n经小队排查，OSD.3 存在底层 I/O 阻塞并引发雪崩。",
+            suggested_actions: [
+              { title: "隔离坏盘", risk_level: "high", description: "下线 osd.3 节点并触发数据重平衡", command: "ceph osd out 3" }
+            ],
+            acceptance_checks: [
+              { criterion_id: "C1", status: "passed", reason: "成功确认根因" }
+            ]
+          }
+        }
+      ]
+    };
+    app.multiAgentJob = completedSquadJob;
+    app.renderMultiAgentFinalDiagnosis(completedSquadJob);
+    const finalPanel = instance.get("ma-final-diagnosis-panel");
+    const finalBody = instance.get("ma-final-diagnosis-body");
+    const finalBadge = instance.get("ma-final-verdict-badge");
+    assert.equal(finalPanel.style.display, "block", "final diagnosis panel must be visible when job is done");
+    assert(finalBadge.textContent.includes("核心根因已确证"), "must render correct verdict badge");
+    assert(finalBody.textContent.includes("确认为磁盘坏道导致写入超时"), "must render summary callout");
+    assert(finalBody.textContent.includes("osd.3"), "must render root cause component");
+    assert(finalBody.textContent.includes("隔离坏盘"), "must render suggested action title");
+    assert(finalBody.textContent.includes("ceph osd out 3"), "must render command");
+    assert(finalBody.textContent.includes("C1"), "must render acceptance check");
+
+    // Test 3: renderMultiAgentFinalDiagnosis when job is in_progress without final result
+    const runningJob = {
+      id: "job-running",
+      kind: "squad",
+      status: "in_progress",
+      issues: [
+        { id: "stage-1", kind: "component", status: "in_progress", title: "排查中" }
+      ]
+    };
+    app.renderMultiAgentFinalDiagnosis(runningJob);
+    assert.equal(finalPanel.style.display, "none", "final diagnosis panel must stay hidden while running without completion");
+
+    // Test 4: DOM layout order check in index.html
+    const indexHtml = fs.readFileSync(path.join(__dirname, "../../internal/web/static/index.html"), "utf8");
+    const idxFinalPanel = indexHtml.indexOf('id="ma-final-diagnosis-panel"');
+    const idxIssuesPanel = indexHtml.indexOf('id="ma-issues-panel"');
+    const idxGuidanceCard = indexHtml.indexOf('id="ma-guidance-card"');
+    const idxLogDataProcess = indexHtml.indexOf('id="ma-log-data-process"');
+    assert(idxFinalPanel > 0, "final diagnosis panel must exist in index.html");
+    assert(idxIssuesPanel > 0, "issues panel must exist in index.html");
+    assert(idxFinalPanel < idxIssuesPanel, "final diagnosis panel MUST be placed BEFORE issues panel for top prominence");
+    assert(idxLogDataProcess > idxGuidanceCard, "log data process MUST be placed AFTER guidance card (at the bottom)");
   }
-  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation and stale response guards passed");
+  console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout and DAG stage title tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

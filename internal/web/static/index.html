@@ -3135,11 +3135,25 @@
 
             <!-- Multica Pipeline Metrics Ribbon -->
             <div id="ma-metrics-ribbon" class="ma-metrics-ribbon"></div>
-            <details class="ma-design-process" id="ma-log-data-process" hidden>
-              <summary>大文件数据与完整分析过程</summary>
-              <p class="ma-hint">展开查看下载清单、缓存复用、完整匹配与覆盖范围。运行中准备、传输及扫描状态见实时控制台；本地计算报告与平台独立核验分别标识。完整扫描不等于根因已确认。</p>
-              <div id="ma-log-data-records"></div>
-            </details>
+
+            <!-- 置顶：最终诊断结论与交付报告卡片 (诊断完成时自动呈现) -->
+            <section class="card ma-final-result-card" id="ma-final-diagnosis-panel" style="display: none; margin-bottom: 14px; border: 1px solid rgba(14, 165, 233, 0.4); background: var(--bg-card); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: linear-gradient(135deg, rgba(14, 165, 233, 0.08), rgba(99, 102, 241, 0.08)); border-bottom: 1px solid rgba(14, 165, 233, 0.15);">
+                <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                  <span style="font-size: 16px;">🎯</span>
+                  <h4 class="card-title" style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-primary);">最终诊断结论与交付报告 (Final Diagnosis & Deliverable Report)</h4>
+                  <span id="ma-final-verdict-badge" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
+                </div>
+                <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-final-report" onclick="app.copyFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;">📋 复制交付报告</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-locate-final-issue" onclick="app.locateFinalDiagnosisIssue()" style="padding: 2px 8px; font-size: 11px;">🔍 查看责任节点</button>
+                </div>
+              </div>
+              <div class="card-body" id="ma-final-diagnosis-body" style="padding: 14px;">
+                <!-- JS 动态注入最终诊断内容 -->
+              </div>
+            </section>
+
             <section class="card" id="ma-acceptance-card" style="flex-shrink:0;" hidden><div class="card-header"><h4 class="card-title">自动验收标准</h4><span id="ma-acceptance-status" role="status"></span></div><div class="card-body"><p class="ma-hint">队长从任务目标自动生成标准并固化；最终交付需逐项提交结论与阶段依据。平台校验完整性，验证结论由队长负责。</p><div id="ma-acceptance-items"></div></div></section>
             <div id="ma-progress" style="display: none;"></div>
 
@@ -3278,6 +3292,14 @@
               <div id="ma-guidance-list" style="min-height: 40px; max-height: 280px; overflow-y: auto; font-size: 12px; display: flex; flex-direction: column; gap: 6px;"></div>
             </div>
           </section>
+
+          <!-- 沉底：大文件数据与完整分析过程（作为底层技术明细与数据下载底座） -->
+          <details class="ma-design-process" id="ma-log-data-process" style="margin-top: 14px;" hidden>
+            <summary>大文件数据与完整分析过程</summary>
+            <p class="ma-hint">展开查看下载清单、缓存复用、完整匹配与覆盖范围。运行中准备、传输及扫描状态见实时控制台；本地计算报告与平台独立核验分别标识。完整扫描不等于根因已确认。</p>
+            <div id="ma-log-data-records"></div>
+          </details>
+
           <details style="margin-top: 14px; border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 12px; background: var(--bg-card);"><summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-muted);">⏱️ 任务底层事件原始流</summary><pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto; margin-top: 8px; font-size: 11.5px;"></pre></details>
           </div>
 
