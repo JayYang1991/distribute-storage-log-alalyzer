@@ -23,8 +23,9 @@ func sourceReportHash(i *model.DiagnosisIssue) string {
 	}
 	return contentHash(struct {
 		Status string
+		Epoch  int
 		Result *model.DiagnosisFinding
-	}{i.Status, i.Result})
+	}{i.Status, i.MemoryEpoch, i.Result})
 }
 func reportHierarchy(j *model.DiagnosisJob) *model.SquadReportHierarchy {
 	if j.Kind != "squad" {
@@ -217,6 +218,7 @@ func invalidateSquadConsumers(j *model.DiagnosisJob, source string, now time.Tim
 			Event(j, stage.ID, "squad.source_invalidated", "依赖阶段重试，已作废下游执行与验收依据")
 		}
 	}
+	invalidateMemorySources(j, invalid)
 	if j.Acceptance != nil {
 		for n := range j.Acceptance.Checks {
 			check := &j.Acceptance.Checks[n]

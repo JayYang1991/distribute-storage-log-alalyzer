@@ -203,8 +203,8 @@ type SquadContext struct {
 
 func SquadToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
-		{Name: "append_memory", Description: "追加当前阶段结构化记忆；不会替换旧事实。fact 必须引用授权证据。重复 ID 必须内容一致。", Parameters: map[string]string{"memory_record": "{id,kind:fact|hypothesis|excluded|decision|todo|unknown|legacy,content,evidence_ids,supersedes}"}},
-		{Name: "read_memory", Description: "分页读取授权阶段结构化记忆，保留被替代的旧版本；摘要不代表验证完成。", Parameters: map[string]string{"id": "可选阶段 ID，仅当前阶段及其授权依赖可读取，队长可读取所有阶段", "offset": "记录偏移，默认0"}},
+		{Name: "append_memory", Description: "追加当前阶段结构化记忆；不会替换旧事实。fact 必须引用授权证据。重复 ID 必须内容一致。", Parameters: map[string]string{"memory_record": "{id,kind:fact|hypothesis|excluded|decision|todo|unknown|legacy,content,evidence_ids,source_issue_ids,memory_references:[{issue_id,record_id}],supersedes}；来源版本由平台生成，失效记录须重新核验后用新 ID 替代"}},
+		{Name: "read_memory", Description: "分页读取授权阶段结构化记忆，保留被替代的旧版本；摘要不代表验证完成。", Parameters: map[string]string{"id": "可选阶段 ID，仅当前阶段及其授权依赖可读取，队长可读取所有阶段", "source_hash": "可选视图版本；后续分页沿用第一页返回值，变化时重读", "query": "默认 current 仅返回有效记录；history 包含待复核、已替代和旧版未验证记录", "offset": "记录偏移，默认0"}},
 		{Name: "read_tool_result", Description: "按 result_ref 读取当前阶段已持久化工具结果。通过 task.issue.tool_receipts 的 result_ref 回查完整正文，不能读取其他阶段结果。", Parameters: map[string]string{"id": "result_ref", "offset": "UTF-8字节偏移，默认0", "limit": "每页最多16000字节"}},
 		{Name: "list_tools", Description: "列出当前通用小队工作流可用的全部平台工具与参数格式。", Parameters: map[string]string{}},
 		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},
@@ -312,6 +312,17 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	seenMemory := map[string]bool{}
 	for n := len(j.SquadMemory) - 1; n >= 0; n-- {
 		entry := j.SquadMemory[n]
+		source := Issue(j, entry.IssueID)
+		entry.Status = "unverified"
+		entry.InvalidReason = "legacy summary has no source version"
+		if entry.Version == 1 {
+			entry.Status = "valid"
+			entry.InvalidReason = ""
+			if source == nil || source.MemoryEpoch != entry.SourceEpoch || source.MemoryRevision != entry.Revision || source.Status != "done" {
+				entry.Status = "stale"
+				entry.InvalidReason = "source stage or memory version changed"
+			}
+		}
 		if seenMemory[entry.IssueID] {
 			continue
 		}
@@ -594,6 +605,32 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	if err = validateSquadResult(j, i, &f); err != nil {
 		return err
 	}
+	records, err := prepareDeliveryMemory(j, r, f, now)
+	if err != nil {
+		return err
+	}
+	// Persist authoritative metadata in the delivered result as well as the journal.
+	f.MemoryReferences = append([]model.DiagnosisMemoryReference(nil), f.MemoryReferences...)
+	for n, ref := range f.MemoryReferences {
+		for _, record := range Issue(j, ref.IssueID).MemoryRecords {
+			if record.ID == ref.RecordID {
+				f.MemoryReferences[n].SourceHash = contentHash(MemoryRecordView(j, record))
+				break
+			}
+		}
+	}
+	if len(f.MemoryRecords) > 0 {
+		normalized := make([]model.DiagnosisMemoryRecord, 0, len(f.MemoryRecords))
+		for _, input := range f.MemoryRecords {
+			for _, record := range records {
+				if record.ID == input.ID {
+					normalized = append(normalized, record)
+					break
+				}
+			}
+		}
+		f.MemoryRecords = normalized
+	}
 	id := i.ID
 	applySquadAcceptance(j, i, &f)
 	r.Status = "succeeded"
@@ -606,9 +643,10 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 		i.Recovery.LastError = ""
 		i.Recovery.UpdatedAt = now.UTC()
 	}
+	i.MemoryRecords = records
 	i.Memory = f.Memory
 	i.MemoryRevision++
-	j.SquadMemory = append(j.SquadMemory, model.SquadMemoryEntry{IssueID: i.ID, Revision: i.MemoryRevision, Content: f.Memory})
+	j.SquadMemory = append(j.SquadMemory, model.SquadMemoryEntry{IssueID: i.ID, Revision: i.MemoryRevision, Content: f.Memory, Version: 1, SourceEpoch: i.MemoryEpoch, Status: "valid"})
 	i.Status = "done"
 	i.Phase = "completed"
 	if i.Kind == "squad_leader" {

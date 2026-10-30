@@ -214,7 +214,24 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 			}
 			target = req.ID
 		}
-		records := diagnosis.Issue(j, target).MemoryRecords
+		if req.Query != "" && req.Query != "current" && req.Query != "history" {
+			return nil, errors.New("memory query must be current or history")
+		}
+		records := []model.DiagnosisMemoryRecord{}
+		for _, record := range diagnosis.Issue(j, target).MemoryRecords {
+			view := diagnosis.MemoryRecordView(j, record)
+			if req.Query == "history" || view.Status == "valid" {
+				records = append(records, view)
+			}
+		}
+		viewData, err := json.Marshal(records)
+		if err != nil {
+			return nil, err
+		}
+		viewHash := diagnosis.ContentHash(string(viewData))
+		if req.SourceHash != "" && req.SourceHash != viewHash {
+			return nil, errors.New("memory view changed; restart pagination")
+		}
 		if req.Offset < 0 || req.Offset > len(records) {
 			return nil, errors.New("invalid memory offset")
 		}
@@ -222,7 +239,7 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 		if end > len(records) {
 			end = len(records)
 		}
-		return json.Marshal(map[string]interface{}{"records": records[req.Offset:end], "next_offset": end, "has_more": end < len(records)})
+		return json.Marshal(map[string]interface{}{"records": records[req.Offset:end], "source_hash": viewHash, "next_offset": end, "has_more": end < len(records)})
 
 	case "list_tools":
 		if req.Query != "" {

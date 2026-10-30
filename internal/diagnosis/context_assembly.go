@@ -8,6 +8,7 @@ func compactInitialHistory(t Task) Task {
 		if t.Reports[n].Result != nil {
 			copy := *t.Reports[n].Result
 			copy.Report = ""
+			copy.MemoryRecords = nil
 			copy.Memory = ""
 			t.Reports[n].Result = &copy
 		}

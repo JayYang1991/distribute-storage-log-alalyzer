@@ -193,6 +193,7 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 			if issue.Result != nil {
 				copy := *issue.Result
 				copy.Report = ""
+				copy.MemoryRecords = nil
 				copy.Memory = ""
 				copy.Followups = nil
 				copy.SchedulingProblems = nil
@@ -768,6 +769,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	modelTask := t
 	modelTask.Issue.MemoryRecords = nil
+	if modelTask.Issue.Result != nil {
+		result := *modelTask.Issue.Result
+		result.MemoryRecords = nil
+		modelTask.Issue.Result = &result
+	}
 	modelTask.Issue.ToolReceipts = append([]model.DiagnosisToolReceipt{}, t.Issue.ToolReceipts...)
 	for n := range modelTask.Issue.ToolReceipts {
 		receipt := &modelTask.Issue.ToolReceipts[n]
@@ -796,7 +802,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		system += "\n\n---\n## [共享技能 / SHARED SKILL: " + skill.Name + " (" + skill.ID + ")]\n" + skill.Content
 	}
 	if FindTool(t.Tools, "append_memory") != nil {
-		system += "\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。"
+		system += "\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组，记录事实、决策、未知项与待办；使用 source_issue_ids 声明额外来源，memory_references:[{issue_id,record_id}] 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"
 	}
 	system += "\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
 

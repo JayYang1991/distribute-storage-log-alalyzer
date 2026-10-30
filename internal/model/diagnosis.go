@@ -82,6 +82,10 @@ type DiagnosisBinding struct {
 }
 
 type SquadMemoryEntry struct {
+	Version       int    `json:"version,omitempty"`
+	SourceEpoch   int    `json:"source_epoch,omitempty"`
+	Status        string `json:"status,omitempty"`
+	InvalidReason string `json:"invalid_reason,omitempty"`
 	Truncated     bool   `json:"truncated,omitempty"`
 	OriginalBytes int    `json:"original_bytes,omitempty"`
 	SourceHash    string `json:"source_hash,omitempty"`
@@ -198,6 +202,7 @@ type DiagnosisRecovery struct {
 }
 
 type DiagnosisIssue struct {
+	MemoryEpoch          int                     `json:"memory_epoch,omitempty"`
 	MemoryRecords        []DiagnosisMemoryRecord `json:"memory_records,omitempty"`
 	UnverifiedOperations int                     `json:"unverified_operations,omitempty"`
 	Recovery             *DiagnosisRecovery      `json:"recovery,omitempty"`
@@ -267,6 +272,8 @@ type DiagnosisUsage struct {
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
+	MemoryRecords      []DiagnosisMemoryRecord    `json:"memory_records,omitempty"`
+	MemoryReferences   []DiagnosisMemoryReference `json:"memory_references,omitempty"`
 	BlockingReason     string                     `json:"blocking_reason,omitempty"`
 	BlockingResource   string                     `json:"blocking_resource,omitempty"`
 	AcceptanceCriteria []SquadAcceptanceCriterion `json:"acceptance_criteria,omitempty"`
@@ -655,14 +662,21 @@ type LogAnalysisRecord struct {
 
 // DiagnosisMemoryRecord is an append-only, issue-scoped assertion, not an automatic verification.
 type DiagnosisMemoryRecord struct {
-	ID          string    `json:"id"`
-	Kind        string    `json:"kind"`
-	Content     string    `json:"content"`
-	EvidenceIDs []string  `json:"evidence_ids,omitempty"`
-	Supersedes  string    `json:"supersedes,omitempty"`
-	Revision    int       `json:"revision"`
-	RunID       string    `json:"run_id"`
-	CreatedAt   time.Time `json:"created_at"`
+	MemoryReferences []DiagnosisMemoryReference `json:"memory_references,omitempty"`
+	Version          int                        `json:"version,omitempty"`
+	Status           string                     `json:"status,omitempty"`
+	InvalidReason    string                     `json:"invalid_reason,omitempty"`
+	SourceIssueIDs   []string                   `json:"source_issue_ids,omitempty"`
+	Sources          []DiagnosisMemorySource    `json:"sources,omitempty"`
+	EvidenceHashes   map[string]string          `json:"evidence_hashes,omitempty"`
+	ID               string                     `json:"id"`
+	Kind             string                     `json:"kind"`
+	Content          string                     `json:"content"`
+	EvidenceIDs      []string                   `json:"evidence_ids,omitempty"`
+	Supersedes       string                     `json:"supersedes,omitempty"`
+	Revision         int                        `json:"revision"`
+	RunID            string                     `json:"run_id"`
+	CreatedAt        time.Time                  `json:"created_at"`
 }
 
 // DiagnosisContextSupport describes platform guarantees, not unobservable native runtime internals.
@@ -673,4 +687,16 @@ type DiagnosisContextSupport struct {
 	Recovery         string `json:"recovery"`
 	TokenAccounting  string `json:"token_accounting"`
 	NativeCompaction string `json:"native_compaction"`
+}
+
+// Memory epochs advance when a stage or its prerequisites are invalidated.
+type DiagnosisMemorySource struct {
+	IssueID    string `json:"issue_id"`
+	Epoch      int    `json:"epoch"`
+	ReportHash string `json:"report_hash,omitempty"`
+}
+type DiagnosisMemoryReference struct {
+	SourceHash string `json:"source_hash,omitempty"`
+	IssueID    string `json:"issue_id"`
+	RecordID   string `json:"record_id"`
 }
