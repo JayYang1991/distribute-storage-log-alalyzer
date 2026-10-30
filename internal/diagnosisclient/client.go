@@ -1303,7 +1303,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	// Native executors use an explicitly estimated budget for platform-visible
 	// input; their hidden history is never presented as a precise measurement.
 	executionCtx := aicontext.WithPlanner(ctx, func(ctx context.Context, system, prompt string) aicontext.Budget {
-		return llm.RequestBudget(ctx, []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, 0)
+		budget := llm.RequestBudget(ctx, []map[string]string{{"role": "system", "content": system}, {"role": "user", "content": prompt}}, 0)
+		// The legacy fallback window is not a declared deployment capacity.
+		// Keep adapter/provider validation when the executor has no known window.
+		if executor.Model.ContextWindow <= 0 {
+			budget.Window = 0
+		}
+		return budget
 	})
 	execute := diagnosis.Execute
 	if session != nil {

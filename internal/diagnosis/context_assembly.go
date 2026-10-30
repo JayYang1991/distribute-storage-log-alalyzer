@@ -1,0 +1,33 @@
+package diagnosis
+
+// compactInitialHistory only removes material available through platform tools.
+// Authorization, current issue, guidance, acceptance and role/skill instructions survive.
+func compactInitialHistory(t Task) Task {
+	t.Reports = append([]IssueReport{}, t.Reports...)
+	for n := range t.Reports {
+		if t.Reports[n].Result != nil {
+			copy := *t.Reports[n].Result
+			copy.Report = ""
+			copy.Memory = ""
+			t.Reports[n].Result = &copy
+		}
+	}
+	if t.Squad != nil {
+		sc := *t.Squad
+		sc.Tasks = append([]SquadTaskView{}, sc.Tasks...)
+		for n := range sc.Tasks {
+			v := &sc.Tasks[n]
+			if v.ID == t.Issue.ID {
+				continue
+			}
+			v.Report = ""
+			v.Instructions = ""
+			v.Memory = ""
+			v.MemoryTruncated = v.MemoryOriginalBytes > 0
+			v.Summary = boundedText(v.Summary, 200)
+			v.Truncated = true
+		}
+		t.Squad = &sc
+	}
+	return t
+}

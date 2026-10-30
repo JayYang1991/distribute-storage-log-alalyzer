@@ -777,9 +777,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	modelTask.Tools = CompactToolCatalog(t.Tools)
 	data, _ := json.Marshal(modelTask)
-	if len(data) > 1500000 {
-		return model.DiagnosisFinding{}, errors.New("task context exceeds budget; narrow diagnosis scope")
-	}
+
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
 	instructions := executorInstructions
@@ -831,6 +829,21 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			return model.DiagnosisFinding{}, err
 		}
 		prompt = strings.Replace(prompt, string(data), string(compactData), 1)
+	}
+	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && !budget.Fits() {
+		reduced := compactInitialHistory(modelTask)
+		reducedData, err := json.Marshal(reduced)
+		if err != nil {
+			return model.DiagnosisFinding{}, err
+		}
+		// Rebuild from authoritative task state rather than an oversized bootstrap.
+		prompt = "## [任务上下文与历史记忆 / TASK CONTEXT & MEMORY]\n" + string(reducedData)
+		if final, available := aicontext.Plan(ctx, system, prompt); available && final.Window > 0 && !final.Fits() {
+			return model.DiagnosisFinding{}, fmt.Errorf("%w: immutable task and required working set cannot fit (window=%d total=%d)", aicontext.ErrExceeded, final.Window, final.Total())
+		}
+	}
+	if len(prompt)+len(system) > 1500000 {
+		return model.DiagnosisFinding{}, fmt.Errorf("%w: task context byte safety limit", aicontext.ErrExceeded)
 	}
 	basePrompt := prompt
 	recoveryMemory := t.Issue.Memory
