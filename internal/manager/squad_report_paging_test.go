@@ -97,7 +97,21 @@ func TestSquadReportPagingAndDurableReceipts(t *testing.T) {
 		}
 		cursor = page.Next
 	}
-	if full.String() != string(out) {
+	var sent map[string]json.RawMessage
+	if err := json.Unmarshal(out, &sent); err != nil {
+		t.Fatal(err)
+	}
+	if len(sent["_result_ref"]) == 0 {
+		t.Fatal("active model has no result reference")
+	}
+	delete(sent, "_result_ref")
+	expected, _ := json.Marshal(sent)
+	var stored map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(full.String()), &stored); err != nil {
+		t.Fatal(err)
+	}
+	actual, _ := json.Marshal(stored)
+	if string(actual) != string(expected) {
 		t.Fatal("full tool result corrupted")
 	}
 	if _, err := s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "read_tool_result", ID: ref, Limit: 1}); err == nil {

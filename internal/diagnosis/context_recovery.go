@@ -7,6 +7,7 @@ import (
 )
 
 type recoveryReceipt struct {
+	ResultRef   string `json:"result_ref,omitempty"`
 	Tool        string `json:"tool"`
 	RequestHash string `json:"request_hash"`
 	ResultHash  string `json:"result_hash"`
@@ -15,7 +16,11 @@ type recoveryReceipt struct {
 
 func newRecoveryReceipt(tool string, request, result []byte, err error) recoveryReceipt {
 	r, s := sha256.Sum256(request), sha256.Sum256(result)
-	return recoveryReceipt{tool, hex.EncodeToString(r[:]), hex.EncodeToString(s[:]), err == nil}
+	var object struct {
+		ResultRef string `json:"_result_ref"`
+	}
+	_ = json.Unmarshal(result, &object)
+	return recoveryReceipt{ResultRef: object.ResultRef, Tool: tool, RequestHash: hex.EncodeToString(r[:]), ResultHash: hex.EncodeToString(s[:]), Succeeded: err == nil}
 }
 func recoverySnapshot(memory string, receipts []recoveryReceipt) string {
 	// Repeated resume must not recursively quote the previous checkpoint.

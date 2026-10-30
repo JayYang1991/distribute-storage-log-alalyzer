@@ -70,6 +70,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if j.Kind == "squad" {
 		defer func() {
 			request, _ := json.Marshal(req)
+			var savedResultRef string
 			receipt := model.DiagnosisToolReceipt{RunID: runID, Tool: req.Name, Request: string(request), Result: string(output)}
 			if toolErr != nil {
 				receipt.Error = toolErr.Error()
@@ -80,6 +81,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			}
 			saveErr := s.store.SaveContextResult(jobID, store.ContextResult{IssueID: r.IssueID, Tool: req.Name, Request: string(request), Content: output}, func(job *model.DiagnosisJob, resultID string) error {
 				receipt.ResultRef = resultID
+				savedResultRef = resultID
 				run, e := diagnosis.ActiveRun(job, runID, runtime, time.Now())
 				if e != nil {
 					return e
@@ -94,6 +96,12 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 			if saveErr != nil {
 				output = nil
 				toolErr = fmt.Errorf("persist tool receipt: %w", saveErr)
+			} else if toolErr == nil {
+				var object map[string]json.RawMessage
+				if json.Unmarshal(output, &object) == nil && object != nil {
+					object["_result_ref"], _ = json.Marshal(savedResultRef)
+					output, _ = json.Marshal(object)
+				}
 			}
 		}()
 		issue := diagnosis.Issue(j, r.IssueID)
