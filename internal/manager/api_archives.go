@@ -437,11 +437,11 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		}
 		defer f.Close()
 		uploadStream = f
-		uploadFilename = uploadedHeaders[0].Filename
+		uploadFilename = model.NormalizeFilename(uploadedHeaders[0].Filename)
 		uploadSize = uploadedHeaders[0].Size
 	} else {
 		// 多压缩包合并处理：解压各包 1 层提取内部文件后，合并并重新打包，以首包格式与名称命名
-		firstFilename := uploadedHeaders[0].Filename
+		firstFilename := model.NormalizeFilename(uploadedHeaders[0].Filename)
 		mergeDir, err := os.MkdirTemp("", "manager-archive-merge-*")
 		if err != nil {
 			http.Error(w, fmt.Sprintf("创建临时合并空间失败: %v", err), http.StatusInternalServerError)
@@ -1182,7 +1182,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 						if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 							w.Header().Set("Content-Disposition", cd)
 						} else {
-							w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+							w.Header().Set("Content-Disposition", model.FormatContentDisposition(fileName))
 						}
 						if ct := resp.Header.Get("Content-Type"); ct != "" {
 							w.Header().Set("Content-Type", ct)
@@ -1221,7 +1221,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		fileName := filepath.Base(fullPath)
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+		w.Header().Set("Content-Disposition", model.FormatContentDisposition(fileName))
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 		http.ServeContent(w, r, fileName, info.ModTime(), f)
@@ -1244,7 +1244,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 						if cd := resp.Header.Get("Content-Disposition"); cd != "" {
 							w.Header().Set("Content-Disposition", cd)
 						} else {
-							w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, archive.Filename))
+							w.Header().Set("Content-Disposition", model.FormatContentDisposition(archive.Filename))
 						}
 						if ct := resp.Header.Get("Content-Type"); ct != "" {
 							w.Header().Set("Content-Type", ct)
@@ -1277,7 +1277,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, archive.Filename))
+		w.Header().Set("Content-Disposition", model.FormatContentDisposition(archive.Filename))
 		w.Header().Set("Content-Type", "application/octet-stream")
 		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 		http.ServeContent(w, r, archive.Filename, info.ModTime(), f)
@@ -1587,12 +1587,13 @@ func (s *Server) getArchiveFilesContext(ctx context.Context, archive *model.LogA
 			return ctx.Err()
 		}
 		rel, _ := filepath.Rel(archive.ExtractPath, p)
-		if rel == "." || model.IsInternalIndexFile(rel) {
+		cleanRel := filepath.ToSlash(rel)
+		if cleanRel == "." || model.IsInternalIndexFile(cleanRel) {
 			return nil
 		}
 		files = append(files, &model.LogFileItem{
 			ArchiveID:    archive.ID,
-			RelativePath: rel,
+			RelativePath: cleanRel,
 			Size:         info.Size(),
 			ModTime:      info.ModTime(),
 			IsDirectory:  info.IsDir(),

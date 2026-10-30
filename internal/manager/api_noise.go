@@ -448,7 +448,7 @@ func (s *Server) handleAINoiseProposalReview(w http.ResponseWriter, r *http.Requ
 // handleAINoiseTemplate 供用户导出误报过滤规则 (CSV 格式，带 UTF-8 BOM 兼容 Excel)
 func (s *Server) handleAINoiseTemplate(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"noise_rules.csv\"")
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition("noise_rules.csv"))
 
 	// 写入 UTF-8 BOM 避免 Excel 打开中文乱码
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -553,7 +553,8 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		} else {
-			// CSV 格式解析 (默认)
+			// CSV 格式解析 (默认，自动适配 GBK/UTF-16/BOM)
+			rawBytes = model.NormalizeBytesToUTF8(rawBytes)
 			reader := csv.NewReader(bytes.NewReader(rawBytes))
 			reader.FieldsPerRecord = -1 // 允许灵活列数
 			reader.LazyQuotes = true

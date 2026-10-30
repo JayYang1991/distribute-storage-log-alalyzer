@@ -671,7 +671,7 @@ func (s *Server) handleAuditExport(w http.ResponseWriter, r *http.Request) {
 
 	filename := fmt.Sprintf("audit_logs_%s.csv", time.Now().Format("20060102_150405"))
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=\"%s\"", filename))
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition(filename))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(csvData)
 }

@@ -2,6 +2,7 @@ package worker
 
 import (
 	"archive/tar"
+	"archive/zip"
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
@@ -17,6 +18,8 @@ import (
 	"github.com/klauspost/compress/zstd"
 	"github.com/pierrec/lz4/v4"
 	"github.com/ulikunitz/xz"
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/transform"
 )
 
 func createSampleTarGz(tb testing.TB, archivePath string, fileCount, linesPerFile int) int64 {
@@ -2311,6 +2314,143 @@ func TestExtractArchive_Nested_MixedFormats(t *testing.T) {
 	}
 	if len(files) < 2 {
 		t.Errorf("预期解压出至少 2 个文件，实际文件列表: %+v", files)
+	}
+}
+
+func TestExtractZip_GBKChineseFilenames(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "gbk_zip_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	zipPath := filepath.Join(tempDir, "gbk_test.zip")
+	destDir := filepath.Join(tempDir, "extracted")
+
+	// 构建一个使用 GBK 编码内部文件/目录名且未置位 bit 11 的 Zip 包 (模拟 Windows 压缩包)
+	outFile, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(outFile)
+
+	gbkEncoder := simplifiedchinese.GBK.NewEncoder()
+	entry1, _, _ := transform.Bytes(gbkEncoder, []byte("故障日志目录/存储异常.log"))
+	entry2, _, _ := transform.Bytes(gbkEncoder, []byte("服务配置.csv"))
+
+	h1 := &zip.FileHeader{
+		Name:   string(entry1),
+		Method: zip.Deflate,
+		Flags:  0, // NonUTF8
+	}
+	w1, err := zw.CreateHeader(h1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w1.Write([]byte("line 1: osd timeout\nline 2: slow request\n"))
+
+	h2 := &zip.FileHeader{
+		Name:   string(entry2),
+		Method: zip.Deflate,
+		Flags:  0, // NonUTF8
+	}
+	w2, err := zw.CreateHeader(h2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w2.Write([]byte("key,val\nport,8080\n"))
+
+	_ = zw.Close()
+	_ = outFile.Close()
+
+	// 解压
+	files, totalLines, appliedRule, err := ExtractArchiveWithCustomRulesAndLogger(zipPath, destDir, nil, nil)
+	if err != nil {
+		t.Fatalf("解压 GBK Zip 失败: %v", err)
+	}
+	if appliedRule != nil {
+		t.Errorf("不应匹配定制规则")
+	}
+	if totalLines != 4 {
+		t.Errorf("总行数预期 4，实际: %d", totalLines)
+	}
+
+	var foundDir, foundCsv bool
+	for _, f := range files {
+		if strings.Contains(f.RelativePath, "故障日志目录/存储异常.log") {
+			foundDir = true
+		}
+		if f.RelativePath == "服务配置.csv" {
+			foundCsv = true
+		}
+		if strings.Contains(f.RelativePath, "\\") {
+			t.Errorf("相对路径包含 Windows 反斜杠: %s", f.RelativePath)
+		}
+	}
+
+	if !foundDir {
+		t.Errorf("未在解压结果中找到还原为 UTF-8 的 '故障日志目录/存储异常.log'，得到: %+v", files)
+	}
+	if !foundCsv {
+		t.Errorf("未在解压结果中找到还原为 UTF-8 的 '服务配置.csv'，得到: %+v", files)
+	}
+
+	// 验证磁盘上的真实文件可由 UTF-8 路径直接打开
+	realFile := filepath.Join(destDir, "故障日志目录", "存储异常.log")
+	if _, err := os.Stat(realFile); err != nil {
+		t.Errorf("磁盘上对应 UTF-8 文件不存在: %v", err)
+	}
+}
+
+func TestExtractTar_GBKChineseFilenames(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "gbk_tar_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	tarPath := filepath.Join(tempDir, "gbk_test.tar")
+	destDir := filepath.Join(tempDir, "extracted")
+
+	outFile, err := os.Create(tarPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw := tar.NewWriter(outFile)
+
+	gbkEncoder := simplifiedchinese.GBK.NewEncoder()
+	entry1, _, _ := transform.Bytes(gbkEncoder, []byte("中文归档目录/节点状态.log"))
+	content := []byte("2026-10-30 node healthy\n")
+
+	hdr := &tar.Header{
+		Name: string(entry1),
+		Mode: 0644,
+		Size: int64(len(content)),
+	}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = tw.Write(content)
+
+	_ = tw.Close()
+	_ = outFile.Close()
+
+	files, totalLines, _, err := ExtractArchiveWithCustomRulesAndLogger(tarPath, destDir, nil, nil)
+	if err != nil {
+		t.Fatalf("解压 GBK Tar 失败: %v", err)
+	}
+	if totalLines != 1 {
+		t.Errorf("总行数预期 1，实际: %d", totalLines)
+	}
+
+	var foundLog bool
+	for _, f := range files {
+		if strings.Contains(f.RelativePath, "中文归档目录/节点状态.log") {
+			foundLog = true
+		}
+	}
+	if !foundLog {
+		t.Errorf("未在解压结果中找到 '中文归档目录/节点状态.log'，得到: %+v", files)
 	}
 }
 

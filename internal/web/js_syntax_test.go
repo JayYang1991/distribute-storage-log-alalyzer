@@ -195,3 +195,17 @@ func TestJavaScript_SquadDiscussion(t *testing.T) {
 		}
 	}
 }
+
+// TestJavaScript_CSVChineseAndTreePath 看护前端 CSV 中文解析、BOM 剥离及目录树中文路径
+func TestJavaScript_CSVChineseAndTreePath(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_csv_chinese_and_tree_path.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 前端 CSV 中文解析与目录树看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 前端 CSV 中文解析与目录树看护测试 100%% 通过:\n%s", string(output))
+}

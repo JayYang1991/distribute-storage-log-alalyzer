@@ -4,8 +4,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
+
+	"golang.org/x/text/encoding/simplifiedchinese"
+	"golang.org/x/text/encoding/unicode"
+	"golang.org/x/text/transform"
 )
 
 func TestSparseLineIndex(t *testing.T) {
@@ -98,4 +104,80 @@ func TestSingleflightPanicRecovery(t *testing.T) {
 		t.Fatalf("后续调用返回值不匹配: %v", val)
 	}
 	t.Log("panic 恢复后后续重入测试通过")
+}
+
+func TestReadFileLinesWithIndex_EncodingSupport(t *testing.T) {
+	tempDir, err := os.MkdirTemp("", "encoding_line_test_*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tempDir)
+
+	// 1. GBK 编码 CSV 文件 (模拟 Windows Excel 导出 CSV)
+	gbkCsvPath := filepath.Join(tempDir, "excel_gbk.csv")
+	gbkContent, _, _ := transform.Bytes(simplifiedchinese.GBK.NewEncoder(), []byte("序号,姓名,部门,状态\n1,张三,研发部,在职\n2,李四,运维部,离线\n"))
+	if err := os.WriteFile(gbkCsvPath, gbkContent, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	linesGbk, _, _, err := ReadFileLinesWithIndex(gbkCsvPath, 1, 10)
+	if err != nil {
+		t.Fatalf("读取 GBK CSV 失败: %v", err)
+	}
+	if len(linesGbk) != 3 {
+		t.Fatalf("预期 3 行，实际: %d", len(linesGbk))
+	}
+	for i, line := range linesGbk {
+		if !utf8.ValidString(line) {
+			t.Errorf("第 %d 行不是有效 UTF-8: %s", i+1, line)
+		}
+	}
+	if !strings.Contains(linesGbk[0], "序号,姓名") {
+		t.Errorf("第 1 行表头解码失败: %s", linesGbk[0])
+	}
+	if !strings.Contains(linesGbk[1], "张三,研发部") {
+		t.Errorf("第 2 行内容解码失败: %s", linesGbk[1])
+	}
+
+	// 2. 带 UTF-8 BOM 的 CSV 文件
+	bomCsvPath := filepath.Join(tempDir, "utf8_bom.csv")
+	bomContent := append([]byte{0xEF, 0xBB, 0xBF}, []byte("ID,告警级别,描述\n1,CRITICAL,磁盘心跳超时\n")...)
+	if err := os.WriteFile(bomCsvPath, bomContent, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	linesBom, _, _, err := ReadFileLinesWithIndex(bomCsvPath, 1, 10)
+	if err != nil {
+		t.Fatalf("读取 UTF-8 BOM CSV 失败: %v", err)
+	}
+	if len(linesBom) != 2 {
+		t.Fatalf("预期 2 行，实际: %d", len(linesBom))
+	}
+	if strings.HasPrefix(linesBom[0], "\ufeff") {
+		t.Errorf("首行 BOM 未被成功剥离: %s", linesBom[0])
+	}
+	if !strings.HasPrefix(linesBom[0], "ID,告警级别") {
+		t.Errorf("首行内容错误: %s", linesBom[0])
+	}
+
+	// 3. UTF-16 LE 编码日志文件 (模拟 PowerShell 输出)
+	utf16Path := filepath.Join(tempDir, "powershell_utf16.log")
+	utf16Content, _, _ := transform.Bytes(unicode.UTF16(unicode.LittleEndian, unicode.UseBOM).NewEncoder(), []byte("时间戳 [错误] 存储集群节点无法连通\n第二行正常日志\n"))
+	if err := os.WriteFile(utf16Path, utf16Content, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	linesUtf16, _, _, err := ReadFileLinesWithIndex(utf16Path, 1, 10)
+	if err != nil {
+		t.Fatalf("读取 UTF-16 LE 失败: %v", err)
+	}
+	if len(linesUtf16) != 2 {
+		t.Fatalf("预期 2 行，实际: %d", len(linesUtf16))
+	}
+	if strings.Contains(linesUtf16[0], "\x00") {
+		t.Errorf("UTF-16 包含残留 null 字节: %s", linesUtf16[0])
+	}
+	if !strings.Contains(linesUtf16[0], "存储集群节点无法连通") {
+		t.Errorf("UTF-16 内容未正确解析: %s", linesUtf16[0])
+	}
 }

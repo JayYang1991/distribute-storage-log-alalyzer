@@ -2077,7 +2077,7 @@ func (s *Server) handleAIGlossaryExport(w http.ResponseWriter, r *http.Request) 
 	}
 
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"ai_glossary.csv\"")
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition("ai_glossary.csv"))
 
 	// 写入 UTF-8 BOM 避免 Excel/WPS 打开中文乱码
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -2218,8 +2218,9 @@ func (s *Server) handleAIGlossaryImport(w http.ResponseWriter, r *http.Request) 
 	})
 }
 
-// parseAIGlossaryFromCSV 从 CSV 字节流解析专业术语列表 (智能容错表头中英文别名、多模式分隔符)
+// parseAIGlossaryFromCSV 从 CSV 字节流解析专业术语列表 (智能容错表头中英文别名、多模式分隔符、自动适配GBK/UTF-16/BOM)
 func parseAIGlossaryFromCSV(rawBytes []byte) ([]model.AIGlossaryTerm, error) {
+	rawBytes = model.NormalizeBytesToUTF8(rawBytes)
 	reader := csv.NewReader(bytes.NewReader(rawBytes))
 	reader.FieldsPerRecord = -1
 	reader.LazyQuotes = true

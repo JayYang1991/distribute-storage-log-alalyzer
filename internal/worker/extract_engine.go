@@ -219,8 +219,8 @@ func ExecuteCustomExtractScriptWithLogger(ctx context.Context, rule *model.Extra
 		exitCode = cmd.ProcessState.ExitCode()
 	}
 
-	stdoutStr := stdoutBuf.String()
-	stderrStr := stderrBuf.String()
+	stdoutStr := model.NormalizeString(stdoutBuf.String())
+	stderrStr := model.NormalizeString(stderrBuf.String())
 
 	cmdDisplay := fmt.Sprintf("%s %s %s %s", interpreter, rule.Name, filepath.Base(archivePath), extractDir)
 	rawCmdLine := fmt.Sprintf("%s %s %s %s", interpreter, tmpScript, archivePath, extractDir)

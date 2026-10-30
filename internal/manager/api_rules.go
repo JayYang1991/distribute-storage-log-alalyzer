@@ -597,7 +597,7 @@ func (s *Server) handleExportRules(w http.ResponseWriter, r *http.Request) {
 
 	// 默认导出 CSV 格式，带 UTF-8 BOM 以兼容 Excel
 	w.Header().Set("Content-Type", "text/csv; charset=utf-8")
-	w.Header().Set("Content-Disposition", "attachment; filename=\"fault_rules.csv\"")
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition("fault_rules.csv"))
 	_, _ = w.Write([]byte{0xEF, 0xBB, 0xBF})
 
 	writer := csv.NewWriter(w)

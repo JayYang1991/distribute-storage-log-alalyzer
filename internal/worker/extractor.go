@@ -25,6 +25,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"dist-log-analyzer/internal/model"
 
@@ -2100,13 +2101,14 @@ func scanExtractedFiles(targetDir string, lineMap map[string]int64) ([]*model.Lo
 		if rel == "." {
 			return nil
 		}
+		cleanRel := filepath.ToSlash(rel)
 		// 隐藏系统内部生成的索引文件
-		if model.IsInternalIndexFile(info.Name()) {
+		if model.IsInternalIndexFile(cleanRel) || model.IsInternalIndexFile(info.Name()) {
 			return nil
 		}
 
 		item := &model.LogFileItem{
-			RelativePath: rel,
+			RelativePath: cleanRel,
 			Size:         info.Size(),
 			ModTime:      info.ModTime(),
 			IsDirectory:  info.IsDir(),
@@ -2528,7 +2530,13 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 			return err
 		}
 
-		cleanRel := sanitizeArchivePath(header.Name)
+		rawName := header.Name
+		if !utf8.ValidString(rawName) {
+			if dec, err := model.DecodeGBKToUTF8(rawName); err == nil && utf8.ValidString(dec) {
+				rawName = dec
+			}
+		}
+		cleanRel := sanitizeArchivePath(rawName)
 		if cleanRel == "" {
 			continue
 		}
@@ -2614,7 +2622,13 @@ func extractZip(src, dest string, lineMap map[string]int64) error {
 }
 
 func extractSingleZipFile(f *zip.File, dest string, lineMap *concurrentLineMap, buf []byte) {
-	cleanRel := sanitizeArchivePath(f.Name)
+	rawName := f.Name
+	if f.NonUTF8 || !utf8.ValidString(rawName) {
+		if dec, err := model.DecodeGBKToUTF8(rawName); err == nil && utf8.ValidString(dec) {
+			rawName = dec
+		}
+	}
+	cleanRel := sanitizeArchivePath(rawName)
 	if cleanRel == "" {
 		return
 	}
@@ -2659,7 +2673,13 @@ func extract7z(src, dest string, lineMap map[string]int64) error {
 	defer extractBufPool.Put(bufPtr)
 
 	for _, f := range r.File {
-		cleanRel := sanitizeArchivePath(f.Name)
+		rawName := f.Name
+		if !utf8.ValidString(rawName) {
+			if dec, err := model.DecodeGBKToUTF8(rawName); err == nil && utf8.ValidString(dec) {
+				rawName = dec
+			}
+		}
+		cleanRel := sanitizeArchivePath(rawName)
 		if cleanRel == "" {
 			continue
 		}
@@ -2718,7 +2738,13 @@ func extractRar(src, dest string, lineMap map[string]int64) error {
 			return err
 		}
 
-		cleanRel := sanitizeArchivePath(header.Name)
+		rawName := header.Name
+		if !utf8.ValidString(rawName) {
+			if dec, err := model.DecodeGBKToUTF8(rawName); err == nil && utf8.ValidString(dec) {
+				rawName = dec
+			}
+		}
+		cleanRel := sanitizeArchivePath(rawName)
 		if cleanRel == "" {
 			continue
 		}

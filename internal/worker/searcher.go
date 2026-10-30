@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
@@ -998,6 +999,9 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 		// 1. 先为等待后续上下文的 pending hit 追加当前行
 		if len(pending) > 0 {
 			lineText := string(lineBytes)
+			if !utf8.ValidString(lineText) {
+				lineText = model.NormalizeString(lineText)
+			}
 			var activePending []*pendingSearchHit
 			for _, p := range pending {
 				p.hit.ContextAfter = append(p.hit.ContextAfter, lineText)
@@ -1038,6 +1042,9 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 
 		// 4. 命中：此时才分配 string 构造 SearchHit 实体
 		lineText := string(lineBytes)
+		if !utf8.ValidString(lineText) {
+			lineText = model.NormalizeString(lineText)
+		}
 		contextBefore := ring.toStrings()
 		if lineLevel == "" {
 			lineLevel = detectLogLevelBytes(lineBytes)
@@ -1196,7 +1203,11 @@ func (r *byteRing) toStrings() []string {
 	res := make([]string, r.count)
 	for i := 0; i < r.count; i++ {
 		idx := (r.head + i) % r.maxCap
-		res[i] = string(r.lines[idx])
+		s := string(r.lines[idx])
+		if !utf8.ValidString(s) {
+			s = model.NormalizeString(s)
+		}
+		res[i] = s
 	}
 	return res
 }

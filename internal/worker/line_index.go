@@ -6,7 +6,11 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"strings"
 	"sync"
+	"unicode/utf8"
+
+	"dist-log-analyzer/internal/model"
 
 	lru "github.com/hashicorp/golang-lru/v2"
 )
@@ -266,31 +270,38 @@ func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []stri
 	var seekOffset int64 = 0
 	currentLine := 0
 
-	// 尝试获取稀疏索引快速定位
-	idx, _ := GetOrBuildLineIndex(filePath)
-	if idx != nil {
-		totalLines = idx.TotalLines
-		if startLine > 1 && len(idx.Offsets) > 0 {
-			bucket := (startLine - 1) / int(idx.Step)
-			if bucket >= len(idx.Offsets) {
-				bucket = len(idx.Offsets) - 1
+	// 嗅探并自适应包装文件流编码 (支持 UTF-8/BOM/UTF-16/GBK)
+	wrappedReader, enc, _ := model.DetectAndWrapReader(f)
+
+	// 仅在纯 UTF-8 且无状态流解码场景下使用稀疏字节索引跳转，避免破坏 GBK / UTF-16 字节边界
+	if enc == "utf-8" || enc == "utf-8-bom" {
+		idx, _ := GetOrBuildLineIndex(filePath)
+		if idx != nil {
+			totalLines = idx.TotalLines
+			if startLine > 1 && len(idx.Offsets) > 0 {
+				bucket := (startLine - 1) / int(idx.Step)
+				if bucket >= len(idx.Offsets) {
+					bucket = len(idx.Offsets) - 1
+				}
+				if bucket >= 0 {
+					seekOffset = idx.Offsets[bucket]
+					currentLine = bucket * int(idx.Step)
+				}
 			}
-			if bucket >= 0 {
-				seekOffset = idx.Offsets[bucket]
-				currentLine = bucket * int(idx.Step)
+		}
+
+		if seekOffset > 0 {
+			if _, err := f.Seek(seekOffset, io.SeekStart); err != nil {
+				_, _ = f.Seek(0, io.SeekStart)
+				currentLine = 0
+			} else {
+				// seek 成功后，以当前位置作为读取器
+				wrappedReader = f
 			}
 		}
 	}
 
-	if seekOffset > 0 {
-		if _, err := f.Seek(seekOffset, io.SeekStart); err != nil {
-			// 若 seek 失败降级从头读取
-			_, _ = f.Seek(0, io.SeekStart)
-			currentLine = 0
-		}
-	}
-
-	scanner := bufio.NewScanner(f)
+	scanner := bufio.NewScanner(wrappedReader)
 	bufPtr := searchBufPool.Get().(*[]byte)
 	defer searchBufPool.Put(bufPtr)
 	scanner.Buffer(*bufPtr, 10*1024*1024)
@@ -301,7 +312,14 @@ func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []stri
 		if currentLine < startLine {
 			continue
 		}
-		lines = append(lines, scanner.Text())
+		txt := scanner.Text()
+		if !utf8.ValidString(txt) {
+			txt = model.NormalizeString(txt)
+		}
+		if currentLine == 1 {
+			txt = strings.TrimPrefix(txt, "\ufeff")
+		}
+		lines = append(lines, txt)
 		if len(lines) >= limit {
 			break
 		}

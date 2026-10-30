@@ -726,7 +726,7 @@ func (a *Agent) handleStorageDownloadFile(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, fileName))
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition(fileName))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	http.ServeContent(w, r, fileName, info.ModTime(), f)
@@ -962,7 +962,7 @@ func (a *Agent) handleStorageDownloadArchive(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	w.Header().Set("Content-Disposition", fmt.Sprintf(`attachment; filename="%s"`, filename))
+	w.Header().Set("Content-Disposition", model.FormatContentDisposition(filename))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	http.ServeContent(w, r, filename, info.ModTime(), f)
@@ -1084,12 +1084,13 @@ func (a *Agent) handleStorageFiles(w http.ResponseWriter, r *http.Request) {
 			return nil
 		}
 		rel, _ := filepath.Rel(extractPath, p)
-		if rel == "." || model.IsInternalIndexFile(rel) {
+		cleanRel := filepath.ToSlash(rel)
+		if cleanRel == "." || model.IsInternalIndexFile(cleanRel) {
 			return nil
 		}
 		files = append(files, &model.LogFileItem{
 			ArchiveID:    archiveID,
-			RelativePath: rel,
+			RelativePath: cleanRel,
 			Size:         info.Size(),
 			ModTime:      info.ModTime(),
 			IsDirectory:  info.IsDir(),
@@ -1144,7 +1145,8 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 		}
 		fullChildPath := filepath.Join(cleanTarget, name)
 		rel, rErr := filepath.Rel(extractPath, fullChildPath)
-		if rErr != nil || model.IsInternalIndexFile(rel) {
+		cleanRel := filepath.ToSlash(rel)
+		if rErr != nil || model.IsInternalIndexFile(cleanRel) {
 			continue
 		}
 
@@ -1168,7 +1170,7 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 		nodes = append(nodes, &model.TreeNodeItem{
 			ArchiveID:    archiveID,
 			Name:         name,
-			RelativePath: rel,
+			RelativePath: cleanRel,
 			Size:         info.Size(),
 			ModTime:      info.ModTime(),
 			IsDirectory:  isDir,
