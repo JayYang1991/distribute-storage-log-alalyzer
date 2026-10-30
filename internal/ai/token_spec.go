@@ -2,7 +2,7 @@ package ai
 
 import (
 	"context"
-	"errors"
+	"dist-log-analyzer/internal/aicontext"
 	"fmt"
 	"regexp"
 	"strings"
@@ -23,7 +23,7 @@ type ModelSpec struct {
 }
 
 // ErrModelContextExceeded 上下文预算超限公共错误哨兵
-var ErrModelContextExceeded = errors.New("model context window exceeded by input prompt and output budget")
+var ErrModelContextExceeded = aicontext.ErrExceeded
 
 // ModelContextExceededError 显式结构化描述模型上下文预算超限错误 (Pre-LLM Guard)
 type ModelContextExceededError struct {

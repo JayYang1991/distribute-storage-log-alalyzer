@@ -15,10 +15,12 @@ import (
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/store"
 	"dist-log-analyzer/internal/worker"
 )
 
@@ -41,6 +43,30 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	if j.Kind == "squad" && req.Name == "read_tool_result" {
+		result, e := s.store.ReadContextResult(jobID, r.IssueID, req.ID)
+		if e != nil {
+			return nil, e
+		}
+		offset, limit := req.Offset, req.Limit
+		if offset < 0 || offset > len(result.Content) || (offset < len(result.Content) && !utf8.RuneStart(result.Content[offset])) {
+			return nil, errors.New("invalid result offset")
+		}
+		if limit <= 0 || limit > 16000 {
+			limit = 16000
+		}
+		if limit < 4 {
+			return nil, errors.New("result page limit must be at least 4 bytes")
+		}
+		end := offset + limit
+		if end > len(result.Content) {
+			end = len(result.Content)
+		}
+		for end < len(result.Content) && end > offset && !utf8.RuneStart(result.Content[end]) {
+			end--
+		}
+		return json.Marshal(map[string]any{"result_ref": req.ID, "content": string(result.Content[offset:end]), "next_offset": end, "has_more": end < len(result.Content), "total_bytes": len(result.Content)})
+	}
 	if j.Kind == "squad" {
 		defer func() {
 			request, _ := json.Marshal(req)
@@ -52,7 +78,8 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				receipt.Result = receipt.Result[:16000]
 				receipt.Truncated = true
 			}
-			saveErr := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+			saveErr := s.store.SaveContextResult(jobID, store.ContextResult{IssueID: r.IssueID, Tool: req.Name, Request: string(request), Content: output}, func(job *model.DiagnosisJob, resultID string) error {
+				receipt.ResultRef = resultID
 				run, e := diagnosis.ActiveRun(job, runID, runtime, time.Now())
 				if e != nil {
 					return e

@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"strings"
 
-	"dist-log-analyzer/internal/ai"
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/diagnostictools"
 	"dist-log-analyzer/internal/model"
 )
@@ -762,6 +762,14 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		t.Tools = ToolCatalog()
 	}
 	modelTask := t
+	modelTask.Issue.ToolReceipts = append([]model.DiagnosisToolReceipt{}, t.Issue.ToolReceipts...)
+	for n := range modelTask.Issue.ToolReceipts {
+		receipt := &modelTask.Issue.ToolReceipts[n]
+		if receipt.ResultRef != "" && len(receipt.Result) > 1000 {
+			receipt.Result = boundedText(receipt.Result, 1000)
+			receipt.Truncated = true
+		}
+	}
 	modelTask.Tools = CompactToolCatalog(t.Tools)
 	data, _ := json.Marshal(modelTask)
 	if len(data) > 1500000 {
@@ -809,7 +817,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	if json.Unmarshal([]byte(recoveryMemory), &prior) == nil && prior.Version == 1 {
 		recoveryMemory, receipts = prior.Memory, prior.Receipts
 	}
-	recoveries := 0
+	recoveries := t.Issue.ContextRecoveries
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
 	for step := 0; step < 20; step++ {
@@ -821,7 +829,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		answer, err := complete(ctx, system, prompt)
 		if err != nil {
-			if !incremental && ai.IsContextExceeded(err) && recoveries < 2 && latestTool != "" {
+			if !incremental && aicontext.IsExceeded(err) && recoveries < 2 && latestTool != "" {
 				recovered := recoveryPrompt(basePrompt, recoverySnapshot(recoveryMemory, receipts), latestTool)
 				if len(recovered) < len(prompt) {
 					if saveErr := checkpoint(recoverySnapshot(recoveryMemory, receipts), "context_recovery", "[CONTEXT RECOVERY] Earlier tool bodies removed; persisted tool receipts remain authoritative.\n"); saveErr != nil {

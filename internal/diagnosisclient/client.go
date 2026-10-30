@@ -889,7 +889,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	var usage model.DiagnosisUsage
 	apiCallCount := 0
 	var nativeBootstrap string
-	nativeRecoveries := 0
+	nativeRecoveries := t.Issue.ContextRecoveries
 	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
 		if selectErr != nil {
 			return "", selectErr
@@ -1038,7 +1038,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			}
 			lastErr = err
 			if ai.IsContextExceeded(err) {
-				if session != nil && nativeRecoveries == 0 {
+				if session != nil && nativeRecoveries < 1 {
 					mu.Lock()
 					memory := checkpointMemory
 					mu.Unlock()

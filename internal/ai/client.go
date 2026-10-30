@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -470,7 +471,8 @@ func (c *Client) streamSingleRound(
 		}
 
 		reserve := 512
-		totalEstimated := sysTokens + promptTokens + effOutput + reserve
+		budget := aicontext.Budget{Window: spec.ContextWindow, System: sysTokens, Input: promptTokens, Output: effOutput, Reserve: reserve, Estimated: true}
+		totalEstimated := budget.Total()
 		if totalEstimated > spec.ContextWindow {
 			if !hasExplicitMaxTokens {
 				available := spec.ContextWindow - (sysTokens + promptTokens + reserve)

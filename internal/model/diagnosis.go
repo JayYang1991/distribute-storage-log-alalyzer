@@ -169,6 +169,7 @@ type DiagnosisProblem struct {
 }
 
 type DiagnosisToolReceipt struct {
+	ResultRef string `json:"result_ref,omitempty"`
 	RunID     string `json:"run_id"`
 	Tool      string `json:"tool"`
 	Request   string `json:"request"`
@@ -178,6 +179,11 @@ type DiagnosisToolReceipt struct {
 }
 
 type DiagnosisIssue struct {
+	ContextRecoveries    int    `json:"context_recoveries,omitempty"`
+	LastRecoveryRun      string `json:"last_recovery_run,omitempty"`
+	LastRecoveryRevision int    `json:"last_recovery_revision,omitempty"`
+	LastRecoveryPhase    string `json:"last_recovery_phase,omitempty"`
+
 	ToolReceipts         []DiagnosisToolReceipt `json:"tool_receipts,omitempty"`
 	ID                   string                 `json:"id"`
 	ParentID             string                 `json:"parent_id,omitempty"`

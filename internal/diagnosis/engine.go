@@ -414,6 +414,16 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 	if len(memory) > 64000 || len(phase) > 160 || len(logChunk) > 1280000 {
 		return errors.New("checkpoint too large")
 	}
+	if phase == "context_recovery" || phase == "native_context_recovery" {
+		duplicate := issue.LastRecoveryRun == runID && issue.LastRecoveryRevision == revision && issue.LastRecoveryPhase == phase
+		if !duplicate {
+			if issue.ContextRecoveries >= 2 {
+				return errors.New("context recovery budget exhausted")
+			}
+			issue.ContextRecoveries++
+			issue.LastRecoveryRun, issue.LastRecoveryRevision, issue.LastRecoveryPhase = runID, revision, phase
+		}
+	}
 	if memory != "" {
 		issue.Memory = memory
 		issue.MemoryRevision++

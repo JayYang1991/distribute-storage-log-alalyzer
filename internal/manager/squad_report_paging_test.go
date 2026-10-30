@@ -70,6 +70,39 @@ func TestSquadReportPagingAndDurableReceipts(t *testing.T) {
 	if len(issue.ToolReceipts) == 0 || issue.ToolReceipts[len(issue.ToolReceipts)-1].Tool != "read_squad_tasks" {
 		t.Fatal("tool outcomes not persisted")
 	}
+	ref := issue.ToolReceipts[len(issue.ToolReceipts)-1].ResultRef
+	if ref == "" {
+		t.Fatal("missing full result reference")
+	}
+	var full strings.Builder
+	for cursor := 0; ; {
+		data, err := s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "read_tool_result", ID: ref, Offset: cursor, Limit: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var page struct {
+			Content string `json:"content"`
+			Next    int    `json:"next_offset"`
+			More    bool   `json:"has_more"`
+		}
+		if err = json.Unmarshal(data, &page); err != nil {
+			t.Fatal(err)
+		}
+		full.WriteString(page.Content)
+		if !page.More {
+			break
+		}
+		if page.Next <= cursor {
+			t.Fatal("non-advancing result cursor")
+		}
+		cursor = page.Next
+	}
+	if full.String() != string(out) {
+		t.Fatal("full tool result corrupted")
+	}
+	if _, err := s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "read_tool_result", ID: ref, Limit: 1}); err == nil {
+		t.Fatal("non-advancing page accepted")
+	}
 	if _, e = diagnosis.ActiveRun(saved, task.Run.ID, "squad-runtime", time.Now()); e != nil {
 		t.Fatal(e)
 	}

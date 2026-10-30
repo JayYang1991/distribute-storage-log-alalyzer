@@ -195,6 +195,7 @@ type SquadContext struct {
 
 func SquadToolCatalog() []ToolDefinition {
 	return []ToolDefinition{
+		{Name: "read_tool_result", Description: "按 result_ref 读取当前阶段已持久化工具结果。通过 task.issue.tool_receipts 的 result_ref 回查完整正文，不能读取其他阶段结果。", Parameters: map[string]string{"id": "result_ref", "offset": "UTF-8字节偏移，默认0", "limit": "每页最多16000字节"}},
 		{Name: "list_tools", Description: "列出当前通用小队工作流可用的全部平台工具与参数格式。", Parameters: map[string]string{}},
 		{Name: "list_squad_members", Description: "读取已授权的小队花名册与成员专家职责；小队成员身份不额外授予文件系统或网络权限。", Parameters: map[string]string{}},
 		{Name: "read_squad_discussion", Description: "读取当前阶段已授权的小队讨论与协作消息全文，每页 12 条。", Parameters: map[string]string{"after_sequence": "可选序号游标，默认 0；当 has_more 为 true 时沿用 next_sequence 翻页"}},
