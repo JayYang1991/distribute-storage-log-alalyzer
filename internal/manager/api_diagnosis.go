@@ -28,7 +28,14 @@ func diagnosisJSON(w http.ResponseWriter, status int, v interface{}) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 func diagnosisDecode(w http.ResponseWriter, r *http.Request, v interface{}) error {
-	r.Body = http.MaxBytesReader(w, r.Body, 256<<10)
+	return diagnosisDecodeLimit(w, r, v, 256<<10)
+}
+
+func diagnosisDecodeLimit(w http.ResponseWriter, r *http.Request, v interface{}, maxBytes int64) error {
+	if maxBytes <= 0 {
+		maxBytes = 256 << 10
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
 	d := json.NewDecoder(r.Body)
 	d.DisallowUnknownFields()
 	if err := d.Decode(v); err != nil {

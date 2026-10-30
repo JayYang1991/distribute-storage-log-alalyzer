@@ -307,11 +307,11 @@ func (s *Server) handleExecutionModelComplete(w http.ResponseWriter, r *http.Req
 		RequestID string `json:"request_id"`
 		modelProxyResponse
 	}
-	if err := diagnosisDecode(w, r, &body); err != nil {
+	if err := diagnosisDecodeLimit(w, r, &body, model.MaxExecutionModelOutputBytes+64<<10); err != nil {
 		diagnosisError(w, err)
 		return
 	}
-	if len(body.Text) > 512<<10 || len(body.Error) > 2000 || body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 {
+	if len(body.Text) > model.MaxExecutionModelOutputBytes || len(body.Error) > 2000 || body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 {
 		http.Error(w, "无效的模型代理响应", 400)
 		return
 	}
@@ -424,7 +424,7 @@ func (s *Server) handleExecutionModelChunk(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "模型增量乱序或重试内容冲突", 409)
 		return
 	}
-	if request.streamText.Len()+len(body.Delta) > 512<<10 {
+	if request.streamText.Len()+len(body.Delta) > model.MaxExecutionModelOutputBytes {
 		http.Error(w, "模型输出超出预算", 400)
 		return
 	}

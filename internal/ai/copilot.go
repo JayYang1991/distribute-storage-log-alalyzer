@@ -1197,6 +1197,11 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 					retryPrompt, _ := assemblePrompt(prunedTurns, reactTraces, step)
 					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到全量排障历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
 					err = client.StreamChat(ctx, retryPrompt, asm, streamWrapper)
+				} else if len(usedTurns) == 1 {
+					safeInputBudget = int(float64(safeInputBudget) * 0.7)
+					roundOutput.Reset()
+					retryPrompt, _ := assemblePrompt(usedTurns, reactTraces, step)
+					err = client.StreamChat(ctx, retryPrompt, asm, streamWrapper)
 				}
 			}
 		}

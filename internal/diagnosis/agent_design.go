@@ -88,8 +88,12 @@ func DesignAgent(ctx context.Context, description string, current AgentDesignDra
 		if round > 1 {
 			previous = map[string]interface{}{"draft": result.Draft, "review": result.Review}
 		}
-		// Each revision retains the original requirements and all review findings.
-		designInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "previous": previous, "review_history": result.Rounds})
+		// Each revision retains the original requirements and compacts review findings if growing too large.
+		compactRounds := result.Rounds
+		if len(compactRounds) > 2 {
+			compactRounds = append([]AgentDesignRound{}, compactRounds[len(compactRounds)-2:]...)
+		}
+		designInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "previous": previous, "review_history": compactRounds})
 		draft, review, err := designAgentRound(ctx, assistants, designInput, input, result.Rounds, cfg, complete)
 		if err != nil {
 			if ctx.Err() != nil {

@@ -1034,12 +1034,16 @@ func TestManager_Start(t *testing.T) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	uAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to resolve udp addr: %v", err)
+	}
+	uConn, err := net.ListenUDP("udp", uAddr)
 	if err != nil {
 		t.Fatalf("failed to get free port: %v", err)
 	}
-	port := ln.Addr().(*net.TCPAddr).Port
-	_ = ln.Close()
+	port := uConn.LocalAddr().(*net.UDPAddr).Port
+	_ = uConn.Close()
 
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tempDir

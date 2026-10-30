@@ -79,6 +79,9 @@ func TestValidateContextWindows(t *testing.T) {
 	if err := (&AIConfig{MaxTokens: 1048577}).ValidateContextWindows(); err == nil {
 		t.Error("MaxTokens 超过 1048576 (1M) 应被拒绝")
 	}
+	if err := (&AIConfig{ContextWindow: 2048, MaxTokens: 4096}).ValidateContextWindows(); err == nil {
+		t.Error("MaxTokens 大于 ContextWindow 应被拒绝")
+	}
 	// 档案列表中的非法上下文与最大输出
 	invalidProfiles := &AIConfig{Models: []AIModelProfile{{ContextWindow: 123}}}
 	if err := invalidProfiles.ValidateContextWindows(); err == nil {

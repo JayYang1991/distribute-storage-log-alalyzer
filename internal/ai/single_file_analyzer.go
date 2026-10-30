@@ -714,9 +714,6 @@ func RenderSingleFilePromptWithBudget(
 	if promptBudget < 0 {
 		promptBudget = 0
 	}
-	if promptBudget > 32768 {
-		promptBudget = 32768
-	}
 
 	// 1. 单样本长文本预截断保护 (保留真实行号、行跨度与唯一证据 ID)
 	sampleTruncated := false

@@ -185,7 +185,9 @@ func (r *AgentReActRunner) Execute(
 	runnerCtx, cancel := context.WithTimeout(ctx, time.Duration(r.cfg.TimeoutSec)*time.Second)
 	defer cancel()
 
-	systemPrompt += investigationPrompt(ctx)
+	if !strings.Contains(systemPrompt, investigationPrompt(ctx)) {
+		systemPrompt += investigationPrompt(ctx)
+	}
 	currentHops := 0
 	conversationPrompt := basePrompt
 
@@ -193,9 +195,6 @@ func (r *AgentReActRunner) Execute(
 		Traces:        r.traces,
 		PeerEvidences: r.peerEvidences,
 	}
-
-	// Token 预算软约束检查 (Prompt 字符数软上限，约 4500 tokens)
-	const maxPromptChars = 18000
 
 	for currentHops < r.cfg.MaxHops {
 		select {
@@ -212,20 +211,13 @@ func (r *AgentReActRunner) Execute(
 		default:
 		}
 
-		if len(conversationPrompt) > maxPromptChars {
-			result.HaltedByBudget = true
-			result.Status = "partial"
-			result.Warnings = append(result.Warnings, "Agent 下钻提示词字符数超过软上限")
-			break
-		}
-
-		// 检查模型上下文预算是否足以支撑下一轮
-		tokenMgr := GetDefaultTokenSpecManager()
 		spec := r.client.resolveModelSpec(runnerCtx)
-		currentPromptTokens := tokenMgr.EstimateTokens(conversationPrompt) + tokenMgr.EstimateTokens(systemPrompt)
-		effectiveOutput := r.client.effectiveOutput()
-		reserve := 512
-		if spec.ContextWindow > 0 && currentPromptTokens+effectiveOutput+reserve > spec.ContextWindow {
+		budgetMsgs := []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": conversationPrompt},
+		}
+		budget := r.client.RequestBudget(runnerCtx, budgetMsgs, 0)
+		if spec.ContextWindow > 0 && !budget.Fits() {
 			result.HaltedByBudget = true
 			result.Status = "partial"
 			result.Warnings = append(result.Warnings, "Agent 下钻触发模型上下文硬限制")
@@ -711,6 +703,15 @@ func (r *AgentReActRunner) Execute(
 	if result.FinalMarkdown == "" {
 		// 终局收敛推理：严格使用剩余生命周期 runnerCtx，绝不重新发放超出全局硬限制的新超时配额
 		finalPrompt := conversationPrompt + "\n\n【系统终局指令】跨节点工具调用阶段已完成。请基于上述单文件异常及所有跨节点下钻证据链，直接输出最终的系统故障深度诊断推演报告 (包含根本原因推演与排障处置建议)。请直接输出报告正文，不要再调用任何工具。"
+		budgetMsgs := []map[string]string{
+			{"role": "system", "content": systemPrompt},
+			{"role": "user", "content": finalPrompt},
+		}
+		if budget := r.client.RequestBudget(runnerCtx, budgetMsgs, 0); !budget.Fits() && budget.Window > 0 {
+			// Compact long tool traces if final prompt would exceed context
+			compactConversation := basePrompt + "\n\n[跨节点下钻摘要: 已完成多跳下钻并成功记录实体与日志证据]"
+			finalPrompt = compactConversation + "\n\n【系统终局指令】请直接输出最终的系统故障深度诊断推演报告 (包含根本原因推演与排障处置建议)。"
+		}
 		var finalAcc strings.Builder
 		finalStreamWrapper := func(chunk string) error {
 			finalAcc.WriteString(chunk)

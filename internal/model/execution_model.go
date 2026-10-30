@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// Standard limits for execution model requests and responses across Manager, Agent-CLI and diagnosis.
+const (
+	MaxExecutionModelInputBytes  = 2 << 20 // 2 MiB
+	MaxExecutionModelOutputBytes = 1280000 // 1.28 MB, matches diagnosis and squad report limits
+)
+
 // ExecutionModelRequest cannot configure executable commands. Target is only for API forwarding.
 type ExecutionModelRequest struct {
 	Stream    bool                `json:"stream,omitempty"`

@@ -87,7 +87,16 @@ func IsMountPointMounted(mountPoint string) bool {
 	}
 
 	for _, line := range strings.Split(string(content), "\n") {
+		// 标准 /proc/mounts 格式: <spec> <file> <vfstype> <mntops> <freq> <passno>
+		// 在部分容器化沙箱环境下，spec 字段可能为空字符串或前置空格（如 " / tmpfs ..."），需兼容按空格直接切分与字段切分
+		parts := strings.Split(line, " ")
+		if len(parts) >= 2 && filepath.Clean(parts[1]) == cleanMP {
+			return true
+		}
 		fields := strings.Fields(line)
+		if len(fields) >= 1 && filepath.Clean(fields[0]) == cleanMP {
+			return true
+		}
 		if len(fields) >= 2 && filepath.Clean(fields[1]) == cleanMP {
 			return true
 		}

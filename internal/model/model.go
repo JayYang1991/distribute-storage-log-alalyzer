@@ -2062,12 +2062,18 @@ func (c *AIConfig) ValidateContextWindows() error {
 	if !validMaxTokens(c.MaxTokens) {
 		return fmt.Errorf("最大输出 Token 上限必须为 0 或 1024~1048576 (1M) Token")
 	}
+	if c.ContextWindow > 0 && c.MaxTokens > c.ContextWindow {
+		return fmt.Errorf("最大输出 Token 上限 (%d) 不能大于上下文总上限 (%d)", c.MaxTokens, c.ContextWindow)
+	}
 	for _, profile := range c.Models {
 		if !validContext(profile.ContextWindow) {
 			return fmt.Errorf("模型档案的上下文总上限必须为 0 (自动获取) 或 1024~1048576 (1M) Token")
 		}
 		if !validMaxTokens(profile.MaxTokens) {
 			return fmt.Errorf("模型档案的最大输出 Token 上限必须为 0 或 1024~1048576 (1M) Token")
+		}
+		if profile.ContextWindow > 0 && profile.MaxTokens > profile.ContextWindow {
+			return fmt.Errorf("模型档案的最大输出 Token 上限 (%d) 不能大于上下文总上限 (%d)", profile.MaxTokens, profile.ContextWindow)
 		}
 	}
 	return nil

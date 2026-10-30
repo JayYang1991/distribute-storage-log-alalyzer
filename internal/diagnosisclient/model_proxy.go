@@ -8,6 +8,7 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
 )
 
 type modelProxyContextKey struct{}
@@ -109,14 +110,14 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 		return "", ai.TokenUsage{}, errors.New("API forwarding targets cannot be sent to command executors")
 	}
 	if executor.Kind != "api" {
-		if executor.Model.ContextWindow > 0 {
+		if executor.Model.ContextWindow > 0 || ai.NewClient(executor.Model).CheckContext(ctx, request.System, request.Prompt, request.MaxTokens) != nil {
 			if err := ai.NewClient(executor.Model).CheckContext(ctx, request.System, request.Prompt, request.MaxTokens); err != nil {
 				return "", ai.TokenUsage{}, err
 			}
 		}
 		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
 		answer, err := c.commandComplete(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt)
-		if len(answer) > 512<<10 {
+		if len(answer) > model.MaxExecutionModelOutputBytes {
 			return "", ai.TokenUsage{}, errors.New("model proxy output exceeds limit")
 		}
 		return answer, ai.TokenUsage{}, err
@@ -140,7 +141,7 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 	}
 	var answer strings.Builder
 	out, err := client.StreamChatWithOutcome(ctx, request.Prompt, ai.AssemblyResult{SystemPrompt: request.System}, func(chunk string) error {
-		if answer.Len()+len(chunk) > 512<<10 {
+		if answer.Len()+len(chunk) > model.MaxExecutionModelOutputBytes {
 			return errors.New("model proxy output exceeds limit")
 		}
 		answer.WriteString(chunk)

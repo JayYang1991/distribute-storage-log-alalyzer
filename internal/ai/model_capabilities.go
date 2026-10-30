@@ -200,6 +200,10 @@ func (c *Client) learnModelContext(errMsg string) (int, bool) {
 	if !strings.Contains(strings.ToLower(errMsg), "context") {
 		return 0, false
 	}
+	// Never learn from local pre-check ModelContextExceededError formatted messages
+	if strings.Contains(errMsg, "smaller than estimated request") {
+		return 0, false
+	}
 	// Reuse the parser without polluting the process-wide model-name dictionary.
 	tm := NewTokenSpecManager()
 	tm.RegisterOrUpdateSpec(c.modelSpec())

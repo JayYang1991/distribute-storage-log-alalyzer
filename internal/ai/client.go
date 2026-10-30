@@ -364,17 +364,31 @@ func (c *Client) streamChatAttempt(ctx context.Context, prompt string, asm Assem
 
 		// 4. length 截断分支
 		if round < maxContinuations {
-			// 在发起断点续写前，校验上下文容量是否足以容纳 (input + system + tools + output + reserve)
-			tokenMgr := GetDefaultTokenSpecManager()
-			spec := c.modelSpec()
-			var currentInputTokens int
-			for _, msg := range messages {
-				currentInputTokens += tokenMgr.EstimateTokens(msg["content"])
+			curText := accumulatedOutput.String()
+			runes := []rune(curText)
+			anchor := curText
+			if len(runes) > 120 {
+				anchor = string(runes[len(runes)-120:])
 			}
-			currentInputTokens += tokenMgr.EstimateTokens(roundOutput.String())
-			reserve := 512
-			if spec.ContextWindow > 0 && currentInputTokens+maxTokens+reserve > spec.ContextWindow {
-				log.Printf("[AI Client] 断点续写上下文容量超出模型窗口限制 (%d + %d + %d > %d)，终止续写", currentInputTokens, maxTokens, reserve, spec.ContextWindow)
+			continuationInstruction := fmt.Sprintf(
+				"【系统指令：断点自动续写】\n你的上一轮回答由于达到了单次输出 Token 长度限制，在以下内容末尾处被物理截断：\n```\n%s\n```\n请你紧承被截断处，绝对不要重复已有内容或章节标题，直接输出后续未完成的内容直至整篇报告完整结束！",
+				anchor,
+			)
+
+			// 在发起断点续写前，校验上下文容量是否足以容纳 (input + system + tools + output + reserve)
+			spec := c.modelSpec()
+			nextMessages := append([]map[string]string{}, messages...)
+			nextMessages = append(nextMessages, map[string]string{
+				"role":    "assistant",
+				"content": roundOutput.String(),
+			})
+			nextMessages = append(nextMessages, map[string]string{
+				"role":    "user",
+				"content": continuationInstruction,
+			})
+			nextBudget := c.RequestBudget(ctx, nextMessages, maxTokens)
+			if spec.ContextWindow > 0 && !nextBudget.Fits() {
+				log.Printf("[AI Client] 断点续写上下文容量超出模型窗口限制 (%d > %d)，终止续写", nextBudget.Total(), spec.ContextWindow)
 				if err := onChunk("\n\n> ⚠️ **[上下文预算上限提示]** 当前推演已达到模型上下文窗口上限，无法继续发起断点续写。"); err != nil {
 					outcome.Status = "cancelled"
 					outcome.FinishReason = "client_abort"
@@ -390,24 +404,7 @@ func (c *Client) streamChatAttempt(ctx context.Context, prompt string, asm Assem
 
 			outcome.ContinuationCount++
 			log.Printf("[AI Client] 检测到大模型输出因达到 Token 长度限制截断 (finish_reason=length, round=%d)，正在自动发起断点续写...", round+1)
-			curText := accumulatedOutput.String()
-			runes := []rune(curText)
-			anchor := curText
-			if len(runes) > 120 {
-				anchor = string(runes[len(runes)-120:])
-			}
-
-			messages = append(messages, map[string]string{
-				"role":    "assistant",
-				"content": roundOutput.String(),
-			})
-			messages = append(messages, map[string]string{
-				"role": "user",
-				"content": fmt.Sprintf(
-					"【系统指令：断点自动续写】\n你的上一轮回答由于达到了单次输出 Token 长度限制，在以下内容末尾处被物理截断：\n```\n%s\n```\n请你紧承被截断处，绝对不要重复已有内容或章节标题，直接输出后续未完成的内容直至整篇报告完整结束！",
-					anchor,
-				),
-			})
+			messages = nextMessages
 		} else {
 			log.Printf("[AI Client] 大模型推演已达到系统最大续写次数 (%d 次)，停止继续追加", maxContinuations)
 			if err := onChunk("\n\n> ⚠️ **[输出长度上限提示]** 当前单文件 AI 深度推演已完成多轮断点续写并达到最大输出上限。您可以在系统【AI 设置】中调大 MaxTokens 参数后重新分析。"); err != nil {
@@ -450,30 +447,21 @@ func (c *Client) streamSingleRound(
 	c.resolveModelSpec(ctx)
 	// 关键防护: Client 边界统一 Token 预算校验 (在发起任何单轮网络请求前拦截)
 	spec := c.modelSpec()
-	requestBudget := c.RequestBudget(ctx, messages, maxTokens)
+	hasExplicitMaxTokens := (len(opts) > 0 && opts[0].MaxTokens > 0) || c.cfg.MaxTokens > 0
+	reqOutput := maxTokens
+	if len(opts) > 0 && opts[0].MaxTokens > 0 {
+		reqOutput = opts[0].MaxTokens
+	}
+	budget := c.RequestBudget(ctx, messages, reqOutput)
 	if spec.ContextWindow > 0 {
-
-		hasExplicitMaxTokens := (len(opts) > 0 && opts[0].MaxTokens > 0) || c.cfg.MaxTokens > 0
-		effOutput := maxTokens
-		if len(opts) > 0 && opts[0].MaxTokens > 0 {
-			effOutput = opts[0].MaxTokens
-		}
-		if effOutput <= 0 {
-			effOutput = c.effectiveOutput()
-		}
-
-		budget := requestBudget
-		budget.Output = effOutput
-		sysTokens, promptTokens, reserve := budget.System, budget.Input, budget.Reserve
+		effOutput := budget.Output
 		totalEstimated := budget.Total()
-		if totalEstimated > spec.ContextWindow {
-			if !hasExplicitMaxTokens {
-				available := spec.ContextWindow - (sysTokens + promptTokens + reserve)
-				if available >= 1024 {
-					effOutput = available
-					maxTokens = effOutput
-					totalEstimated = sysTokens + promptTokens + effOutput + reserve
-				}
+		if totalEstimated > spec.ContextWindow && !hasExplicitMaxTokens {
+			available := spec.ContextWindow - (budget.System + budget.Input + budget.Reserve)
+			if available >= 1024 {
+				effOutput = available
+				budget.Output = effOutput
+				totalEstimated = budget.Total()
 			}
 		}
 		if totalEstimated > spec.ContextWindow {
@@ -483,10 +471,10 @@ func (c *Client) streamSingleRound(
 					ModelName:       modelName,
 					ContextWindow:   spec.ContextWindow,
 					ContextSource:   spec.Source,
-					SystemTokens:    sysTokens,
-					PromptTokens:    promptTokens,
+					SystemTokens:    budget.System,
+					PromptTokens:    budget.Input,
 					RequestedOutput: effOutput,
-					Reserve:         reserve,
+					Reserve:         budget.Reserve,
 					TotalEstimated:  totalEstimated,
 				}
 		}
@@ -547,7 +535,7 @@ func (c *Client) streamSingleRound(
 			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
 
-		if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(requestBudget.System + requestBudget.Input), OutputTokens: int64(maxTokens), Estimated: requestBudget.Estimated, Pricing: c.cfg.Pricing}); err != nil {
+		if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(budget.System + budget.Input), OutputTokens: int64(budget.Output), Estimated: budget.Estimated, Pricing: c.cfg.Pricing}); err != nil {
 			return singleRoundResult{}, err
 		}
 		resp, err = c.httpClient.Do(req)

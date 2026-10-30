@@ -1365,6 +1365,11 @@
       if (contextWindowEl) contextWindowEl.focus();
       return;
     }
+    if (contextWindow > 0 && maxTokens > contextWindow) {
+      alert(`最大输出 Token 上限 (${maxTokens}) 不能大于上下文总上限 (${contextWindow})`);
+      if (maxTokensEl) maxTokensEl.focus();
+      return;
+    }
 
     try {
       const res = await this.api(postURL, "POST", {
@@ -1495,6 +1500,11 @@
     if (contextWindow !== 0 && (contextWindow < 1024 || contextWindow > 1048576)) {
       alert("上下文总上限必须为 0 (自动获取) 或 1024 ~ 1048576 (1M) Tokens");
       if (contextWindowEl) contextWindowEl.focus();
+      return;
+    }
+    if (contextWindow > 0 && maxTokens > contextWindow) {
+      alert(`最大输出 Token 上限 (${maxTokens}) 不能大于上下文总上限 (${contextWindow})`);
+      if (maxTokensEl) maxTokensEl.focus();
       return;
     }
 

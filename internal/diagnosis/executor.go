@@ -806,19 +806,24 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	system += "\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
 
-	prompt := "## [任务上下文与历史记忆 / TASK CONTEXT & MEMORY]\n" + string(data)
-	if len(t.ConfiguredFiles) > 0 {
-		prompt += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n这些授权日志文件可在本地 $TASK_INPUTS (inputs/) 目录下直接访问，或通过 request_log_materialization 按需获取。\n"
-	} else if t.ArchiveID != "" {
-		prompt += "\n\n---\n## [已授权组件日志 / Authorized Component Logs]\n授权组件日志文件预置在 $TASK_INPUTS (inputs/) 目录下，或可通过 request_log_materialization 按需获取。\n"
-	}
-	if len(t.HumanGuidance) > 0 {
-		var guides []string
-		for _, g := range t.HumanGuidance {
-			guides = append(guides, fmt.Sprintf("- [%s at %s]: %s", g.Author, g.CreatedAt.Format("15:04:05"), g.Content))
+	renderTaskPrompt := func(taskData []byte) string {
+		p := "## [任务上下文与历史记忆 / TASK CONTEXT & MEMORY]\n" + string(taskData)
+		if len(t.ConfiguredFiles) > 0 {
+			p += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n这些授权日志文件可在本地 $TASK_INPUTS (inputs/) 目录下直接访问，或通过 request_log_materialization 按需获取。\n"
+		} else if t.ArchiveID != "" {
+			p += "\n\n---\n## [已授权组件日志 / Authorized Component Logs]\n授权组件日志文件预置在 $TASK_INPUTS (inputs/) 目录下，或可通过 request_log_materialization 按需获取。\n"
 		}
-		prompt += "\n\n---\n## [人工专家指导] Human Expert Guidance (High Priority Non-blocking Advice):\n" + strings.Join(guides, "\n")
+		if len(t.HumanGuidance) > 0 {
+			var guides []string
+			for _, g := range t.HumanGuidance {
+				guides = append(guides, fmt.Sprintf("- [%s at %s]: %s", g.Author, g.CreatedAt.Format("15:04:05"), g.Content))
+			}
+			p += "\n\n---\n## [人工专家指导] Human Expert Guidance (High Priority Non-blocking Advice):\n" + strings.Join(guides, "\n")
+		}
+		return p
 	}
+
+	prompt := renderTaskPrompt(data)
 	// Historical stage bodies are retrievable data, not immutable task constraints.
 	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*8/10 && modelTask.Squad != nil {
 		compactSquad := *modelTask.Squad
@@ -839,7 +844,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			return model.DiagnosisFinding{}, err
 		}
-		prompt = strings.Replace(prompt, string(data), string(compactData), 1)
+		prompt = renderTaskPrompt(compactData)
 	}
 	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && !budget.Fits() {
 		reduced := compactInitialHistory(modelTask)
@@ -848,7 +853,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			return model.DiagnosisFinding{}, err
 		}
 		// Rebuild from authoritative task state rather than an oversized bootstrap.
-		prompt = "## [任务上下文与历史记忆 / TASK CONTEXT & MEMORY]\n" + string(reducedData)
+		prompt = renderTaskPrompt(reducedData)
 		if final, available := aicontext.Plan(ctx, system, prompt); available && final.Window > 0 && !final.Fits() {
 			return model.DiagnosisFinding{}, fmt.Errorf("%w: immutable task and required working set cannot fit (window=%d total=%d)", aicontext.ErrExceeded, final.Window, final.Total())
 		}

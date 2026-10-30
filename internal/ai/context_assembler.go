@@ -257,6 +257,10 @@ func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm Assembl
 				sb.WriteString(fmt.Sprintf("- ⚡ **[%s] [%s] [%s%s]** `位置: %s:L%d`\n",
 					timeStr, ev.Severity, ev.RuleName, layerStr, ev.FilePath, ev.LineNumber))
 				cleanContent := sanitizeLogEvidence(strings.TrimSpace(ev.MatchedContent))
+				runes := []rune(cleanContent)
+				if len(runes) > 1200 {
+					cleanContent = string(runes[:600]) + "...[长日志内容已截断]..." + string(runes[len(runes)-600:])
+				}
 				sb.WriteString(fmt.Sprintf("  - 日志特征内容: <log_evidence>%s</log_evidence>\n", cleanContent))
 				if ev.Suggestion != "" {
 					sb.WriteString(fmt.Sprintf("  - 专家预置线索: %s\n", ev.Suggestion))
@@ -284,6 +288,10 @@ func (ca *ContextAssembler) renderPrompt(rep *model.DiagnosisReport, asm Assembl
 				sb.WriteString(fmt.Sprintf("- ⚠️ **[%s] [%s] [%s]** `位置: %s:L%d`\n",
 					timeStr, ev.Severity, ev.RuleName, ev.FilePath, ev.LineNumber))
 				cleanContent := sanitizeLogEvidence(strings.TrimSpace(ev.MatchedContent))
+				runes := []rune(cleanContent)
+				if len(runes) > 1200 {
+					cleanContent = string(runes[:600]) + "...[长日志内容已截断]..." + string(runes[len(runes)-600:])
+				}
 				sb.WriteString(fmt.Sprintf("  - 日志受损表象: <log_evidence>%s</log_evidence>\n", cleanContent))
 			}
 			if len(symptomEvents) > maxSymptom {

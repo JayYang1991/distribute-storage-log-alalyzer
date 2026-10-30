@@ -29,6 +29,10 @@ func RecordBudget(b Budget) {
 }
 func RecordFallback() { fallbacks.Add(1) }
 
+func ExceededChecksCount() uint64 {
+	return exceededChecks.Load()
+}
+
 // WriteMetrics uses fixed labels only; it never exports model names or prompts.
 func WriteMetrics(w io.Writer) {
 	fmt.Fprintf(w, "# TYPE ai_context_recoveries_total counter\nai_context_recoveries_total{outcome=\"success\"} %d\nai_context_recoveries_total{outcome=\"failed\"} %d\n", recovered.Load(), recoveryFailed.Load())

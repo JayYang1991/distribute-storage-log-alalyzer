@@ -917,7 +917,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if output <= 0 {
 				output = 8192
 			}
-			if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: execID, InputTokens: int64(ai.GetDefaultTokenSpecManager().EstimateTokens(system + prompt)), OutputTokens: int64(output), Estimated: true, Opaque: true}); err != nil {
+			if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: execID, InputTokens: int64(llm.EstimateTextTokens(system + prompt)), OutputTokens: int64(output), Estimated: true, Opaque: true}); err != nil {
 				return "", err
 			}
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {

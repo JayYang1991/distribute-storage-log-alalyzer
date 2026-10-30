@@ -99,7 +99,7 @@ func TestExecutionModelIncrementalEndToEnd(t *testing.T) {
 func streamFixture(t *testing.T) (*Server, model.DiagnosisRuntime, *modelProxyRequest) {
 	s, _ := diagnosisServer(t)
 	rt := executionTestRuntime(t, s)
-	p := &modelProxyRequest{runtimeID: rt.ID, ctx: context.Background(), claimed: true, response: make(chan modelProxyResponse, 64), task: diagnosis.Task{ModelRequest: &model.ExecutionModelRequest{Stream: true}}}
+	p := &modelProxyRequest{runtimeID: rt.ID, ctx: context.Background(), claimed: true, response: make(chan modelProxyResponse, 256), task: diagnosis.Task{ModelRequest: &model.ExecutionModelRequest{Stream: true}}}
 	s.modelProxyRequests = map[string]*modelProxyRequest{"stream": p}
 	return s, rt, p
 }
@@ -168,16 +168,24 @@ func TestModelStreamFailureAfterLostAckAndBounds(t *testing.T) {
 	if streamChunk(t, s, rt, 1, strings.Repeat("x", (16<<10)+1)) != 400 {
 		t.Fatal("oversized batch accepted")
 	}
-	for seq := 1; seq <= 32; seq++ {
+	chunks := model.MaxExecutionModelOutputBytes / (16 << 10)
+	for seq := 1; seq <= chunks; seq++ {
 		if streamChunk(t, s, rt, seq, strings.Repeat("x", 16<<10)) != 200 {
 			t.Fatal("valid output rejected")
 		}
 	}
-	if streamChunk(t, s, rt, 33, "x") != 400 {
+	nextSeq := chunks + 1
+	if rem := model.MaxExecutionModelOutputBytes % (16 << 10); rem > 0 {
+		if streamChunk(t, s, rt, nextSeq, strings.Repeat("x", rem)) != 200 {
+			t.Fatal("valid remainder output rejected")
+		}
+		nextSeq++
+	}
+	if streamChunk(t, s, rt, nextSeq, "x") != 400 {
 		t.Fatal("output budget not enforced")
 	}
 	p.task.ModelRequest.Stream = false
-	if streamChunk(t, s, rt, 33, "x") != 409 {
+	if streamChunk(t, s, rt, nextSeq, "x") != 409 {
 		t.Fatal("unnegotiated stream accepted")
 	}
 }

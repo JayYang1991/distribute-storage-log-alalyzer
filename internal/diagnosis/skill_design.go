@@ -100,7 +100,11 @@ func DesignSkill(ctx context.Context, description, editingID string, current Ski
 		if round > 1 {
 			previous = map[string]interface{}{"draft": result.Draft, "review": result.Review}
 		}
-		designInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "previous": previous, "review_history": result.Rounds})
+		compactRounds := result.Rounds
+		if len(compactRounds) > 2 {
+			compactRounds = append([]AgentDesignRound{}, compactRounds[len(compactRounds)-2:]...)
+		}
+		designInput, _ := json.Marshal(map[string]interface{}{"request": json.RawMessage(input), "previous": previous, "review_history": compactRounds})
 		raw, err := complete(ctx, assistants[0].Instructions+` 仅返回完整 JSON：{"id":"合法唯一技能ID","name":"名称","description":"适用场景","content":"SKILL.md正文","files":{"references/checklist.md":"完整文件内容"},"assumptions":[],"missing":[]}。files 可为空对象。已有 current.id 时必须保留；新 ID 为 1..64 位小写字母数字连字符，不能与已有技能重复。名称最多100字节，描述1000字节，正文32000字节；附属文件最多32个，每个内容32000字节，总技能预算96000字节。路径只能用相对路径和字母数字下划线点斜线连字符，不含 ..、绝对路径、Windows保留名称或 SKILL.md。假设和缺失依赖也必须写入正文。`, string(designInput))
 		if err != nil {
 			if ctx.Err() != nil {

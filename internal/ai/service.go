@@ -888,8 +888,12 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 			archivePath = strings.TrimRight(archivePath, string(os.PathSeparator))
 		}
 		if archivePath != "" {
-			nodeIndex, _ := BuildArchiveNodeIndex(archivePath)
-			toolsPromptCost = tokenMgr.EstimateTokens(RenderReActToolsPrompt(archivePath, nodeIndex))
+			if shared := investigationPrompt(ctx); shared != "" {
+				toolsPromptCost = client.EstimateTextTokens(shared)
+			} else {
+				nodeIndex, _ := BuildArchiveNodeIndex(archivePath)
+				toolsPromptCost = client.EstimateTextTokens(RenderReActToolsPrompt(archivePath, nodeIndex))
+			}
 		}
 	}
 
@@ -897,7 +901,7 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 	reserve := 512
 	prompt := RenderSingleFilePromptWithBudget(relPath, stats, events, terms, cfg.Model, tokenMgr,
 		SingleFilePromptBudget{ContextWindow: spec.ContextWindow, OutputTokens: effectiveOutput, OverheadTokens: toolsPromptCost + reserve})
-	dynamicTokens := tokenMgr.EstimateTokens(prompt)
+	dynamicTokens := client.EstimateTextTokens(prompt)
 
 	// Publish the final selection statistics only after adaptive clipping.
 	if cbs.OnStats != nil {
@@ -1247,16 +1251,17 @@ func (s *Service) StreamSingleFileChat(
 		rollingSummary = copilotMgr.GetRollingSummary(username, req.ArchiveID, req.FilePath)
 	}
 
+	sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n"+
+		"用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n"+
+		"【回答规范与排查命令四大铁律】\n"+
+		"1. 严禁凭空臆造虚构 CLI：仅允许输出真实的 Linux 标准排查命令（如 dmesg, journalctl, systemctl, smartctl, ss, lsof, iostat, perf 等）或官方标准工具（如 ceph, kubectl）；若涉及私有未知组件，必须明确退化为 Linux 通用排查手段或标注为示例伪代码；\n"+
+		"2. 强制使用标准占位符：严禁编造具体的虚构 IP、磁盘路径或节点名，未确认的现场参数必须统一使用 <disk_device 如 /dev/sdX>, <target_ip>, <osd_id> 等标准占位符，并在给出命令前先附带一条查看该参数真实值的只读探测命令（如 lsblk, ip addr, ceph osd tree）；\n"+
+		"3. 操作风险三级分级：优先推荐只读观测命令；涉及服务重启、磁盘操作、kill 进程等高危操作必须强制附带前置预检与回滚恢复建议；\n"+
+		"4. 排障验证三步法：遵循 [环境与变量探测] -> [执行精准排障命令] -> [结果验证与状态检查] 结构。\n\n", req.FilePath)
+
 	// 2. 瀑布流优先级动态水池装配函数 (支持按步注入 SRE 工具与 ReAct 轨迹)
 	assemblePrompt := func(turns []CopilotTurn, currentTraces []string, step int) (string, []CopilotTurn) {
 		// a. 核心事实区 (System Prompt + 单文件背景事实摘要，设硬上限 2,000 Tokens 防止反客为主)
-		sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n"+
-			"用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n"+
-			"【回答规范与排查命令四大铁律】\n"+
-			"1. 严禁凭空臆造虚构 CLI：仅允许输出真实的 Linux 标准排查命令（如 dmesg, journalctl, systemctl, smartctl, ss, lsof, iostat, perf 等）或官方标准工具（如 ceph, kubectl）；若涉及私有未知组件，必须明确退化为 Linux 通用排查手段或标注为示例伪代码；\n"+
-			"2. 强制使用标准占位符：严禁编造具体的虚构 IP、磁盘路径或节点名，未确认的现场参数必须统一使用 <disk_device 如 /dev/sdX>, <target_ip>, <osd_id> 等标准占位符，并在给出命令前先附带一条查看该参数真实值的只读探测命令（如 lsblk, ip addr, ceph osd tree）；\n"+
-			"3. 操作风险三级分级：优先推荐只读观测命令；涉及服务重启、磁盘操作、kill 进程等高危操作必须强制附带前置预检与回滚恢复建议；\n"+
-			"4. 排障验证三步法：遵循 [环境与变量探测] -> [执行精准排障命令] -> [结果验证与状态检查] 结构。\n\n", req.FilePath)
 		coreFacts := ""
 		if strings.TrimSpace(req.ContextSummary) != "" {
 			rawSummary := strings.TrimSpace(req.ContextSummary)
@@ -1322,7 +1327,6 @@ func (s *Service) StreamSingleFileChat(
 
 		// e. 拼装最终结构化 Prompt
 		var sb strings.Builder
-		sb.WriteString(sysHeader)
 		if coreFacts != "" {
 			sb.WriteString(coreFacts)
 		}
@@ -1393,7 +1397,7 @@ func (s *Service) StreamSingleFileChat(
 			return nil
 		}
 
-		err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt}, streamWrapper)
+		err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: sysHeader}, streamWrapper)
 		if err != nil {
 			errStr := err.Error()
 			isContextExceeded := IsContextExceeded(err)
@@ -1408,7 +1412,13 @@ func (s *Service) StreamSingleFileChat(
 					roundOutput.Reset()
 					retryPrompt, _ := assemblePrompt(prunedTurns, reactTraces, step)
 					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
-					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt}, streamWrapper)
+					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
+				} else if len(usedTurns) == 1 {
+					// Single oversized turn exceeded context: shrink safe budget and retry
+					safeInputBudget = int(float64(safeInputBudget) * 0.7)
+					roundOutput.Reset()
+					retryPrompt, _ := assemblePrompt(usedTurns, reactTraces, step)
+					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
 				}
 			}
 		}

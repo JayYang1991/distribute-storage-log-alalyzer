@@ -67,12 +67,12 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 	if len(opts) > 0 && opts[0].MaxTokens > 0 {
 		maxTokens = opts[0].MaxTokens
 	}
-	if c.cfg.ContextWindow > 0 {
+	if c.cfg.ContextWindow > 0 || c.cfg.APIProxy || c.modelSpec().ContextWindow > 0 {
 		if err := c.CheckContext(ctx, system, prompt, maxTokens); err != nil {
 			return nil, err
 		}
 	}
-	if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(GetDefaultTokenSpecManager().EstimateTokens(system + prompt)), OutputTokens: int64(c.effectiveOutput()), Estimated: true, Opaque: true}); err != nil {
+	if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(c.EstimateTextTokens(system + prompt)), OutputTokens: int64(c.effectiveOutput()), Estimated: true, Opaque: true}); err != nil {
 		return nil, err
 	}
 	request := model.ExecutionModelRequest{System: system, Prompt: prompt, MaxTokens: maxTokens}
@@ -93,7 +93,7 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if emitted.Len()+len(chunk) > 512<<10 {
+		if emitted.Len()+len(chunk) > model.MaxExecutionModelOutputBytes {
 			return errors.New("proxy output exceeds limit")
 		}
 		first.Do(func() {
