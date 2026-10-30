@@ -27,6 +27,9 @@ func TestSquadReportPagingAndDurableReceipts(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task) != nil {
 		t.Fatal(w.Body)
 	}
+	if _, e := s.diagnosisTool(context.Background(), j.ID, task.Run.ID, "squad-runtime", diagnosis.ToolRequest{Name: "read_squad_tasks", Offset: 1, SourceHash: diagnosis.ContentHash(report + "changed")}); e == nil {
+		t.Fatal("mixed report versions accepted")
+	}
 	offset := 0
 	var recovered strings.Builder
 	for {
@@ -41,6 +44,9 @@ func TestSquadReportPagingAndDurableReceipts(t *testing.T) {
 			t.Fatal(string(out))
 		}
 		v := page.Tasks[0]
+		if v.SourceHash != diagnosis.ContentHash(report) || v.OriginalBytes != len(report) {
+			t.Fatal("missing content version")
+		}
 		recovered.WriteString(v.Report)
 		if !v.ReportHasMore {
 			break

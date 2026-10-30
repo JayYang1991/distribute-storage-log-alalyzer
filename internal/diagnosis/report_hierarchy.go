@@ -232,3 +232,9 @@ func invalidateSquadConsumers(j *model.DiagnosisJob, source string, now time.Tim
 		j.Acceptance.Status = "pending"
 	}
 }
+
+// ContentHash binds paginated text to an immutable content version.
+func ContentHash(text string) string {
+	sum := sha256.Sum256([]byte(text))
+	return hex.EncodeToString(sum[:])
+}

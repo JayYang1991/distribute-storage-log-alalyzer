@@ -242,6 +242,11 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 				} else if req.Query != "" && req.Query != "report" {
 					return nil, errors.New("query must be report or memory")
 				}
+				view.SourceHash = diagnosis.ContentHash(report)
+				view.OriginalBytes = len(report)
+				if req.SourceHash != "" && req.SourceHash != view.SourceHash {
+					return nil, errors.New("content version changed; restart pagination")
+				}
 				start := req.FileOffset
 				if start < 0 || start > len(report) {
 					return nil, errors.New("invalid report byte offset")
@@ -266,6 +271,8 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 				view.Report = report[start:end]
 				if req.Query == "memory" {
 					view.Memory = view.Report
+					view.MemoryTruncated = start > 0 || end < len(report)
+					view.MemoryOriginalBytes = len(report)
 					view.Report = ""
 				}
 				view.ReportNextOffset = end

@@ -82,9 +82,12 @@ type DiagnosisBinding struct {
 }
 
 type SquadMemoryEntry struct {
-	IssueID  string `json:"issue_id"`
-	Revision int    `json:"revision"`
-	Content  string `json:"content"`
+	Truncated     bool   `json:"truncated,omitempty"`
+	OriginalBytes int    `json:"original_bytes,omitempty"`
+	SourceHash    string `json:"source_hash,omitempty"`
+	IssueID       string `json:"issue_id"`
+	Revision      int    `json:"revision"`
+	Content       string `json:"content"`
 }
 
 type DiagnosisJob struct {

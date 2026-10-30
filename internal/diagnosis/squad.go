@@ -161,21 +161,25 @@ func squadReady(j *model.DiagnosisJob, i *model.DiagnosisIssue) bool {
 }
 
 type SquadTaskView struct {
-	ReportNextOffset int      `json:"report_next_offset"`
-	ReportHasMore    bool     `json:"report_has_more"`
-	Memory           string   `json:"memory,omitempty"`
-	ID               string   `json:"id"`
-	AgentID          string   `json:"agent_id"`
-	Kind             string   `json:"kind"`
-	Title            string   `json:"title"`
-	Instructions     string   `json:"instructions,omitempty"`
-	Status           string   `json:"status"`
-	Dependencies     []string `json:"dependencies,omitempty"`
-	Summary          string   `json:"summary,omitempty"`
-	Report           string   `json:"report,omitempty"`
-	Error            string   `json:"error,omitempty"`
-	Truncated        bool     `json:"truncated,omitempty"`
-	EvidenceIDs      []string `json:"evidence_ids,omitempty"`
+	MemoryTruncated     bool     `json:"memory_truncated,omitempty"`
+	MemoryOriginalBytes int      `json:"memory_original_bytes,omitempty"`
+	SourceHash          string   `json:"source_hash,omitempty"`
+	OriginalBytes       int      `json:"original_bytes,omitempty"`
+	ReportNextOffset    int      `json:"report_next_offset"`
+	ReportHasMore       bool     `json:"report_has_more"`
+	Memory              string   `json:"memory,omitempty"`
+	ID                  string   `json:"id"`
+	AgentID             string   `json:"agent_id"`
+	Kind                string   `json:"kind"`
+	Title               string   `json:"title"`
+	Instructions        string   `json:"instructions,omitempty"`
+	Status              string   `json:"status"`
+	Dependencies        []string `json:"dependencies,omitempty"`
+	Summary             string   `json:"summary,omitempty"`
+	Report              string   `json:"report,omitempty"`
+	Error               string   `json:"error,omitempty"`
+	Truncated           bool     `json:"truncated,omitempty"`
+	EvidenceIDs         []string `json:"evidence_ids,omitempty"`
 }
 
 type SquadContext struct {
@@ -205,7 +209,7 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "read_squad_discussion", Description: "读取当前阶段已授权的小队讨论与协作消息全文，每页 12 条。", Parameters: map[string]string{"after_sequence": "可选序号游标，默认 0；当 has_more 为 true 时沿用 next_sequence 翻页"}},
 		{Name: "post_squad_message", Description: "向当前阶段讨论区发布进展通报或技术疑问。不会自动派发任务或改变工作流状态。", Parameters: map[string]string{"summary": "必填消息正文，最多 4000 字节"}},
 		{Name: "read_squad_report_group", Description: "读取平台分层报告索引；只提供摘要、状态、来源哈希与未知项数量，不是独立验证。由 report_roots 向下读取，叶节点按 read_squad_tasks 原始偏移分页核验。", Parameters: map[string]string{"id": "report group ID", "query": "可选期望 hash，版本不一致须重载索引"}},
-		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
+		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"source_hash": "后续分页传入第一页返回的 source_hash，内容变化时拒绝混合版本", "query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
 	}
 }
 
@@ -294,7 +298,9 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			v.Instructions = ""
 			v.Summary = ""
 		}
-		v.Truncated = v.Instructions != stage.Question
+		v.MemoryTruncated = v.Memory != stage.Memory
+		v.MemoryOriginalBytes = len(stage.Memory)
+		v.Truncated = v.Instructions != stage.Question || v.MemoryTruncated
 		if stage.Result != nil {
 			v.Truncated = v.Truncated || v.Report != stage.Result.Report || v.Summary != stage.Result.Summary
 		}
@@ -317,7 +323,11 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			if hierarchy != nil {
 				limit = 500
 			}
+			original := entry.Content
 			entry.Content = boundedText(entry.Content, limit)
+			entry.Truncated = entry.Content != original
+			entry.OriginalBytes = len(original)
+			entry.SourceHash = ContentHash(original)
 			sc.Memory = append(sc.Memory, entry)
 		}
 	}

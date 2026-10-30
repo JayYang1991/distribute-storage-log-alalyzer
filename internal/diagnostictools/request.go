@@ -8,6 +8,7 @@ import (
 )
 
 type ToolRequest struct {
+	SourceHash               string                          `json:"source_hash,omitempty"`
 	Timezone                 string                          `json:"timezone,omitempty"`
 	Name                     string                          `json:"name"`
 	File                     string                          `json:"file,omitempty"`
