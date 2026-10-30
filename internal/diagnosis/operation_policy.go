@@ -6,7 +6,9 @@ import (
 	"fmt"
 )
 
-const ContextProtocolVersion = 2
+const OperationJournalVersion = 2
+const InferenceBudgetVersion = 3
+const ContextProtocolVersion = InferenceBudgetVersion
 
 func LocalToolNeedsJournal(name string) bool {
 	switch name {

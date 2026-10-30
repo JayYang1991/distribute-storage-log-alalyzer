@@ -30,6 +30,8 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 }
 
 type Task struct {
+	InferenceBudgetPolicy *model.InferenceBudgetPolicy   `json:"inference_budget_policy,omitempty"`
+	InferenceBudget       *model.InferenceBudgetState    `json:"inference_budget,omitempty"`
 	ExecutionCapabilities TaskExecutionCapabilities      `json:"execution_capabilities"`
 	ArchiveID             string                         `json:"archive_id,omitempty"`
 	LogAnalyses           []model.LogAnalysisRecord      `json:"log_analyses,omitempty"`
@@ -70,6 +72,8 @@ type IssueReport struct {
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
 	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries()}
+	t.InferenceBudgetPolicy = j.Config.InferenceBudget
+	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
 	for _, skill := range j.Config.Skills {
 		for _, id := range t.Agent.SkillIDs {

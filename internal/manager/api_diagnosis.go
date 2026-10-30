@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
@@ -925,36 +926,44 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			diagnosisError(w, e)
 			return
 		}
+		if task == nil {
+			diagnosisJSON(w, 200, nil)
+			return
+		}
 		// Legacy runtimes retain v1 result persistence but are never assumed to
 		// implement intent-before-dispatch for host operations.
 		protocol := diagnosis.ContextProtocolVersion
 		for _, capability := range rt.Agents {
-			if task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID {
+			if capability.Available && (task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID) {
 				if capability.ContextProtocolVersion < protocol {
 					protocol = capability.ContextProtocolVersion
 				}
 			}
 		}
-		if protocol < diagnosis.ContextProtocolVersion {
-			task.ExecutionCapabilities.ContextProtocolVersion = 1
+		if protocol < 1 {
+			protocol = 1
 		}
+		task.ExecutionCapabilities.ContextProtocolVersion = protocol
 		diagnosisJSON(w, 200, task)
 		return
 	}
 	var body struct {
-		JobID        string                 `json:"job_id"`
-		IssueID      string                 `json:"issue_id"`
-		RunID        string                 `json:"run_id"`
-		Revision     int                    `json:"revision"`
-		Memory       string                 `json:"memory"`
-		Phase        string                 `json:"phase"`
-		Error        string                 `json:"error"`
-		LogChunk     string                 `json:"log_chunk,omitempty"`
-		Tool         diagnosis.ToolRequest  `json:"tool"`
-		ToolOutput   json.RawMessage        `json:"tool_output,omitempty"`
-		OperationKey string                 `json:"operation_key,omitempty"`
-		Result       model.DiagnosisFinding `json:"result"`
-		Usage        model.DiagnosisUsage   `json:"usage"`
+		JobID        string                      `json:"job_id"`
+		IssueID      string                      `json:"issue_id"`
+		RunID        string                      `json:"run_id"`
+		Revision     int                         `json:"revision"`
+		Memory       string                      `json:"memory"`
+		Phase        string                      `json:"phase"`
+		Error        string                      `json:"error"`
+		LogChunk     string                      `json:"log_chunk,omitempty"`
+		Tool         diagnosis.ToolRequest       `json:"tool"`
+		ToolOutput   json.RawMessage             `json:"tool_output,omitempty"`
+		Inference    *model.InferenceReservation `json:"inference,omitempty"`
+		BudgetAction string                      `json:"budget_action,omitempty"`
+		ModelID      string                      `json:"model_id,omitempty"`
+		OperationKey string                      `json:"operation_key,omitempty"`
+		Result       model.DiagnosisFinding      `json:"result"`
+		Usage        model.DiagnosisUsage        `json:"usage"`
 	}
 	if err = diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -999,6 +1008,31 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		}
 		terminal := len(j.Issues) > 0 && (j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed")
 		diagnosisJSON(w, 200, map[string]interface{}{"status": j.Issues[0].Status, "terminal": terminal})
+		return
+	}
+	if parts[0] == "inference-budget" {
+		ctx := s.inferenceContext(r.Context(), body.JobID, body.RunID, rt.ID)
+		var e error
+		allowed := true
+		switch body.BudgetAction {
+		case "reserve":
+			if body.Inference == nil {
+				e = fmt.Errorf("missing inference reservation")
+			} else {
+				e = aicontext.ReserveInference(ctx, *body.Inference)
+			}
+		case "failed":
+			e = aicontext.ContextModelFailed(ctx, body.ModelID)
+		case "allowed":
+			allowed, e = aicontext.ContextModelAllowed(ctx, body.ModelID)
+		default:
+			e = fmt.Errorf("invalid budget action")
+		}
+		if e != nil {
+			diagnosisError(w, e)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"allowed": allowed})
 		return
 	}
 	if parts[0] == "begin-operation" {

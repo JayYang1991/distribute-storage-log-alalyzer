@@ -1174,6 +1174,11 @@
                     <label>每级排队时限（秒）<input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()"></label>
                     <label>单次 Agent 执行超时（秒）<input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()"></label>
                     <label>全局诊断总时限（小时）<input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="12" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>任务模型调用上限<input id="ma-budget-calls" class="form-control" type="number" min="1" max="100000" value="512" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>任务累计输入 Token 预留上限<input id="ma-budget-input" class="form-control" type="number" min="1" max="1000000000" value="16000000" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>任务累计输出 Token 预留上限<input id="ma-budget-output" class="form-control" type="number" min="1" max="1000000000" value="4000000" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <label>任务成本预留上限（微美元，0 关闭）<input id="ma-budget-cost" class="form-control" type="number" min="0" max="1000000000000" value="0" onchange="app.markMultiAgentConfigDirty()"></label>
+                    <small>额度为各 Agent 共用的累计预留，失败请求不返还。原生 CLI 仅计平台可见调用；硬成本上限要求精确计数和已配置单价。保存预算配置后客户端需支持协议 v3。</small>
                     <label>互证辩论轮次上限（1~5 轮）<input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()"></label>
                   </div>
                   <p class="ma-hint">按组件专家、备用专家、通用专家依次尝试。单次 Agent 超时控制长推理单次租约（默认 7200 秒/2 小时），全局时限控制全流程最长耗时（默认 12 小时）；辩论轮次上限控制互证追问深度（默认 2 轮），超限后强制收敛；无法完成的互证会保留缺口并上报。</p>
@@ -5855,7 +5860,10 @@
             <label class="form-label">上下文总上限 (Token)</label>
             <input type="number" class="form-control" id="ai-cfg-contextwindow" min="0" max="1048576" step="1" value="0" placeholder="0 表示自动获取">
             <label style="display:block;margin-top:8px"><input type="checkbox" id="ai-cfg-contextfallback"> 允许此模型作为上下文不足时的备用模型</label>
-            <small class="text-muted">仅在尚未输出内容时切换；启用表示允许将当前任务数据发送至此模型。</small>
+            <small class="text-muted">仅在尚未输出内容时切换；启用表示允许将当前任务数据发送至此模型。备用模型必须显式声明所需能力。</small>
+            <label style="display:block;margin-top:8px"><input type="checkbox" id="ai-cfg-platform-json"> 已验证支持平台 JSON 协议（多 Agent 降级必需）</label>
+            <label>输入单价（微美元 / 百万 Token）<input class="form-control" type="number" id="ai-cfg-input-price" min="0" max="1000000000" step="1" placeholder="留空表示未知；0 表示免费"></label>
+            <label>输出单价（微美元 / 百万 Token）<input class="form-control" type="number" id="ai-cfg-output-price" min="0" max="1000000000" step="1" placeholder="须与输入单价同时填写"></label>
             <small style="color: var(--text-dim); font-size: 11px;">默认通过 API 自动获取部署上限；服务不提供时可填写，例如 64K = 65536，最大支持 1M (1048576)。总上限包含输入和输出，与最大输出 Token 不同；服务返回更小上限时以服务为准。</small>
           </div>
 

@@ -8,18 +8,19 @@ import (
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
-	Squads            []AgentSquad       `json:"squads,omitempty"`
-	Skills            []DiagnosisSkill   `json:"skills,omitempty"`
-	Revision          int                `json:"revision"`
-	Agents            []DiagnosisAgent   `json:"agents"`
-	Bindings          []DiagnosisBinding `json:"bindings"`
-	SREAgentID        string             `json:"sre_agent_id"`
-	GeneralAgentID    string             `json:"general_agent_id,omitempty"`
-	QueueTimeoutSec   int                `json:"queue_timeout_sec,omitempty"`
-	DebateRoundsLimit int                `json:"debate_rounds_limit,omitempty"`
-	AgentTimeoutSec   int                `json:"agent_timeout_sec,omitempty"`
-	JobTimeoutHours   int                `json:"job_timeout_hours,omitempty"`
-	ClientMaxRetries  int                `json:"client_max_retries,omitempty"`
+	InferenceBudget   *InferenceBudgetPolicy `json:"inference_budget,omitempty"`
+	Squads            []AgentSquad           `json:"squads,omitempty"`
+	Skills            []DiagnosisSkill       `json:"skills,omitempty"`
+	Revision          int                    `json:"revision"`
+	Agents            []DiagnosisAgent       `json:"agents"`
+	Bindings          []DiagnosisBinding     `json:"bindings"`
+	SREAgentID        string                 `json:"sre_agent_id"`
+	GeneralAgentID    string                 `json:"general_agent_id,omitempty"`
+	QueueTimeoutSec   int                    `json:"queue_timeout_sec,omitempty"`
+	DebateRoundsLimit int                    `json:"debate_rounds_limit,omitempty"`
+	AgentTimeoutSec   int                    `json:"agent_timeout_sec,omitempty"`
+	JobTimeoutHours   int                    `json:"job_timeout_hours,omitempty"`
+	ClientMaxRetries  int                    `json:"client_max_retries,omitempty"`
 }
 
 func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
@@ -87,6 +88,7 @@ type SquadMemoryEntry struct {
 }
 
 type DiagnosisJob struct {
+	InferenceBudget            *InferenceBudgetState             `json:"inference_budget,omitempty"`
 	SquadMemory                []SquadMemoryEntry                `json:"squad_memory,omitempty"`
 	LogAnalyses                []LogAnalysisRecord               `json:"log_analyses,omitempty"`
 	Acceptance                 *SquadAcceptance                  `json:"acceptance,omitempty"`

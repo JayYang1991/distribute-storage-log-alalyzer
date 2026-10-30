@@ -29,6 +29,11 @@ func ID(prefix string) string {
 }
 
 func ValidateConfig(cfg model.DiagnosisConfig) error {
+	if cfg.InferenceBudget != nil {
+		if err := cfg.InferenceBudget.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := model.ValidateDiagnosisSkills(cfg.Skills); err != nil {
 		return err
 	}

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -449,6 +450,7 @@ func (c *Client) streamSingleRound(
 	c.resolveModelSpec(ctx)
 	// 关键防护: Client 边界统一 Token 预算校验 (在发起任何单轮网络请求前拦截)
 	spec := c.modelSpec()
+	requestBudget := c.RequestBudget(ctx, messages, maxTokens)
 	if spec.ContextWindow > 0 {
 
 		hasExplicitMaxTokens := (len(opts) > 0 && opts[0].MaxTokens > 0) || c.cfg.MaxTokens > 0
@@ -460,7 +462,8 @@ func (c *Client) streamSingleRound(
 			effOutput = c.effectiveOutput()
 		}
 
-		budget := c.RequestBudget(ctx, messages, effOutput)
+		budget := requestBudget
+		budget.Output = effOutput
 		sysTokens, promptTokens, reserve := budget.System, budget.Input, budget.Reserve
 		totalEstimated := budget.Total()
 		if totalEstimated > spec.ContextWindow {
@@ -544,6 +547,9 @@ func (c *Client) streamSingleRound(
 			req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 		}
 
+		if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(requestBudget.System + requestBudget.Input), OutputTokens: int64(maxTokens), Estimated: requestBudget.Estimated, Pricing: c.cfg.Pricing}); err != nil {
+			return singleRoundResult{}, err
+		}
 		resp, err = c.httpClient.Do(req)
 		if err != nil {
 			if attempt < maxHttpRetries && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {

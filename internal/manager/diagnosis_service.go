@@ -84,7 +84,9 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				expired = true
 			}
 		}
-		unavailable := func(agent model.DiagnosisAgent) string { return diagnosis.RuntimeUnavailable(agent, runtimes, now) }
+		unavailable := func(agent model.DiagnosisAgent) string {
+			return diagnosis.RuntimeUnavailableForConfig(j.Config, agent, runtimes, now)
+		}
 		if expired {
 			diagnosis.Reap(j, now)
 		}
@@ -132,12 +134,32 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	}
 	for idx := range jobs {
 		j := &jobs[idx]
+		if j.Config.InferenceBudget != nil && callingRT != nil {
+			var supported []string
+			for _, cap := range callingRT.Agents {
+				if cap.ContextProtocolVersion >= diagnosis.InferenceBudgetVersion && cap.Available {
+					supported = append(supported, cap.ID)
+				}
+			}
+			if len(supported) == 0 {
+				continue
+			}
+		}
 		owner, err := s.diagnosisOwner(j)
 		if err != nil {
 			continue
 		}
+		jobCapabilities := capabilities
+		if j.Config.InferenceBudget != nil && callingRT != nil {
+			jobCapabilities = []string{}
+			for _, cap := range callingRT.Agents {
+				if cap.ContextProtocolVersion >= diagnosis.InferenceBudgetVersion && cap.Available {
+					jobCapabilities = append(jobCapabilities, cap.ID)
+				}
+			}
+		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.ClaimWithConcurrency(j, runtime, now, maxConcurrency, capabilities)
+		r, e := diagnosis.ClaimWithConcurrency(j, runtime, now, maxConcurrency, jobCapabilities)
 		if e != nil {
 			if e == diagnosis.ErrConflict {
 				continue
@@ -147,9 +169,12 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		if r == nil {
 			continue
 		}
+		if j.Config.InferenceBudget != nil && callingRT != nil && !diagnosis.RuntimeSupportsBudget(*callingRT, diagnosis.Agent(j, diagnosis.Issue(j, r.IssueID).AgentID).ExecutorID) {
+			continue
+		}
 		var task *diagnosis.Task
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.ClaimWithConcurrency(job, runtime, now, maxConcurrency, capabilities)
+			r, e := diagnosis.ClaimWithConcurrency(job, runtime, now, maxConcurrency, jobCapabilities)
 			if e != nil {
 				return e
 			}
@@ -204,6 +229,7 @@ func (s *Server) startDiagnosisScheduler(ctx context.Context) {
 
 func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	ctx, cancel := context.WithDeadline(parent, task.Run.Deadline)
+	ctx = s.inferenceContext(ctx, task.JobID, task.Run.ID, task.Run.RuntimeID)
 	defer cancel()
 	runtime := task.Run.RuntimeID
 	revision := task.Issue.MemoryRevision

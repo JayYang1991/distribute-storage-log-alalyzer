@@ -327,3 +327,41 @@ func RuntimeUnavailable(agent model.DiagnosisAgent, runtimes []model.DiagnosisRu
 	}
 	return strings.Join(reasons, "；")
 }
+
+// Configured hard budgets cannot silently disappear on an older client.
+func RuntimeUnavailableForConfig(cfg model.DiagnosisConfig, agent model.DiagnosisAgent, runtimes []model.DiagnosisRuntime, now time.Time) string {
+	if cfg.InferenceBudget == nil || agent.Executor == "builtin" {
+		return RuntimeUnavailable(agent, runtimes, now)
+	}
+	filtered := append([]model.DiagnosisRuntime{}, runtimes...)
+	for n := range filtered {
+		caps := []model.DiagnosisCapability{}
+		for _, cap := range filtered[n].Agents {
+			if cap.ContextProtocolVersion >= InferenceBudgetVersion && cap.Available {
+				caps = append(caps, cap)
+			}
+		}
+		filtered[n].Agents = caps
+		if len(caps) == 0 || !RuntimeSupportsBudget(runtimes[n], agent.ExecutorID) {
+			filtered[n].Approved = false
+		}
+	}
+	if reason := RuntimeUnavailable(agent, filtered, now); reason != "" {
+		return "任务预算要求客户端协议 v3；请升级已授权执行器：" + reason
+	}
+	return ""
+}
+
+func RuntimeSupportsBudget(rt model.DiagnosisRuntime, executor string) bool {
+	found := false
+	for _, cap := range rt.Agents {
+		if !cap.Available || (executor != "" && cap.ID != executor) {
+			continue
+		}
+		if cap.ContextProtocolVersion < InferenceBudgetVersion {
+			return false
+		}
+		found = true
+	}
+	return found
+}

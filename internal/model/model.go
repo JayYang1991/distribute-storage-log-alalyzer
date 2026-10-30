@@ -1952,42 +1952,46 @@ type AINoiseProposal struct {
 
 // AIModelProfile 单个大模型服务配置档案
 type AIModelProfile struct {
-	ContextFallback bool     `json:"context_fallback,omitempty"`
-	APIProxy        bool     `json:"api_proxy,omitempty"`
-	RuntimeID       string   `json:"runtime_id,omitempty"`
-	ExecutorID      string   `json:"executor_id,omitempty"`
-	ID              string   `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
-	Name            string   `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
-	Provider        string   `json:"provider"`                 // openai, ollama, vllm, mock
-	BaseURL         string   `json:"base_url"`                 // 接口端点地址
-	APIKey          string   `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
-	Model           string   `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
-	Temperature     *float64 `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	TimeoutSec      int      `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
-	ContextWindow   int      `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
-	MaxTokens       int      `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
-	CreatedAt       string   `json:"created_at,omitempty"`
-	UpdatedAt       string   `json:"updated_at,omitempty"`
+	Capabilities    []string          `json:"capabilities,omitempty"`
+	Pricing         *InferencePricing `json:"pricing,omitempty"`
+	ContextFallback bool              `json:"context_fallback,omitempty"`
+	APIProxy        bool              `json:"api_proxy,omitempty"`
+	RuntimeID       string            `json:"runtime_id,omitempty"`
+	ExecutorID      string            `json:"executor_id,omitempty"`
+	ID              string            `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
+	Name            string            `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider        string            `json:"provider"`                 // openai, ollama, vllm, mock
+	BaseURL         string            `json:"base_url"`                 // 接口端点地址
+	APIKey          string            `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
+	Model           string            `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
+	Temperature     *float64          `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	TimeoutSec      int               `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
+	ContextWindow   int               `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
+	MaxTokens       int               `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
+	CreatedAt       string            `json:"created_at,omitempty"`
+	UpdatedAt       string            `json:"updated_at,omitempty"`
 }
 
 // AIConfig 大模型配置
 type AIConfig struct {
-	APIProxy              bool             `json:"api_proxy,omitempty"`
-	RuntimeID             string           `json:"runtime_id,omitempty"`
-	ExecutorID            string           `json:"executor_id,omitempty"`
-	Enabled               bool             `json:"enabled"`                            // 是否启用 AI 分析
-	Provider              string           `json:"provider"`                           // openai, ollama, vllm, mock
-	BaseURL               string           `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
-	APIKey                string           `json:"api_key"`                            // API 密钥 (本地 Ollama/vLLM 可为空)
-	Model                 string           `json:"model"`                              // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec            int              `json:"timeout_sec"`                        // 请求超时时间 (秒)，默认 600 (10分钟)
-	ContextWindow         int              `json:"context_window,omitempty"`           // 部署上下文总上限，0 自动探测
-	MaxTokens             int              `json:"max_tokens,omitempty"`               // 单次最大输出 Token 上限，默认 8192
-	Temperature           *float64         `json:"temperature,omitempty"`              // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	AutoAnalyzeCritical   bool             `json:"auto_analyze_critical"`              // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
-	ActiveModelID         string           `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
-	Models                []AIModelProfile `json:"models,omitempty"`                   // 用户已配置的模型档案列表
-	ShowArchiveCopilotBtn *bool            `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
+	Capabilities          []string          `json:"capabilities,omitempty"`
+	Pricing               *InferencePricing `json:"pricing,omitempty"`
+	APIProxy              bool              `json:"api_proxy,omitempty"`
+	RuntimeID             string            `json:"runtime_id,omitempty"`
+	ExecutorID            string            `json:"executor_id,omitempty"`
+	Enabled               bool              `json:"enabled"`                            // 是否启用 AI 分析
+	Provider              string            `json:"provider"`                           // openai, ollama, vllm, mock
+	BaseURL               string            `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
+	APIKey                string            `json:"api_key"`                            // API 密钥 (本地 Ollama/vLLM 可为空)
+	Model                 string            `json:"model"`                              // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
+	TimeoutSec            int               `json:"timeout_sec"`                        // 请求超时时间 (秒)，默认 600 (10分钟)
+	ContextWindow         int               `json:"context_window,omitempty"`           // 部署上下文总上限，0 自动探测
+	MaxTokens             int               `json:"max_tokens,omitempty"`               // 单次最大输出 Token 上限，默认 8192
+	Temperature           *float64          `json:"temperature,omitempty"`              // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	AutoAnalyzeCritical   bool              `json:"auto_analyze_critical"`              // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	ActiveModelID         string            `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
+	Models                []AIModelProfile  `json:"models,omitempty"`                   // 用户已配置的模型档案列表
+	ShowArchiveCopilotBtn *bool             `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
 }
 
 const AIProviderExecutionClient = "execution_client"
@@ -2022,6 +2026,34 @@ const (
 
 // ValidateContextWindows rejects invalid limits before persisting/probing profiles.
 func (c *AIConfig) ValidateContextWindows() error {
+	validateMetadata := func(caps []string, price *InferencePricing) error {
+		if len(caps) > 16 {
+			return fmt.Errorf("too many model capabilities")
+		}
+		seen := map[string]bool{}
+		for _, cap := range caps {
+			if cap != "platform_json" && cap != "vision" && cap != "native_tools" {
+				return fmt.Errorf("unsupported model capability %q", cap)
+			}
+			if seen[cap] {
+				return fmt.Errorf("duplicate model capability")
+			}
+			seen[cap] = true
+		}
+		if price != nil && (price.InputMicrousdPerMillion < 0 || price.OutputMicrousdPerMillion < 0 || price.InputMicrousdPerMillion > 1000000000 || price.OutputMicrousdPerMillion > 1000000000) {
+			return fmt.Errorf("invalid configured inference prices")
+		}
+		return nil
+	}
+	if err := validateMetadata(c.Capabilities, c.Pricing); err != nil {
+		return err
+	}
+	for _, p := range c.Models {
+		if err := validateMetadata(p.Capabilities, p.Pricing); err != nil {
+			return err
+		}
+	}
+
 	validContext := func(n int) bool { return n == 0 || (n >= MinTokenLimit && n <= MaxContextWindow) }
 	validMaxTokens := func(n int) bool { return n == 0 || (n >= MinTokenLimit && n <= MaxOutputTokens) }
 	if !validContext(c.ContextWindow) {
@@ -2064,6 +2096,8 @@ func (c *AIConfig) EnsureModelProfiles() {
 				name = "默认模型"
 			}
 			defaultProfile := AIModelProfile{
+				Capabilities:  append([]string{}, c.Capabilities...),
+				Pricing:       c.Pricing,
 				APIProxy:      c.APIProxy,
 				RuntimeID:     c.RuntimeID,
 				ExecutorID:    c.ExecutorID,
@@ -2100,6 +2134,8 @@ func (c *AIConfig) SyncActiveFields() {
 	c.EnsureModelProfiles()
 	for _, m := range c.Models {
 		if m.ID == c.ActiveModelID {
+			c.Capabilities = append([]string{}, m.Capabilities...)
+			c.Pricing = m.Pricing
 			c.APIProxy = m.APIProxy
 			c.RuntimeID = m.RuntimeID
 			c.ExecutorID = m.ExecutorID

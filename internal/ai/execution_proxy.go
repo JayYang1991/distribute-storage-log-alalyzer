@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -70,6 +71,9 @@ func (c *Client) streamExecutionProxy(ctx context.Context, prompt string, asm As
 		if err := c.CheckContext(ctx, system, prompt, maxTokens); err != nil {
 			return nil, err
 		}
+	}
+	if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: c.inferenceModelID(), InputTokens: int64(GetDefaultTokenSpecManager().EstimateTokens(system + prompt)), OutputTokens: int64(c.effectiveOutput()), Estimated: true, Opaque: true}); err != nil {
+		return nil, err
 	}
 	request := model.ExecutionModelRequest{System: system, Prompt: prompt, MaxTokens: maxTokens}
 	if c.cfg.APIProxy {

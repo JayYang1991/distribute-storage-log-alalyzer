@@ -899,6 +899,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	var nativeBootstrap string
 	nativeRecoveries := t.Issue.ContextRecoveries
 	singleComplete := func(ctx context.Context, system, prompt string) (string, error) {
+		ctx = c.inferenceContext(ctx, t)
 		if selectErr != nil {
 			return "", selectErr
 		}
@@ -912,6 +913,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Revision:   revision,
 		})
 		if executor.Kind != "api" {
+			output := executor.Model.MaxTokens
+			if output <= 0 {
+				output = 8192
+			}
+			if err := aicontext.ReserveInference(ctx, model.InferenceReservation{ModelID: execID, InputTokens: int64(ai.GetDefaultTokenSpecManager().EstimateTokens(system + prompt)), OutputTokens: int64(output), Estimated: true, Opaque: true}); err != nil {
+				return "", err
+			}
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 				task.Phase = "reasoning"
 				task.CurrentAction = fmt.Sprintf("运行本地执行器 (%s) 推演", executor.Kind)
@@ -1118,7 +1126,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
 		operationKey := ""
-		if t.ExecutionCapabilities.ContextProtocolVersion >= diagnosis.ContextProtocolVersion && diagnosis.LocalToolNeedsJournal(req.Name) {
+		if t.ExecutionCapabilities.ContextProtocolVersion >= diagnosis.OperationJournalVersion && diagnosis.LocalToolNeedsJournal(req.Name) {
 			var operation struct {
 				Key    string          `json:"key"`
 				State  string          `json:"state"`

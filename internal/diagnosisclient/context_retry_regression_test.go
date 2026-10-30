@@ -99,7 +99,7 @@ func TestJournalReplayDoesNotExecuteLocalToolAgain(t *testing.T) {
 	}))
 	defer srv.Close()
 	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(), MaxRetries: 1, Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Provider: "openai", BaseURL: srv.URL, Model: "mock", ContextWindow: 65536}}}}
-	task := diagnosis.Task{JobID: "job", Issue: model.DiagnosisIssue{ID: "stage", Kind: "component"}, Run: model.DiagnosisRun{ID: "run", Deadline: time.Now().Add(time.Minute)}, Agent: model.DiagnosisAgent{ID: "agent", Executor: "remote", ExecutorID: "api"}, ExecutionCapabilities: diagnosis.TaskExecutionCapabilities{ContextProtocolVersion: diagnosis.ContextProtocolVersion}, Tools: []diagnosis.ToolDefinition{{Name: "request_log_materialization", Description: "Synthetic materialization"}}}
+	task := diagnosis.Task{JobID: "job", Issue: model.DiagnosisIssue{ID: "stage", Kind: "component"}, Run: model.DiagnosisRun{ID: "run", Deadline: time.Now().Add(time.Minute)}, Agent: model.DiagnosisAgent{ID: "agent", Executor: "remote", ExecutorID: "api"}, ExecutionCapabilities: diagnosis.TaskExecutionCapabilities{ContextProtocolVersion: diagnosis.OperationJournalVersion}, Tools: []diagnosis.ToolDefinition{{Name: "request_log_materialization", Description: "Synthetic materialization"}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	c.execute(ctx, task)

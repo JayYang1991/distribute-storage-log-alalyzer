@@ -736,6 +736,9 @@
     if (maxTokensInput) maxTokensInput.value = m.max_tokens || 8192;
     if (contextInput) contextInput.value = m.context_window || 0;
     document.getElementById("ai-cfg-contextfallback").checked = !!m.context_fallback;
+    document.getElementById("ai-cfg-platform-json").checked = (m.capabilities || []).includes("platform_json");
+    document.getElementById("ai-cfg-input-price").value = m.pricing ? m.pricing.input_microusd_per_million : "";
+    document.getElementById("ai-cfg-output-price").value = m.pricing ? m.pricing.output_microusd_per_million : "";
 
     const tempVal = (m.temperature != null) ? m.temperature : (data.temperature != null ? data.temperature : 0.35);
     this.updateAITemperatureDisplay(tempVal);
@@ -783,6 +786,9 @@
     if (maxTokensInput) maxTokensInput.value = 8192;
     if (contextInput) contextInput.value = 0;
     document.getElementById("ai-cfg-contextfallback").checked = false;
+    document.getElementById("ai-cfg-platform-json").checked = false;
+    document.getElementById("ai-cfg-input-price").value = "";
+    document.getElementById("ai-cfg-output-price").value = "";
 
     this.updateAITemperatureDisplay(0.35);
 
@@ -1441,6 +1447,20 @@
     }
   },
 
+  readAIInferencePolicy(existing) {
+    const rawIn = document.getElementById("ai-cfg-input-price").value.trim();
+    const rawOut = document.getElementById("ai-cfg-output-price").value.trim();
+    const pricing = rawIn === "" && rawOut === "" ? null : {
+      input_microusd_per_million: Number(rawIn), output_microusd_per_million: Number(rawOut)
+    };
+    if (pricing && (rawIn === "" || rawOut === "" || !Object.values(pricing).every((price) => Number.isSafeInteger(price) && price >= 0 && price <= 1000000000))) {
+      throw new Error("输入和输出单价须同时填写 0..1000000000 的整数；留空表示未知");
+    }
+    const capabilities = ((existing && existing.capabilities) || []).filter(v => v !== "platform_json");
+    if (document.getElementById("ai-cfg-platform-json").checked) capabilities.push("platform_json");
+    return { capabilities, pricing };
+  },
+
   async saveAIConfig() {
     const configToken = this.token;
     const configEpoch = this._aiConfigEpoch || 0;
@@ -1510,6 +1530,8 @@
       targetProfile = models.find(x => x.id === editingId);
     }
 
+    let inferencePolicy;
+    try { inferencePolicy = this.readAIInferencePolicy(targetProfile); } catch (err) { alert(err.message); return; }
     if (!targetProfile) {
       const newId = "m-" + Date.now().toString(36) + Math.random().toString(36).substring(2, 6);
       targetProfile = {
@@ -1549,6 +1571,8 @@
       targetProfile.context_fallback = document.getElementById("ai-cfg-contextfallback").checked;
     }
 
+    Object.assign(targetProfile, inferencePolicy);
+
     if (!activeId && models.length > 0) {
       activeId = models[0].id;
     }
@@ -1557,6 +1581,8 @@
     const activeProfile = models.find(x => x.id === activeId) || models[0];
 
     const postPayload = {
+      capabilities: activeProfile ? activeProfile.capabilities : [],
+      pricing: activeProfile ? activeProfile.pricing : null,
       api_proxy: activeProfile ? !!activeProfile.api_proxy : apiProxy,
       runtime_id: activeProfile ? activeProfile.runtime_id : runtimeID,
       executor_id: activeProfile ? activeProfile.executor_id : executorID,

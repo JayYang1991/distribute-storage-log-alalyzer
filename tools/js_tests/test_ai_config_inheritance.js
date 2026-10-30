@@ -34,6 +34,23 @@ function browser(config) {
 }
 
 async function run() {
+  {
+    const b = browser({});
+    b.getElement("ai-cfg-platform-json").checked = true;
+    b.getElement("ai-cfg-input-price").value = "0";
+    b.getElement("ai-cfg-output-price").value = "0";
+    const policy = b.app.readAIInferencePolicy({ capabilities: ["vision"] });
+    assert.deepEqual(Array.from(policy.capabilities), ["vision", "platform_json"]);
+    assert.equal(policy.pricing.input_microusd_per_million, 0);
+    b.getElement("ai-cfg-input-price").value = "";
+    assert.throws(() => b.app.readAIInferencePolicy(), /同时填写/);
+    b.getElement("ai-cfg-output-price").value = "";
+    assert.equal(b.app.readAIInferencePolicy().pricing, null);
+    b.getElement("ai-cfg-input-price").value = "-1";
+    b.getElement("ai-cfg-output-price").value = "1";
+    assert.throws(() => b.app.readAIInferencePolicy(), /同时填写/);
+  }
+
   const inherited = { configured: true, is_custom: false, scope: "user", base_url: "", model: "", models: null, max_tokens: 65536 };
   for (let refresh = 0; refresh < 2; refresh++) {
     const b = browser(inherited);

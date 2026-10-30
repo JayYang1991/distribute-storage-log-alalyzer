@@ -78,7 +78,7 @@ func CheckPreflightWithTriage(cfg model.DiagnosisConfig, symptom string, runtime
 		if sreAgent.Executor == "builtin" {
 			sreStatus.Status = "online"
 		} else {
-			reason := RuntimeUnavailable(sreAgent, runtimes, now)
+			reason := RuntimeUnavailableForConfig(cfg, sreAgent, runtimes, now)
 			if reason != "" {
 				sreStatus.Status = "offline"
 				sreStatus.Reason = reason
@@ -137,7 +137,7 @@ func CheckPreflightWithTriage(cfg model.DiagnosisConfig, symptom string, runtime
 		// Check if fallback agent is available
 		if fallbackAgentID != "" {
 			if fb, fbExists := findAgent(fallbackAgentID); fbExists {
-				if fb.Executor == "builtin" || RuntimeUnavailable(fb, runtimes, now) == "" {
+				if fb.Executor == "builtin" || RuntimeUnavailableForConfig(cfg, fb, runtimes, now) == "" {
 					agentStatus.CanFallback = true
 				}
 			}
@@ -146,7 +146,7 @@ func CheckPreflightWithTriage(cfg model.DiagnosisConfig, symptom string, runtime
 		if agent.Executor == "builtin" {
 			agentStatus.Status = "online"
 		} else {
-			reason := RuntimeUnavailable(agent, runtimes, now)
+			reason := RuntimeUnavailableForConfig(cfg, agent, runtimes, now)
 			if reason != "" {
 				agentStatus.Status = "offline"
 				agentStatus.Reason = reason

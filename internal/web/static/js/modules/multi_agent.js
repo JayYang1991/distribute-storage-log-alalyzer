@@ -9,6 +9,10 @@
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
   Object.assign(app, {
     renderContextOperationVerification(container, job, issue) {
+      if (job.inference_budget) {
+        const b = job.inference_budget;
+        container.append(text("p", `任务累计预留：${b.calls || 0} 次调用 · 输入 ${b.input_tokens || 0} · 输出 ${b.output_tokens || 0} Token · 成本 ${b.cost_microusd || 0} 微美元${b.unknown_cost ? "（成本不完整）" : ""}${b.estimated ? " · Token 含估算" : ""}${b.opaque ? " · 包含不可观测的原生/代理调用" : ""}`));
+      }
       if (issue.recovery) container.append(text("p", `平台恢复状态：${issue.recovery.state} · ${issue.recovery.action} · 第 ${issue.recovery.generation} 代`));
       const button = document.createElement("button");
       button.className = "btn btn-secondary btn-xs";
@@ -3340,6 +3344,12 @@
       cfg.sre_agent_id = el("ma-sre-agent").value;
       cfg.general_agent_id = el("ma-general-agent").value;
       cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
+      if (el("ma-budget-calls")) cfg.inference_budget = {
+        max_calls: Number(el("ma-budget-calls").value || 512),
+        max_input_tokens: Number(el("ma-budget-input").value || 16000000),
+        max_output_tokens: Number(el("ma-budget-output").value || 4000000),
+        max_cost_microusd: Number(el("ma-budget-cost").value || 0)
+      };
       if (el("ma-agent-timeout")) cfg.agent_timeout_sec = Number(el("ma-agent-timeout").value || 7200);
       if (el("ma-job-timeout")) cfg.job_timeout_hours = Number(el("ma-job-timeout").value || 12);
       if (el("ma-debate-rounds")) cfg.debate_rounds_limit = Number(el("ma-debate-rounds").value || 2);
@@ -3368,6 +3378,13 @@
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
       el("ma-general-agent").value = cfg.general_agent_id || "";
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
+      const budget = cfg.inference_budget || {};
+      if (el("ma-budget-calls")) {
+        el("ma-budget-calls").value = budget.max_calls || 512;
+        el("ma-budget-input").value = budget.max_input_tokens || 16000000;
+        el("ma-budget-output").value = budget.max_output_tokens || 4000000;
+        el("ma-budget-cost").value = budget.max_cost_microusd || 0;
+      }
       if (el("ma-agent-timeout")) el("ma-agent-timeout").value = cfg.agent_timeout_sec || 7200;
       if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 12;
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;

@@ -1578,6 +1578,8 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 			"timeout_sec":              cfg.TimeoutSec,
 			"max_tokens":               cfg.MaxTokens,
 			"context_window":           cfg.ContextWindow,
+			"capabilities":             cfg.Capabilities,
+			"pricing":                  cfg.Pricing,
 			"auto_analyze_critical":    cfg.AutoAnalyzeCritical,
 			"show_archive_copilot_btn": cfg.IsArchiveCopilotBtnVisible(),
 			"is_custom":                isCustom,
