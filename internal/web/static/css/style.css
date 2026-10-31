@@ -384,6 +384,23 @@ body {
 .ma-form-grid label, .ma-field { display: block; font-size: 13px; color: var(--text-secondary); }
 .ma-form-grid .form-control, .ma-field .form-control { width: 100%; margin-top: 6px; }
 .ma-field { margin-bottom: 16px; }
+.field-help-tip {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: help;
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.75;
+  margin-left: 4px;
+  vertical-align: middle;
+  transition: opacity 0.15s ease, color 0.15s ease;
+  user-select: none;
+}
+.field-help-tip:hover {
+  opacity: 1;
+  color: #38bdf8;
+}
 .ma-workbench .card { margin-bottom: 16px; }
 .ma-empty { padding: 24px 12px; text-align: center; color: var(--text-muted); line-height: 1.8; }
 .ma-actions { display: flex; flex-wrap: wrap; gap: 6px; }

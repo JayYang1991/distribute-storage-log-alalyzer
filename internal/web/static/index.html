@@ -1119,12 +1119,14 @@
                           <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #a78bfa;">🎯 核心指派 (Core Roles)</h5>
                         </div>
                         <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
-                          <label class="ma-field" style="margin: 0;">SRE 汇总 Agent
-                            <select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select>
+                          <label class="ma-field" style="margin: 0;" title="负责首发多组件分诊、跨组件证据汇总与最终事实收敛的最高仲裁专家。仅在专业 SRE 协同诊断任务中生效。">
+                            <span>SRE 汇总 Agent<span class="field-help-tip" title="负责首发多组件分诊、跨组件证据汇总与最终事实收敛的最高仲裁专家。仅在专业 SRE 协同诊断任务中生效。">ℹ️</span></span>
+                            <select id="ma-sre-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()" title="选择 SRE 汇总 Agent"></select>
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 3px; display: block;">负责多组件分析汇总与最终因果收敛（仅专业诊断生效）</span>
                           </label>
-                          <label class="ma-field" style="margin: 0;">通用兜底 Agent
-                            <select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()"></select>
+                          <label class="ma-field" style="margin: 0;" title="当日志未命中任何已知业务组件，或主备专家均离线不可用时的兜底专家。负责通用系统/内核日志分析并上报验证缺口。">
+                            <span>通用兜底 Agent<span class="field-help-tip" title="当日志未命中任何已知业务组件，或主备专家均离线不可用时的兜底专家。负责通用系统/内核日志分析并上报验证缺口。">ℹ️</span></span>
+                            <select id="ma-general-agent" class="form-control" onchange="app.markMultiAgentConfigDirty()" title="选择通用兜底 Agent"></select>
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 3px; display: block;">未命中组件或主备均失效时的应急专家（仅专业诊断生效）</span>
                           </label>
                         </div>
@@ -1137,12 +1139,12 @@
                           <span class="badge" style="background: rgba(192, 132, 252, 0.15); color: #c084fc; font-size: 10px;">仅 SRE 互证</span>
                         </div>
                         <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
-                          <label class="ma-field" style="margin: 0;">
+                          <label class="ma-field" style="margin: 0;" title="控制不同组件专家之间发起 request_verification 交叉质询与反幻觉辩论的深度。超限后强制收敛，保留分歧点供 SRE 专家仲裁。">
                             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
-                              <span>辩论轮次上限（轮）</span>
+                              <span>辩论轮次上限（轮）<span class="field-help-tip" title="控制不同组件专家之间发起 request_verification 交叉质询与反幻觉辩论的深度。超限后强制收敛，保留分歧点供 SRE 专家仲裁。">ℹ️</span></span>
                               <span style="font-size: 10.5px; color: var(--text-muted);">1..5 轮 (默认 2)</span>
                             </div>
-                            <input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()">
+                            <input id="ma-debate-rounds" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()" title="辩论轮次上限：控制不同组件专家之间交叉质询深度（1~5 轮，默认 2 轮）">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">控制跨组件 request_verification 交叉质询与假说辩论深度，超限后强制收敛并保留证据缺口供 SRE 汇总。</span>
                           </label>
                         </div>
@@ -1171,16 +1173,19 @@
                           <span class="badge" style="background: rgba(2, 132, 199, 0.15); color: #38bdf8; font-size: 10px;">SRE & 小队共用</span>
                         </div>
                         <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
-                          <label class="ma-field" style="margin: 0;">每级排队时限（秒）
-                            <input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()">
+                          <label class="ma-field" style="margin: 0;" title="任务就绪后等待可用 Agent 执行环境的最大等待时间。默认 600 秒（10分钟），超限后放弃排队并上报不可用。">
+                            <span>每级排队时限（秒）<span class="field-help-tip" title="任务就绪后等待可用 Agent 执行环境的最大等待时间。默认 600 秒（10分钟），超限后放弃排队并上报不可用。">ℹ️</span></span>
+                            <input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()" title="每级排队等待 Agent 可用环境的时限（默认 600 秒）">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">任务就绪后等待可用 Agent 执行环境的最大等待时间</span>
                           </label>
-                          <label class="ma-field" style="margin: 0;">单次 Agent 执行超时（秒）
-                            <input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()">
+                          <label class="ma-field" style="margin: 0;" title="单次 Agent 运行（Run）的最大执行租约与硬性死线。默认 7200 秒（2小时），适用于大容量日志深度推演；超时强制终止。">
+                            <span>单次 Agent 执行超时（秒）<span class="field-help-tip" title="单次 Agent 运行（Run）的最大执行租约与硬性死线。默认 7200 秒（2小时），适用于大容量日志深度推演；超时强制终止。">ℹ️</span></span>
+                            <input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()" title="单次 Agent 执行租约与超时死线（默认 7200 秒）">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">单次 Run 执行租约与硬性死线（默认至少 7200 秒 / 2 小时）</span>
                           </label>
-                          <label class="ma-field" style="margin: 0;">全局任务总时限（小时）
-                            <input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="12" onchange="app.markMultiAgentConfigDirty()">
+                          <label class="ma-field" style="margin: 0;" title="整个多 Agent 诊断任务全生命周期的最长保护时限。默认 12 小时，超时后任务立即收敛并生成最终总结，防止死锁持续挂起。">
+                            <span>全局任务总时限（小时）<span class="field-help-tip" title="整个多 Agent 诊断任务全生命周期的最长保护时限。默认 12 小时，超时后任务立即收敛并生成最终总结，防止死锁持续挂起。">ℹ️</span></span>
+                            <input id="ma-job-timeout" class="form-control" type="number" min="1" max="72" value="12" onchange="app.markMultiAgentConfigDirty()" title="整个多 Agent 诊断任务全生命周期的最长保护时限（默认 12 小时）">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">全流程最长生命周期，超时后自动终止</span>
                           </label>
                         </div>
@@ -1193,19 +1198,23 @@
                           <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; font-size: 10px;">全任务额度拦截</span>
                         </div>
                         <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
-                          <label class="ma-field" style="margin: 0;">调用上限 (次)
-                            <input id="ma-budget-calls" class="form-control" type="number" min="1" max="100000" value="512" onchange="app.markMultiAgentConfigDirty()">
+                          <label class="ma-field" style="margin: 0;" title="单次诊断任务全流程（所有专家与辩论轮次）累计允许调用的总次数。默认 512 次，达到后调度器立即触发原子熔断并优雅收敛。">
+                            <span>调用上限 (次)<span class="field-help-tip" title="单次诊断任务全流程（所有专家与辩论轮次）累计允许调用的总次数。默认 512 次，达到后调度器立即触发原子熔断并优雅收敛。">ℹ️</span></span>
+                            <input id="ma-budget-calls" class="form-control" type="number" min="1" max="100000" value="512" onchange="app.markMultiAgentConfigDirty()" title="全流程累计大模型调用总次数熔断上限（默认 512 次）">
                           </label>
                           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
-                            <label class="ma-field" style="margin: 0;">输入 Token 上限
-                              <input id="ma-budget-input" class="form-control" type="number" min="1" max="1000000000" value="16000000" onchange="app.markMultiAgentConfigDirty()">
+                            <label class="ma-field" style="margin: 0;" title="整场诊断任务所有 Agent、所有辩论轮次累计消耗的输入 Token 总水表（默认 16M）。防止多专家并发或大批量日志扫描击穿 API 账单。">
+                              <span>输入 Token 上限<span class="field-help-tip" title="整场诊断任务所有 Agent、所有辩论轮次累计消耗的输入 Token 总水表（默认 16M）。防止多专家并发或大批量日志扫描击穿 API 账单。">ℹ️</span></span>
+                              <input id="ma-budget-input" class="form-control" type="number" min="1" max="1000000000" value="16000000" onchange="app.markMultiAgentConfigDirty()" title="全任务所有专家累计消耗的输入 Token 总水表（默认 16,000,000）">
                             </label>
-                            <label class="ma-field" style="margin: 0;">输出 Token 上限
-                              <input id="ma-budget-output" class="form-control" type="number" min="1" max="1000000000" value="4000000" onchange="app.markMultiAgentConfigDirty()">
+                            <label class="ma-field" style="margin: 0;" title="整场诊断任务所有 Agent 累计生成的输出 Token 总水表（默认 4M）。用于控制报告生成与思维链输出总量。">
+                              <span>输出 Token 上限<span class="field-help-tip" title="整场诊断任务所有 Agent 累计生成的输出 Token 总水表（默认 4M）。用于控制报告生成与思维链输出总量。">ℹ️</span></span>
+                              <input id="ma-budget-output" class="form-control" type="number" min="1" max="1000000000" value="4000000" onchange="app.markMultiAgentConfigDirty()" title="全任务所有专家累计生成的输出 Token 总水表（默认 4,000,000）">
                             </label>
                           </div>
-                          <label class="ma-field" style="margin: 0;">成本预留上限 (微美元，0 关闭)
-                            <input id="ma-budget-cost" class="form-control" type="number" min="0" max="1000000000000" value="0" onchange="app.markMultiAgentConfigDirty()">
+                          <label class="ma-field" style="margin: 0;" title="单次任务的预算成本熔断上限（微美元，1 美元 = 1,000,000 微美元）。设为 0 表示不限制；需在模型档案中配置每百万 Token 单价后方可精确计费。">
+                            <span>成本预留上限 (微美元，0 关闭)<span class="field-help-tip" title="单次任务的预算成本熔断上限（微美元，1 美元 = 1,000,000 微美元）。设为 0 表示不限制；需在模型档案中配置每百万 Token 单价后方可精确计费。">ℹ️</span></span>
+                            <input id="ma-budget-cost" class="form-control" type="number" min="0" max="1000000000000" value="0" onchange="app.markMultiAgentConfigDirty()" title="单次任务预算成本上限（微美元，0 表示不限制）">
                           </label>
                         </div>
                       </div>
@@ -5952,16 +5961,17 @@
             <!-- 模型采样温度调节 (支持滑动条与精确数值双向联动) -->
             <div class="form-group" style="margin-top: 10px; margin-bottom: 12px; background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-sm); padding: 10px 12px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-                <label class="form-label" style="margin-bottom: 0; display: flex; align-items: center; gap: 6px;">
+                <label class="form-label" style="margin-bottom: 0; display: flex; align-items: center; gap: 6px;" title="控制大模型生成的发散度与随机性（0.0 ~ 2.0，推荐 0.35）。数值越低结论越确定严谨。">
                   <span>🌡️ 模型采样温度 (Temperature)</span>
+                  <span class="field-help-tip" title="控制大模型生成的发散度与随机性（0.0 ~ 2.0，推荐 0.35）。温度越低生成越严谨确定，推荐保持 0.20 ~ 0.40 以避免幻觉。">ℹ️</span>
                 </label>
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span id="ai-cfg-temp-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-family: monospace; font-size: 11px; border: 1px solid rgba(56, 189, 248, 0.3);">0.35 (推荐: SRE故障分析)</span>
-                  <input type="number" id="ai-cfg-temperature-num" min="0.0" max="2.0" step="0.05" value="0.35" class="form-control" style="width: 70px; padding: 2px 6px; height: 26px; text-align: center; font-size: 12px; font-weight: 600;" oninput="app.onAITemperatureNumChange(this.value)">
+                  <input type="number" id="ai-cfg-temperature-num" min="0.0" max="2.0" step="0.05" value="0.35" class="form-control" style="width: 70px; padding: 2px 6px; height: 26px; text-align: center; font-size: 12px; font-weight: 600;" oninput="app.onAITemperatureNumChange(this.value)" title="采样温度数值 (0.0 ~ 2.0)">
                 </div>
               </div>
               <div style="display: flex; align-items: center; gap: 12px; margin: 8px 0 4px 0;">
-                <input type="range" id="ai-cfg-temperature" min="0.0" max="2.0" step="0.05" value="0.35" style="flex: 1; accent-color: #38bdf8; cursor: pointer;" oninput="app.onAITemperatureSliderChange(this.value)">
+                <input type="range" id="ai-cfg-temperature" min="0.0" max="2.0" step="0.05" value="0.35" style="flex: 1; accent-color: #38bdf8; cursor: pointer;" oninput="app.onAITemperatureSliderChange(this.value)" title="滑动调节采样温度">
               </div>
               <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); margin-top: 4px;">
                 <span>0.0 (严谨确定)</span>
@@ -5976,26 +5986,49 @@
 
             <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
               <div class="form-group" style="margin-bottom: 0;">
-                <label class="form-label">单次推演超时时间 (秒)</label>
-                <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)">
+                <label class="form-label" title="单次向大模型服务商发起 HTTP API 交互的请求超时时间（默认 600 秒 / 10 分钟）">
+                  <span>单次推演超时时间 (秒)</span>
+                  <span class="field-help-tip" title="单次向大模型服务商发起 HTTP API 交互的请求超时时间。默认 600 秒（10 分钟），长文本或推理模型建议 900 秒以上。">ℹ️</span>
+                </label>
+                <input type="number" class="form-control" id="ai-cfg-timeout" min="10" max="3600" value="600" placeholder="默认 600 秒 (10 分钟)" title="单次 HTTP API 请求超时秒数">
                 <small style="color: var(--text-dim); font-size: 11px;">默认 600 秒，长文本建议 900 秒以上</small>
               </div>
               <div class="form-group" style="margin-bottom: 0;">
-                <label class="form-label">最大输出 Token 上限</label>
-                <input type="number" class="form-control" id="ai-cfg-maxtokens" min="1024" max="1048576" step="1024" value="8192" placeholder="默认 8192">
+                <label class="form-label" title="模型单次回答允许生成的最大 Token 截断阈值（默认 8192，最大支持 1M）">
+                  <span>最大输出 Token 上限</span>
+                  <span class="field-help-tip" title="模型单次回答允许生成的最大 Token 截断阈值。默认 8192，最大支持 1M (1048576)，配合系统断点续写机制确保完整报告产出。">ℹ️</span>
+                </label>
+                <input type="number" class="form-control" id="ai-cfg-maxtokens" min="1024" max="1048576" step="1024" value="8192" placeholder="默认 8192" title="单次最大输出 Token 上限（默认 8192）">
                 <small style="color: var(--text-dim); font-size: 11px;">单次生成上限，最大支持 1M (1048576)，配合自动续写机制</small>
               </div>
             </div>
           </div>
 
           <div class="form-group" style="margin-top: 12px;">
-            <label class="form-label">上下文总上限 (Token)</label>
-            <input type="number" class="form-control" id="ai-cfg-contextwindow" min="0" max="1048576" step="1" value="0" placeholder="0 表示自动获取">
-            <label style="display:block;margin-top:8px"><input type="checkbox" id="ai-cfg-contextfallback"> 允许此模型作为上下文不足时的备用模型</label>
+            <label class="form-label" title="该模型单次请求物理支持的最大上下文窗口（输入提示词 + 生成输出）。填写 0 表示自动嗅探">
+              <span>上下文总上限 (Token)</span>
+              <span class="field-help-tip" title="该模型单次物理交互总容量（包含 System Prompt + User Prompt + Output）。填写 0 为自动探测；超限将由 Pre-LLM Guard 前置拦截或触发备用模型降级。">ℹ️</span>
+            </label>
+            <input type="number" class="form-control" id="ai-cfg-contextwindow" min="0" max="1048576" step="1" value="0" placeholder="0 表示自动获取" title="部署上下文总上限（0 为自动获取，最大支持 1048576）">
+            <label style="display:block;margin-top:8px" title="当主模型遇到上下文容量超限且尚未输出时，自动切换至本模型作为更大容量的备用模型">
+              <input type="checkbox" id="ai-cfg-contextfallback"> 允许此模型作为上下文不足时的备用模型
+              <span class="field-help-tip" title="仅在尚未输出内容时切换；启用表示允许将当前任务数据发送至此模型。备用模型必须显式声明所需能力。">ℹ️</span>
+            </label>
             <small class="text-muted">仅在尚未输出内容时切换；启用表示允许将当前任务数据发送至此模型。备用模型必须显式声明所需能力。</small>
-            <label style="display:block;margin-top:8px"><input type="checkbox" id="ai-cfg-platform-json"> 已验证支持平台 JSON 协议（多 Agent 降级必需）</label>
-            <label>输入单价（微美元 / 百万 Token）<input class="form-control" type="number" id="ai-cfg-input-price" min="0" max="1000000000" step="1" placeholder="留空表示未知；0 表示免费"></label>
-            <label>输出单价（微美元 / 百万 Token）<input class="form-control" type="number" id="ai-cfg-output-price" min="0" max="1000000000" step="1" placeholder="须与输入单价同时填写"></label>
+            <label style="display:block;margin-top:8px" title="声明该模型支持平台标准 JSON 格式输出协议">
+              <input type="checkbox" id="ai-cfg-platform-json"> 已验证支持平台 JSON 协议（多 Agent 降级必需）
+              <span class="field-help-tip" title="声明该模型具备稳定的结构化 JSON 输出能力，多 Agent 协同降级与工具调用依赖此协议。">ℹ️</span>
+            </label>
+            <label title="输入单价（微美元 / 百万 Token，1 美元 = 1,000,000 微美元）">
+              <span>输入单价（微美元 / 百万 Token）</span>
+              <span class="field-help-tip" title="输入单价（微美元 / 百万 Token）。用于多 Agent 任务全局预算计费；留空表示未知，0 表示免费。">ℹ️</span>
+              <input class="form-control" type="number" id="ai-cfg-input-price" min="0" max="1000000000" step="1" placeholder="留空表示未知；0 表示免费" title="输入单价（微美元/百万 Token）">
+            </label>
+            <label title="输出单价（微美元 / 百万 Token，1 美元 = 1,000,000 微美元）">
+              <span>输出单价（微美元 / 百万 Token）</span>
+              <span class="field-help-tip" title="输出单价（微美元 / 百万 Token）。用于多 Agent 任务全局预算计费；须与输入单价同时填写。">ℹ️</span>
+              <input class="form-control" type="number" id="ai-cfg-output-price" min="0" max="1000000000" step="1" placeholder="须与输入单价同时填写" title="输出单价（微美元/百万 Token）">
+            </label>
             <small style="color: var(--text-dim); font-size: 11px;">默认通过 API 自动获取部署上限；服务不提供时可填写，例如 64K = 65536，最大支持 1M (1048576)。总上限包含输入和输出，与最大输出 Token 不同；服务返回更小上限时以服务为准。</small>
           </div>
 
@@ -6418,17 +6451,25 @@
       </div>
       <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
         <div class="ma-form-grid">
-          <label>业务组件 <span style="color: var(--danger-color, #ef4444);">*</span>
-            <input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD">
+          <label title="业务流或日志分发的目标组件名称（例如 OSD、MON、MDS、Network 等）">
+            <span>业务组件 <span style="color: var(--danger-color, #ef4444);">*</span></span>
+            <span class="field-help-tip" title="业务流或日志分发的目标组件名称（例如 OSD、MON、MDS、Network 等）。任务分诊阶段依据此名称自动路由至责任 Agent。">ℹ️</span>
+            <input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD" title="业务组件名称（例如 OSD、MON 等）">
           </label>
-          <label>主分析 Agent <span style="color: var(--danger-color, #ef4444);">*</span>
-            <select id="ma-binding-agent" class="form-control"></select>
+          <label title="处理该组件日志的首选核心专家 Agent">
+            <span>主分析 Agent <span style="color: var(--danger-color, #ef4444);">*</span></span>
+            <span class="field-help-tip" title="处理该组件日志的首选核心专家 Agent。">ℹ️</span>
+            <select id="ma-binding-agent" class="form-control" title="选择主分析 Agent"></select>
           </label>
-          <label>备用 Agent
-            <select id="ma-binding-fallback" class="form-control"></select>
+          <label title="当主专家不可用或出现分析异常时的热备专家（必须与主专家不同）">
+            <span>备用 Agent</span>
+            <span class="field-help-tip" title="当主专家不可用或出现分析异常时的热备专家（必须与主专家不同）。">ℹ️</span>
+            <select id="ma-binding-fallback" class="form-control" title="选择备用 Agent（可选）"></select>
           </label>
-          <label>规则模式
-            <select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()">
+          <label title="规则模式：自定义规则支持通配符白名单与排除；旧版自动匹配沿用系统内置推断">
+            <span>规则模式</span>
+            <span class="field-help-tip" title="自定义规则（推荐）：支持自主配置 Glob 通配符文件白名单与排除规则；旧版自动匹配：沿用系统内置规则推断。">ℹ️</span>
+            <select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()" title="选择文件访问范围规则模式">
               <option value="custom">自定义规则（推荐）</option>
               <option value="legacy">旧版自动匹配（兼容模式）</option>
             </select>
@@ -6441,13 +6482,17 @@
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div>
-              <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
-                <textarea id="ma-binding-include" class="form-control" rows="5" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
+              <label class="ma-field" style="margin: 0;" title="基于归档包相对路径的 Glob 规则（每行一条，例如 **/ceph/osd.*.log）">
+                <span>允许访问路径模式（每行一条）</span>
+                <span class="field-help-tip" title="基于归档包相对路径的 Glob 规则（每行一条，例如 **/ceph/osd.*.log）。命中规则的文件方允许该组件专家读取。">ℹ️</span>
+                <textarea id="ma-binding-include" class="form-control" rows="5" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf" title="允许访问的路径 Glob 通配符列表"></textarea>
               </label>
             </div>
             <div>
-              <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
-                <textarea id="ma-binding-exclude" class="form-control" rows="5" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
+              <label class="ma-field" style="margin: 0;" title="排除特定的日志路径（优先级高于允许规则，例如 **/old/**）">
+                <span>排除路径模式（每行一条，排除优先）</span>
+                <span class="field-help-tip" title="排除特定的日志路径（优先级高于允许规则，例如 **/old/** 或 **/backup/**），防止过时日志干扰分析。">ℹ️</span>
+                <textarea id="ma-binding-exclude" class="form-control" rows="5" placeholder="例如：&#10;**/old/**&#10;**/backup/**" title="排除访问的路径 Glob 通配符列表"></textarea>
               </label>
             </div>
           </div>

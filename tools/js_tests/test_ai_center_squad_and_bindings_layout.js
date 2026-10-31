@@ -85,6 +85,15 @@ async function run() {
   assert.ok(html.includes('⚖️ 跨组件互证与辩论门禁 (Debate Guard)'), 'must include Debate Guard group');
   assert.ok(html.includes('💰 算力与成本预算 (Inference Budget)'), 'must include Budgets group');
 
+  // 4.1 Hover tooltip cues and field titles
+  assert.ok(html.includes('class="field-help-tip"'), 'must include field-help-tip visual cues');
+  assert.ok(html.includes('id="ma-budget-input"'), 'must include ma-budget-input');
+  assert.ok(html.includes('全任务所有专家累计消耗的输入 Token 总水表'), 'ma-budget-input must explain cumulative water meter in title');
+  assert.ok(html.includes('全任务所有专家累计生成的输出 Token 总水表'), 'ma-budget-output must explain cumulative water meter in title');
+  assert.ok(html.includes('整个多 Agent 诊断任务全生命周期的最长保护时限'), 'ma-job-timeout must explain task lifecycle in title');
+  assert.ok(html.includes('部署上下文总上限（0 为自动获取，最大支持 1048576）'), 'ai-cfg-contextwindow must explain 0 is auto-detect in title');
+  assert.ok(html.includes('单次最大输出 Token 上限（默认 8192）'), 'ai-cfg-maxtokens must explain single-turn limit in title');
+
   // 5. Functional runtime simulation with VM
   const domNodes = new Map();
   const makeElement = (tag, id = '') => ({
