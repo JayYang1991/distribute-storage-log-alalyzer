@@ -4947,6 +4947,10 @@
     async loadAgentCliPackagesList() {
       const grid = el("agent-cli-packages-grid");
       if (!grid) return;
+      const admin = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("runtime:manage"));
+      const headerUploadBtn = el("agent-cli-header-upload-btn");
+      if (headerUploadBtn) headerUploadBtn.hidden = !admin;
+
       grid.innerHTML = "<p style='color: var(--text-muted); font-size: 12px;'>正在加载 Manager 节点安装包信息...</p>";
       try {
         const res = await this.api("/api/diagnosis/client-packages");
@@ -4958,18 +4962,52 @@
           pathEl.textContent = data.packages_dir;
         }
 
+        // 探测客户端系统环境，用于优先推荐适配平台的安装包
+        const userAgent = typeof navigator !== "undefined" ? (navigator.userAgent || "") : "";
+        const platform = typeof navigator !== "undefined" ? (navigator.platform || "") : "";
+        const uaStr = `${userAgent} ${platform}`.toLowerCase();
+        const isClientWin = uaStr.includes("win");
+        const isClientArm = uaStr.includes("arm") || uaStr.includes("aarch64");
+
+        const rawItems = Array.isArray(data.items) ? data.items.slice() : [];
+        // 智能重排序：将与当前浏览器宿主系统匹配的安装包排在最前，避免缩放时滚出第一屏
+        rawItems.sort((a, b) => {
+          const matchA = isClientWin ? (a.os === "windows") : (!isClientWin && a.os === "linux");
+          const matchB = isClientWin ? (b.os === "windows") : (!isClientWin && b.os === "linux");
+          if (matchA && !matchB) return -1;
+          if (!matchA && matchB) return 1;
+          const archA = isClientArm ? (a.arch === "arm64") : (a.arch === "amd64");
+          const archB = isClientArm ? (b.arch === "arm64") : (b.arch === "amd64");
+          if (archA && !archB) return -1;
+          if (!archA && archB) return 1;
+          return 0;
+        });
+
         grid.replaceChildren();
-        (data.items || []).forEach(item => {
+        rawItems.forEach((item, idx) => {
           const card = document.createElement("div");
           card.style.cssText = "background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; display: flex; flex-direction: column; justify-content: space-between; gap: 8px;";
 
           const isWin = item.os === "windows";
           const osIcon = isWin ? "🪟" : "🐧";
+          const isRecommended = idx === 0 && (isClientWin ? (item.os === "windows") : (item.os === "linux"));
 
           const top = document.createElement("div");
           const title = document.createElement("div");
-          title.style.cssText = "font-weight: 600; font-size: 13px; color: var(--text-primary); display: flex; align-items: center; gap: 6px;";
-          title.textContent = `${osIcon} ${item.platform_name}`;
+          title.style.cssText = "font-weight: 600; font-size: 13px; color: var(--text-primary); display: flex; align-items: center; justify-content: space-between; gap: 6px;";
+
+          const titleLeft = document.createElement("span");
+          titleLeft.style.cssText = "display: flex; align-items: center; gap: 6px;";
+          titleLeft.textContent = `${osIcon} ${item.platform_name}`;
+          title.appendChild(titleLeft);
+
+          if (isRecommended) {
+            const recBadge = document.createElement("span");
+            recBadge.className = "badge";
+            recBadge.style.cssText = "background: rgba(59, 130, 246, 0.15); color: #3b82f6; border: 1px solid rgba(59, 130, 246, 0.3); font-size: 10px; padding: 1px 6px;";
+            recBadge.textContent = "🎯 推荐当前系统";
+            title.appendChild(recBadge);
+          }
 
           const fileDesc = document.createElement("div");
           fileDesc.style.cssText = "font-size: 11px; color: var(--text-dim); margin-top: 4px; font-family: monospace; word-break: break-all;";
@@ -4994,13 +5032,27 @@
             bottom.append(statusRow, dlBtn);
           } else {
             statusRow.innerHTML = `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; border: 1px solid rgba(245, 158, 11, 0.3);">⚠️ Manager 节点未就绪</span>`;
-            const upBtn = document.createElement("button");
-            upBtn.type = "button";
-            upBtn.className = "btn btn-secondary btn-sm";
-            upBtn.style.cssText = "font-size: 12px; padding: 4px 8px;";
-            upBtn.textContent = "📤 上传该安装包";
-            upBtn.onclick = () => this.triggerAgentCliPackageUpload(item.filename);
-            bottom.append(statusRow, upBtn);
+
+            // 无论用户角色均常态保持“下载安装包”按钮可见，未就绪时禁用并附带明确提示
+            const dlBtn = document.createElement("button");
+            dlBtn.type = "button";
+            dlBtn.className = "btn btn-secondary btn-sm";
+            dlBtn.disabled = true;
+            dlBtn.style.cssText = "display: inline-flex; align-items: center; justify-content: center; gap: 4px; font-size: 12px; font-weight: 500; padding: 5px 10px; opacity: 0.6; cursor: not-allowed;";
+            dlBtn.title = "Manager 节点暂未预置该安装包，请联系系统管理员上传或执行 tools/build_agent_cli.sh 生成";
+            dlBtn.textContent = "📥 下载安装包 (未就绪)";
+            bottom.append(statusRow, dlBtn);
+
+            // 仅对管理员账号提供上传按钮
+            if (admin) {
+              const upBtn = document.createElement("button");
+              upBtn.type = "button";
+              upBtn.className = "btn btn-secondary btn-xs";
+              upBtn.style.cssText = "font-size: 11px; padding: 3px 6px;";
+              upBtn.textContent = "📤 管理员上传该包";
+              upBtn.onclick = () => this.triggerAgentCliPackageUpload(item.filename);
+              bottom.append(upBtn);
+            }
           }
 
           card.append(top, bottom);
