@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -252,4 +253,134 @@ func TestShareAndCrossUserAccess(t *testing.T) {
 	}
 
 	t.Log("✔ 日志一键分享链接生成、访客直达阅读与全员共享权限隔离验证全量通过！")
+}
+
+func TestDiagnosisJobShareAndGuestAccess(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "diag_share_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化 store 失败: %v", err)
+	}
+	defer st.Close()
+
+	server := NewServer(cfg, st, nil)
+
+	// 1. 初始化普通用户 userA
+	pwdHashA, _ := bcrypt.GenerateFromPassword([]byte("passA123"), bcrypt.DefaultCost)
+	userA := &model.User{
+		ID:           "usr_a",
+		Username:     "userA",
+		PasswordHash: string(pwdHashA),
+		Role:         model.RoleUser,
+		Status:       "active",
+		CreatedAt:    time.Now(),
+	}
+	_ = st.SaveUser(userA)
+	tokenA := "session-token-userA"
+	server.sessions.Store(tokenA, SessionInfo{Username: "userA", Role: model.RoleUser, ExpiresAt: time.Now().Add(24 * time.Hour)})
+
+	// 2. 初始化归档与诊断任务
+	archiveA := &model.LogArchive{
+		ID:          "arc_diag_share_1",
+		Filename:    "storage-cluster.tar.gz",
+		Status:      "ready",
+		Username:    "userA",
+		ExtractPath: tmpDir,
+	}
+	_ = st.SaveArchive(archiveA)
+
+	diagJob := &model.DiagnosisJob{
+		ID:        "job_diag_share_123",
+		ArchiveID: archiveA.ID,
+		Owner:     "userA",
+		Symptom:   "存储节点 IO 延迟过高告警",
+		CreatedAt: time.Now(),
+		Issues: []model.DiagnosisIssue{
+			{
+				ID:     "iss_1",
+				Kind:   "synthesis",
+				Status: "completed",
+				Phase:  "final_delivered",
+				Result: &model.DiagnosisFinding{
+					Summary: "存储磁盘坏道导致写入卡顿",
+					Verdict: "root_cause_found",
+					Report:  "### 最终诊断交付报告\n\n已锁定根因：OSD-04 磁盘写入超时。",
+				},
+			},
+		},
+	}
+	_ = st.CreateDiagnosis(diagJob)
+
+	// 3. 用户创建带 job_id 的一键分享链接
+	sharePayload, _ := json.Marshal(map[string]string{
+		"archive_id": archiveA.ID,
+		"job_id":     diagJob.ID,
+	})
+	reqShare := httptest.NewRequest(http.MethodPost, "/api/shares", bytes.NewReader(sharePayload))
+	reqShare.Header.Set("Authorization", "Bearer "+tokenA)
+	recShare := httptest.NewRecorder()
+	server.handleShares(recShare, reqShare)
+
+	if recShare.Code != http.StatusOK {
+		t.Fatalf("创建诊断一键分享链接失败: %d %s", recShare.Code, recShare.Body.String())
+	}
+
+	var shareResp struct {
+		ShareID   string `json:"share_id"`
+		ArchiveID string `json:"archive_id"`
+		JobID     string `json:"job_id"`
+	}
+	_ = json.Unmarshal(recShare.Body.Bytes(), &shareResp)
+	if shareResp.ShareID == "" || shareResp.JobID != diagJob.ID {
+		t.Fatalf("预期返回有效的 share_id 和 job_id, 实际: %+v", shareResp)
+	}
+
+	// 4. 访客通过 GET /api/shares/{id} 查询元数据
+	reqGetShare := httptest.NewRequest(http.MethodGet, "/api/shares/"+shareResp.ShareID, nil)
+	recGetShare := httptest.NewRecorder()
+	server.handleShareItem(recGetShare, reqGetShare)
+	if recGetShare.Code != http.StatusOK {
+		t.Fatalf("访客获取分享详情失败: %d", recGetShare.Code)
+	}
+	var shareMeta struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal(recGetShare.Body.Bytes(), &shareMeta)
+	if shareMeta.JobID != diagJob.ID {
+		t.Fatalf("预期分享元数据包含 job_id: %s, 实际: %s", diagJob.ID, shareMeta.JobID)
+	}
+
+	// 5. 访客使用 shareToken (通过 X-Share-Token) 免登录只读查看诊断详情 -> 200 OK
+	reqGuestJob := httptest.NewRequest(http.MethodGet, "/api/diagnosis/jobs/"+diagJob.ID, nil)
+	reqGuestJob.Header.Set("X-Share-Token", shareResp.ShareID)
+	recGuestJob := httptest.NewRecorder()
+	server.handleDiagnosis(recGuestJob, reqGuestJob)
+
+	if recGuestJob.Code != http.StatusOK {
+		t.Fatalf("访客使用分享凭证查看诊断详情失败: %d %s", recGuestJob.Code, recGuestJob.Body.String())
+	}
+	var fetchedJob model.DiagnosisJob
+	_ = json.Unmarshal(recGuestJob.Body.Bytes(), &fetchedJob)
+	if fetchedJob.ID != diagJob.ID || len(fetchedJob.Issues) == 0 {
+		t.Fatalf("访客获取诊断详情数据不完整: %+v", fetchedJob)
+	}
+
+	// 6. 访客尝试调用变更操作 (如 POST cancel) -> 必须 403 Forbidden 被安全拦截
+	reqGuestCancel := httptest.NewRequest(http.MethodPost, "/api/diagnosis/jobs/"+diagJob.ID+"/cancel", strings.NewReader("{}"))
+	reqGuestCancel.Header.Set("X-Share-Token", shareResp.ShareID)
+	recGuestCancel := httptest.NewRecorder()
+	server.handleDiagnosis(recGuestCancel, reqGuestCancel)
+
+	if recGuestCancel.Code != http.StatusForbidden {
+		t.Fatalf("访客模式执行 cancel 操作应被 403 拦截，实际返回: %d %s", recGuestCancel.Code, recGuestCancel.Body.String())
+	}
+
+	t.Log("✔ 诊断任务一键分享链接生成、元数据携带 job_id、访客免登录只读与写操作隔离验证全量通过！")
 }

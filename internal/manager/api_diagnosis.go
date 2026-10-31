@@ -81,9 +81,16 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "需要有效登录凭据", http.StatusUnauthorized)
 		return
 	}
-	if u.Status != "active" || u.Role == "guest" {
-		http.Error(w, "无权执行诊断操作", http.StatusForbidden)
+	if u.Status != "active" {
+		http.Error(w, "用户状态无效", http.StatusForbidden)
 		return
+	}
+	if u.Role == "guest" {
+		// 访客模式仅允许只读查询诊断任务 (GET /api/diagnosis/jobs/...)，严禁任何写操作
+		if r.Method != http.MethodGet || parts[0] != "jobs" {
+			http.Error(w, "无权执行诊断操作", http.StatusForbidden)
+			return
+		}
 	}
 	if parts[0] == "operations" {
 		s.handleContextOperations(w, r, parts, u)
@@ -422,10 +429,37 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
-	if j.Kind == "squad" {
-		return u != nil && u.Status == "active" && u.Role != "guest"
+	if u == nil || u.Status != "active" {
+		return false
 	}
-	return u != nil && (u.Role == "admin" || u.Username == j.Owner) && s.canUserAccessArchive(u, j.ArchiveID)
+	if u.Role == "guest" {
+		return s.canGuestAccessDiagnosis(u, j)
+	}
+	if j.Kind == "squad" {
+		return true
+	}
+	if u.Role == "admin" || u.Username == j.Owner {
+		return s.canUserAccessArchive(u, j.ArchiveID)
+	}
+	return s.canUserAccessArchive(u, j.ArchiveID)
+}
+
+func (s *Server) canGuestAccessDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
+	if u == nil || !strings.HasPrefix(u.ID, "guest_") {
+		return false
+	}
+	shareID := strings.TrimPrefix(u.ID, "guest_")
+	share, err := s.store.GetShareLink(shareID)
+	if err != nil || share == nil {
+		return false
+	}
+	if share.JobID != "" && share.JobID == j.ID {
+		return true
+	}
+	if share.ArchiveID != "" && share.ArchiveID == j.ArchiveID {
+		return true
+	}
+	return false
 }
 
 func canManageSquadTask(u *model.User, j *model.DiagnosisJob) bool {

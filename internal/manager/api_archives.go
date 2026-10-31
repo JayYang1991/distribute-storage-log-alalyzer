@@ -2066,6 +2066,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ArchiveID string `json:"archive_id"`
 		FilePath  string `json:"file_path"`
+		JobID     string `json:"job_id"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "请求格式错误: "+err.Error(), http.StatusBadRequest)
@@ -2091,6 +2092,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		ID:        shareID,
 		ArchiveID: req.ArchiveID,
 		FilePath:  req.FilePath,
+		JobID:     req.JobID,
 		CreatedBy: currentUser.Username,
 		CreatedAt: time.Now(),
 		ExpiresAt: time.Time{}, // 永久有效
@@ -2106,6 +2108,7 @@ func (s *Server) handleShares(w http.ResponseWriter, r *http.Request) {
 		"share_id":     share.ID,
 		"archive_id":   share.ArchiveID,
 		"file_path":    share.FilePath,
+		"job_id":       share.JobID,
 		"created_by":   share.CreatedBy,
 		"created_at":   share.CreatedAt,
 		"archive_name": archive.Filename,
@@ -2137,6 +2140,7 @@ func (s *Server) handleShareItem(w http.ResponseWriter, r *http.Request) {
 		"share_id":   share.ID,
 		"archive_id": share.ArchiveID,
 		"file_path":  share.FilePath,
+		"job_id":     share.JobID,
 		"created_by": share.CreatedBy,
 		"created_at": share.CreatedAt,
 		"archive":    archive,

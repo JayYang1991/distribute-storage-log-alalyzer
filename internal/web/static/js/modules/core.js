@@ -585,6 +585,7 @@ const app = {
     const shareParam = urlParams.get("share") || urlParams.get("share_token");
     const archiveParam = urlParams.get("archive_id") || urlParams.get("archive");
     const fileParam = urlParams.get("file");
+    const jobParam = urlParams.get("job_id") || urlParams.get("job");
 
     if (shareParam) {
       this.shareToken = shareParam;
@@ -602,14 +603,31 @@ const app = {
             if (nameEl) nameEl.innerText = shareData.archive?.filename || shareData.archive_id;
             const fileEl = document.getElementById("share-banner-file-info");
             if (fileEl) {
+              const targetJob = jobParam || shareData.job_id;
               const targetFile = fileParam || shareData.file_path;
-              fileEl.innerHTML = targetFile ? ` (文件: <code style="color: var(--warning);">${this.escape(targetFile)}</code>)` : "";
+              if (targetJob) {
+                fileEl.innerHTML = ` (诊断任务: <code style="color: var(--warning);">${this.escape(targetJob)}</code>)`;
+              } else {
+                fileEl.innerHTML = targetFile ? ` (文件: <code style="color: var(--warning);">${this.escape(targetFile)}</code>)` : "";
+              }
             }
           }
 
           // 若已保存登录态，同时尝试静默拉取当前用户信息
           if (this.token) {
             this.fetchMe();
+          }
+
+          const targetJob = jobParam || shareData.job_id;
+          if (targetJob) {
+            const targetArchive = shareData.archive_id || archiveParam || "";
+            if (typeof this.viewDiagnosis === "function") {
+              await this.viewDiagnosis(targetArchive, false);
+            }
+            if (typeof this.openJobInWorkbench === "function") {
+              await this.openJobInWorkbench(targetJob);
+            }
+            return;
           }
 
           // 直接打开文件解包浏览并定位目标文件，无需阻断登录
@@ -626,12 +644,19 @@ const app = {
 
     if (this.token) {
       this.fetchMe();
-      if (archiveParam) {
+      if (jobParam) {
+        if (typeof this.viewDiagnosis === "function") {
+          await this.viewDiagnosis(archiveParam || "", false);
+        }
+        if (typeof this.openJobInWorkbench === "function") {
+          await this.openJobInWorkbench(jobParam);
+        }
+      } else if (archiveParam) {
         this.viewFiles(archiveParam, fileParam || "");
       }
     } else {
-      if (archiveParam) {
-        this.pendingShareTarget = { archiveID: archiveParam, file: fileParam };
+      if (archiveParam || jobParam) {
+        this.pendingShareTarget = { archiveID: archiveParam, file: fileParam, jobID: jobParam };
       }
       this.openModal("modal-login");
     }
@@ -753,7 +778,16 @@ const app = {
       if (this.pendingShareTarget) {
         const target = this.pendingShareTarget;
         this.pendingShareTarget = null;
-        this.viewFiles(target.archiveID, target.file || "");
+        if (target.jobID) {
+          if (typeof this.viewDiagnosis === "function") {
+            await this.viewDiagnosis(target.archiveID || "", false);
+          }
+          if (typeof this.openJobInWorkbench === "function") {
+            await this.openJobInWorkbench(target.jobID);
+          }
+        } else if (target.archiveID) {
+          this.viewFiles(target.archiveID, target.file || "");
+        }
       }
     } catch (err) {
       errBox.innerText = err.message;

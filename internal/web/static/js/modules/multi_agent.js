@@ -1938,6 +1938,151 @@
       }
     },
 
+    async shareCurrentMultiAgentJob() {
+      const job = this.multiAgentJob;
+      if (!job || !job.id) {
+        this.showNotification("当前未选择任何诊断任务，请先选择或发起诊断", "warning");
+        return;
+      }
+
+      let finalIssue = job.issues?.find(i => i.id === this.currentFinalDiagnosisIssueID);
+      if (!finalIssue && job.issues) {
+        finalIssue = job.issues.find(i => i.kind === "synthesis" && i.result) || job.issues.slice().reverse().find(i => i.result);
+      }
+      const res = finalIssue?.result || null;
+      const archiveID = job.archive_id || this.currentDiagnosisArchiveID || this.currentArchiveId || "";
+
+      let shareID = "";
+      let archiveName = archiveID || "未关联归档";
+      try {
+        if (archiveID) {
+          const resp = await this.api("/api/shares", "POST", { archive_id: archiveID, job_id: job.id });
+          if (resp.ok) {
+            const data = await resp.json();
+            shareID = data.share_id || "";
+            if (data.archive_name) archiveName = data.archive_name;
+          }
+        }
+      } catch (e) {
+        console.warn("生成分享凭证异常，使用直达链接:", e);
+      }
+
+      const params = new URLSearchParams();
+      if (archiveID) params.set("archive_id", archiveID);
+      params.set("job_id", job.id);
+      if (shareID) params.set("share", shareID);
+
+      const shareUrl = `${window.location.origin}${window.location.pathname}?${params.toString()}`;
+
+      // 自动写入系统剪贴板
+      await this.copyToClipboard(shareUrl);
+
+      // 构建诊断结论徽标与简报文本
+      let verdictBadge = "分析中";
+      let verdictText = "任务正在推演分析中";
+      if (res?.verdict === "root_cause_found" || res?.verdict === "defect_confirmed") {
+        verdictBadge = "🟢 根因已锁定";
+        verdictText = "根因已锁定";
+      } else if (res?.verdict === "inconclusive" || res?.verdict === "needs_more_data") {
+        verdictBadge = "🟡 待更多数据/人工复核";
+        verdictText = "待进一步复核";
+      } else if (job.status === "completed" || finalIssue?.status === "completed") {
+        verdictBadge = "🔵 诊断已完成";
+        verdictText = "已完成交付";
+      }
+
+      const taskTitle = job.title || job.task_description || job.symptom || job.id;
+      const rootCause = res?.root_cause || res?.summary || (res?.report ? res.report.slice(0, 150) + "..." : "详见系统完整报告");
+      const responsible = res?.responsible_component || finalIssue?.component || "全链路协同";
+
+      // 填充弹窗描述
+      const descEl = el("diag-share-target-desc");
+      if (descEl) {
+        descEl.innerHTML = `
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+            <span style="color: var(--text-primary); font-size: 13px;">📋 任务: <strong>${this.escape(taskTitle)}</strong></span>
+            <span class="ma-badge-pill" style="font-size: 11px;">${verdictBadge}</span>
+          </div>
+          <div style="font-size: 11.5px; color: var(--text-dim); line-height: 1.5;">
+            📦 所属日志包: <code>${this.escape(archiveName)}</code> &nbsp;|&nbsp; 🔍 责任组件: <strong>${this.escape(responsible)}</strong>
+          </div>
+        `;
+      }
+
+      // 填充直达 URL 输入框
+      const inputEl = el("diag-share-url-input");
+      if (inputEl) inputEl.value = shareUrl;
+
+      // 填充结构化 Markdown 简报
+      const summaryText = [
+        "【AI 协同诊断结果简报】",
+        `📌 诊断任务: ${taskTitle}`,
+        `📦 所属归档: ${archiveName}`,
+        `🎯 诊断结论: [${verdictText}] ${rootCause}`,
+        `🔍 责任组件: ${responsible}`,
+        `🔗 系统直达查看: ${shareUrl}`
+      ].join("\n");
+
+      const summaryEl = el("diag-share-summary-text");
+      if (summaryEl) summaryEl.value = summaryText;
+
+      const copyUrlBtn = el("btn-diag-share-copy-url");
+      if (copyUrlBtn) {
+        copyUrlBtn.textContent = "📋 复制链接";
+        copyUrlBtn.className = "btn btn-primary";
+      }
+      const copySumBtn = el("btn-diag-share-copy-summary");
+      if (copySumBtn) {
+        copySumBtn.textContent = "📋 复制诊断简报";
+        copySumBtn.className = "btn btn-secondary btn-xs";
+      }
+
+      this.openModal("modal-diagnosis-share");
+      this.showNotification("诊断直达分享链接已生成并复制到剪贴板", "success");
+    },
+
+    async copyDiagnosisShareUrl() {
+      const input = el("diag-share-url-input");
+      const btn = el("btn-diag-share-copy-url");
+      if (!input || !input.value) return;
+      input.select();
+      const ok = await this.copyToClipboard(input.value);
+      if (ok) {
+        if (btn) {
+          btn.textContent = "✅ 已复制到剪贴板！";
+          btn.className = "btn btn-success";
+          setTimeout(() => {
+            if (btn) {
+              btn.textContent = "📋 复制链接";
+              btn.className = "btn btn-primary";
+            }
+          }, 2500);
+        }
+        this.showNotification("分享直达链接已复制到剪贴板", "success");
+      }
+    },
+
+    async copyDiagnosisShareSummary() {
+      const textarea = el("diag-share-summary-text");
+      const btn = el("btn-diag-share-copy-summary");
+      if (!textarea || !textarea.value) return;
+      textarea.select();
+      const ok = await this.copyToClipboard(textarea.value);
+      if (ok) {
+        if (btn) {
+          btn.textContent = "✅ 简报已复制！";
+          btn.className = "btn btn-success btn-xs";
+          setTimeout(() => {
+            if (btn) {
+              btn.textContent = "📋 复制诊断简报";
+              btn.className = "btn btn-secondary btn-xs";
+            }
+          }, 2500);
+        }
+        this.showNotification("结构化诊断简报已复制到剪贴板", "success");
+      }
+    },
+
     locateFinalDiagnosisIssue() {
       if (!this.currentFinalDiagnosisIssueID) return;
       this.multiAgentDetailID = this.currentFinalDiagnosisIssueID;

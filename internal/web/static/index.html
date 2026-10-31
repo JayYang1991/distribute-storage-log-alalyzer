@@ -3110,6 +3110,61 @@
     </div>
   </div>
 
+  <!-- 模态框: Agent 协同工作台诊断结果一键分享 -->
+  <div class="modal-overlay" id="modal-diagnosis-share" style="z-index: 10009;">
+    <div class="modal-content" style="max-width: 640px; width: 92vw;">
+      <div class="modal-header">
+        <h3 class="modal-title">🔗 诊断结果与协作工作台一键分享</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-diagnosis-share')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="alert alert-success" style="display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 10px 14px;">
+          <span style="font-size: 18px;">✅</span>
+          <div style="font-size: 13px;">分享直达链接已生成并<strong>已复制到系统剪贴板</strong>！</div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label style="font-weight: 500; font-size: 12px; color: var(--text-dim);">诊断任务与结论状态</label>
+          <div id="diag-share-target-desc" style="font-size: 13px; font-weight: 600; padding: 10px 12px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 6px; word-break: break-all;">
+            -
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <label style="font-weight: 500; font-size: 12px; color: var(--text-dim);">完整访问直达链接 (点击下方按钮可再次复制)</label>
+          <div style="display: flex; gap: 8px; align-items: center;">
+            <input type="text" id="diag-share-url-input" class="form-control" readonly style="font-family: monospace; font-size: 12px; background: var(--bg-body); cursor: text;" onclick="this.select()">
+            <button class="btn btn-primary" id="btn-diag-share-copy-url" onclick="app.copyDiagnosisShareUrl()" style="flex-shrink: 0; white-space: nowrap;">
+              📋 复制链接
+            </button>
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <label style="font-weight: 500; font-size: 12px; color: var(--text-dim);">📝 结构化诊断简报 (适用于工作群与工单协同)</label>
+            <button class="btn btn-secondary btn-xs" id="btn-diag-share-copy-summary" onclick="app.copyDiagnosisShareSummary()" style="padding: 2px 8px; font-size: 11px;">
+              📋 复制诊断简报
+            </button>
+          </div>
+          <textarea id="diag-share-summary-text" class="form-control" readonly style="font-family: monospace; font-size: 11.5px; height: 110px; resize: vertical; background: var(--bg-body); cursor: text;" onclick="this.select()"></textarea>
+        </div>
+
+        <div style="font-size: 12px; color: var(--text-dim); line-height: 1.6; background: rgba(0,0,0,0.02); padding: 10px 12px; border-radius: 6px; border: 1px dashed var(--border-color);">
+          💡 <strong>协同使用说明：</strong>
+          <ul style="margin: 4px 0 0 16px; padding: 0;">
+            <li>团队成员在浏览器中打开该链接后，将<strong>免去手动查找，自动进入智能诊断中心并直接定位到该诊断任务与结论</strong>；</li>
+            <li>无论是否已登录，持有该分享凭证均享有<strong>安全的只读查阅权限</strong>（严禁破坏性变更）；</li>
+            <li>可将直达链接或结构化诊断简报随时发送至飞书、企微、钉钉群或工单系统中。</li>
+          </ul>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end;">
+        <button class="btn btn-secondary" onclick="app.closeModal('modal-diagnosis-share')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 5: 日志包专属智能诊断中心 (最大化子页面) -->
   <div class="modal-overlay maximized" id="modal-diagnosis">
     <div class="modal-content modal-workbench-xl" style="display: flex; flex-direction: column; height: 94vh;">
@@ -3175,6 +3230,7 @@
                 <select id="ma-job-select" style="display: none;"><option value=""></option></select>
               </div>
               <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
                 <select id="ma-view" class="form-control" style="width: 95px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
@@ -3266,6 +3322,7 @@
                   <span id="ma-final-verdict-badge" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-share-final-diagnosis" onclick="app.shareCurrentMultiAgentJob()" style="padding: 2px 8px; font-size: 11px;" title="一键分享此诊断结论与直达链接">🔗 一键分享</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-final-report" onclick="app.copyFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;">📋 复制交付报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-locate-final-issue" onclick="app.locateFinalDiagnosisIssue()" style="padding: 2px 8px; font-size: 11px;">🔍 查看责任节点</button>
                 </div>
