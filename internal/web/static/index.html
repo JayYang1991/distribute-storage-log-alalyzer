@@ -1028,46 +1028,7 @@
                     </div>
                   </div>
                   <div class="card-body" style="padding: 14px;">
-                    <p class="ma-hint" style="margin-top: 0; margin-bottom: 12px;">业务组件与业务流阶段一致；未填写组件时依次使用目标模块或阶段名称。支持为每个组件独立配置日志文件访问范围白名单与排除规则。</p>
-
-                    <!-- 可折叠/按需聚焦的组件分工编辑卡片 -->
-                    <div id="ma-binding-editor-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3); background: rgba(99, 102, 241, 0.03);">
-                      <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: rgba(0, 0, 0, 0.1);">
-                        <h5 class="card-title" id="ma-binding-editor-title" style="font-size: 13px; margin: 0;">➕ 编辑组件分工配置</h5>
-                        <button type="button" class="btn btn-secondary btn-xs" onclick="app.cancelMultiAgentBindingEdit()">✖ 关闭</button>
-                      </div>
-                      <div class="card-body" style="padding: 14px;">
-                        <div class="ma-form-grid">
-                          <label>业务组件<input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD"></label>
-                          <label>主分析 Agent<select id="ma-binding-agent" class="form-control"></select></label>
-                          <label>备用 Agent<select id="ma-binding-fallback" class="form-control"></select></label>
-                          <label>规则模式<select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()"><option value="custom">自定义规则（推荐）</option><option value="legacy">旧版自动匹配（兼容模式）</option></select></label>
-                        </div>
-                        <div id="ma-binding-custom-rules" style="margin-top: 10px;">
-                          <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;">
-                            <span class="ma-hint" style="margin: 0; font-weight: 500;">文件访问范围规则（基于归档相对路径，多条允许取并集，排除优先）：</span>
-                            <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-add-common-presets" onclick="app.addMultiAgentCommonPresets()">➕ 添加公共日志预设 (messages/syslog/dmesg/conf)</button>
-                          </div>
-                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-                            <div>
-                              <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
-                                <textarea id="ma-binding-include" class="form-control" rows="4" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
-                              </label>
-                            </div>
-                            <div>
-                              <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
-                                <textarea id="ma-binding-exclude" class="form-control" rows="4" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
-                              </label>
-                            </div>
-                          </div>
-                        </div>
-                        <div style="display: flex; gap: 8px; align-items: center; margin-top: 12px; flex-wrap: wrap;">
-                          <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
-                          <button class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.cancelMultiAgentBindingEdit()" style="display: none;">取消编辑</button>
-                          <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
-                        </div>
-                      </div>
-                    </div>
+                    <p class="ma-hint" style="margin-top: 0; margin-bottom: 12px;">业务组件与业务流阶段一致；未填写组件时依次使用目标模块或阶段名称。支持为每个组件独立配置日志文件访问范围白名单与排除规则。点击右上角“＋ 添加组件分工”可在弹出窗口中编辑。</p>
 
                     <!-- 规则匹配预览与迁移对比面板 (可按需展开) -->
                     <div id="ma-binding-preview-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.4);">
@@ -6429,6 +6390,61 @@
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
         <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 创建与编辑组件分工 -->
+  <div class="modal-overlay" id="modal-binding-editor" style="z-index: 1100;">
+    <div class="modal-content modal-workbench-md" id="ma-binding-editor-container" style="max-width: 820px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>🧩</span> <span id="ma-binding-editor-title">➕ 新增组件分工配置</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeMultiAgentBindingEditor()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
+        <div class="ma-form-grid">
+          <label>业务组件 <span style="color: var(--danger-color, #ef4444);">*</span>
+            <input id="ma-binding-component" class="form-control" placeholder="例如 存储 OSD">
+          </label>
+          <label>主分析 Agent <span style="color: var(--danger-color, #ef4444);">*</span>
+            <select id="ma-binding-agent" class="form-control"></select>
+          </label>
+          <label>备用 Agent
+            <select id="ma-binding-fallback" class="form-control"></select>
+          </label>
+          <label>规则模式
+            <select id="ma-binding-mode" class="form-control" onchange="app.onMultiAgentBindingModeChange()">
+              <option value="custom">自定义规则（推荐）</option>
+              <option value="legacy">旧版自动匹配（兼容模式）</option>
+            </select>
+          </label>
+        </div>
+        <div id="ma-binding-custom-rules" style="margin-top: 14px;">
+          <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 6px; flex-wrap: wrap;">
+            <span class="ma-hint" style="margin: 0; font-weight: 500;">文件访问范围规则（基于归档相对路径，多条允许取并集，排除优先）：</span>
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-add-common-presets" onclick="app.addMultiAgentCommonPresets()">➕ 添加公共日志预设 (messages/syslog/dmesg/conf)</button>
+          </div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div>
+              <label class="ma-field" style="margin: 0;">允许访问路径模式（每行一条）
+                <textarea id="ma-binding-include" class="form-control" rows="5" placeholder="例如：&#10;**/ceph/osd.*.log&#10;**/ceph/osd.*.log.*&#10;**/messages&#10;**/ceph.conf"></textarea>
+              </label>
+            </div>
+            <div>
+              <label class="ma-field" style="margin: 0;">排除路径模式（每行一条，排除优先）
+                <textarea id="ma-binding-exclude" class="form-control" rows="5" placeholder="例如：&#10;**/old/**&#10;**/backup/**"></textarea>
+              </label>
+            </div>
+          </div>
+        </div>
+        <p id="ma-binding-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" id="btn-cancel-binding-edit" onclick="app.closeMultiAgentBindingEditor()">取消</button>
+        <button data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="btn-save-binding" onclick="app.saveMultiAgentBinding()">添加 / 保存组件分工</button>
+        <span id="ma-binding-edit-status" class="badge" style="display: none; background: #3b82f6; color: #fff; padding: 4px 8px;"></span>
       </div>
     </div>
   </div>

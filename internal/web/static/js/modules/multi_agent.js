@@ -4169,12 +4169,23 @@
     },
 
     openMultiAgentBindingEditor() {
+      this.cancelMultiAgentBindingEdit();
+      this.openModal("modal-binding-editor");
       const container = el("ma-binding-editor-container");
       if (container) container.style.display = "block";
-      this.cancelMultiAgentBindingEdit();
       if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 新增组件分工配置";
-      const compInput = el("ma-binding-component");
-      if (compInput) compInput.focus();
+      const btnSave = el("btn-save-binding");
+      if (btnSave) btnSave.textContent = "添加组件分工";
+      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
+      setTimeout(() => {
+        const compInput = el("ma-binding-component");
+        if (compInput) compInput.focus();
+      }, 50);
+    },
+
+    closeMultiAgentBindingEditor() {
+      this.closeModal("modal-binding-editor");
+      this.cancelMultiAgentBindingEdit();
     },
 
     toggleMultiAgentBindingPreview() {
@@ -4192,6 +4203,7 @@
       const binding = cfg.bindings[index];
       this.multiAgentEditingBindingIndex = index;
 
+      this.openModal("modal-binding-editor");
       const container = el("ma-binding-editor-container");
       if (container) container.style.display = "block";
       if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = `✏️ 编辑组件分工：${binding.component}`;
@@ -4221,11 +4233,14 @@
         status.style.display = "inline-block";
         status.textContent = `正在编辑分工：${binding.component}`;
       }
-      el("ma-binding-component").focus();
+      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
+      setTimeout(() => {
+        const compInput = el("ma-binding-component");
+        if (compInput) compInput.focus();
+      }, 50);
     },
 
     cancelMultiAgentBindingEdit() {
-      const wasEditing = this.multiAgentEditingBindingIndex >= 0;
       this.multiAgentEditingBindingIndex = -1;
       el("ma-binding-component").value = "";
       el("ma-binding-agent").value = "";
@@ -4235,8 +4250,6 @@
       el("ma-binding-exclude").value = "";
       this.onMultiAgentBindingModeChange();
 
-      const container = el("ma-binding-editor-container");
-      if (container && wasEditing) container.style.display = "none";
       if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 编辑组件分工配置";
 
       const btnSave = el("btn-save-binding");
@@ -4245,6 +4258,7 @@
       if (btnCancel) btnCancel.style.display = "none";
       const status = el("ma-binding-edit-status");
       if (status) status.style.display = "none";
+      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
     },
 
     async saveMultiAgentBinding() {
@@ -4253,11 +4267,15 @@
       const component = el("ma-binding-component").value.trim();
       const agentID = el("ma-binding-agent").value;
       if (!component || !agentID) {
-        el("ma-admin-message").textContent = "请填写业务组件并选择主分析 Agent。";
+        const msg = "请填写业务组件并选择主分析 Agent。";
+        if (el("ma-binding-message")) el("ma-binding-message").textContent = msg;
+        el("ma-admin-message").textContent = msg;
         return;
       }
       if (el("ma-binding-fallback").value === agentID) {
-        el("ma-admin-message").textContent = "备用 Agent 应与主分析 Agent 不同。";
+        const msg = "备用 Agent 应与主分析 Agent 不同。";
+        if (el("ma-binding-message")) el("ma-binding-message").textContent = msg;
+        el("ma-admin-message").textContent = msg;
         return;
       }
 
@@ -4287,7 +4305,7 @@
         cfg.bindings.push(newBinding);
       }
 
-      this.cancelMultiAgentBindingEdit();
+      this.closeMultiAgentBindingEditor();
       this.renderMultiAgentConfig();
       await this.publishMultiAgentConfig();
     },

@@ -64,7 +64,8 @@ async function run() {
   assert.ok(html.includes('id="ma-binding-count-badge"'), 'must include binding count badge');
   assert.ok(html.includes('id="btn-open-binding-editor"'), 'must include open binding editor button');
   assert.ok(html.includes('id="btn-toggle-binding-preview"'), 'must include toggle preview button');
-  assert.ok(html.includes('id="ma-binding-editor-container"'), 'must include collapsible binding editor container');
+  assert.ok(html.includes('id="modal-binding-editor"'), 'must include modal binding editor');
+  assert.ok(html.includes('id="ma-binding-editor-container"'), 'must include binding editor content container');
   assert.ok(html.includes('id="ma-binding-preview-container"'), 'must include collapsible preview container');
   assert.ok(html.includes('id="ma-binding-table"'), 'must include modern binding data table');
   assert.ok(html.includes('id="ma-bindings"'), 'must include ma-bindings tbody');
@@ -109,6 +110,8 @@ async function run() {
     getAttribute(k) { return this.attributes[k]; },
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = nodes; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
     focus() {}
   });
 
@@ -122,6 +125,7 @@ async function run() {
     localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
     document: {
       getElementById,
+      querySelector: selector => null,
       querySelectorAll: selector => {
         if (selector === '.tab-pane') {
           return ['dashboard', 'ai-center', 'squad-tasks'].map(name => getElementById('pane-' + name));
@@ -199,9 +203,26 @@ async function run() {
   assert.equal(getElementById('ma-kpi-governance-summary').textContent, '全局 16h · 1024次');
   assert.equal(getElementById('ma-bindings-empty').style.display, 'none');
 
-  // Test openMultiAgentBindingEditor
+  // Test openMultiAgentBindingEditor modal activation
   app.openMultiAgentBindingEditor();
+  assert.equal(getElementById('modal-binding-editor').classList.has('active'), true, 'modal-binding-editor must be active on open');
   assert.equal(getElementById('ma-binding-editor-container').style.display, 'block');
+  assert.equal(getElementById('ma-binding-editor-title').textContent, '➕ 新增组件分工配置');
+  assert.equal(getElementById('btn-save-binding').textContent, '添加组件分工');
+
+  // Test closeMultiAgentBindingEditor modal deactivation
+  app.closeMultiAgentBindingEditor();
+  assert.equal(getElementById('modal-binding-editor').classList.has('active'), false, 'modal-binding-editor must be closed');
+
+  // Test editMultiAgentBinding opens modal with populated data
+  app.editMultiAgentBinding(0);
+  assert.equal(getElementById('modal-binding-editor').classList.has('active'), true, 'modal-binding-editor must be active on edit');
+  assert.equal(getElementById('ma-binding-editor-title').textContent, '✏️ 编辑组件分工：OSD');
+  assert.equal(getElementById('btn-save-binding').textContent, '保存分工修改');
+  assert.equal(getElementById('ma-binding-component').value, 'OSD');
+  assert.equal(getElementById('ma-binding-agent').value, 'osd-1');
+  assert.equal(getElementById('ma-binding-fallback').value, 'fb-1');
+  app.closeMultiAgentBindingEditor();
 
   // Test toggleMultiAgentBindingPreview
   getElementById('ma-binding-preview-container').style.display = 'none';
