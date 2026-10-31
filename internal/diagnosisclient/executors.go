@@ -452,6 +452,19 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		)
 		cmd.Env = replaceEnvironment(cmd.Env, k, r.Replace(v))
 	}
+	// In Linux container or when explicitly authorized under root, auto-inject IS_SANDBOX=1 if not already configured
+	if runtime.GOOS == "linux" && os.Geteuid() == 0 && (isContainerizedEnvironment() || os.Getenv("AGENT_CLI_ALLOW_ROOT_BYPASS") == "1") {
+		hasSandboxEnv := false
+		for _, kv := range cmd.Env {
+			if strings.HasPrefix(kv, "IS_SANDBOX=") {
+				hasSandboxEnv = true
+				break
+			}
+		}
+		if !hasSandboxEnv {
+			cmd.Env = append(cmd.Env, "IS_SANDBOX=1")
+		}
+	}
 	if e.Kind == "opencode" {
 		cmd.Env = openCodeEnvironment(cmd.Env)
 	}
@@ -884,4 +897,24 @@ func executorContextSupport(e Executor) *model.DiagnosisContextSupport {
 		c.Recovery = "checkpoint_restart"
 	}
 	return c
+}
+
+// isContainerizedEnvironment checks whether the current process is running inside a Linux container.
+func isContainerizedEnvironment() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return true
+	}
+	if _, err := os.Stat("/run/systemd/container"); err == nil {
+		return true
+	}
+	if data, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		content := string(data)
+		if strings.Contains(content, "docker") || strings.Contains(content, "containerd") || strings.Contains(content, "kubepods") || strings.Contains(content, "lxc") || strings.Contains(content, "podman") {
+			return true
+		}
+	}
+	return false
 }

@@ -3652,6 +3652,10 @@
                 提示：下方 <code>manager_url</code> 已自动匹配当前服务地址。启动客户端即可自动注册；请在“执行环境”中核对并批准，凭据由客户端自动保存。
               </p>
               <pre id="agent-cli-config-template" style="background: #111827; color: #f3f4f6; padding: 12px; border-radius: 6px; font-size: 12px; max-height: 220px; overflow-y: auto; margin: 0; font-family: 'Consolas', 'Monaco', monospace; border: 1px solid var(--border-color); white-space: pre-wrap;"></pre>
+              <div style="margin-top: 8px; padding: 8px 12px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid var(--primary-color); border-radius: 4px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
+                💡 <strong>环境变量配置与 Linux root 权限提示：</strong>各执行器原生支持配置 <code>"env": { "KEY": "VALUE" }</code> 为子进程注入环境变量。<br>
+                若在 Linux 环境以 <code>root</code> / <code>sudo</code> 或在容器中运行工具（如 Claude Code / CodeAgent）遇到 <code>--dangerously-skip-permissions cannot be used with root/sudo privileges</code> 拦截时，只需在对应执行器中添加 <code>"env": { "IS_SANDBOX": "1" }</code> 即可快速解除限制（或切换为普通用户运行）。
+              </div>
             </div>
 
             <!-- 步骤 3: 脱机测试本地 Agent -->
@@ -3667,6 +3671,7 @@
                 <div><strong>Windows PowerShell:</strong> <code>.\agent-cli.exe test --config .\config.json --id opencode</code></div>
                 <div style="margin-top: 4px;"><strong>Linux Bash:</strong> <code>./agent-cli test --config ./config.json --id opencode</code></div>
                 <div style="margin-top: 4px; color: var(--success); font-size: 11px;">看到 <code>✔ Test PASSED!</code> 输出即表明本地工具完全正常，可以接入 Manager。</div>
+                <div style="margin-top: 4px; color: var(--text-dim); font-size: 11px;">排错提示：若测试报错 <code>root/sudo privileges</code> 权限限制，请参照步骤 2 在配置中加入 <code>"env": { "IS_SANDBOX": "1" }</code>。</div>
               </div>
             </div>
 

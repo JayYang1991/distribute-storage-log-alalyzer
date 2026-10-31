@@ -48,11 +48,14 @@ async function run() {
   assert.ok(html.includes('id="agent-cli-header-upload-btn"'), 'agent-cli-header-upload-btn must exist');
 
   const downloadModalIdx = html.indexOf('id="modal-agent-cli-download"');
-  const downloadModalSection = html.slice(downloadModalIdx, downloadModalIdx + 3000);
+  const nextModalIdx = html.indexOf('id="modal-diagnosis-preflight"');
+  const downloadModalSection = html.slice(downloadModalIdx, nextModalIdx > downloadModalIdx ? nextModalIdx : downloadModalIdx + 10000);
   assert.ok(downloadModalSection.includes('min-height: 0;'), 'download modal-body must have min-height: 0');
   assert.ok(downloadModalSection.includes('flex: 1 1 auto;'), 'download modal-body must have flex: 1 1 auto');
   assert.ok(downloadModalSection.includes('overflow-y: auto;'), 'download modal-body must have overflow-y: auto');
   assert.ok(downloadModalSection.includes('<details class="card" id="agent-cli-guide-details"'), 'operation guide must be encapsulated in details element');
+  assert.ok(downloadModalSection.includes('环境变量配置与 Linux root 权限提示'), 'download guide must contain environment variable and Linux root guidance');
+  assert.ok(downloadModalSection.includes('IS_SANDBOX'), 'download guide must explain IS_SANDBOX resolution for root/sudo permission errors');
 
   // ========================================================
   // 3. 前端行为逻辑与权限隔离模拟 (VM 执行)

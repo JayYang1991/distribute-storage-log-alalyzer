@@ -28,7 +28,10 @@
       "command": "codeagent",
       "input_mode": "prompt_stdin",
       "args": ["run", "-m", "{model}", "--session-id", "{session_id}"],
-      "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"]
+      "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"],
+      "env": {
+        "IS_SANDBOX": "1"
+      }
     },
     {
       "id": "storage-api",

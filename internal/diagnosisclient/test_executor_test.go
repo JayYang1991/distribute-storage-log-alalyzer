@@ -125,3 +125,61 @@ func TestOpenCodeQuotaErrorStopsHangingProvider(t *testing.T) {
 		t.Fatalf("quota retry not stopped: %+v %v", result, e)
 	}
 }
+
+func TestTestExecutorRootDangerouslySkipPermissionsHints(t *testing.T) {
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "root-dangerously-skip-permissions")
+	workDir := t.TempDir()
+	c := &Client{
+		WorkDir: workDir,
+		Executors: []Executor{
+			{
+				ID:        "codeagent-root",
+				Kind:      "command",
+				Command:   exe,
+				InputMode: "prompt_stdin",
+				Args:      []string{"run", "--dangerously-skip-permissions"},
+			},
+		},
+	}
+
+	var buf bytes.Buffer
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	res, err := c.TestExecutor(ctx, TestOptions{
+		ExecutorID: "codeagent-root",
+		Prompt:     "probe prompt",
+		Out:        &buf,
+		LiveOutput: true,
+	})
+	if err == nil {
+		t.Fatalf("expected error from root dangerously-skip-permissions simulation, got nil")
+	}
+	if res.Success {
+		t.Fatalf("expected failure, got success")
+	}
+
+	output := buf.String()
+	if !strings.Contains(output, "✘ Test FAILED") {
+		t.Fatalf("expected test failure output, got:\n%s", output)
+	}
+
+	// Verify targeted hints
+	if len(res.Hints) < 4 {
+		t.Fatalf("expected at least 4 hints, got %d: %+v", len(res.Hints), res.Hints)
+	}
+	joinedHints := strings.Join(res.Hints, "\n")
+	if !strings.Contains(joinedHints, "安全策略限制") {
+		t.Errorf("expected '安全策略限制' in hints, got:\n%s", joinedHints)
+	}
+	if !strings.Contains(joinedHints, "方案 1") || !strings.Contains(joinedHints, "普通非 root 用户") {
+		t.Errorf("expected plan 1 for non-root user in hints, got:\n%s", joinedHints)
+	}
+	if !strings.Contains(joinedHints, "方案 2") || !strings.Contains(joinedHints, "IS_SANDBOX") {
+		t.Errorf("expected plan 2 for IS_SANDBOX in hints, got:\n%s", joinedHints)
+	}
+	if !strings.Contains(joinedHints, "方案 3") || !strings.Contains(joinedHints, "--permission-mode auto") {
+		t.Errorf("expected plan 3 for auto mode in hints, got:\n%s", joinedHints)
+	}
+}

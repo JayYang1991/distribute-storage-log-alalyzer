@@ -204,6 +204,14 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 		errMsg := err.Error()
 
 		// Generate smart troubleshooting hints based on failure characteristics
+		if strings.Contains(errMsg, "--dangerously-skip-permissions") && (strings.Contains(errMsg, "root/sudo") || strings.Contains(errMsg, "root privileges")) {
+			result.Hints = append(result.Hints,
+				"【安全策略限制】Claude Code / CodeAgent 安全机制禁止在 Linux root/sudo 超级权限下启用 '--dangerously-skip-permissions' 免密运行。",
+				"【方案 1 (推荐/安全规范)】切换为普通非 root 用户运行 agent-cli（例如：su - <user> 或 sudo -u <user> ./agent-cli ...）。",
+				"【方案 2 (容器/沙箱放行)】若当前处于容器或测试环境，请在 config.json 对应执行器中添加 \"env\": {\"IS_SANDBOX\": \"1\"}（或终端执行 'export IS_SANDBOX=1' 后重试）。",
+				"【方案 3 (参数模式检查)】检查 args 是否多传了 '--dangerously-skip-permissions'，若使用支持自动确认模式的 CLI 工具可改用 '--permission-mode auto'。",
+			)
+		}
 		if strings.Contains(errMsg, "exit status 1") && strings.Contains(errMsg, "无标准输出或错误输出") {
 			result.Hints = append(result.Hints,
 				"【进程静默退出】Agent 启动后未输出任何内容即以退出码 1 结束。建议在控制台中直接手动运行该命令测试其输出（如确认是否需要登录认证、是否需要子命令如 'run'/'chat'，或是否需要交互式终端）。",

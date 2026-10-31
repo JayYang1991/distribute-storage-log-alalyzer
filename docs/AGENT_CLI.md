@@ -259,6 +259,7 @@ if ($LASTEXITCODE -eq 0) { Write-Host "Agent 测试通过" } else { Write-Host "
 | 适配器类型 | 配置模式 | 常见问题 | 推荐测试方案 |
 | --- | --- | --- | --- |
 | **自定义命令 (codeagent)** | `"kind": "command"` | 报错 `exit status 1` 且无输出 | 通常是缺少登录态（如需手动执行 `codeagent login`）、缺少启动子命令（如需 `args: ["run", ...]`），或需要交互式 TTY。直接在终端手动运行一次该命令确认其行为。 |
+| **Linux root 权限执行器** | `"kind": "command"` | 报错 `--dangerously-skip-permissions cannot be used with root/sudo privileges` | Claude Code / CodeAgent 安全机制禁止在 root/sudo 超级权限下全免密运行。**解决方案**：在对应执行器中配置 `"env": { "IS_SANDBOX": "1" }` 声明沙箱环境放行，或切换为非 root 普通账号运行。 |
 | **Windows 批处理 (.cmd/.bat)** | `"command": "codeagent.cmd"` | 提示 `命令行太长` | Windows `cmd.exe` 有 8191 字符上限。**严禁在 args 中使用 `{prompt}`**，改用文件宏：`"args": ["--file", "{prompt_file}"]` 并设 `"input_mode": "arg"`。 |
 | **管道输入模式 (stdin)** | `"input_mode": "prompt_stdin"` | 进程卡住或 EOF 直接退出 | 工具不支持 stdin 读取或读完后要求交互。若仅需任务文本，改用 `"input_mode": "stdin_prompt_only"`；若工具仅支持参数传参，改用 `"input_mode": "arg"`。 |
 | **大模型 API** | `"kind": "api"` | 401 Unauthorized / 连接超时 | 检查 `model.base_url` 是否通畅，以及环境变量（如 `DIAGNOSIS_AI_API_KEY`）是否在当前终端正确 export。 |
@@ -312,18 +313,22 @@ Windows PowerShell：
   --command /opt/company/storage-agent --arg diagnostic-json
 
 # 自定义 CLI/CodeAgent 工具（使用参数映射关系宏）：
-# 在 config.json 中可直接设置（模式 2：显式区分新建与恢复）：
+# 在 config.json 中可直接设置（模式 2：显式区分新建与恢复，支持 env 环境变量注入）：
 # {
 #   "id": "codeagent",
 #   "kind": "command",
 #   "command": "codeagent",
 #   "input_mode": "prompt_stdin",
 #   "args": ["run", "-m", "{model}", "--session-id", "{session_id}"],
-#   "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"]
+#   "resume_args": ["resume", "-m", "{model}", "--session-id", "{session_id}"],
+#   "env": {
+#     "IS_SANDBOX": "1"
+#   }
 # }
 # 说明：
 # - 首次新建会话：执行 args，{session_id} 替换为标准 RFC 4122 UUID，stdin 传入完整 System Prompt + 任务 Prompt；
-# - 后续恢复会话：自动切换为 resume_args，{session_id} 保持相同 UUID，stdin 自动仅传入增量 Prompt。
+# - 后续恢复会话：自动切换为 resume_args，{session_id} 保持相同 UUID，stdin 自动仅传入增量 Prompt；
+# - 环境变量注入：配置 env 字典为子进程注入环境变量（支持 {model}、{session_id} 等宏），Linux root 或容器中可配 IS_SANDBOX: "1" 放行免密权限。
 # 若工具不区分新建与恢复命令，可省略 resume_args。
 
 ./agent-cli agents remove --config ./config.json --id claude

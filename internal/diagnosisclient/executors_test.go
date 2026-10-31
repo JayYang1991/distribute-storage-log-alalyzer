@@ -32,11 +32,21 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
 		switch kind {
+		case "root-dangerously-skip-permissions":
+			fmt.Fprintln(os.Stderr, "--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons")
+			os.Exit(1)
+		case "sandbox-env-echo":
+			if os.Getenv("IS_SANDBOX") == "1" {
+				fmt.Println(answer)
+			} else {
+				fmt.Fprintln(os.Stderr, "IS_SANDBOX not set")
+				os.Exit(2)
+			}
 		case "model-proxy":
 			fmt.Print("Markdown正文\n{\"nested\":true}\n结尾")
 		case "test-executor-helper":
@@ -603,5 +613,51 @@ func TestCommandStreamingOutputViaHeartbeat(t *testing.T) {
 	}
 	if !strings.Contains(combined, "[SESSION ID]") {
 		t.Fatalf("expected streaming heartbeat to capture [SESSION ID], got: %q", combined)
+	}
+}
+
+func TestContainerSandboxAutoInjection(t *testing.T) {
+	// Verify isContainerizedEnvironment() runs safely
+	_ = isContainerizedEnvironment()
+
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "sandbox-env-echo")
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+
+	// Test 1: Explicit e.Env["IS_SANDBOX"] = "1" is passed to child process
+	eWithEnv := Executor{
+		ID:        "agent-with-env",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "prompt_stdin",
+		Env: map[string]string{
+			"IS_SANDBOX": "1",
+		},
+	}
+	res, err := c.commandComplete(context.Background(), eWithEnv, "test-role", "test-prompt")
+	if err != nil {
+		t.Fatalf("expected success with explicit IS_SANDBOX, got error: %v", err)
+	}
+	if !strings.Contains(res, "insufficient") {
+		t.Fatalf("expected valid response, got: %q", res)
+	}
+
+	// Test 2: When AGENT_CLI_ALLOW_ROOT_BYPASS=1 is set, sandbox environment is auto-propagated
+	t.Setenv("AGENT_CLI_ALLOW_ROOT_BYPASS", "1")
+	// If current test is run under root (e.g. CI container), it auto-injects IS_SANDBOX=1
+	if os.Geteuid() == 0 {
+		eWithoutEnv := Executor{
+			ID:        "agent-without-env",
+			Kind:      "command",
+			Command:   exe,
+			InputMode: "prompt_stdin",
+		}
+		res2, err2 := c.commandComplete(context.Background(), eWithoutEnv, "test-role", "test-prompt")
+		if err2 != nil {
+			t.Fatalf("expected auto-injected IS_SANDBOX under root, got error: %v", err2)
+		}
+		if !strings.Contains(res2, "insufficient") {
+			t.Fatalf("expected valid response, got: %q", res2)
+		}
 	}
 }

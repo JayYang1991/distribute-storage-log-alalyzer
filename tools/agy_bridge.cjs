@@ -69,8 +69,14 @@ async function main() {
   const message = encodeRequest(JSON.stringify({ ...request, system }), history);
   if (Buffer.byteLength(message) > 16 * 1024 * 1024) throw new Error('context exceeds 16 MiB');
   const effort = process.env.AGY_EFFORT || 'low';
+  const childEnv = { ...process.env };
+  if (typeof process.getuid === 'function' && process.getuid() === 0 && !childEnv.IS_SANDBOX) {
+    if (fs.existsSync('/.dockerenv') || fs.existsSync('/run/systemd/container') || process.env.AGENT_CLI_ALLOW_ROOT_BYPASS === '1') {
+      childEnv.IS_SANDBOX = '1';
+    }
+  }
   const child = spawn(command, ['--input-format', 'stream-json', '--output-format', 'stream-json', '--effort', effort, '--print-timeout', '280s', '--dangerously-skip-permissions'], {
-    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'], env: childEnv,
   });
   let output = '';
   let pending = '';
