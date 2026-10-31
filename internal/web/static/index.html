@@ -69,18 +69,22 @@
       </nav>
 
       <div class="sidebar-footer">
-        <div class="user-badge" style="cursor: pointer;" onclick="app.openChangePasswordModal()" title="点击修改个人密码">
-          <div class="avatar" id="user-avatar">A</div>
-          <div class="user-info">
-            <span class="user-name" id="user-name">admin</span>
-            <span class="user-role" id="user-role">Administrator</span>
+        <div class="sidebar-footer-top">
+          <div class="user-badge" style="cursor: pointer;" onclick="app.openChangePasswordModal()" title="点击修改个人密码">
+            <div class="avatar" id="user-avatar">A</div>
+            <div class="user-info">
+              <span class="user-name" id="user-name">admin</span>
+              <span class="user-role" id="user-role">Administrator</span>
+            </div>
           </div>
         </div>
-        <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
-        <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
-        <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
-        <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
-        <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
+        <div class="sidebar-footer-actions">
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
+          <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
+          <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
+          <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
+        </div>
       </div>
     </aside>
 
@@ -2271,7 +2275,7 @@
             <button type="button" class="btn btn-secondary btn-sm" onclick="app.downloadCurrentNodeLogs()">⬇️ 下载</button>
           </div>
         </div>
-        <div class="terminal-output" id="node-log-terminal" style="height: 460px; font-size: 12px; line-height: 1.5; background: #080c14; border: 1px solid #1e293b; color: #38bdf8;">正在拉取节点日志，请稍候...</div>
+        <div class="terminal-output" id="node-log-terminal" style="height: clamp(240px, 48vh, 480px); font-size: 12px; line-height: 1.5; background: #080c14; border: 1px solid #1e293b; color: #38bdf8;">正在拉取节点日志，请稍候...</div>
       </div>
     </div>
   </div>
@@ -2855,7 +2859,7 @@
                 <span id="viewer-filepath" style="color: var(--primary); font-weight: 500; overflow: hidden; text-overflow: ellipsis;">请选择左侧文件查看</span>
                 <span id="viewer-meta" style="color: var(--text-dim); margin-left: 8px; flex-shrink: 0;"></span>
               </div>
-              <div style="display: flex; gap: 8px; flex-shrink: 0; align-items: center;">
+              <div style="display: flex; gap: 8px; flex-shrink: 0; align-items: center; flex-wrap: wrap;">
                 <span id="viewer-scroll-status" class="badge badge-muted" style="font-size: 11px; display: none;">自动流式加载</span>
                 <button id="btn-toggle-csv-view" class="btn btn-secondary btn-sm" style="display: none;" onclick="app.toggleCsvViewMode()">
                   📊 切换至表格模式
@@ -5090,7 +5094,7 @@
         </div>
       </div>
 
-      <div class="modal-body" style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 18px; overflow: hidden;">
+      <div class="modal-body" style="flex: 1; min-height: 0; display: flex; flex-direction: column; gap: 10px; padding: 12px 18px; overflow-y: auto; overflow-x: hidden;">
         <!-- 多维度分组药丸导航条 (Group Tabs) -->
         <div id="chart-group-tabs-bar" style="flex-shrink: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid rgba(255,255,255,0.08); padding-bottom: 8px;">
           <div id="chart-group-tabs" class="chart-group-tabs">
@@ -5383,7 +5387,7 @@
         </div>
 
         <!-- 📊 Top 性能热点函数抽屉面板 -->
-        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
+        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; overflow-x: auto; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 13px;">📊</span>
@@ -5392,20 +5396,22 @@
             </div>
             <button type="button" class="btn-modal-action" style="font-size: 10px; padding: 1px 6px;" onclick="app.toggleFlameHotFuncsDrawer()">✕</button>
           </div>
-          <table class="table" style="width: 100%; font-size: 11px; margin-bottom: 0;">
-            <thead>
-              <tr style="color: var(--text-dim);">
-                <th style="width: 40px;">#</th>
-                <th>函数名称</th>
-                <th>模块/库</th>
-                <th style="width: 110px;">自身采样 (Self)</th>
-                <th style="width: 90px;">自身占比</th>
-                <th style="width: 110px;">总采样 (Total)</th>
-                <th style="width: 90px;">总占比</th>
-              </tr>
-            </thead>
-            <tbody id="chart-flame-hotfuncs-tbody"></tbody>
-          </table>
+          <div class="table-responsive" style="margin-bottom: 0;">
+            <table class="table" style="width: 100%; min-width: 580px; font-size: 11px; margin-bottom: 0;">
+              <thead>
+                <tr style="color: var(--text-dim);">
+                  <th style="width: 40px;">#</th>
+                  <th>函数名称</th>
+                  <th>模块/库</th>
+                  <th style="width: 110px;">自身采样 (Self)</th>
+                  <th style="width: 90px;">自身占比</th>
+                  <th style="width: 110px;">总采样 (Total)</th>
+                  <th style="width: 90px;">总占比</th>
+                </tr>
+              </thead>
+              <tbody id="chart-flame-hotfuncs-tbody"></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -5605,7 +5611,7 @@
         </div>
       </div>
 
-      <div class="modal-body single-ai-modal-body" style="flex: 1; min-height: 0; overflow: hidden; padding: 10px 16px; display: flex; flex-direction: column; gap: 8px;">
+      <div class="modal-body single-ai-modal-body" style="flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 10px 16px; display: flex; flex-direction: column; gap: 8px;">
         <!-- 时间窗口与尾部采样配置栏 -->
         <div class="single-ai-toolbar" style="display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 7px 12px; background: rgba(255, 255, 255, 0.02); border: 1px solid var(--border-color); border-radius: var(--radius-sm); font-size: 12px; flex-shrink: 0;">
           <span style="font-weight: 600; color: var(--text-secondary); display: flex; align-items: center; gap: 4px;">

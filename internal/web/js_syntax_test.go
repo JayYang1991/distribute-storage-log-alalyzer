@@ -188,12 +188,26 @@ func TestJavaScript_SquadDiscussion(t *testing.T) {
 	if err != nil {
 		t.Skip("Node.js is required for frontend behavior checks")
 	}
-	for _, name := range []string{"test_squad_discussion.js", "test_squad_archive.js", "test_squad_console_clarity.js", "test_global_squad_tasks.js", "test_diagnosis_task_permissions.js", "test_configuration_permissions.js", "test_ui_permission_visibility.js", "test_ai_center_squad_and_bindings_layout.js", "test_agent_workbench_share.js", "test_squad_task_duration.js", "test_modal_scroll_and_download_responsive.js", "test_runtime_tags_and_groups.js"} {
+	for _, name := range []string{"test_squad_discussion.js", "test_squad_archive.js", "test_squad_console_clarity.js", "test_global_squad_tasks.js", "test_diagnosis_task_permissions.js", "test_configuration_permissions.js", "test_ui_permission_visibility.js", "test_ai_center_squad_and_bindings_layout.js", "test_agent_workbench_share.js", "test_squad_task_duration.js", "test_modal_scroll_and_download_responsive.js", "test_runtime_tags_and_groups.js", "test_zoom_responsive_layout.js"} {
 		script := filepath.Join("..", "..", "tools", "js_tests", name)
 		if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
 			t.Fatalf("squad interactions %s: %v\n%s", name, err, output)
 		}
 	}
+}
+
+// TestJavaScript_ZoomResponsiveLayout 校验高分屏缩放与窄视口下页面无截断、表单降维、工作台滚动保护
+func TestJavaScript_ZoomResponsiveLayout(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_zoom_responsive_layout.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 浏览器缩放与响应式无截断看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 浏览器缩放与响应式无截断看护测试通过:\n%s", string(output))
 }
 
 // TestJavaScript_CSVChineseAndTreePath 看护前端 CSV 中文解析、BOM 剥离及目录树中文路径

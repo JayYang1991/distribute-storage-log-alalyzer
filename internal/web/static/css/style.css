@@ -145,11 +145,31 @@ body {
 }
 
 .sidebar-footer {
-  padding: 16px 20px;
+  padding: 12px 14px;
   border-top: 1px solid var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sidebar-footer-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  min-width: 0;
+}
+
+.sidebar-footer-actions {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.sidebar-footer-actions .btn {
+  padding: 5px 9px;
+  font-size: 13px;
+  line-height: 1;
 }
 
 .user-badge {
@@ -226,6 +246,13 @@ body {
 .page-header p {
   font-size: 12px;
   color: var(--text-muted);
+}
+
+.top-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
 }
 
 .content-body {
@@ -354,11 +381,13 @@ body {
 }
 
 .card-header {
-  padding: 16px 20px;
+  padding: 14px 20px;
   border-bottom: 1px solid var(--border-color);
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
 }
 
 .card-title {
@@ -1947,7 +1976,9 @@ tr:hover td {
   border-top: 1px solid var(--border-color);
   display: flex;
   justify-content: flex-end;
-  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
   background: rgba(15, 23, 42, 0.3);
   flex-shrink: 0;
 }
@@ -3936,7 +3967,7 @@ th.sortable-th.sorted-desc .sort-indicator {
   }
 }
 
-/* 平板竖屏与移动端 (<= 768px) */
+/* 平板竖屏与移动端 / 高浏览器缩放 (<= 768px) */
 @media (max-width: 768px) {
   .mobile-menu-toggle {
     display: inline-flex !important;
@@ -3953,10 +3984,32 @@ th.sortable-th.sorted-desc .sort-indicator {
     border-right: none;
     border-bottom: 1px solid var(--border-color);
   }
+  .modal-overlay {
+    padding: 8px !important;
+  }
   .modal-content {
-    width: 98vw !important;
+    width: min(98vw, 100%) !important;
+    max-height: 94vh !important;
+    height: auto;
+    margin: auto !important;
+  }
+  .modal-workbench-xl,
+  .modal-workbench-md {
     height: 94vh !important;
-    padding: 12px !important;
+  }
+  /* 表单多列网格在缩放或窄屏下自动降维为单列，防止内容与控件被挤压截断 */
+  .modal-body [style*="grid-template-columns: 1fr 1fr"],
+  .modal-body [style*="grid-template-columns: 2fr 1fr"],
+  .modal-body [style*="grid-template-columns: repeat(3, 1fr)"],
+  .modal-body [style*="grid-template-columns: 1fr 1fr 1fr"],
+  #ma-blackboard-layout,
+  #diff-files-section {
+    grid-template-columns: 1fr !important;
+  }
+  .copilot-workbench-panel {
+    width: 100vw !important;
+    min-width: 0 !important;
+    max-width: 100vw !important;
   }
   .toast-container {
     top: 12px;
