@@ -304,3 +304,155 @@ func TestDiagnosisRemoteConfigMaterializationBudget(t *testing.T) {
 		t.Fatal("unbounded remote config materialization", err)
 	}
 }
+
+func TestSearchLogsWithContextLines(t *testing.T) {
+	s, task, _ := diagnosisFileFixture(t)
+	// node-a/storage.log 有 3 行：
+	// L1: 2026-10-20 09:00:00 INFO disk ready
+	// L2: 2026-10-20 10:00:00 ERROR disk timeout
+	// L3: 2026-10-20 10:01:00 ERROR disk timeout
+	// 搜索 "disk timeout"，开启 context_lines: 1
+	res := diagnosisCall(t, s, task, diagnosis.ToolRequest{
+		Name:         "search_logs",
+		File:         "node-a/storage.log",
+		Query:        "disk timeout",
+		ContextLines: 1,
+	})
+	evidences, ok := res["evidence"].([]any)
+	if !ok || len(evidences) == 0 {
+		t.Fatalf("expected merged context evidence, got %v", res)
+	}
+	firstEv := evidences[0].(map[string]any)
+	content := firstEv["content"].(string)
+	// 验证包含了前一行 (disk ready)
+	if !strings.Contains(content, "disk ready") {
+		t.Fatalf("expected context_lines to include preceding line 'disk ready', got: %s", content)
+	}
+	if firstEv["line_start"].(float64) != 1 {
+		t.Fatalf("expected line_start to be 1, got %v", firstEv["line_start"])
+	}
+}
+
+func TestReadLogContextTailNegativeLine(t *testing.T) {
+	s, task, _ := diagnosisFileFixture(t)
+	// 测试 start_line = -2 (读取末尾 2 行)
+	res := diagnosisCall(t, s, task, diagnosis.ToolRequest{
+		Name:      "read_log_context",
+		File:      "node-a/storage.log",
+		StartLine: -2,
+		LineCount: 10,
+	})
+	details := res["details"].(map[string]any)
+	actualStart, ok := details["actual_start_line"].(float64)
+	if !ok || actualStart != 2 {
+		t.Fatalf("expected actual_start_line to be 2 for tail -2 of 3-line file, got %v", details["actual_start_line"])
+	}
+	evidences := res["evidence"].([]any)
+	if len(evidences) == 0 {
+		t.Fatal("expected evidence generated for tail read")
+	}
+	ev := evidences[0].(map[string]any)
+	if ev["line_start"].(float64) != 2 {
+		t.Fatalf("expected evidence line_start to be positive 2, got %v", ev["line_start"])
+	}
+}
+
+func TestReadLogByTimeAndClockSkewHint(t *testing.T) {
+	s, task, _ := diagnosisFileFixture(t)
+	// 1. 命中时间点 10:00:00
+	hitRes := diagnosisCall(t, s, task, diagnosis.ToolRequest{
+		Name:      "read_log_by_time",
+		File:      "node-a/storage.log",
+		Timestamp: "2026-10-20 10:00:00",
+		WindowSec: 30,
+	})
+	evidences, ok := hitRes["evidence"].([]any)
+	if !ok || len(evidences) == 0 {
+		t.Fatalf("expected hit evidence for 10:00:00, got %v", hitRes)
+	}
+	ev := evidences[0].(map[string]any)
+	if !strings.Contains(ev["content"].(string), "disk timeout") {
+		t.Fatalf("expected evidence to contain 'disk timeout', got %s", ev["content"])
+	}
+
+	// 2. 偏离时间点 10:05:00 (无命中，但应返回 clock_skew_hint)
+	missRes := diagnosisCall(t, s, task, diagnosis.ToolRequest{
+		Name:      "read_log_by_time",
+		File:      "node-a/storage.log",
+		Timestamp: "2026-10-20 10:05:00",
+		WindowSec: 10,
+	})
+	details := missRes["details"].(map[string]any)
+	skewHint, _ := details["clock_skew_hint"].(string)
+	if !strings.Contains(skewHint, "时钟偏移") {
+		t.Fatalf("expected clock skew hint when time misses, got: %s", skewHint)
+	}
+}
+
+func TestAggregateLogPatternTool(t *testing.T) {
+	s, task, extractPath := diagnosisFileFixture(t)
+	// 覆盖已授权的 node-a/storage.log 内容进行耗时与 osd 分组测试
+	testLog := "node-a/storage.log"
+	testContent := "2026-10-20 10:00:00 osd.1 op slow request latency=10.5ms\n" +
+		"2026-10-20 10:00:01 osd.1 op slow request latency=50.2ms\n" +
+		"2026-10-20 10:00:02 osd.1 op slow request latency=200.0ms\n" +
+		"2026-10-20 10:00:03 osd.2 op slow request latency=15.0ms\n" +
+		"2026-10-20 10:00:04 osd.2 op slow request latency=30.0ms\n"
+	if err := os.WriteFile(filepath.Join(extractPath, testLog), []byte(testContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	res := diagnosisCall(t, s, task, diagnosis.ToolRequest{
+		Name:        "aggregate_log_pattern",
+		File:        testLog,
+		Pattern:     `osd\.(?P<osd_id>\d+).*?latency=(?P<lat>\d+\.\d+)ms`,
+		GroupBy:     "osd_id",
+		MetricField: "lat",
+		Limit:       10,
+	})
+
+	details, ok := res["details"].(map[string]any)
+	if !ok {
+		t.Fatalf("expected details in response: %v", res)
+	}
+	groups, ok := details["groups"].([]any)
+	if !ok || len(groups) != 2 {
+		t.Fatalf("expected 2 groups (osd.1 and osd.2), got: %v", details["groups"])
+	}
+
+	// 验证第一组 osd.1 (count=3)
+	firstGroup := groups[0].(map[string]any)
+	if firstGroup["key"] != "1" {
+		t.Fatalf("expected first group key to be '1', got %v", firstGroup["key"])
+	}
+	if firstGroup["count"].(float64) != 3 {
+		t.Fatalf("expected osd.1 count to be 3, got %v", firstGroup["count"])
+	}
+	stats := firstGroup["numeric_stats"].(map[string]any)
+	if stats["max"].(float64) != 200.0 || stats["min"].(float64) != 10.5 {
+		t.Fatalf("expected min=10.5 max=200.0, got: %v", stats)
+	}
+
+	// 验证自动生成了 sample_evidence_id 与 max_value_evidence_id
+	sampleEvID, _ := firstGroup["sample_evidence_id"].(string)
+	maxEvID, _ := firstGroup["max_value_evidence_id"].(string)
+	if sampleEvID == "" || maxEvID == "" {
+		t.Fatalf("expected evidence IDs generated, got sample=%s max=%s", sampleEvID, maxEvID)
+	}
+
+	// 确认证据真实保存在 job.Evidence 中
+	jFresh, _ := s.store.GetDiagnosis(task.JobID)
+	foundSample := false
+	foundMax := false
+	for _, ev := range jFresh.Evidence {
+		if ev.ID == sampleEvID {
+			foundSample = true
+		}
+		if ev.ID == maxEvID {
+			foundMax = true
+		}
+	}
+	if !foundSample || !foundMax {
+		t.Fatalf("evidence not found in job.Evidence: sampleFound=%t, maxFound=%t", foundSample, foundMax)
+	}
+}

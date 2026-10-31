@@ -43,6 +43,7 @@ type LogMatch struct {
 	Time             string `json:"time,omitempty"`
 	Level            string `json:"level"`
 	Content          string `json:"content"`
+	EvidenceID       string `json:"evidence_id,omitempty"`
 }
 type LogCluster struct {
 	Template string   `json:"template"`

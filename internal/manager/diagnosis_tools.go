@@ -342,7 +342,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		return json.Marshal(map[string]any{"entries": entries[start:end], "total": total, "next_offset": end, "has_more": end < total, "notice": "A plan is not completion evidence; use registered raw evidence and complete analysis records."})
 	}
 
-	if req.Name == "run_log_analysis" || req.Name == "export_match_results" {
+	if req.Name == "run_log_analysis" || req.Name == "export_match_results" || req.Name == "query_analysis_results" {
 		return s.runFullLogTool(ctx, j, *i, runID, runtime, req)
 	}
 	if req.Name == "list_directory" || req.Name == "find_files" {
@@ -557,15 +557,15 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		if err != nil {
 			return nil, err
 		}
-		baseCur, err := filepath.EvalSymlinks(curArch.ExtractPath)
+		curLines, _, err := s.readDiagnosisLineWindow(ctx, curArch, req.File, 1, 20000)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read current file %q: %w", req.File, err)
 		}
-		baseBL, err := filepath.EvalSymlinks(baselineArch.ExtractPath)
+		baseLines, _, err := s.readDiagnosisLineWindow(ctx, baselineArch, req.BaselineFile, 1, 20000)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("read baseline file %q: %w", req.BaselineFile, err)
 		}
-		diffRes, err := diagnosis.CompareBaselineFiles(baseCur, baseBL, req.File, req.BaselineFile, j, i)
+		diffRes, err := diagnosis.CompareBaselineLines(curLines, baseLines, req.File, req.BaselineFile, j, i)
 		if err != nil {
 			return nil, err
 		}
@@ -802,14 +802,19 @@ func (s *Server) readDiagnosisLines(ctx context.Context, a *model.LogArchive, fi
 }
 
 func (s *Server) readDiagnosisLineWindow(ctx context.Context, a *model.LogArchive, file string, start, count int) ([]string, bool, error) {
+	lines, more, _, _, err := s.readDiagnosisLineWindowWithDetails(ctx, a, file, start, count)
+	return lines, more, err
+}
+
+func (s *Server) readDiagnosisLineWindowWithDetails(ctx context.Context, a *model.LogArchive, file string, start, count int) ([]string, bool, int, int64, error) {
 	if count < 1 || count > 20000 {
-		return nil, false, errors.New("line window must contain 1..20000 lines")
+		return nil, false, start, 0, errors.New("line window must contain 1..20000 lines")
 	}
 	if a.StorageNodeIP != "" && a.StorageNodePort > 0 && a.StorageNodeID != "manager_primary" {
 		endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/file-content?path=%s&extract_path=%s&start_line=%d&limit=%d", a.StorageNodeIP, a.StorageNodePort, url.QueryEscape(file), url.QueryEscape(a.ExtractPath), start, count)
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 		if err != nil {
-			return nil, false, err
+			return nil, false, start, 0, err
 		}
 		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 		client := s.controlClient
@@ -818,30 +823,36 @@ func (s *Server) readDiagnosisLineWindow(ctx context.Context, a *model.LogArchiv
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			return nil, false, err
+			return nil, false, start, 0, err
 		}
 		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
-			return nil, false, fmt.Errorf("worker read failed: HTTP %d", resp.StatusCode)
+			return nil, false, start, 0, fmt.Errorf("worker read failed: HTTP %d", resp.StatusCode)
 		}
 		var out struct {
-			Lines   []string `json:"lines"`
-			HasMore bool     `json:"has_more"`
+			Lines      []string `json:"lines"`
+			HasMore    bool     `json:"has_more"`
+			StartLine  int      `json:"start_line"`
+			TotalLines int64    `json:"total_lines"`
 		}
 		err = json.NewDecoder(io.LimitReader(resp.Body, 32<<20)).Decode(&out)
-		return out.Lines, out.HasMore, err
+		actualStart := out.StartLine
+		if actualStart == 0 {
+			actualStart = start
+		}
+		return out.Lines, out.HasMore, actualStart, out.TotalLines, err
 	}
 	base, err := filepath.EvalSymlinks(a.ExtractPath)
 	if err != nil {
-		return nil, false, err
+		return nil, false, start, 0, err
 	}
 	full, err := filepath.EvalSymlinks(filepath.Join(base, file))
 	if err != nil {
-		return nil, false, err
+		return nil, false, start, 0, err
 	}
 	if !model.IsSafeSubpath(base, full) {
-		return nil, false, errors.New("unsafe log path")
+		return nil, false, start, 0, errors.New("unsafe log path")
 	}
-	lines, more, _, err := worker.ReadFileLinesWithIndex(full, start, count)
-	return lines, more, err
+	lines, more, actualStart, total, err := worker.ReadFileLinesWithIndexAndStart(full, start, count)
+	return lines, more, actualStart, total, err
 }

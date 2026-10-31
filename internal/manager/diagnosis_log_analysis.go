@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -16,6 +17,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,6 +35,9 @@ func (s *Server) runFullLogTool(ctx context.Context, j *model.DiagnosisJob, issu
 			}
 		}
 		return nil, errors.New("unknown or unauthorized analysis ID")
+	}
+	if req.Name == "query_analysis_results" {
+		return s.queryAnalysisResults(ctx, j, issue, runID, runtime, req)
 	}
 	if !diagnosis.IsFileAllowedForIssue(j, &issue, req.File) || req.File == "" {
 		return nil, errors.New("exact authorized file required")
@@ -101,6 +108,9 @@ func (s *Server) runFullLogTool(ctx context.Context, j *model.DiagnosisJob, issu
 	if e = s.recordLogAnalysis(j.ID, runID, runtime, &record); e != nil {
 		return nil, e
 	}
+	if updated, err := s.store.GetDiagnosis(j.ID); err == nil && updated != nil {
+		j.Evidence = updated.Evidence
+	}
 	return compactLogAnalysis(record)
 }
 func compactLogAnalysis(record model.LogAnalysisRecord) (json.RawMessage, error) {
@@ -122,6 +132,33 @@ func (s *Server) recordLogAnalysis(jobID, runID, runtime string, record *model.L
 		}
 		if len(j.LogAnalyses) >= 64 {
 			return errors.New("analysis history budget reached; reuse existing analysis IDs")
+		}
+		for idx := range record.Result.Preview {
+			m := &record.Result.Preview[idx]
+			if m.Line > 0 && m.Content != "" {
+				ev := newDiagnosisEvidence(record.IssueID, record.File, m.Line, m.Line, m.Content)
+				m.EvidenceID = ev.ID
+				if len(j.Evidence) < 1000 {
+					j.Evidence = append(j.Evidence, ev)
+				}
+			}
+		}
+		for idx := range record.Result.Clusters {
+			cl := &record.Result.Clusters[idx]
+			if cl.First.Line > 0 && cl.First.Content != "" {
+				ev := newDiagnosisEvidence(record.IssueID, record.File, cl.First.Line, cl.First.Line, cl.First.Content)
+				cl.First.EvidenceID = ev.ID
+				if len(j.Evidence) < 1000 {
+					j.Evidence = append(j.Evidence, ev)
+				}
+			}
+			if cl.Last.Line > 0 && cl.Last.Content != "" && cl.Last.Line != cl.First.Line {
+				ev := newDiagnosisEvidence(record.IssueID, record.File, cl.Last.Line, cl.Last.Line, cl.Last.Content)
+				cl.Last.EvidenceID = ev.ID
+				if len(j.Evidence) < 1000 {
+					j.Evidence = append(j.Evidence, ev)
+				}
+			}
 		}
 		j.LogAnalyses = append(j.LogAnalyses, *record)
 		r := record.Result
@@ -173,4 +210,289 @@ func verifyLogDataset(path, expected string) bool {
 	h := sha256.New()
 	_, e = io.Copy(h, f)
 	return e == nil && hex.EncodeToString(h.Sum(nil)) == expected
+}
+
+func (s *Server) queryAnalysisResults(ctx context.Context, j *model.DiagnosisJob, issue model.DiagnosisIssue, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
+	if req.ID == "" {
+		return nil, errors.New("analysis ID required")
+	}
+	var record *model.LogAnalysisRecord
+	for idx := range j.LogAnalyses {
+		if j.LogAnalyses[idx].ID == req.ID {
+			if diagnosis.IsFileAllowedForIssue(j, &issue, j.LogAnalyses[idx].File) {
+				record = &j.LogAnalyses[idx]
+			}
+			break
+		}
+	}
+	if record == nil {
+		return nil, errors.New("unknown or unauthorized analysis ID")
+	}
+
+	mode := strings.ToLower(strings.TrimSpace(req.Mode))
+	if mode == "" {
+		mode = "matches"
+	}
+
+	limit := req.Limit
+	if limit <= 0 {
+		limit = 20
+	}
+	if limit > 100 {
+		limit = 100
+	}
+	offset := req.Offset
+	if offset < 0 {
+		offset = 0
+	}
+
+	switch mode {
+	case "histogram":
+		hist := record.Result.Histogram
+		if hist == nil {
+			hist = map[string]int64{}
+		}
+		qLower := strings.ToLower(strings.TrimSpace(req.Query))
+		resHist := make(map[string]int64)
+		for k, v := range hist {
+			if qLower == "" || strings.Contains(strings.ToLower(k), qLower) {
+				resHist[k] = v
+			}
+		}
+		return json.Marshal(map[string]any{
+			"analysis_id":   record.ID,
+			"file":          record.File,
+			"mode":          "histogram",
+			"total_buckets": len(resHist),
+			"histogram":     resHist,
+		})
+
+	case "traces":
+		traces := record.Result.Traces
+		if traces == nil {
+			traces = map[string]int64{}
+		}
+		type traceItem struct {
+			TraceID string `json:"trace_id"`
+			Count   int64  `json:"count"`
+		}
+		var traceList []traceItem
+		qLower := strings.ToLower(strings.TrimSpace(req.Query))
+		for k, v := range traces {
+			if qLower == "" || strings.Contains(strings.ToLower(k), qLower) {
+				traceList = append(traceList, traceItem{TraceID: k, Count: v})
+			}
+		}
+		sort.Slice(traceList, func(i, j int) bool {
+			if traceList[i].Count != traceList[j].Count {
+				return traceList[i].Count > traceList[j].Count
+			}
+			return traceList[i].TraceID < traceList[j].TraceID
+		})
+		total := len(traceList)
+		hasMore := false
+		paged := []traceItem{}
+		if offset < total {
+			end := offset + limit
+			if end >= total {
+				end = total
+			} else {
+				hasMore = true
+			}
+			paged = traceList[offset:end]
+		}
+		return json.Marshal(map[string]any{
+			"analysis_id": record.ID,
+			"file":        record.File,
+			"mode":        "traces",
+			"total":       total,
+			"offset":      offset,
+			"limit":       limit,
+			"has_more":    hasMore,
+			"traces":      paged,
+		})
+
+	case "clusters":
+		clusters := record.Result.Clusters
+		var filtered []logdata.LogCluster
+		qLower := strings.ToLower(strings.TrimSpace(req.Query))
+		lvlUpper := strings.ToUpper(strings.TrimSpace(req.Level))
+		for _, c := range clusters {
+			if lvlUpper != "" && lvlUpper != "ALL" {
+				if strings.ToUpper(c.First.Level) != lvlUpper && strings.ToUpper(c.Last.Level) != lvlUpper {
+					continue
+				}
+			}
+			if qLower != "" {
+				if !strings.Contains(strings.ToLower(c.Template), qLower) &&
+					!strings.Contains(strings.ToLower(c.First.Content), qLower) &&
+					!strings.Contains(strings.ToLower(c.Last.Content), qLower) {
+					continue
+				}
+			}
+			filtered = append(filtered, c)
+		}
+		sort.Slice(filtered, func(i, j int) bool {
+			return filtered[i].Count > filtered[j].Count
+		})
+		total := len(filtered)
+		hasMore := false
+		paged := []logdata.LogCluster{}
+		if offset < total {
+			end := offset + limit
+			if end >= total {
+				end = total
+			} else {
+				hasMore = true
+			}
+			paged = filtered[offset:end]
+		}
+		return json.Marshal(map[string]any{
+			"analysis_id": record.ID,
+			"file":        record.File,
+			"mode":        "clusters",
+			"total":       total,
+			"offset":      offset,
+			"limit":       limit,
+			"has_more":    hasMore,
+			"clusters":    paged,
+		})
+
+	case "matches":
+		path, err := logdata.ResultPath(s.logAnalysisDir(), record.ResultKey)
+		if err != nil {
+			return nil, err
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return nil, fmt.Errorf("analysis dataset file not found: %w", err)
+		}
+		defer f.Close()
+
+		var re *regexp.Regexp
+		q := strings.TrimSpace(req.Query)
+		if q != "" {
+			if req.IsRegex {
+				re, _ = regexp.Compile("(?i)" + q)
+			}
+		}
+
+		lvlUpper := strings.ToUpper(strings.TrimSpace(req.Level))
+		var startT, endT time.Time
+		if req.StartTime != "" {
+			startT, _ = logdata.ParseTimestamp(req.StartTime, time.UTC)
+		}
+		if req.EndTime != "" {
+			endT, _ = logdata.ParseTimestamp(req.EndTime, time.UTC)
+		}
+
+		scanner := bufio.NewScanner(f)
+		buf := make([]byte, 64*1024)
+		scanner.Buffer(buf, 1024*1024)
+
+		type matchWithEvidence struct {
+			logdata.LogMatch
+			EvidenceID string `json:"evidence_id,omitempty"`
+		}
+
+		var matchedCount int
+		var paged []matchWithEvidence
+		hasMore := false
+
+		for scanner.Scan() {
+			lineBytes := scanner.Bytes()
+			if len(lineBytes) == 0 {
+				continue
+			}
+			var m logdata.LogMatch
+			if err := json.Unmarshal(lineBytes, &m); err != nil {
+				continue
+			}
+
+			if lvlUpper != "" && lvlUpper != "ALL" && strings.ToUpper(m.Level) != lvlUpper {
+				continue
+			}
+			if (!startT.IsZero() || !endT.IsZero()) && m.Time != "" {
+				tLine, ok := logdata.ParseTimestamp(m.Time, time.UTC)
+				if ok {
+					if !startT.IsZero() && tLine.Before(startT) {
+						continue
+					}
+					if !endT.IsZero() && tLine.After(endT) {
+						continue
+					}
+				}
+			}
+			if q != "" {
+				if re != nil {
+					if !re.MatchString(m.Content) {
+						continue
+					}
+				} else {
+					if !strings.Contains(strings.ToLower(m.Content), strings.ToLower(q)) {
+						continue
+					}
+				}
+			}
+
+			if matchedCount >= offset && len(paged) < limit {
+				paged = append(paged, matchWithEvidence{LogMatch: m})
+			} else if matchedCount >= offset+limit {
+				hasMore = true
+				matchedCount++
+				break
+			}
+			matchedCount++
+		}
+
+		// 为当前页匹配行自动登记平台验证证据
+		var evidencesToSave []model.DiagnosisEvidence
+		for idx := range paged {
+			ev := newDiagnosisEvidence(issue.ID, record.File, paged[idx].Line, paged[idx].Line, paged[idx].Content)
+			evidencesToSave = append(evidencesToSave, ev)
+		}
+
+		if len(evidencesToSave) > 0 {
+			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+				for _, sample := range evidencesToSave {
+					duplicate := false
+					for _, old := range job.Evidence {
+						if old.File == sample.File && old.LineStart == sample.LineStart && old.LineEnd == sample.LineEnd && old.SHA256 == sample.SHA256 {
+							duplicate = true
+							break
+						}
+					}
+					if !duplicate && len(job.Evidence) < 1000 {
+						job.Evidence = append(job.Evidence, sample)
+					}
+				}
+				return nil
+			})
+			jobFresh, _ := s.store.GetDiagnosis(j.ID)
+			if jobFresh != nil {
+				for idx := range paged {
+					for _, ev := range jobFresh.Evidence {
+						if ev.File == record.File && ev.LineStart == paged[idx].Line && ev.LineEnd == paged[idx].Line {
+							paged[idx].EvidenceID = ev.ID
+							break
+						}
+					}
+				}
+			}
+		}
+
+		return json.Marshal(map[string]any{
+			"analysis_id": record.ID,
+			"file":        record.File,
+			"mode":        "matches",
+			"offset":      offset,
+			"limit":       limit,
+			"count":       len(paged),
+			"has_more":    hasMore,
+			"matches":     paged,
+		})
+
+	default:
+		return nil, fmt.Errorf("unsupported mode %q for query_analysis_results; supported modes: matches, clusters, histogram, traces", mode)
+	}
 }

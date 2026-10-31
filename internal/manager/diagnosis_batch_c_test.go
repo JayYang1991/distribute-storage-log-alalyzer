@@ -206,6 +206,9 @@ func TestBatchC_ManagerTools(t *testing.T) {
 	if tlOut.Total == 0 || len(tlOut.Events) == 0 {
 		t.Fatalf("expected timeline events, got total=%d", tlOut.Total)
 	}
+	if tlOut.Events[0].EvidenceID == "" {
+		t.Errorf("expected timeline event evidence_id to be populated")
+	}
 	if tlOut.ClockSyncStatus != "unsynchronized_or_unknown" {
 		t.Errorf("expected unsynchronized_or_unknown, got %s", tlOut.ClockSyncStatus)
 	}
@@ -227,6 +230,9 @@ func TestBatchC_ManagerTools(t *testing.T) {
 	}
 	if trOut.TraceID != "req-tx-101" {
 		t.Errorf("expected trace ID req-tx-101, got %s", trOut.TraceID)
+	}
+	if len(trOut.Stages) > 0 && trOut.Stages[0].EvidenceID == "" {
+		t.Errorf("expected trace stage evidence_id to be populated")
 	}
 	if trOut.RetriesDetected == 0 {
 		t.Errorf("expected RetriesDetected > 0, got %d", trOut.RetriesDetected)

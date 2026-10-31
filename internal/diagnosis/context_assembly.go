@@ -30,5 +30,21 @@ func compactInitialHistory(t Task) Task {
 		}
 		t.Squad = &sc
 	}
+	if len(t.Tools) > 0 {
+		compactedTools := make([]ToolDefinition, len(t.Tools))
+		for n, tool := range t.Tools {
+			copyTool := tool
+			copyTool.Description = ""
+			if len(copyTool.Parameters) > 0 {
+				params := make(map[string]string, len(copyTool.Parameters))
+				for k := range copyTool.Parameters {
+					params[k] = ""
+				}
+				copyTool.Parameters = params
+			}
+			compactedTools[n] = copyTool
+		}
+		t.Tools = compactedTools
+	}
 	return t
 }

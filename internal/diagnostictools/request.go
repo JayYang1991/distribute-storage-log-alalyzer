@@ -29,6 +29,8 @@ type ToolRequest struct {
 	Verification             *model.DiagnosisFollowup        `json:"verification,omitempty"`
 	Path                     string                          `json:"path,omitempty"`
 	Pattern                  string                          `json:"pattern,omitempty"`
+	GroupBy                  string                          `json:"group_by,omitempty"`
+	MetricField              string                          `json:"metric_field,omitempty"`
 	Recursive                bool                            `json:"recursive,omitempty"`
 	Offset                   int                             `json:"offset,omitempty"`
 	Limit                    int                             `json:"limit,omitempty"`
@@ -42,6 +44,11 @@ type ToolRequest struct {
 	Level                    string                          `json:"level,omitempty"`
 	StartTime                string                          `json:"start_time,omitempty"`
 	EndTime                  string                          `json:"end_time,omitempty"`
+	ContextLines             int                             `json:"context_lines,omitempty"`
+	WindowSec                int                             `json:"window_sec,omitempty"`
+	TopK                     int                             `json:"top_k,omitempty"`
+	SortBy                   string                          `json:"sort_by,omitempty"`
+	Process                  string                          `json:"process,omitempty"`
 	FileB                    string                          `json:"file_b,omitempty"`
 	StartLineB               int                             `json:"start_line_b,omitempty"`
 	LineCount                int                             `json:"line_count,omitempty"`

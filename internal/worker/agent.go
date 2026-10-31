@@ -87,6 +87,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/storage/extract-logs", a.handleStorageExtractLogs)
 	mux.HandleFunc("/api/worker/storage/files", a.handleStorageFiles)
 	mux.HandleFunc("/api/worker/storage/tree-nodes", a.handleStorageTreeNodes)
+	mux.HandleFunc("/api/worker/storage/structured-query", a.handleStorageStructuredQuery)
 	mux.HandleFunc("/api/worker/chart/execute", a.handleChartExecute)
 	mux.HandleFunc("/api/worker/decommission", a.handleDecommission)
 	mux.HandleFunc("/api/worker/upgrade", a.handleUpgrade)
@@ -655,7 +656,7 @@ func (a *Agent) handleStorageFileContent(w http.ResponseWriter, r *http.Request)
 	startLine, _ := strconv.Atoi(r.URL.Query().Get("start_line"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 
-	lines, hasMore, totalLines, err := ReadFileLinesWithIndex(fullPath, startLine, limit)
+	lines, hasMore, actualStart, totalLines, err := ReadFileLinesWithIndexAndStart(fullPath, startLine, limit)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("无法读取文件: %v", err), http.StatusInternalServerError)
 		return
@@ -663,7 +664,7 @@ func (a *Agent) handleStorageFileContent(w http.ResponseWriter, r *http.Request)
 
 	respMap := map[string]interface{}{
 		"file_path":  relPath,
-		"start_line": startLine,
+		"start_line": actualStart,
 		"line_count": len(lines),
 		"lines":      lines,
 		"has_more":   hasMore,
@@ -928,6 +929,111 @@ func (a *Agent) handleStorageScanFile(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-File-Size", strconv.FormatInt(infoAfter.Size(), 10))
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(respBytes)
+}
+
+type WorkerStructuredQueryRequest struct {
+	ExtractPath string   `json:"extract_path"`
+	Tool        string   `json:"tool"`
+	Allowed     []string `json:"allowed"`
+	File        string   `json:"file,omitempty"`
+	Query       string   `json:"query,omitempty"`
+	TraceID     string   `json:"trace_id,omitempty"`
+	Entity      string   `json:"entity,omitempty"`
+	MetricName  string   `json:"metric_name,omitempty"`
+	Device      string   `json:"device,omitempty"`
+	Aggregation string   `json:"aggregation,omitempty"`
+	StepSec     int      `json:"step_sec,omitempty"`
+	StartTime   string   `json:"start_time,omitempty"`
+	EndTime     string   `json:"end_time,omitempty"`
+	Level       string   `json:"level,omitempty"`
+	Offset      int      `json:"offset,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	Timestamp   string   `json:"timestamp,omitempty"`
+	WindowSec   int      `json:"window_sec,omitempty"`
+	Pattern     string   `json:"pattern,omitempty"`
+	GroupBy     string   `json:"group_by,omitempty"`
+	MetricField string   `json:"metric_field,omitempty"`
+	TopK        int      `json:"top_k,omitempty"`
+	SortBy      string   `json:"sort_by,omitempty"`
+	Process     string   `json:"process,omitempty"`
+}
+
+func (a *Agent) handleStorageStructuredQuery(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req WorkerStructuredQueryRequest
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(&req); err != nil {
+		http.Error(w, "invalid request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+	if req.ExtractPath == "" {
+		http.Error(w, "extract_path is required", http.StatusBadRequest)
+		return
+	}
+
+	baseDir, err := filepath.EvalSymlinks(req.ExtractPath)
+	if err != nil {
+		http.Error(w, "eval extract_path failed: "+err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	targetFiles := req.Allowed
+	if req.File != "" {
+		targetFiles = []string{req.File}
+	}
+
+	var result any
+	switch req.Tool {
+	case "list_metrics":
+		result, err = ListMetricsCatalog(baseDir, targetFiles)
+	case "query_metrics":
+		result, err = QueryMetricsStream(r.Context(), baseDir, req.File, req.MetricName, req.Device, req.StartTime, req.EndTime, req.Aggregation, req.StepSec, req.Limit)
+	case "resolve_entity":
+		result = ResolveEntity(baseDir, targetFiles, req.Entity)
+	case "query_event_timeline":
+		var cov TimelineCoverage
+		events, total, hasMore, qErr := QueryEventTimelineWithCoverage(baseDir, targetFiles, req.Query, req.StartTime, req.EndTime, req.Level, req.Offset, req.Limit, &cov)
+		err = qErr
+		if err == nil {
+			result = map[string]any{
+				"total":             total,
+				"offset":            req.Offset,
+				"limit":             req.Limit,
+				"has_more":          hasMore,
+				"events":            events,
+				"clock_sync_status": "unsynchronized_or_unknown",
+				"coverage":          cov,
+				"scan_complete":     true,
+				"coverage_warning":  "Unparseable timestamps are excluded; missing timezone assumes UTC for sorting. Keyword-filtered coverage is not whole-archive health evidence.",
+				"causality_warning": "without clock synchronization evidence, millisecond-level cross-node ordering must NOT be assumed as definitive causal sequence",
+			}
+		}
+	case "trace_request":
+		result, err = TraceRequestAggregator(baseDir, targetFiles, req.TraceID, req.Offset, req.Limit)
+	case "query_perf_hotspots":
+		result, err = QueryPerfHotspots(baseDir, targetFiles, req.File, req.TopK, req.SortBy, req.Process)
+	case "read_log_by_time":
+		result, err = ReadLogByTimeWorker(baseDir, req.File, req.Timestamp, req.WindowSec, req.Limit)
+	case "aggregate_log_pattern":
+		result, err = AggregateLogPatternWorker(baseDir, req.File, req.Pattern, req.GroupBy, req.MetricField, req.Aggregation, req.Limit)
+	default:
+		http.Error(w, "unsupported structured tool: "+req.Tool, http.StatusBadRequest)
+		return
+	}
+
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(result)
 }
 
 // handleStorageDownloadArchive 下载业务节点硬盘上暂存的原日志归档压缩包

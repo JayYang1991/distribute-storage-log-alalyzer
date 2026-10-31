@@ -26,7 +26,7 @@ func ToolCategory(toolName string) string {
 	switch toolName {
 	case "plan_log_analysis", "list_directory", "find_files", "list_tools", "list_specialists", "list_collaborators", "list_metrics", "search_diagnostic_knowledge", "discover_baselines", "read_blackboard", "list_component_logs":
 		return "metadata"
-	case "run_log_analysis", "export_match_results", "search_logs", "global_search", "read_log_context", "get_log_statistics", "query_metrics", "compare_files", "compare_time_ranges", "compare_scopes", "query_event_timeline", "trace_request", "compare_baseline", "find_evidence":
+	case "run_log_analysis", "export_match_results", "query_analysis_results", "search_logs", "global_search", "read_log_context", "read_log_by_time", "aggregate_log_pattern", "query_perf_hotspots", "get_log_statistics", "query_metrics", "compare_files", "compare_time_ranges", "compare_scopes", "query_event_timeline", "trace_request", "compare_baseline", "find_evidence":
 		return "scanning"
 	case "request_verification", "spawn_specialist_inquiry", "request_additional_evidence", "post_blackboard_event", "post_blackboard_hypothesis":
 		return "collaboration"
@@ -112,7 +112,7 @@ func GenerateScopedCacheKey(archiveID, fileVersion, ruleVersion, scopeHash, quer
 }
 
 // SearchDiagnosticKnowledge queries local fault rules, glossaries, noise rules, and manual knowledge.
-func SearchDiagnosticKnowledge(rules []*model.Rule, glossary []model.AIGlossaryTerm, noiseRules []model.AINoiseRule, agentKnowledge string, query, component, version, errorCode, configKey string, limit int) ([]model.DiagnosticKnowledgeItem, error) {
+func SearchDiagnosticKnowledge(rules []*model.Rule, glossary []model.AIGlossaryTerm, noiseRules []model.AINoiseRule, agentKnowledge string, query, component, version, errorCode, configKey string, limit int, extraKnowledge ...model.DiagnosticKnowledgeItem) ([]model.DiagnosticKnowledgeItem, error) {
 	if limit <= 0 {
 		limit = 10
 	}
@@ -237,6 +237,30 @@ func SearchDiagnosticKnowledge(rules []*model.Rule, glossary []model.AIGlossaryT
 		}
 	}
 
+	// 5. Search extra knowledge cards (e.g. LogKB source knowledge)
+	for _, item := range extraKnowledge {
+		text := fmt.Sprintf("%s %s %s %s %s", item.Key, item.Title, item.Content, item.Suggestion, strings.Join(item.ApplicableServices, " "))
+		if qLower != "" && !matchScore(text, qLower) {
+			continue
+		}
+		if compLower != "" && len(item.ApplicableServices) > 0 {
+			compMatch := false
+			for _, s := range item.ApplicableServices {
+				if matchScore(s, compLower) {
+					compMatch = true
+					break
+				}
+			}
+			if !compMatch {
+				continue
+			}
+		}
+		if errLower != "" && !matchScore(text, errLower) {
+			continue
+		}
+		results = append(results, item)
+	}
+
 	// Truncate to limit
 	if len(results) > limit {
 		results = results[:limit]
@@ -325,15 +349,6 @@ func DiscoverBaselines(currentArchive *model.LogArchive, allArchives []*model.Lo
 
 // CompareBaselineFiles performs a secure diff between the current archive and an authorized baseline archive.
 func CompareBaselineFiles(baseCurrent, baseBaseline, fileCurrent, fileBaseline string, j *model.DiagnosisJob, issue *model.DiagnosisIssue) (map[string]any, error) {
-	// Verify current file against security policy for this issue
-	if !IsFileAllowedForIssue(j, issue, fileCurrent) {
-		return nil, fmt.Errorf("current file %q is outside authorized scope", fileCurrent)
-	}
-	// Verify baseline file against security policy for this issue
-	if !IsFileAllowedForIssue(j, issue, fileBaseline) {
-		return nil, fmt.Errorf("baseline file %q is outside authorized scope", fileBaseline)
-	}
-
 	fullCur := filepath.Join(baseCurrent, fileCurrent)
 	fullBase := filepath.Join(baseBaseline, fileBaseline)
 
@@ -348,6 +363,19 @@ func CompareBaselineFiles(baseCurrent, baseBaseline, fileCurrent, fileBaseline s
 
 	curLines := strings.Split(string(curBytes), "\n")
 	baseLines := strings.Split(string(baseBytes), "\n")
+	return CompareBaselineLines(curLines, baseLines, fileCurrent, fileBaseline, j, issue)
+}
+
+// CompareBaselineLines compares line sets between current and baseline files.
+func CompareBaselineLines(curLines, baseLines []string, fileCurrent, fileBaseline string, j *model.DiagnosisJob, issue *model.DiagnosisIssue) (map[string]any, error) {
+	// Verify current file against security policy for this issue
+	if !IsFileAllowedForIssue(j, issue, fileCurrent) {
+		return nil, fmt.Errorf("current file %q is outside authorized scope", fileCurrent)
+	}
+	// Verify baseline file against security policy for this issue
+	if !IsFileAllowedForIssue(j, issue, fileBaseline) {
+		return nil, fmt.Errorf("baseline file %q is outside authorized scope", fileBaseline)
+	}
 
 	// Compare lines
 	curMap := make(map[string]bool)

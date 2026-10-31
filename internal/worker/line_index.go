@@ -249,21 +249,65 @@ func saveLineIndexToDisk(idxPath string, idx *SparseLineIndex) error {
 	return os.Rename(tmpPath, idxPath)
 }
 
+func countFileLinesFast(filePath string) int64 {
+	f, err := os.Open(filePath)
+	if err != nil {
+		return 0
+	}
+	defer f.Close()
+	var count int64
+	buf := make([]byte, 64*1024)
+	lastByte := byte('\n')
+	for {
+		n, err := f.Read(buf)
+		if n > 0 {
+			count += int64(bytes.Count(buf[:n], []byte{'\n'}))
+			lastByte = buf[n-1]
+		}
+		if err != nil {
+			break
+		}
+	}
+	if lastByte != '\n' {
+		count++
+	}
+	return count
+}
+
 // ReadFileLinesWithIndex 结合稀疏行号索引，实现任意行号秒级直达读取
 func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []string, hasMore bool, totalLines int64, err error) {
+	lines, hasMore, _, totalLines, err = ReadFileLinesWithIndexAndStart(filePath, startLine, limit)
+	return lines, hasMore, totalLines, err
+}
+
+// ReadFileLinesWithIndexAndStart 结合稀疏行号索引读取行，并返回实际计算后的绝对起始行号 (支持负数尾部倒读)
+func ReadFileLinesWithIndexAndStart(filePath string, startLine, limit int) (lines []string, hasMore bool, actualStart int, totalLines int64, err error) {
 	// limit <= 0 表示读取全量（单次上限 100,000 行），支持完整加载数万行表格
 	if limit <= 0 {
 		limit = 100000
 	} else if limit > 100000 {
 		limit = 100000
 	}
-	if startLine <= 0 {
+	if startLine < 0 {
+		idx, _ := GetOrBuildLineIndex(filePath)
+		if idx != nil && idx.TotalLines > 0 {
+			totalLines = idx.TotalLines
+		} else {
+			totalLines = countFileLinesFast(filePath)
+		}
+		actual := int(totalLines) + startLine + 1
+		if actual < 1 {
+			actual = 1
+		}
+		startLine = actual
+	} else if startLine == 0 {
 		startLine = 1
 	}
+	actualStart = startLine
 
 	f, err := os.Open(filePath)
 	if err != nil {
-		return nil, false, 0, err
+		return nil, false, 0, 0, err
 	}
 	defer f.Close()
 
@@ -329,7 +373,7 @@ func ReadFileLinesWithIndex(filePath string, startLine, limit int) (lines []stri
 		hasMore = true
 	}
 
-	return lines, hasMore, totalLines, nil
+	return lines, hasMore, actualStart, totalLines, nil
 }
 
 // ComputeChunkStartLines 毫秒级预计算各分块在原始文件中的绝对起始行号 (1-indexed)

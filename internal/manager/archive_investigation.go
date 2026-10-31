@@ -1,17 +1,165 @@
 package manager
 
 import (
+	"bytes"
 	"context"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
 
+func (s *Server) isRemoteStorageArchive(a *model.LogArchive) bool {
+	return a != nil && a.StorageNodeIP != "" && a.StorageNodePort > 0 && a.StorageNodeID != "manager_primary"
+}
+
+func (s *Server) forwardStructuredQueryToWorker(ctx context.Context, archive *model.LogArchive, tool string, allowed []string, req diagnosis.ToolRequest) ([]byte, error) {
+	payload := map[string]any{
+		"extract_path": archive.ExtractPath,
+		"tool":         tool,
+		"allowed":      allowed,
+		"file":         req.File,
+		"query":        req.Query,
+		"trace_id":     req.TraceID,
+		"entity":       req.Entity,
+		"metric_name":  req.Metric,
+		"device":       req.Device,
+		"aggregation":  req.Aggregation,
+		"step_sec":     req.StepSeconds,
+		"start_time":   req.StartTime,
+		"end_time":     req.EndTime,
+		"level":        req.Level,
+		"offset":       req.Offset,
+		"limit":        req.Limit,
+		"timestamp":    req.Timestamp,
+		"window_sec":   req.WindowSec,
+		"pattern":      req.Pattern,
+		"group_by":     req.GroupBy,
+		"metric_field": req.MetricField,
+		"top_k":        req.TopK,
+		"sort_by":      req.SortBy,
+		"process":      req.Process,
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
+	}
+	endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/structured-query", archive.StorageNodeIP, archive.StorageNodePort)
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(data))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+
+	client := s.controlClient
+	if client == nil {
+		client = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := client.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("worker structured query failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("worker structured query HTTP %d: %s", resp.StatusCode, string(errBody))
+	}
+	return io.ReadAll(io.LimitReader(resp.Body, 32<<20))
+}
+
 func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJob, i *model.DiagnosisIssue, archive *model.LogArchive, allowed []string, req diagnosis.ToolRequest, budgetWarning string) (json.RawMessage, error) {
+	if s.isRemoteStorageArchive(archive) && req.Name != "search_diagnostic_knowledge" {
+		respBytes, err := s.forwardStructuredQueryToWorker(ctx, archive, req.Name, allowed, req)
+		if err != nil {
+			return nil, err
+		}
+		if req.Name == "query_event_timeline" {
+			var tlOut struct {
+				Events []diagnosis.TimelineEvent `json:"events"`
+			}
+			if json.Unmarshal(respBytes, &tlOut) == nil && len(tlOut.Events) > 0 {
+				var newEvs []model.DiagnosisEvidence
+				for idx := range tlOut.Events {
+					ev := newDiagnosisEvidence(i.ID, tlOut.Events[idx].File, tlOut.Events[idx].LineNumber, tlOut.Events[idx].LineNumber, tlOut.Events[idx].Content)
+					tlOut.Events[idx].EvidenceID = ev.ID
+					newEvs = append(newEvs, ev)
+				}
+				if len(newEvs) > 0 && j != nil {
+					_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+						for _, ev := range newEvs {
+							if len(job.Evidence) < 1000 {
+								job.Evidence = append(job.Evidence, ev)
+							}
+						}
+						return nil
+					})
+					j.Evidence = append(j.Evidence, newEvs...)
+				}
+				var fullMap map[string]any
+				if json.Unmarshal(respBytes, &fullMap) == nil {
+					fullMap["events"] = tlOut.Events
+					return json.Marshal(fullMap)
+				}
+			}
+		} else if req.Name == "trace_request" {
+			var trOut diagnosis.RequestTraceResult
+			if json.Unmarshal(respBytes, &trOut) == nil {
+				var traceEvs []model.DiagnosisEvidence
+				for idx := range trOut.Stages {
+					ev := newDiagnosisEvidence(i.ID, trOut.Stages[idx].File, trOut.Stages[idx].LineNumber, trOut.Stages[idx].LineNumber, trOut.Stages[idx].Content)
+					trOut.Stages[idx].EvidenceID = ev.ID
+					traceEvs = append(traceEvs, ev)
+				}
+				for idx := range trOut.FailurePoints {
+					ev := newDiagnosisEvidence(i.ID, trOut.FailurePoints[idx].File, trOut.FailurePoints[idx].LineNumber, trOut.FailurePoints[idx].LineNumber, trOut.FailurePoints[idx].Content)
+					trOut.FailurePoints[idx].EvidenceID = ev.ID
+					traceEvs = append(traceEvs, ev)
+				}
+				if len(traceEvs) > 0 && j != nil {
+					_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+						for _, ev := range traceEvs {
+							if len(job.Evidence) < 1000 {
+								job.Evidence = append(job.Evidence, ev)
+							}
+						}
+						return nil
+					})
+					j.Evidence = append(j.Evidence, traceEvs...)
+				}
+				return json.Marshal(trOut)
+			}
+		} else if req.Name == "query_perf_hotspots" {
+			var perfOut diagnosis.PerfHotspotResult
+			if json.Unmarshal(respBytes, &perfOut) == nil && len(perfOut.TopFunctions) > 0 {
+				topFn := perfOut.TopFunctions[0]
+				evText := fmt.Sprintf("perf hotspot: %s (self=%.2f%%, total=%.2f%%, samples=%d) in %s", topFn.Name, topFn.SelfPercent, topFn.TotalPercent, topFn.SelfSamples, req.File)
+				ev := newDiagnosisEvidence(i.ID, req.File, 1, 1, evText)
+				perfOut.EvidenceID = ev.ID
+				if j != nil {
+					_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+						if len(job.Evidence) < 1000 {
+							job.Evidence = append(job.Evidence, ev)
+						}
+						return nil
+					})
+					j.Evidence = append(j.Evidence, ev)
+				}
+				return json.Marshal(perfOut)
+			}
+		}
+		return respBytes, nil
+	}
 	if req.Name == "list_metrics" {
 		base, err := filepath.EvalSymlinks(archive.ExtractPath)
 		if err != nil {
@@ -75,6 +223,23 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 		if err != nil {
 			return nil, err
 		}
+		var newEvs []model.DiagnosisEvidence
+		for idx := range events {
+			ev := newDiagnosisEvidence(i.ID, events[idx].File, events[idx].LineNumber, events[idx].LineNumber, events[idx].Content)
+			events[idx].EvidenceID = ev.ID
+			newEvs = append(newEvs, ev)
+		}
+		if len(newEvs) > 0 && j != nil {
+			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+				for _, ev := range newEvs {
+					if len(job.Evidence) < 1000 {
+						job.Evidence = append(job.Evidence, ev)
+					}
+				}
+				return nil
+			})
+			j.Evidence = append(j.Evidence, newEvs...)
+		}
 		return json.Marshal(map[string]any{
 			"total":             total,
 			"offset":            req.Offset,
@@ -107,7 +272,63 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 		if err != nil {
 			return nil, err
 		}
+		var traceEvs []model.DiagnosisEvidence
+		if traceRes != nil {
+			for idx := range traceRes.Stages {
+				ev := newDiagnosisEvidence(i.ID, traceRes.Stages[idx].File, traceRes.Stages[idx].LineNumber, traceRes.Stages[idx].LineNumber, traceRes.Stages[idx].Content)
+				traceRes.Stages[idx].EvidenceID = ev.ID
+				traceEvs = append(traceEvs, ev)
+			}
+			for idx := range traceRes.FailurePoints {
+				ev := newDiagnosisEvidence(i.ID, traceRes.FailurePoints[idx].File, traceRes.FailurePoints[idx].LineNumber, traceRes.FailurePoints[idx].LineNumber, traceRes.FailurePoints[idx].Content)
+				traceRes.FailurePoints[idx].EvidenceID = ev.ID
+				traceEvs = append(traceEvs, ev)
+			}
+		}
+		if len(traceEvs) > 0 && j != nil {
+			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+				for _, ev := range traceEvs {
+					if len(job.Evidence) < 1000 {
+						job.Evidence = append(job.Evidence, ev)
+					}
+				}
+				return nil
+			})
+			j.Evidence = append(j.Evidence, traceEvs...)
+		}
 		return json.Marshal(traceRes)
+	}
+	if req.Name == "query_perf_hotspots" {
+		if req.File == "" {
+			return nil, errors.New("file is required for query_perf_hotspots")
+		}
+		if !diagnosis.IsFileAllowedForIssue(j, i, req.File) {
+			return nil, errors.New("file outside assigned component scope")
+		}
+		base, err := filepath.EvalSymlinks(archive.ExtractPath)
+		if err != nil {
+			return nil, err
+		}
+		perfRes, err := diagnosis.QueryPerfHotspots(base, allowed, req.File, req.TopK, req.SortBy, req.Process)
+		if err != nil {
+			return nil, err
+		}
+		if perfRes != nil && len(perfRes.TopFunctions) > 0 {
+			topFn := perfRes.TopFunctions[0]
+			evText := fmt.Sprintf("perf hotspot: %s (self=%.2f%%, total=%.2f%%, samples=%d) in %s", topFn.Name, topFn.SelfPercent, topFn.TotalPercent, topFn.SelfSamples, req.File)
+			ev := newDiagnosisEvidence(i.ID, req.File, 1, 1, evText)
+			perfRes.EvidenceID = ev.ID
+			if j != nil {
+				_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+					if len(job.Evidence) < 1000 {
+						job.Evidence = append(job.Evidence, ev)
+					}
+					return nil
+				})
+				j.Evidence = append(j.Evidence, ev)
+			}
+		}
+		return json.Marshal(perfRes)
 	}
 	if req.Name == "search_diagnostic_knowledge" {
 		rules, _ := s.store.ListRules()
@@ -120,7 +341,64 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 				break
 			}
 		}
-		items, err := diagnosis.SearchDiagnosticKnowledge(rules, glossary, noiseRules, agentKnowledge, req.Query, req.Component, req.SoftwareVersion, req.ErrorCode, req.ConfigKey, req.Limit)
+		var extraKB []model.DiagnosticKnowledgeItem
+		kbPaths := []string{
+			filepath.Join(s.cfg.DataDir, "logkb"),
+			"tools/logkb/testdata",
+			"../../tools/logkb/testdata",
+		}
+		for _, dir := range kbPaths {
+			entries, _ := os.ReadDir(dir)
+			for _, e := range entries {
+				if strings.HasSuffix(e.Name(), ".json") && strings.Contains(e.Name(), "card") {
+					data, err := os.ReadFile(filepath.Join(dir, e.Name()))
+					if err == nil {
+						var card struct {
+							CardID           string   `json:"card_id"`
+							RepoID           string   `json:"repo_id"`
+							Module           string   `json:"module"`
+							SourceCommit     string   `json:"source_commit"`
+							ProductVersions  []string `json:"product_versions"`
+							Log              struct {
+								RawFormat string `json:"raw_format"`
+								Level     string `json:"level"`
+							} `json:"log"`
+							DirectTrigger struct {
+								Text string `json:"text"`
+							} `json:"direct_trigger"`
+							CandidateCauses []struct {
+								Description string `json:"description"`
+							} `json:"candidate_causes"`
+							RecoverySuggestions []string `json:"recovery_suggestions"`
+						}
+						if json.Unmarshal(data, &card) == nil && card.CardID != "" {
+							suggestion := ""
+							if len(card.CandidateCauses) > 0 {
+								suggestion = card.CandidateCauses[0].Description
+							}
+							if len(card.RecoverySuggestions) > 0 {
+								if suggestion != "" {
+									suggestion += "; 建议: " + strings.Join(card.RecoverySuggestions, ", ")
+								} else {
+									suggestion = strings.Join(card.RecoverySuggestions, ", ")
+								}
+							}
+							extraKB = append(extraKB, model.DiagnosticKnowledgeItem{
+								Source:             "logkb",
+								Key:                card.CardID,
+								Title:              card.Log.RawFormat,
+								Content:            fmt.Sprintf("[%s/%s] %s: %s", card.RepoID, card.Module, card.Log.RawFormat, card.DirectTrigger.Text),
+								ApplicableServices: []string{card.RepoID, card.Module},
+								ApplicableVersion:  card.SourceCommit,
+								KnowledgeVersion:   "logkb.card/v1",
+								Suggestion:         suggestion,
+							})
+						}
+					}
+				}
+			}
+		}
+		items, err := diagnosis.SearchDiagnosticKnowledge(rules, glossary, noiseRules, agentKnowledge, req.Query, req.Component, req.SoftwareVersion, req.ErrorCode, req.ConfigKey, req.Limit, extraKB...)
 		if err != nil {
 			return nil, err
 		}
@@ -140,7 +418,7 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 
 func isStructuredArchiveTool(name string) bool {
 	switch name {
-	case "list_metrics", "query_metrics", "resolve_entity", "query_event_timeline", "trace_request", "search_diagnostic_knowledge":
+	case "list_metrics", "query_metrics", "resolve_entity", "query_event_timeline", "trace_request", "query_perf_hotspots", "search_diagnostic_knowledge":
 		return true
 	}
 	return false
@@ -224,49 +502,275 @@ func (s *Server) archiveEvidenceTool(ctx context.Context, j *model.DiagnosisJob,
 			details["aggregations_omitted"] = true
 		}
 		coverage += "; totals apply to this file batch and time filter only; follow pagination; absent hits do not prove health"
-		for _, hit := range out.Hits {
-			found := false
-			for _, f := range allowed {
-				if filepath.Clean(f) == filepath.Clean(hit.FilePath) {
-					found = true
+		if req.ContextLines > 0 {
+			cLines := req.ContextLines
+			if cLines > 10 {
+				cLines = 10
+			}
+			details["context_lines"] = cLines
+			hitsByFile := make(map[string][]int64)
+			for _, hit := range out.Hits {
+				found := false
+				for _, f := range allowed {
+					if filepath.Clean(f) == filepath.Clean(hit.FilePath) {
+						found = true
+						break
+					}
+				}
+				if found && hit.LineNumber >= 1 {
+					hitsByFile[hit.FilePath] = append(hitsByFile[hit.FilePath], hit.LineNumber)
 				}
 			}
-			if !found || hit.LineNumber < 1 {
-				details["samples_omitted"] = true
-				continue
+			for fPath, lineNums := range hitsByFile {
+				sort.Slice(lineNums, func(a, b int) bool { return lineNums[a] < lineNums[b] })
+				type interval struct {
+					start int64
+					end   int64
+				}
+				var intervals []interval
+				for _, l := range lineNums {
+					st := l - int64(cLines)
+					if st < 1 {
+						st = 1
+					}
+					ed := l + int64(cLines)
+					if len(intervals) > 0 && st <= intervals[len(intervals)-1].end+1 {
+						if ed > intervals[len(intervals)-1].end {
+							intervals[len(intervals)-1].end = ed
+						}
+					} else {
+						intervals = append(intervals, interval{start: st, end: ed})
+					}
+				}
+				for _, iv := range intervals {
+					cnt := int(iv.end - iv.start + 1)
+					if cnt > 100 {
+						cnt = 100
+					}
+					cLinesRead, _, _, _, rErr := s.readDiagnosisLineWindowWithDetails(ctx, archive, fPath, int(iv.start), cnt)
+					if rErr == nil && len(cLinesRead) > 0 {
+						ctxText := strings.Join(cLinesRead, "\n")
+						if len(ctxText) <= 16000 {
+							samples = append(samples, newDiagnosisEvidence(i.ID, fPath, iv.start, iv.start+int64(len(cLinesRead))-1, ctxText))
+						}
+					}
+				}
 			}
-			if len(hit.Content) > 16000 {
-				details["samples_omitted"] = true
-				continue
-			} // Do not silently label truncated text as complete evidence.
-			samples = append(samples, newDiagnosisEvidence(i.ID, hit.FilePath, hit.LineNumber, hit.LineNumber, hit.Content))
+		} else {
+			for _, hit := range out.Hits {
+				found := false
+				for _, f := range allowed {
+					if filepath.Clean(f) == filepath.Clean(hit.FilePath) {
+						found = true
+						break
+					}
+				}
+				if !found || hit.LineNumber < 1 {
+					details["samples_omitted"] = true
+					continue
+				}
+				if len(hit.Content) > 16000 {
+					details["samples_omitted"] = true
+					continue
+				} // Do not silently label truncated text as complete evidence.
+				samples = append(samples, newDiagnosisEvidence(i.ID, hit.FilePath, hit.LineNumber, hit.LineNumber, hit.Content))
+			}
 		}
 	case "read_log_context":
-		if req.File == "" || req.StartLine < 1 {
-			return nil, errors.New("file and positive 64-bit start_line required")
+		if req.File == "" || req.StartLine == 0 {
+			return nil, errors.New("file and non-zero start_line required")
 		}
-		lines, more, e := s.readDiagnosisLines(ctx, archive, req.File, req.StartLine)
+		count := req.LineCount
+		if count <= 0 || count > 100 {
+			count = 100
+		}
+		lines, more, actualStart, totalLines, e := s.readDiagnosisLineWindowWithDetails(ctx, archive, req.File, req.StartLine, count)
 		if e != nil {
 			return nil, e
-		}
-		if req.LineCount < 0 || req.LineCount > 100 {
-			return nil, errors.New("line_count must be 1..100 or omitted")
-		}
-		if req.LineCount > 0 && len(lines) > req.LineCount {
-			lines, more = lines[:req.LineCount], true
 		}
 		text := strings.Join(lines, "\n")
 		if len(text) > 64000 {
 			return nil, errors.New("log context exceeds 64 KiB; use search")
 		}
 		if len(lines) > 0 {
-			samples = append(samples, newDiagnosisEvidence(i.ID, req.File, int64(req.StartLine), int64(req.StartLine+len(lines)-1), text))
+			samples = append(samples, newDiagnosisEvidence(i.ID, req.File, int64(actualStart), int64(actualStart+len(lines)-1), text))
 		}
-		coverage = fmt.Sprintf("100-line window; has_more=%t", more)
+		coverage = fmt.Sprintf("window %d lines; has_more=%t", len(lines), more)
 		details["has_more"] = more
-		if more {
-			details["next_start_line"] = req.StartLine + len(lines)
+		details["actual_start_line"] = actualStart
+		if totalLines > 0 {
+			details["total_lines"] = totalLines
 		}
+		if more {
+			details["next_start_line"] = actualStart + len(lines)
+		}
+	case "read_log_by_time":
+		targetFile := req.File
+		if targetFile == "" && req.Entity != "" {
+			base, bErr := filepath.EvalSymlinks(archive.ExtractPath)
+			if bErr == nil {
+				res := diagnosis.ResolveEntity(base, allowed, req.Entity)
+				if len(res.Candidates) > 0 && len(res.Candidates[0].RelevantFiles) > 0 {
+					targetFile = res.Candidates[0].RelevantFiles[0]
+				}
+			}
+		}
+		if targetFile == "" {
+			return nil, errors.New("file or valid entity required for read_log_by_time")
+		}
+		found := false
+		for _, f := range allowed {
+			if f == targetFile {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errors.New("file outside assigned component scope")
+		}
+		if strings.TrimSpace(req.Timestamp) == "" {
+			return nil, errors.New("timestamp is required for read_log_by_time")
+		}
+		winSec := req.WindowSec
+		if winSec <= 0 {
+			winSec = 30
+		} else if winSec > 300 {
+			winSec = 300
+		}
+		limit := req.Limit
+		if limit <= 0 {
+			limit = 50
+		} else if limit > 100 {
+			limit = 100
+		}
+		if s.isRemoteStorageArchive(archive) {
+			respBytes, err := s.forwardStructuredQueryToWorker(ctx, archive, "read_log_by_time", allowed, req)
+			if err != nil {
+				return nil, err
+			}
+			var resMap map[string]any
+			if err := json.Unmarshal(respBytes, &resMap); err != nil {
+				return nil, err
+			}
+			details = resMap
+			lines, _ := resMap["lines"].([]any)
+			startLine, _ := resMap["start_line"].(float64)
+			var strLines []string
+			for _, l := range lines {
+				if s, ok := l.(string); ok {
+					strLines = append(strLines, s)
+				}
+			}
+			text := strings.Join(strLines, "\n")
+			if len(strLines) > 0 {
+				samples = append(samples, newDiagnosisEvidence(i.ID, targetFile, int64(startLine), int64(startLine)+int64(len(strLines))-1, text))
+			}
+			coverage = fmt.Sprintf("read %d lines around timestamp %s; time_diff=%vms", len(strLines), req.Timestamp, resMap["time_diff_ms"])
+			break
+		}
+		timeRes, tErr := s.readLogByTime(ctx, archive, targetFile, req.Timestamp, req.Query, winSec, limit, i.ID)
+		if tErr != nil {
+			return nil, tErr
+		}
+		samples = append(samples, timeRes.Evidence...)
+		details["resolved_file"] = targetFile
+		details["target_timestamp"] = req.Timestamp
+		details["window_sec"] = winSec
+		details["matched_count"] = len(timeRes.Lines)
+		if timeRes.ClockSkewHint != "" {
+			details["clock_skew_hint"] = timeRes.ClockSkewHint
+		}
+		coverage = fmt.Sprintf("time window ±%ds centered at %s; returned %d lines", winSec, req.Timestamp, len(timeRes.Lines))
+	case "aggregate_log_pattern":
+		if strings.TrimSpace(req.Pattern) == "" {
+			return nil, errors.New("pattern is required for aggregate_log_pattern")
+		}
+		var targetFiles []string
+		if req.File != "" {
+			found := false
+			for _, f := range allowed {
+				if f == req.File {
+					found = true
+					break
+				}
+			}
+			if !found {
+				return nil, errors.New("file outside assigned component scope")
+			}
+			targetFiles = []string{req.File}
+		} else {
+			targetFiles = allowed
+			if len(targetFiles) > 100 {
+				targetFiles = targetFiles[:100]
+			}
+		}
+
+		if s.isRemoteStorageArchive(archive) {
+			respBytes, err := s.forwardStructuredQueryToWorker(ctx, archive, "aggregate_log_pattern", allowed, req)
+			if err != nil {
+				return nil, err
+			}
+			var resMap map[string]any
+			if err := json.Unmarshal(respBytes, &resMap); err != nil {
+				return nil, err
+			}
+			details = resMap
+			if groups, ok := resMap["groups"].([]any); ok {
+				for _, gRaw := range groups {
+					if grpMap, ok := gRaw.(map[string]any); ok {
+						sFile, _ := grpMap["sample_file"].(string)
+						sLine, _ := grpMap["sample_line"].(float64)
+						sContent, _ := grpMap["sample_content"].(string)
+						if sFile != "" && sLine > 0 && sContent != "" {
+							ev := newDiagnosisEvidence(i.ID, sFile, int64(sLine), int64(sLine), sContent)
+							samples = append(samples, ev)
+							grpMap["sample_evidence_id"] = ev.ID
+						}
+					}
+				}
+			}
+			coverage = fmt.Sprintf("scanned %v lines, %v matches across %v groups on worker", resMap["lines_scanned"], resMap["total_matches"], resMap["group_count"])
+			break
+		}
+
+		base, bErr := filepath.EvalSymlinks(archive.ExtractPath)
+		if bErr != nil {
+			return nil, bErr
+		}
+		var fullPaths []string
+		for _, f := range targetFiles {
+			fullPaths = append(fullPaths, filepath.Join(base, f))
+		}
+
+		aggRes, aggErr := logdata.AggregateLogPattern(ctx, fullPaths, targetFiles, req.Pattern, req.GroupBy, req.MetricField, req.StartTime, req.EndTime, req.Limit)
+		if aggErr != nil {
+			return nil, aggErr
+		}
+
+		for idx := range aggRes.Groups {
+			grp := &aggRes.Groups[idx]
+			if grp.SampleContent != "" && grp.SampleLine > 0 {
+				ev := newDiagnosisEvidence(i.ID, grp.SampleFile, grp.SampleLine, grp.SampleLine, grp.SampleContent)
+				samples = append(samples, ev)
+				grp.EvidenceID = ev.ID
+			}
+			if grp.MaxValContent != "" && grp.MaxValLine > 0 && (grp.MaxValLine != grp.SampleLine || grp.MaxValFile != grp.SampleFile) {
+				maxEv := newDiagnosisEvidence(i.ID, grp.MaxValFile, grp.MaxValLine, grp.MaxValLine, grp.MaxValContent)
+				samples = append(samples, maxEv)
+				grp.MaxValEvidenceID = maxEv.ID
+			} else if grp.MaxValContent != "" && grp.EvidenceID != "" {
+				grp.MaxValEvidenceID = grp.EvidenceID
+			}
+		}
+
+		details["pattern"] = req.Pattern
+		details["group_by"] = req.GroupBy
+		details["metric_field"] = req.MetricField
+		details["files_scanned"] = aggRes.FilesScanned
+		details["lines_scanned"] = aggRes.LinesScanned
+		details["total_matches"] = aggRes.TotalMatches
+		details["groups"] = aggRes.Groups
+		coverage = fmt.Sprintf("scanned %d files (%d lines), matched %d events across %d groups", aggRes.FilesScanned, aggRes.LinesScanned, aggRes.TotalMatches, len(aggRes.Groups))
 	default:
 		return nil, errors.New("unsupported diagnosis tool")
 	}
@@ -292,4 +796,103 @@ func (s *Server) archiveEvidenceTool(ctx context.Context, j *model.DiagnosisJob,
 	}
 	samples = bounded
 	return &archiveEvidenceResult{samples, stats, details, coverage}, nil
+}
+
+type readLogByTimeResult struct {
+	Lines         []string
+	Evidence      []model.DiagnosisEvidence
+	ClockSkewHint string
+}
+
+func (s *Server) readLogByTime(ctx context.Context, archive *model.LogArchive, relPath, timestampStr, query string, windowSec, limit int, issueID string) (*readLogByTimeResult, error) {
+	parsedTarget, ok := logdata.ParseTimestamp(timestampStr, time.UTC)
+	if !ok {
+		return nil, fmt.Errorf("invalid timestamp format: %q", timestampStr)
+	}
+
+	winDuration := time.Duration(windowSec) * time.Second
+	lower := parsedTarget.Add(-winDuration)
+	upper := parsedTarget.Add(winDuration)
+
+	qLower := strings.ToLower(strings.TrimSpace(query))
+
+	type matchedEntry struct {
+		lineNum int64
+		content string
+		t       time.Time
+	}
+	var inWindow []matchedEntry
+	var nearestTime time.Time
+	var nearestDiff time.Duration = 1000 * time.Hour
+
+	startLine := 1
+	pageSize := 1000
+	maxScanLines := 50000
+
+	for startLine <= maxScanLines {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		lines, more, actualStart, _, err := s.readDiagnosisLineWindowWithDetails(ctx, archive, relPath, startLine, pageSize)
+		if err != nil {
+			return nil, err
+		}
+		if len(lines) == 0 {
+			break
+		}
+
+		for idx, line := range lines {
+			curLineNum := int64(actualStart + idx)
+			tLine, hasT := logdata.ParseTimestamp(line, time.UTC)
+			if hasT {
+				diff := tLine.Sub(parsedTarget)
+				if diff < 0 {
+					diff = -diff
+				}
+				if diff < nearestDiff {
+					nearestDiff = diff
+					nearestTime = tLine
+				}
+
+				if (tLine.Equal(lower) || tLine.After(lower)) && (tLine.Equal(upper) || tLine.Before(upper)) {
+					if qLower == "" || strings.Contains(strings.ToLower(line), qLower) {
+						inWindow = append(inWindow, matchedEntry{lineNum: curLineNum, content: line, t: tLine})
+						if len(inWindow) >= limit {
+							break
+						}
+					}
+				}
+			}
+		}
+
+		if len(inWindow) >= limit || !more {
+			break
+		}
+		startLine += len(lines)
+	}
+
+	result := &readLogByTimeResult{}
+	for _, m := range inWindow {
+		result.Lines = append(result.Lines, fmt.Sprintf("L%d: %s", m.lineNum, m.content))
+	}
+
+	if len(inWindow) > 0 {
+		startL := inWindow[0].lineNum
+		endL := inWindow[len(inWindow)-1].lineNum
+		var contentLines []string
+		for _, m := range inWindow {
+			contentLines = append(contentLines, m.content)
+		}
+		result.Evidence = append(result.Evidence, newDiagnosisEvidence(issueID, relPath, startL, endL, strings.Join(contentLines, "\n")))
+	} else if !nearestTime.IsZero() {
+		skewSec := int(nearestTime.Sub(parsedTarget).Seconds())
+		direction := "+"
+		if skewSec < 0 {
+			direction = "-"
+			skewSec = -skewSec
+		}
+		result.ClockSkewHint = fmt.Sprintf("窗口 ±%ds 内无匹配日志；检测到最临近日志时间为 %s (时钟偏移 %s%ds)，建议增大 window_sec 或核查节点时钟同步", windowSec, nearestTime.Format("2006-01-02 15:04:05"), direction, skewSec)
+	}
+
+	return result, nil
 }

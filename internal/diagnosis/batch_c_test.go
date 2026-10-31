@@ -29,6 +29,11 @@ sdb              1.00    0.00     10.00      0.00     0.00     0.00   0.00   0.0
 Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
 sda             20.00   80.00    800.00   4000.00     0.00    10.00   0.00  11.11    2.00    8.00   0.50    40.00    50.00   0.80  25.00
 sdb              2.00    0.00     20.00      0.00     0.00     0.00   0.00   0.00    0.90    0.00   0.00    10.00     0.00   0.15   0.30
+
+10/22/2026 10:00:10 AM
+Device            r/s     w/s     rkB/s     wkB/s   rrqm/s   wrqm/s  %rrqm  %wrqm r_await w_await aqu-sz rareq-sz wareq-sz  svctm  %util
+sda            100.00  500.00   5000.00  20000.00     0.00    50.00   0.00  10.00   15.00   30.00   5.00   100.00   100.00   5.00  99.99
+sdb              2.00    0.00     20.00      0.00     0.00     0.00   0.00   0.00    0.90    0.00   0.00    10.00     0.00   0.15   0.30
 `
 	if err := os.WriteFile(filepath.Join(nodeDir, "iostat.log"), []byte(iostatContent), 0644); err != nil {
 		t.Fatalf("failed to write iostat.log: %v", err)
@@ -104,6 +109,9 @@ func TestBatchC_QueryMetricsStream(t *testing.T) {
 	}
 	if !strings.Contains(res.Derivation, "native:iostat") {
 		t.Errorf("expected derivation to contain parser ID, got %s", res.Derivation)
+	}
+	if len(res.AnomalySpikes) == 0 {
+		t.Errorf("expected anomaly spikes detected for 99.99%% util, got 0")
 	}
 
 	// 2. Query with max aggregation
