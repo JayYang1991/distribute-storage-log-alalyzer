@@ -18,7 +18,7 @@ async function run() {
   assert.ok(css.includes('overflow-y: auto;'), 'style.css must enable modal overlay scrolling');
   
   // .modal-body 必须具备 min-height: 0 与 flex: 1 1 auto，且配置滚动条
-  const modalBodyMatch = css.match(/\.modal-body\s*\{([^}]+)\}/);
+  const modalBodyMatch = css.match(/(?:^|\n)\.modal-body\s*\{([^}]+)\}/);
   assert.ok(modalBodyMatch, 'style.css must define .modal-body');
   const modalBodyRules = modalBodyMatch[1];
   assert.ok(modalBodyRules.includes('min-height: 0;'), '.modal-body must have min-height: 0 to break flexbox content expansion');
@@ -26,6 +26,20 @@ async function run() {
   assert.ok(modalBodyRules.includes('overflow-y: auto;'), '.modal-body must have overflow-y: auto');
   assert.ok(modalBodyRules.includes('scrollbar-width: thin;'), '.modal-body must define scrollbar-width');
   assert.ok(css.includes('.modal-body::-webkit-scrollbar'), '.modal-body must have webkit scrollbar rules');
+
+  // Agent 客户端下载专属流体缩放规则看护 (.modal-agent-cli-content)
+  assert.ok(css.includes('.modal-agent-cli-content'), 'style.css must define .modal-agent-cli-content');
+  const agentModalMatch = css.match(/\.modal-agent-cli-content\s*\{([^}]+)\}/);
+  assert.ok(agentModalMatch, 'style.css must have dedicated rules for .modal-agent-cli-content');
+  const agentModalRules = agentModalMatch[1];
+  assert.ok(agentModalRules.includes('min(94vw, 1080px)'), '.modal-agent-cli-content must use responsive viewport width formula');
+  assert.ok(agentModalRules.includes('min(92vh, 920px)'), '.modal-agent-cli-content must use responsive viewport height formula');
+  assert.ok(agentModalRules.includes('overflow: hidden'), '.modal-agent-cli-content must hide outer overflow so modal-body scrolls');
+
+  assert.ok(css.includes('#modal-agent-cli-download .modal-body'), 'style.css must specialize modal-body for agent-cli-download');
+  assert.ok(css.includes('overscroll-behavior: contain !important;'), 'modal-body must contain scroll chaining');
+  assert.ok(css.includes('#agent-cli-guide-details'), 'style.css must protect #agent-cli-guide-details');
+  assert.ok(css.includes('min-height: fit-content !important;'), '#agent-cli-guide-details must size to fit full expanded content');
 
   // ========================================================
   // 2. HTML 结构与自适应布局属性看护
@@ -50,10 +64,20 @@ async function run() {
   const downloadModalIdx = html.indexOf('id="modal-agent-cli-download"');
   const nextModalIdx = html.indexOf('id="modal-diagnosis-preflight"');
   const downloadModalSection = html.slice(downloadModalIdx, nextModalIdx > downloadModalIdx ? nextModalIdx : downloadModalIdx + 10000);
+  assert.ok(downloadModalSection.includes('id="agent-cli-download-content"'), 'modal-agent-cli-download must have container agent-cli-download-content');
+  assert.ok(downloadModalSection.includes('modal-agent-cli-content'), 'agent-cli-download-content must use .modal-agent-cli-content class');
+  assert.ok(!downloadModalSection.includes('modal-workbench-xl'), 'agent-cli-download-content must NOT use rigid modal-workbench-xl class');
   assert.ok(downloadModalSection.includes('min-height: 0;'), 'download modal-body must have min-height: 0');
   assert.ok(downloadModalSection.includes('flex: 1 1 auto;'), 'download modal-body must have flex: 1 1 auto');
   assert.ok(downloadModalSection.includes('overflow-y: auto;'), 'download modal-body must have overflow-y: auto');
+  assert.ok(downloadModalSection.includes('overscroll-behavior: contain;'), 'download modal-body must have overscroll-behavior contain');
   assert.ok(downloadModalSection.includes('<details class="card" id="agent-cli-guide-details"'), 'operation guide must be encapsulated in details element');
+  assert.ok(downloadModalSection.includes('flex-shrink: 0 !important; overflow: visible !important; min-height: fit-content;'), 'agent-cli-guide-details must not be compressed or clipped when expanded');
+  assert.ok(downloadModalSection.includes('max-height: min(180px, 24vh);'), 'config template pre must use responsive max-height');
+  assert.ok(downloadModalSection.includes('repeat(auto-fit, minmax(260px, 1fr))'), 'step 4 grid must adapt dynamically to width without horizontal overflow');
+  assert.ok(downloadModalSection.includes('步骤 5：在 Manager 界面确认连接'), 'step 5 must exist in guide');
+  assert.ok(downloadModalSection.includes('flex-shrink: 0;'), 'step 5 container must have flex-shrink: 0');
+  assert.ok(downloadModalSection.includes('height: 18px; flex-shrink: 0;'), 'bottom scroll cushion must exist to guarantee step 5 is not obscured or cut off');
   assert.ok(downloadModalSection.includes('环境变量配置与 Linux root 权限提示'), 'download guide must contain environment variable and Linux root guidance');
   assert.ok(downloadModalSection.includes('IS_SANDBOX'), 'download guide must explain IS_SANDBOX resolution for root/sudo permission errors');
 

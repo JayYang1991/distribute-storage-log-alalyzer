@@ -3592,15 +3592,15 @@
 
   <!-- 模态框: Agent 客户端下载与部署操作指导 -->
   <div class="modal-overlay" id="modal-agent-cli-download" style="z-index: 10009;">
-    <div class="modal-content modal-workbench-xl" style="max-width: 960px; width: 95vw; max-height: 90vh; display: flex; flex-direction: column;">
+    <div class="modal-content modal-agent-cli-content" id="agent-cli-download-content">
       <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
         <h3 class="modal-title">📥 Agent 客户端安装包下载与操作指导</h3>
         <button class="modal-close" onclick="app.closeModal('modal-agent-cli-download')">&times;</button>
       </div>
-      <div class="modal-body" style="overflow-y: auto; min-height: 0; flex: 1 1 auto; padding: 18px 24px; display: flex; flex-direction: column; gap: 18px;">
+      <div class="modal-body" style="overflow-y: auto; min-height: 0; flex: 1 1 auto; padding: 18px 24px 28px 24px; display: flex; flex-direction: column; gap: 18px; overscroll-behavior: contain;">
         
         <!-- 区块 1: 安装包下载矩阵 -->
-        <div class="card" style="margin: 0;">
+        <div class="card" style="margin: 0; flex-shrink: 0;">
           <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
             <div>
               <h4 class="card-title" style="margin: 0; font-size: 14px;">📦 Manager 节点客户端安装包</h4>
@@ -3620,12 +3620,12 @@
         </div>
 
         <!-- 区块 2: 全流程实操指引 (默认折叠以突显顶部安装包下载卡片，支持点击自由展开/收起) -->
-        <details class="card" id="agent-cli-guide-details" style="margin: 0; border: 1px solid var(--border-color); border-radius: 6px;">
+        <details class="card" id="agent-cli-guide-details" style="margin: 0; border: 1px solid var(--border-color); border-radius: 6px; flex-shrink: 0 !important; overflow: visible !important; min-height: fit-content;">
           <summary style="cursor: pointer; font-weight: 600; font-size: 13px; padding: 12px 16px; user-select: none; display: flex; align-items: center; justify-content: space-between; background: rgba(255, 255, 255, 0.03);">
             <span>📖 客户端接入与全流程实操指引（点击展开/收起）</span>
             <span style="font-size: 11px; color: var(--text-dim); font-weight: normal;">展开查看详细配置与服务启动步骤 ▼</span>
           </summary>
-          <div class="card-body" style="padding: 16px; display: flex; flex-direction: column; gap: 16px; font-size: 13px; line-height: 1.6; border-top: 1px solid var(--border-color);">
+          <div class="card-body" style="padding: 16px; display: flex; flex-direction: column; gap: 16px; font-size: 13px; line-height: 1.6; border-top: 1px solid var(--border-color); overflow: visible !important;">
 
             <!-- 步骤 1: 解压安装包 -->
             <div>
@@ -3651,7 +3651,7 @@
               <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
                 提示：下方 <code>manager_url</code> 已自动匹配当前服务地址。启动客户端即可自动注册；请在“执行环境”中核对并批准，凭据由客户端自动保存。
               </p>
-              <pre id="agent-cli-config-template" style="background: #111827; color: #f3f4f6; padding: 12px; border-radius: 6px; font-size: 12px; max-height: 220px; overflow-y: auto; margin: 0; font-family: 'Consolas', 'Monaco', monospace; border: 1px solid var(--border-color); white-space: pre-wrap;"></pre>
+              <pre id="agent-cli-config-template" style="background: #111827; color: #f3f4f6; padding: 12px; border-radius: 6px; font-size: 12px; max-height: min(180px, 24vh); overflow-y: auto; overscroll-behavior: contain; margin: 0; font-family: 'Consolas', 'Monaco', monospace; border: 1px solid var(--border-color); white-space: pre-wrap;"></pre>
               <div style="margin-top: 8px; padding: 8px 12px; background: rgba(59, 130, 246, 0.08); border-left: 3px solid var(--primary-color); border-radius: 4px; font-size: 12px; color: var(--text-secondary); line-height: 1.5;">
                 💡 <strong>环境变量配置与 Linux root 权限提示：</strong>各执行器原生支持配置 <code>"env": { "KEY": "VALUE" }</code> 为子进程注入环境变量。<br>
                 若在 Linux 环境以 <code>root</code> / <code>sudo</code> 或在容器中运行工具（如 Claude Code / CodeAgent）遇到 <code>--dangerously-skip-permissions cannot be used with root/sudo privileges</code> 拦截时，只需在对应执行器中添加 <code>"env": { "IS_SANDBOX": "1" }</code> 即可快速解除限制（或切换为普通用户运行）。
@@ -3681,7 +3681,7 @@
                 <span class="badge" style="background: #6366f1; color: #fff; margin-right: 6px;">步骤 4</span>
                 启动客户端服务（支持前台调试与后台守护）
               </div>
-              <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; min-width: 0;">
                 <div style="background: var(--bg-card); padding: 10px; border-radius: 4px; border: 1px solid var(--border-color); font-size: 12px;">
                   <div style="font-weight: 600; margin-bottom: 4px;">🪟 Windows 环境:</div>
                   <ul style="margin: 0; padding-left: 16px;">
@@ -3702,7 +3702,7 @@
             </div>
 
             <!-- 步骤 5: 确认接入 -->
-            <div style="background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: 4px; padding: 10px 14px;">
+            <div style="background: rgba(16, 185, 129, 0.09); border: 1px solid rgba(16, 185, 129, 0.28); border-radius: 6px; padding: 12px 16px; margin-bottom: 4px; flex-shrink: 0;">
               <div style="font-weight: 600; color: var(--success); margin-bottom: 2px;">
                 🎉 步骤 5：在 Manager 界面确认连接
               </div>
@@ -3710,6 +3710,9 @@
                 客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“AI 配置中心” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
               </div>
             </div>
+
+            <!-- 底部安全滚动缓冲垫 (彻底规避 flex 滚动条忽略 padding-bottom 的规范截断陷阱) -->
+            <div style="height: 18px; flex-shrink: 0;" aria-hidden="true"></div>
 
           </div>
         </details>

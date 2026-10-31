@@ -1482,6 +1482,53 @@ tr:hover td {
   }
 }
 
+/* ========================================================
+   Agent 客户端下载与部署专属响应式弹窗 (.modal-agent-cli-content)
+   随浏览器窗口与缩放级别（100%~200%）自由流体缩放，绝不截断步骤五
+   ======================================================== */
+.modal-agent-cli-content {
+  width: min(94vw, 1080px) !important;
+  max-width: 1080px !important;
+  height: auto !important;
+  max-height: min(92vh, 920px) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  margin: auto !important;
+  flex-shrink: 0 !important;
+  overflow: hidden !important;
+  box-shadow: 0 24px 56px rgba(0, 0, 0, 0.55);
+  transition: width 0.2s ease-out, max-height 0.2s ease-out;
+}
+
+#modal-agent-cli-download .modal-body {
+  overflow-y: auto !important;
+  overscroll-behavior: contain !important;
+  scrollbar-width: thin;
+  min-height: 0 !important;
+  flex: 1 1 auto !important;
+}
+
+#agent-cli-guide-details {
+  flex-shrink: 0 !important;
+  overflow: visible !important;
+  min-height: fit-content !important;
+}
+
+#agent-cli-guide-details > .card-body {
+  overflow: visible !important;
+}
+
+@media (max-height: 700px), (max-width: 768px) {
+  .modal-agent-cli-content {
+    width: min(96vw, 100%) !important;
+    max-height: 94vh !important;
+  }
+  #modal-agent-cli-download .modal-body {
+    padding: 12px 16px 20px 16px !important;
+    gap: 12px !important;
+  }
+}
+
 /* 全局工作台模态框全屏最大化接管 */
 .modal-overlay.maximized .modal-workbench-xl,
 .modal-overlay.maximized .modal-workbench-md {
