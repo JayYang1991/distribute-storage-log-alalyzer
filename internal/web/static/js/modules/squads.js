@@ -16,6 +16,55 @@
       return Boolean(this.currentUser && (this.currentUser.role === "admin" || this.currentUser.username === job?.owner));
     },
 
+    formatTaskDuration(job) {
+      if (!job) return { text: "-", rawText: "-", isRunning: false, ms: 0 };
+      const root = job.issues && job.issues[0];
+      const status = job.status || root?.status || "";
+      const isRunning = ["in_progress", "running"].includes(status);
+
+      let durationMs = 0;
+      if (typeof job.duration_ms === "number" && job.duration_ms > 0) {
+        durationMs = job.duration_ms;
+      }
+
+      const createdTime = job.created_at ? new Date(job.created_at).getTime() : 0;
+      const updatedTime = job.updated_at ? new Date(job.updated_at).getTime() : 0;
+
+      if (isRunning && createdTime > 0) {
+        const elapsed = Date.now() - createdTime;
+        durationMs = elapsed > 0 ? elapsed : 1;
+      } else if (!durationMs && createdTime > 0 && updatedTime >= createdTime) {
+        durationMs = updatedTime - createdTime;
+      }
+
+      if (durationMs <= 0) {
+        return { text: "-", rawText: "-", isRunning, ms: 0 };
+      }
+
+      const secTotal = Math.floor(durationMs / 1000);
+      let formatted = "";
+      if (secTotal < 1) {
+        formatted = "< 1秒";
+      } else if (secTotal < 60) {
+        formatted = `${secTotal}秒`;
+      } else if (secTotal < 3600) {
+        const min = Math.floor(secTotal / 60);
+        const sec = secTotal % 60;
+        formatted = sec > 0 ? `${min}分${sec}秒` : `${min}分钟`;
+      } else {
+        const hr = Math.floor(secTotal / 3600);
+        const min = Math.floor((secTotal % 3600) / 60);
+        formatted = min > 0 ? `${hr}小时${min}分` : `${hr}小时`;
+      }
+
+      return {
+        text: isRunning ? `${formatted} (执行中)` : formatted,
+        rawText: formatted,
+        isRunning,
+        ms: durationMs
+      };
+    },
+
     async loadGlobalSquadTasks() {
       clearTimeout(this.globalSquadTimer);
       const user = this.currentUser;
@@ -47,7 +96,9 @@
       jobs.slice(this.globalSquadPage * 25, (this.globalSquadPage + 1) * 25).forEach(job => {
         const card = document.createElement("div"); card.className = "card card-body";
         card.append(text("h4", job.title || job.id), text("p", `${job.squad?.name || "小队"} · ${states[job.status] || job.status} · 创建者：${job.owner || "未知"}`));
-        card.append(text("p", `创建时间：${job.created_at ? new Date(job.created_at).toLocaleString() : "未知"} · ${job.archive_id ? "归档：" + job.archive_id : "通用任务"} · ${job.id}`));
+        const dur = this.formatTaskDuration(job);
+        const durText = dur.text !== "-" ? ` · ⏱️ 耗时：${dur.text}` : "";
+        card.append(text("p", `创建时间：${job.created_at ? new Date(job.created_at).toLocaleString() : "未知"}${durText} · ${job.archive_id ? "归档：" + job.archive_id : "通用任务"} · ${job.id}`));
         const actions = document.createElement("div"); actions.className = "ma-actions";
         actions.append(button("查看看板与结果", () => this.openSquadWorkbench(job.id)));
         if (job.can_manage && this.canManageSquadTask(job)) {
@@ -623,7 +674,7 @@
       if (!jobs || !jobs.length) {
         const tr = document.createElement("tr");
         const td = document.createElement("td");
-        td.colSpan = 7;
+        td.colSpan = 8;
         td.style.textAlign = "center";
         td.style.padding = "28px 12px";
         td.style.color = "var(--text-muted)";
@@ -749,7 +800,41 @@
         tdStatus.append(statusSpan);
         tr.append(tdStatus);
 
-        // 6. Created time
+        // 6. Execution Duration
+        const tdDuration = document.createElement("td");
+        tdDuration.style.padding = "8px 12px";
+        tdDuration.style.verticalAlign = "middle";
+        const dur = this.formatTaskDuration(job);
+        const durSpan = document.createElement("span");
+        durSpan.className = "badge";
+        durSpan.style.fontSize = "11px";
+        durSpan.style.display = "inline-flex";
+        durSpan.style.alignItems = "center";
+        durSpan.style.gap = "4px";
+
+        if (dur.isRunning) {
+          durSpan.style.background = "rgba(16, 185, 129, 0.12)";
+          durSpan.style.color = "#10b981";
+          durSpan.style.fontWeight = "500";
+        } else if (dur.ms > 0) {
+          durSpan.style.background = "rgba(255, 255, 255, 0.06)";
+          durSpan.style.color = "var(--text-secondary)";
+        } else {
+          durSpan.style.background = "transparent";
+          durSpan.style.color = "var(--text-muted)";
+        }
+        durSpan.textContent = dur.text !== "-" ? `⏱️ ${dur.text}` : "-";
+        if (dur.ms > 0 && job.created_at) {
+          const cTime = new Date(job.created_at).toLocaleString();
+          const uTime = job.updated_at ? new Date(job.updated_at).toLocaleString() : "-";
+          durSpan.title = dur.isRunning
+            ? `任务开始: ${cTime}\n目前运行耗时: ${dur.rawText}`
+            : `任务开始: ${cTime}\n完成时间: ${uTime}\n最终执行耗时: ${dur.rawText} (${dur.ms}ms)`;
+        }
+        tdDuration.append(durSpan);
+        tr.append(tdDuration);
+
+        // 7. Created time
         const tdTime = document.createElement("td");
         tdTime.style.padding = "8px 12px";
         tdTime.style.verticalAlign = "middle";
@@ -796,7 +881,14 @@
       const root = job.issues[0];
       el("ma-squad-task-detail").hidden = false;
       el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
-      el("ma-squad-task-status").textContent = `${states[root.status] || root.status} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
+      const dur = this.formatTaskDuration(job);
+      const durStr = dur.text !== "-" ? ` · ⏱️ 耗时 ${dur.text}` : "";
+      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
+      if (dur.ms > 0 && job.created_at) {
+        el("ma-squad-task-status").title = dur.isRunning
+          ? `任务开始: ${new Date(job.created_at).toLocaleString()} | 当前耗时: ${dur.rawText}`
+          : `任务开始: ${new Date(job.created_at).toLocaleString()} | 完成耗时: ${dur.rawText} (${dur.ms}ms)`;
+      }
       const taskResultEl = el("ma-squad-task-result");
       if (taskResultEl) {
         if (root.error && ["failed", "blocked"].includes(root.status)) {

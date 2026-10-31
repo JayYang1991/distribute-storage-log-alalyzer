@@ -45,6 +45,16 @@ func TestSquadTaskAPIExecutionAndAuthorization(t *testing.T) {
 	if w.Code != 200 || !bytes.Contains(w.Body.Bytes(), []byte(job.ID)) {
 		t.Fatal("generic task missing from squad list")
 	}
+	var squadList []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &squadList); err != nil || len(squadList) == 0 {
+		t.Fatalf("failed to decode squad-tasks list: %v", err)
+	}
+	if _, ok := squadList[0]["duration_ms"]; !ok {
+		t.Fatal("squad-tasks list item missing duration_ms")
+	}
+	if _, ok := squadList[0]["updated_at"]; !ok {
+		t.Fatal("squad-tasks list item missing updated_at")
+	}
 	claim := func() diagnosis.Task {
 		t.Helper()
 		w := diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})

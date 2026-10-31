@@ -34,7 +34,20 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if len(j.Issues) > 0 {
 					status, phase = j.Issues[0].Status, j.Issues[0].Phase
 				}
-				out = append(out, map[string]interface{}{"id": j.ID, "archive_id": j.ArchiveID, "title": j.Symptom, "squad": j.Squad, "status": status, "phase": phase, "created_at": j.CreatedAt, "owner": j.Owner, "can_manage": canManageSquadTask(u, &j)})
+				durationMs := j.ComputeDurationMs()
+				out = append(out, map[string]interface{}{
+					"id":          j.ID,
+					"archive_id":  j.ArchiveID,
+					"title":       j.Symptom,
+					"squad":       j.Squad,
+					"status":      status,
+					"phase":       phase,
+					"created_at":  j.CreatedAt,
+					"updated_at":  j.UpdatedAt,
+					"duration_ms": durationMs,
+					"owner":       j.Owner,
+					"can_manage":  canManageSquadTask(u, &j),
+				})
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:

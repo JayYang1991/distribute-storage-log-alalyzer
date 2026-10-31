@@ -115,6 +115,7 @@ type DiagnosisJob struct {
 	WindowEnd                  string                            `json:"window_end,omitempty"`
 	CreatedAt                  time.Time                         `json:"created_at"`
 	UpdatedAt                  time.Time                         `json:"updated_at"`
+	DurationMs                 int64                             `json:"duration_ms,omitempty"`
 	Issues                     []DiagnosisIssue                  `json:"issues"`
 	Runs                       []DiagnosisRun                    `json:"runs"`
 	Evidence                   []DiagnosisEvidence               `json:"evidence"`
@@ -141,6 +142,28 @@ func (j *DiagnosisJob) EffectiveWorkflowType() string {
 		return j.Squad.EffectiveWorkflowType()
 	}
 	return "generic"
+}
+
+// ComputeDurationMs 计算任务执行累计耗时（毫秒）；执行中任务根据当前时间计算，已完成任务根据完成时间计算。
+func (j *DiagnosisJob) ComputeDurationMs() int64 {
+	if j == nil || j.CreatedAt.IsZero() {
+		return 0
+	}
+	end := j.UpdatedAt
+	isRunning := false
+	if len(j.Issues) > 0 {
+		st := j.Issues[0].Status
+		if st == "in_progress" || st == "running" || st == "todo" {
+			isRunning = true
+		}
+	}
+	if isRunning || end.IsZero() {
+		end = time.Now().UTC()
+	}
+	if !end.After(j.CreatedAt) {
+		return 0
+	}
+	return end.Sub(j.CreatedAt).Milliseconds()
 }
 
 func (j *DiagnosisJob) EffectiveDiagnosticConfig() SquadDiagnosticConfig {

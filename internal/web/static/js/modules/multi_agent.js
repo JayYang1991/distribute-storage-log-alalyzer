@@ -806,6 +806,55 @@
       await this.selectMultiAgentJob(id);
     },
 
+    formatTaskDuration(job) {
+      if (!job) return { text: "-", rawText: "-", isRunning: false, ms: 0 };
+      const root = job.issues && job.issues[0];
+      const status = job.status || root?.status || "";
+      const isRunning = ["in_progress", "running"].includes(status);
+
+      let durationMs = 0;
+      if (typeof job.duration_ms === "number" && job.duration_ms > 0) {
+        durationMs = job.duration_ms;
+      }
+
+      const createdTime = job.created_at ? new Date(job.created_at).getTime() : 0;
+      const updatedTime = job.updated_at ? new Date(job.updated_at).getTime() : 0;
+
+      if (isRunning && createdTime > 0) {
+        const elapsed = Date.now() - createdTime;
+        durationMs = elapsed > 0 ? elapsed : 1;
+      } else if (!durationMs && createdTime > 0 && updatedTime >= createdTime) {
+        durationMs = updatedTime - createdTime;
+      }
+
+      if (durationMs <= 0) {
+        return { text: "-", rawText: "-", isRunning, ms: 0 };
+      }
+
+      const secTotal = Math.floor(durationMs / 1000);
+      let formatted = "";
+      if (secTotal < 1) {
+        formatted = "< 1秒";
+      } else if (secTotal < 60) {
+        formatted = `${secTotal}秒`;
+      } else if (secTotal < 3600) {
+        const min = Math.floor(secTotal / 60);
+        const sec = secTotal % 60;
+        formatted = sec > 0 ? `${min}分${sec}秒` : `${min}分钟`;
+      } else {
+        const hr = Math.floor(secTotal / 3600);
+        const min = Math.floor((secTotal % 3600) / 60);
+        formatted = min > 0 ? `${hr}小时${min}分` : `${hr}小时`;
+      }
+
+      return {
+        text: isRunning ? `${formatted} (执行中)` : formatted,
+        rawText: formatted,
+        isRunning,
+        ms: durationMs
+      };
+    },
+
     updateMultiAgentCurrentJobBar(job) {
       const statusPill = el("ma-current-job-status-pill");
       const descEl = el("ma-current-job-desc");
@@ -853,8 +902,10 @@
           flowName = "历史兼容诊断";
         }
         const flowInfo = ` · ⚡ 流程: ${flowName}`;
-        timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo} ${timeStr ? "· " + timeStr : ""}`;
-        timeEl.title = `任务 ID: ${job.id} | 归档: ${job.archive_id || "全局小队任务"} | 流程: ${flowName}${timeStr ? " | 创建时间: " + timeStr : ""}`;
+        const dur = this.formatTaskDuration(job);
+        const durInfo = dur.text !== "-" ? ` · ⏱️ ${dur.text}` : "";
+        timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo}${durInfo} ${timeStr ? "· " + timeStr : ""}`;
+        timeEl.title = `任务 ID: ${job.id} | 归档: ${job.archive_id || "全局小队任务"} | 流程: ${flowName}${dur.text !== "-" ? " | 耗时: " + dur.text : ""}${timeStr ? " | 创建时间: " + timeStr : ""}`;
       }
     },
 
@@ -1023,7 +1074,36 @@
         }
         tr.append(tdProblems);
 
-        // 8. 创建时间
+        // 8. 执行耗时
+        const tdDuration = document.createElement("td");
+        tdDuration.style.padding = "10px 14px";
+        const dur = this.formatTaskDuration(job);
+        const durBadge = document.createElement("span");
+        durBadge.className = "ma-badge-pill";
+        durBadge.style.fontSize = "11px";
+        if (dur.isRunning) {
+          durBadge.style.background = "rgba(16, 185, 129, 0.15)";
+          durBadge.style.color = "#10b981";
+          durBadge.style.fontWeight = "500";
+        } else if (dur.ms > 0) {
+          durBadge.style.background = "rgba(255, 255, 255, 0.06)";
+          durBadge.style.color = "var(--text-secondary)";
+        } else {
+          durBadge.style.background = "transparent";
+          durBadge.style.color = "var(--text-muted)";
+        }
+        durBadge.textContent = dur.text !== "-" ? `⏱️ ${dur.text}` : "-";
+        if (dur.ms > 0 && job.created_at) {
+          const cTime = new Date(job.created_at).toLocaleString();
+          const uTime = job.updated_at ? new Date(job.updated_at).toLocaleString() : "-";
+          durBadge.title = dur.isRunning
+            ? `任务开始: ${cTime}\n目前运行耗时: ${dur.rawText}`
+            : `任务开始: ${cTime}\n完成时间: ${uTime}\n最终执行耗时: ${dur.rawText} (${dur.ms}ms)`;
+        }
+        tdDuration.append(durBadge);
+        tr.append(tdDuration);
+
+        // 9. 创建时间
         const tdTime = document.createElement("td");
         tdTime.style.padding = "10px 14px";
         tdTime.style.fontSize = "12px";
