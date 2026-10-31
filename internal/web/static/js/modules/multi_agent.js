@@ -3368,7 +3368,54 @@
 
     renderMultiAgentConfigState() {
       const cfg = this.multiAgentConfig;
-      el("ma-config-state").textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项组件分工。修改自动持久化生效，仅影响新任务。`;
+      if (!cfg) return;
+      const isDirty = Boolean(this.multiAgentConfigDirty);
+      const banner = el("ma-unsaved-changes-banner");
+      if (banner) {
+        banner.style.display = isDirty ? "flex" : "none";
+      }
+      const stateEl = el("ma-config-state");
+      if (stateEl) {
+        if (isDirty) {
+          stateEl.innerHTML = `<span style="color: #fbbf24; font-weight: 600;">⚠️ 存在未同步的配置改动</span> · 当前版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项分工。新发起的任务需同步后方能生效。`;
+        } else {
+          stateEl.textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项组件分工。修改同步后持久化生效，仅影响新任务。`;
+        }
+      }
+      const actionButtons = [
+        el("btn-save-governance-policy"),
+        el("btn-save-sre-policy"),
+        el("ma-publish-config")
+      ];
+      actionButtons.forEach(btn => {
+        if (!btn) return;
+        btn.classList.toggle("btn-warning", isDirty);
+        btn.classList.toggle("btn-primary", !isDirty);
+      });
+    },
+
+    async discardMultiAgentConfigChanges() {
+      if (!this.multiAgentConfigDirty) return;
+      this.multiAgentConfigDirty = false;
+      const owner = this.currentUser?.username;
+      try {
+        const config = await this.multiAgentRequest("config");
+        if (this.currentUser && this.currentUser.username !== owner) return;
+        this.multiAgentConfig = config;
+        this.multiAgentConfigDirty = false;
+        this.renderMultiAgentConfig();
+        if (el("ma-admin-message")) {
+          el("ma-admin-message").textContent = "已放弃未保存修改，还原为服务端当前配置版本。";
+        }
+      } catch (err) {
+        this.multiAgentConfigDirty = true;
+        this.renderMultiAgentConfigState();
+        if (typeof this.showNotification === "function") {
+          this.showNotification("还原配置失败：" + err.message, "danger");
+        } else if (el("ma-admin-message")) {
+          el("ma-admin-message").textContent = "还原配置失败：" + err.message;
+        }
+      }
     },
 
     renderMultiAgentConfig() {
@@ -4506,16 +4553,29 @@
       if (!el("ma-agent-editor").hidden) { el("ma-admin-message").textContent = "请先添加 / 保存正在编辑的 Agent，或取消编辑后再发布配置。"; return; }
       this.captureMultiAgentPolicy();
       if (this.multiAgentConfig.agents.length && !this.multiAgentConfig.sre_agent_id) { el("ma-admin-message").textContent = "请至少添加一个 Agent，并选择 SRE 汇总 Agent。"; return; }
-      this.multiAgentPublishing = true; el("ma-publish-config").disabled = true; el("ma-config-fields").disabled = true;
+      const syncButtons = [
+        el("ma-publish-config"),
+        el("btn-save-governance-policy"),
+        el("btn-save-sre-policy"),
+        el("btn-banner-sync-config")
+      ].filter(Boolean);
+      this.multiAgentPublishing = true;
+      syncButtons.forEach(btn => { btn.disabled = true; });
+      if (el("ma-config-fields")) el("ma-config-fields").disabled = true;
       try {
         this.multiAgentConfig = await this.multiAgentRequest("config", "PUT", this.multiAgentConfig);
         this.multiAgentConfigDirty = false; this.renderMultiAgentConfig();
         el("ma-admin-message").textContent = `配置版本 ${this.multiAgentConfig.revision} 已启用。`;
       } catch (error) {
         this.multiAgentConfigDirty = true;
+        this.renderMultiAgentConfigState();
         el("ma-admin-message").textContent = error.message;
       }
-      finally { this.multiAgentPublishing = false; el("ma-publish-config").disabled = false; el("ma-config-fields").disabled = false; }
+      finally {
+        this.multiAgentPublishing = false;
+        syncButtons.forEach(btn => { btn.disabled = false; });
+        if (el("ma-config-fields")) el("ma-config-fields").disabled = false;
+      }
     },
 
     async refreshMultiAgentRuntimes() {

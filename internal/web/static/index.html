@@ -965,6 +965,17 @@
               <h3 class="card-title" style="margin: 0;">⚙️ Agent 与协作</h3>
             </div>
             <div class="card-body ma-body">
+              <!-- 显式未保存配置提示条 (Dirty State Banner) -->
+              <div id="ma-unsaved-changes-banner" style="display: none; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; margin-bottom: 14px; background: rgba(245, 158, 11, 0.12); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: var(--radius-sm); flex-wrap: wrap;">
+                <div style="display: flex; align-items: center; gap: 8px; color: #fbbf24; font-size: 13px;">
+                  <span style="font-size: 16px;">⚠️</span>
+                  <span>您有尚未同步生效的全局配置改动（时限、算力预算或核心指派）。新发起的任务需同步后方能应用最新参数。</span>
+                </div>
+                <div style="display: flex; gap: 8px; align-items: center;">
+                  <button data-config-permission="diagnosis:manage" type="button" class="btn btn-secondary btn-xs" id="btn-banner-discard-config" onclick="app.discardMultiAgentConfigChanges()">放弃修改并还原</button>
+                  <button data-config-permission="diagnosis:manage" type="button" class="btn btn-primary btn-xs" id="btn-banner-sync-config" onclick="app.publishMultiAgentConfig()">立即同步生效</button>
+                </div>
+              </div>
               <p class="ma-hint">先创建 Agent，再为其添加技能、组建小队或分配日志组件。远程执行所需的客户端在“执行环境”中管理。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar ai-admin-navigation" role="tablist" aria-label="Agent 与协作分类">
@@ -1093,11 +1104,12 @@
 
                 <!-- 卡片 2: SRE 诊断专有策略与辩论门禁 (仅 SRE 日志协同诊断生效) -->
                 <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(139, 92, 246, 0.25); background: rgba(139, 92, 246, 0.02);">
-                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(139, 92, 246, 0.15);">
+                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(139, 92, 246, 0.15); flex-wrap: wrap; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <h4 class="card-title" style="margin: 0;">🛡️ SRE 诊断专有策略与辩论门禁</h4>
                       <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #a78bfa; font-size: 11px;">SRE 诊断专属</span>
                     </div>
+                    <button data-config-permission="diagnosis:manage" type="button" class="btn btn-primary btn-sm" id="btn-save-sre-policy" onclick="app.publishMultiAgentConfig()">💾 保存 SRE 策略</button>
                   </div>
                   <div class="card-body" style="padding: 14px;">
                     <div class="ma-sre-policy-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">
@@ -1143,11 +1155,12 @@
 
                 <!-- 卡片 3: 全平台运行时限与算力配额治理 (SRE 诊断 & AI 小队共同生效) -->
                 <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(14, 165, 233, 0.25); background: rgba(14, 165, 233, 0.02);">
-                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(14, 165, 233, 0.15);">
+                  <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(14, 165, 233, 0.15); flex-wrap: wrap; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <h4 class="card-title" style="margin: 0;">⚡ 全平台运行时限与算力配额治理</h4>
                       <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 11px;">全平台生效 (SRE 诊断 &amp; AI 小队)</span>
                     </div>
+                    <button data-config-permission="diagnosis:manage" type="button" class="btn btn-primary btn-sm" id="btn-save-governance-policy" onclick="app.publishMultiAgentConfig()">💾 保存治理配置</button>
                   </div>
                   <div class="card-body" style="padding: 14px;">
                     <div class="ma-sre-policy-grid" style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 14px;">

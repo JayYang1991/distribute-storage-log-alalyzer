@@ -75,6 +75,11 @@ async function run() {
   assert.ok(html.includes('class="ma-sre-policy-grid"'), 'must include SRE policy grid');
   assert.ok(html.includes('🛡️ SRE 诊断专有策略与辩论门禁'), 'must include SRE specific card');
   assert.ok(html.includes('⚡ 全平台运行时限与算力配额治理'), 'must include global governance card');
+  assert.ok(html.includes('id="btn-save-sre-policy"'), 'must include direct save button for SRE policy');
+  assert.ok(html.includes('id="btn-save-governance-policy"'), 'must include direct save button for governance policy');
+  assert.ok(html.includes('id="ma-unsaved-changes-banner"'), 'must include unsaved changes banner');
+  assert.ok(html.includes('id="btn-banner-discard-config"'), 'must include discard button in banner');
+  assert.ok(html.includes('id="btn-banner-sync-config"'), 'must include sync button in banner');
   assert.ok(html.includes('🎯 核心指派 (Core Roles)'), 'must include Core Roles group');
   assert.ok(html.includes('⏱️ 执行时限控制 (Timeouts & SLAs)'), 'must include Timeouts & SLAs group');
   assert.ok(html.includes('⚖️ 跨组件互证与辩论门禁 (Debate Guard)'), 'must include Debate Guard group');
@@ -89,7 +94,7 @@ async function run() {
     textContent: '',
     innerText: '',
     innerHTML: '',
-    hidden: false,
+    hidden: id === 'ma-agent-editor',
     disabled: false,
     style: {},
     classList: {
@@ -102,7 +107,8 @@ async function run() {
         } else if (force) this.classes.add(c);
         else this.classes.delete(c);
       },
-      has(c) { return this.classes.has(c); }
+      has(c) { return this.classes.has(c); },
+      contains(c) { return this.classes.has(c); }
     },
     children: [],
     attributes: {},
@@ -230,6 +236,43 @@ async function run() {
   assert.equal(getElementById('ma-binding-preview-container').style.display, 'block');
   app.toggleMultiAgentBindingPreview();
   assert.equal(getElementById('ma-binding-preview-container').style.display, 'none');
+
+  // Test Scheme A: Dirty state tracking, banner display, discard, and local save buttons
+  assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'none', 'banner must be hidden initially');
+  app.markMultiAgentConfigDirty();
+  assert.equal(app.multiAgentConfigDirty, true, 'dirty flag must be true');
+  assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'flex', 'banner must show flex when dirty');
+  assert.equal(getElementById('btn-save-governance-policy').classList.has('btn-warning'), true, 'save governance button must have btn-warning class');
+  assert.equal(getElementById('btn-save-sre-policy').classList.has('btn-warning'), true, 'save sre button must have btn-warning class');
+  assert.equal(getElementById('ma-publish-config').classList.has('btn-warning'), true, 'publish button must have btn-warning class');
+
+  // Test discardMultiAgentConfigChanges
+  app.currentUser = { role: 'admin', username: 'admin' };
+  app.multiAgentRequest = async (path) => ({
+    revision: 1,
+    agents: [{ id: 'sre-1', name: 'SRE专家' }],
+    sre_agent_id: 'sre-1',
+    squads: [],
+    bindings: []
+  });
+  await app.discardMultiAgentConfigChanges();
+  assert.equal(app.multiAgentConfigDirty, false, 'dirty flag must be false after discard');
+  assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'none', 'banner must be hidden after discard');
+  assert.equal(getElementById('btn-save-governance-policy').classList.has('btn-primary'), true, 'save governance button must restore btn-primary class');
+
+  // Test publishMultiAgentConfig clears dirty banner
+  app.markMultiAgentConfigDirty();
+  assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'flex', 'banner must show again when marked dirty');
+  app.multiAgentRequest = async (path, method, body) => ({
+    ...body,
+    revision: 2,
+    agents: [{ id: 'sre-1', name: 'SRE专家' }],
+    squads: [],
+    bindings: []
+  });
+  await app.publishMultiAgentConfig();
+  assert.equal(app.multiAgentConfigDirty, false, 'dirty flag must be false after publish');
+  assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'none', 'banner must be hidden after publish');
 
   console.log('AI Center, Squad Tasks, and Bindings Layout tests passed cleanly!');
 }
