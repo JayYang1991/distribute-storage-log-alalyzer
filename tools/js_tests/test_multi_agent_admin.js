@@ -94,7 +94,7 @@ function browser() {
   const add = async (id, name = id) => {
     app.editMultiAgentExpert(""); get("ma-agent-id").value = id; get("ma-agent-name").value = name; get("ma-agent-instructions").value = "核查组件证据"; await app.saveMultiAgentExpert();
   };
-  return { app, get, calls, add, timers, html, originalRequest, document: context.document, window: context.window };
+  return { app, get, calls, add, timers, html, originalRequest, document: context.document, window: context.window, context };
 }
 
 async function run() {
@@ -169,6 +169,33 @@ async function run() {
   assert.strictEqual(downloadConfig.state_dir, "custom-state");
   assert.strictEqual(downloadConfig.manager_url, "https://manager.test");
   assert.strictEqual(savedTemplate.manager_url, undefined);
+
+  // 验证步骤 3 命令与步骤 2 配置模板保持一致 (默认 opencode)
+  assert.ok(template.get("agent-cli-test-cmd-win").textContent.includes("--id opencode"), "win test cmd should default to opencode");
+  assert.ok(template.get("agent-cli-test-cmd-linux").textContent.includes("--id opencode"), "linux test cmd should default to opencode");
+  assert.strictEqual(template.get("agent-cli-test-target-name").textContent, "opencode");
+
+  // 当步骤 2 模板切换为 codex 时，步骤 3 自动联动同步为 codex
+  savedTemplate = {
+    state_dir: "custom-state",
+    default_executor: "codex",
+    executors: [{id: "codex", name: "Local Codex CLI", kind: "codex", command: "codex"}]
+  };
+  await template.app.renderAgentCliConfigTemplate();
+  assert.ok(template.get("agent-cli-test-cmd-win").textContent.includes("--id codex"), "win test cmd should sync to codex");
+  assert.ok(template.get("agent-cli-test-cmd-linux").textContent.includes("--id codex"), "linux test cmd should sync to codex");
+  assert.strictEqual(template.get("agent-cli-test-target-name").textContent, "Local Codex CLI");
+
+  // 验证复制测试命令功能
+  let copiedText = "";
+  const mockClipboard = { clipboard: { writeText: async (t) => { copiedText = t; } } };
+  template.window.navigator = mockClipboard;
+  template.context.navigator = mockClipboard;
+  await template.app.copyAgentCliTestCommand("win");
+  assert.ok(copiedText.includes(".\\agent-cli.exe test --config .\\config.json --id codex"));
+  await template.app.copyAgentCliTestCommand("linux");
+  assert.ok(copiedText.includes("./agent-cli test --config ./config.json --id codex"));
+
   template.app.currentUser.role = "user";
   await template.app.loadAgentCliConfigSettings();
   assert.strictEqual(template.get("agent-cli-config-editor").readOnly, true);

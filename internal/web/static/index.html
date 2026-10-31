@@ -3665,12 +3665,18 @@
                 离线执行 Agent 连通性测试 (自检排错)
               </div>
               <p style="margin: 0 0 6px 0; font-size: 12px; color: var(--text-dim);">
-                在启动客户端服务前，可先使用内建探针单体测试本地的命令行工具（如 <code>OpenCode</code>），验证命令是否存在、参数模式是否匹配及登录状态：
+                在启动客户端服务前，可先使用内建探针单体测试本地的命令行工具（如 <code id="agent-cli-test-target-name">OpenCode</code>），验证命令是否存在、参数模式是否匹配及登录状态：
               </p>
               <div style="background: var(--bg-card); padding: 8px 12px; border-radius: 4px; border: 1px solid var(--border-color); font-family: monospace; font-size: 12px;">
-                <div><strong>Windows PowerShell:</strong> <code>.\agent-cli.exe test --config .\config.json --id opencode</code></div>
-                <div style="margin-top: 4px;"><strong>Linux Bash:</strong> <code>./agent-cli test --config ./config.json --id opencode</code></div>
-                <div style="margin-top: 4px; color: var(--success); font-size: 11px;">看到 <code>✔ Test PASSED!</code> 输出即表明本地工具完全正常，可以接入 Manager。</div>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px;">
+                  <div><strong>Windows PowerShell:</strong> <code id="agent-cli-test-cmd-win">.\agent-cli.exe test --config .\config.json --id opencode</code></div>
+                  <button type="button" class="btn btn-secondary btn-xs" style="padding: 1px 6px; font-size: 11px;" onclick="app.copyAgentCliTestCommand('win')">📋 复制命令</button>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 6px; margin-top: 6px;">
+                  <div><strong>Linux Bash:</strong> <code id="agent-cli-test-cmd-linux">./agent-cli test --config ./config.json --id opencode</code></div>
+                  <button type="button" class="btn btn-secondary btn-xs" style="padding: 1px 6px; font-size: 11px;" onclick="app.copyAgentCliTestCommand('linux')">📋 复制命令</button>
+                </div>
+                <div style="margin-top: 6px; color: var(--success); font-size: 11px;">看到 <code>✔ Test PASSED!</code> 输出即表明本地工具完全正常，可以接入 Manager。</div>
                 <div style="margin-top: 4px; color: var(--text-dim); font-size: 11px;">排错提示：若测试报错 <code>root/sudo privileges</code> 权限限制，请参照步骤 2 在配置中加入 <code>"env": { "IS_SANDBOX": "1" }</code>。</div>
               </div>
             </div>

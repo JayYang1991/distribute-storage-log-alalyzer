@@ -5407,10 +5407,22 @@
         if (!res.ok) throw new Error(await res.text());
         editor.dataset.dirty = "false";
         this.agentCliConfigTemplate = config;
+        this.renderAgentCliConfigTemplate().catch(() => {});
         message.textContent = "已保存，客户端下载窗口将使用此配置。";
       } catch (error) {
         message.textContent = "保存失败：" + error.message;
       }
+    },
+
+    syncAgentCliStep3TestCommand(targetId, targetName) {
+      const id = targetId || "opencode";
+      const name = targetName || id;
+      const targetNameEl = el("agent-cli-test-target-name");
+      const winCmdEl = el("agent-cli-test-cmd-win");
+      const linuxCmdEl = el("agent-cli-test-cmd-linux");
+      if (targetNameEl) targetNameEl.textContent = name;
+      if (winCmdEl) winCmdEl.textContent = `.\\agent-cli.exe test --config .\\config.json --id ${id}`;
+      if (linuxCmdEl) linuxCmdEl.textContent = `./agent-cli test --config ./config.json --id ${id}`;
     },
 
     async renderAgentCliConfigTemplate() {
@@ -5420,19 +5432,43 @@
       try {
         const config = await this.loadAgentCliConfigSettings();
         templateEl.textContent = JSON.stringify({ ...config, manager_url: window.location.origin }, null, 2);
+        let targetId = "opencode";
+        let targetName = "OpenCode";
+        if (config) {
+          if (typeof config.default_executor === "string" && config.default_executor.trim()) {
+            targetId = config.default_executor.trim();
+          } else if (Array.isArray(config.executors) && config.executors.length > 0 && config.executors[0] && config.executors[0].id) {
+            targetId = String(config.executors[0].id).trim();
+          }
+          if (Array.isArray(config.executors)) {
+            const matched = config.executors.find(e => e && String(e.id).trim() === targetId);
+            if (matched && matched.name) {
+              targetName = matched.name;
+            } else if (matched && matched.id) {
+              targetName = matched.id;
+            } else {
+              targetName = targetId;
+            }
+          } else {
+            targetName = targetId;
+          }
+        }
+        this.syncAgentCliStep3TestCommand(targetId, targetName);
       } catch (error) {
         templateEl.textContent = "";
         this.showNotification("客户端下载配置读取失败：" + error.message, "error");
       }
     },
 
-    async copyAgentCliConfigTemplate() {
-      const templateEl = el("agent-cli-config-template");
-      const text = templateEl?.textContent || "";
+    async copyAgentCliTestCommand(platform) {
+      const isWin = platform === "win";
+      const cmdEl = el(isWin ? "agent-cli-test-cmd-win" : "agent-cli-test-cmd-linux");
+      const text = cmdEl?.textContent || "";
       if (!text) return;
       try {
-        if (navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(text);
+        const nav = (typeof window !== "undefined" && window.navigator) || (typeof navigator !== "undefined" && navigator) || null;
+        if (nav && nav.clipboard && nav.clipboard.writeText) {
+          await nav.clipboard.writeText(text);
         } else {
           const ta = document.createElement("textarea");
           ta.value = text;
@@ -5443,10 +5479,36 @@
           document.execCommand("copy");
           document.body.removeChild(ta);
         }
-        if (this.showToast) this.showToast("已成功复制客户端 config.json 示例到剪贴板！", "success");
-        else alert("已成功复制客户端 config.json 示例到剪贴板！");
+        const platformName = isWin ? "Windows PowerShell" : "Linux Bash";
+        if (typeof this.showToast === "function") this.showToast(`已复制 ${platformName} 离线测试命令到剪贴板！`, "success");
+        else if (typeof alert === "function") alert(`已复制 ${platformName} 离线测试命令到剪贴板！`);
       } catch (err) {
-        alert("复制失败，请手动选取复制: " + err.message);
+        if (typeof alert === "function") alert("复制失败，请手动选取复制: " + err.message);
+      }
+    },
+
+    async copyAgentCliConfigTemplate() {
+      const templateEl = el("agent-cli-config-template");
+      const text = templateEl?.textContent || "";
+      if (!text) return;
+      try {
+        const nav = (typeof window !== "undefined" && window.navigator) || (typeof navigator !== "undefined" && navigator) || null;
+        if (nav && nav.clipboard && nav.clipboard.writeText) {
+          await nav.clipboard.writeText(text);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = text;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        if (typeof this.showToast === "function") this.showToast("已成功复制客户端 config.json 示例到剪贴板！", "success");
+        else if (typeof alert === "function") alert("已成功复制客户端 config.json 示例到剪贴板！");
+      } catch (err) {
+        if (typeof alert === "function") alert("复制失败，请手动选取复制: " + err.message);
       }
     },
 
