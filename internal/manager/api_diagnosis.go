@@ -586,7 +586,10 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 	}
 	if len(parts) == 2 && r.Method == http.MethodPut {
 		var body struct {
-			Approved bool `json:"approved"`
+			Approved *bool    `json:"approved,omitempty"`
+			Group    *string  `json:"group,omitempty"`
+			Tags     []string `json:"tags,omitempty"`
+			Name     *string  `json:"name,omitempty"`
 		}
 		if err := diagnosisDecode(w, r, &body); err != nil {
 			diagnosisError(w, err)
@@ -594,18 +597,60 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		}
 		for _, rt := range runtimes {
 			if rt.ID == parts[1] {
-				rt.Approved = body.Approved
-				if body.Approved && rt.TokenHash == "" {
-					token := diagnosis.ID("rt-key-")
-					h := sha256.Sum256([]byte(token))
-					rt.TokenHash = hex.EncodeToString(h[:])
-					rt.ApprovedToken = token
+				if body.Approved != nil {
+					rt.Approved = *body.Approved
+					if *body.Approved && rt.TokenHash == "" {
+						token := diagnosis.ID("rt-key-")
+						h := sha256.Sum256([]byte(token))
+						rt.TokenHash = hex.EncodeToString(h[:])
+						rt.ApprovedToken = token
+					}
+				}
+				if body.Group != nil {
+					grp := strings.TrimSpace(*body.Group)
+					if len(grp) > 64 {
+						grp = grp[:64]
+					}
+					rt.Group = grp
+				}
+				if body.Tags != nil {
+					cleanedTags := make([]string, 0, len(body.Tags))
+					seenTag := make(map[string]bool)
+					for _, t := range body.Tags {
+						t = strings.TrimSpace(t)
+						if t == "" {
+							continue
+						}
+						if len(t) > 32 {
+							t = t[:32]
+						}
+						lower := strings.ToLower(t)
+						if seenTag[lower] {
+							continue
+						}
+						seenTag[lower] = true
+						cleanedTags = append(cleanedTags, t)
+						if len(cleanedTags) >= 20 {
+							break
+						}
+					}
+					rt.Tags = cleanedTags
+				}
+				if body.Name != nil {
+					trimmedName := strings.TrimSpace(*body.Name)
+					if trimmedName != "" {
+						if len(trimmedName) > 64 {
+							trimmedName = trimmedName[:64]
+						}
+						rt.Name = trimmedName
+					}
 				}
 				if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
 					diagnosisError(w, err)
 					return
 				}
 				rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
+				s.decorateClientVersions([]model.DiagnosisRuntime{rt})
 				diagnosisJSON(w, 200, rt)
 				return
 			}

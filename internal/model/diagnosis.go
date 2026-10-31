@@ -369,6 +369,8 @@ type DiagnosisRuntime struct {
 	ModelProxy          bool                     `json:"model_proxy,omitempty"`
 	ID                  string                   `json:"id"`
 	Name                string                   `json:"name"`
+	Group               string                   `json:"group,omitempty"`
+	Tags                []string                 `json:"tags,omitempty"`
 	Approved            bool                     `json:"approved"`
 	Online              bool                     `json:"online"`
 	TokenHash           string                   `json:"-"`

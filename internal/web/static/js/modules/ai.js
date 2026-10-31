@@ -1216,7 +1216,8 @@
       const option = document.createElement("option"); option.value = ""; option.textContent = "请选择已注册的执行环境"; runtimeSelect.append(option);
       runtimes.forEach(runtime => {
         const item = document.createElement("option"); item.value = runtime.id;
-        item.textContent = `${runtime.name || runtime.id} · ${runtime.online ? "在线" : "离线"}${runtime.model_proxy ? "" : "（需升级客户端）"}`;
+        const groupPrefix = runtime.group ? `[${runtime.group}] ` : "";
+        item.textContent = `${groupPrefix}${runtime.name || runtime.id} · ${runtime.online ? "在线" : "离线"}${runtime.model_proxy ? "" : "（需升级客户端）"}`;
         item.disabled = !runtime.model_proxy;
         runtimeSelect.append(item);
       });

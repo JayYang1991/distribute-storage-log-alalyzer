@@ -4221,7 +4221,8 @@
         const isSelected = chosen.includes(id);
 
         if (select) {
-          const option = text("option", `${rtName} · ${isApproved ? "已批准" : "未批准 / 不可用"} · ${id}`);
+          const groupPrefix = runtime?.group ? `[${runtime.group}] ` : "";
+          const option = text("option", `${groupPrefix}${rtName} · ${isApproved ? "已批准" : "未批准 / 不可用"} · ${id}`);
           option.value = id;
           option.selected = isSelected;
           select.append(option);
@@ -4240,6 +4241,22 @@
 
           const labelSpan = text("span", rtName);
           labelSpan.className = "ma-cb-label";
+          if (runtime?.group) {
+            const grp = document.createElement("span");
+            grp.className = "badge";
+            grp.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 10px; margin-left: 6px; padding: 1px 5px;";
+            grp.textContent = `📁 ${runtime.group}`;
+            labelSpan.appendChild(grp);
+          }
+          if (Array.isArray(runtime?.tags)) {
+            runtime.tags.forEach(t => {
+              const tagEl = document.createElement("span");
+              tagEl.className = "badge";
+              tagEl.style.cssText = "background: rgba(16, 185, 129, 0.12); color: #10b981; font-size: 9px; margin-left: 3px; padding: 0 4px;";
+              tagEl.textContent = `🏷️ ${t}`;
+              labelSpan.appendChild(tagEl);
+            });
+          }
 
           const badgeSpan = text("span", isApproved ? "已批准" : "未批准");
           badgeSpan.className = "ma-cb-badge";
@@ -4853,71 +4870,366 @@
       this.renderMultiAgentRuntimeChoices();
       this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       if (this.multiAgentConfig) this.renderMultiAgentExpertList();
-      const container = el("ma-runtimes"); container.replaceChildren();
+
       const options = el("ma-executor-options"); if (options) options.replaceChildren();
       const executorIDs = new Set();
       runtimes.forEach(runtime => {
-        const seen = new Date(runtime.last_seen).getTime();
-        const online = typeof runtime.online === "boolean" ? runtime.online : (seen > 0 && Math.abs(Date.now() - seen) < 90000);
-        const row = document.createElement("tr");
-        const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"}`); identity.className = "ma-multiline";
-        const selection = document.createElement("td");
-        const checkbox = document.createElement("input"); checkbox.type = "checkbox";
-        checkbox.setAttribute("aria-label", `选择客户端 ${runtime.name || runtime.id}`);
-        checkbox.disabled = this.currentUser?.role !== "admin" || !this.clientUpgradeEligible(runtime); checkbox.checked = this.clientUpgradeSelection.has(runtime.id);
-        checkbox.onchange = () => { if (checkbox.checked) this.clientUpgradeSelection.add(runtime.id); else this.clientUpgradeSelection.delete(runtime.id); el("ma-upgrade-selected").disabled = this.currentUser?.role !== "admin" || this.clientUpgradeSelection.size === 0; };
-        selection.append(checkbox);
-        row.append(selection, identity, text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`));
-        const version = text("td", this.clientUpgradeDescription(runtime)); version.className = "ma-multiline";
-        if (runtime.upgrade_available) version.style.color = "var(--warning, #f59e0b)";
-        row.append(version);
-        const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册"); capabilities.className = "ma-multiline"; row.append(capabilities);
-        const actions = document.createElement("td");
-        if (this.currentUser?.role === "admin" && this.clientUpgradeEligible(runtime)) actions.append(button("分发升级", () => this.distributeClientUpgrade(false, runtime.id)));
-        actions.append(button(runtime.approved ? "停用" : "批准", async () => {
-          try {
-            await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
-            await this.loadMultiAgentRuntimes();
-            if (!runtime.approved) {
-              this.showNotification(`已批准执行环境「${runtime.name || runtime.id}」，Token 已自动生成并将同步写入客户端配置文件。`, "success");
-            } else {
-              this.showNotification(`已停用执行环境「${runtime.name || runtime.id}」。`, "info");
-            }
-          } catch (error) {
-            el("ma-admin-message").textContent = error.message;
-          }
-        }));
-        actions.append(button("删除", async () => {
-          const cfg = this.multiAgentConfig;
-          const referencedBy = (cfg?.agents || []).find(a => (a.runtime_ids || []).includes(runtime.id));
-          if (referencedBy) {
-            alert(`环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用，请先在 Agent 配置中移除该环境后再删除。`);
-            return;
-          }
-          if (!confirm(`确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？已生成的注册凭据将永久失效。`)) {
-            return;
-          }
-          try {
-            await this.multiAgentRequest("runtimes/" + runtime.id, "DELETE");
-            await this.loadMultiAgentRuntimes();
-            el("ma-admin-message").textContent = `执行环境「${runtime.name || runtime.id}」已删除。`;
-          } catch (error) {
-            el("ma-admin-message").textContent = error.message;
-          }
-        }));
-        if (!(this.hasPermission?.("runtime:manage") || this.currentUser?.role === "admin")) actions.replaceChildren();
-        row.append(actions);
         (runtime.agents || []).forEach(agent => {
-          if (runtime.approved && agent.available && !executorIDs.has(agent.id)) { executorIDs.add(agent.id); if (options) { const option = text("option", agent.name || agent.id); option.value = agent.id; options.append(option); } }
+          if (runtime.approved && agent.available && !executorIDs.has(agent.id)) {
+            executorIDs.add(agent.id);
+            if (options) {
+              const option = text("option", agent.name || agent.id);
+              option.value = agent.id;
+              options.append(option);
+            }
+          }
         });
-        container.append(row);
       });
-      if (!runtimes.length) { const row = document.createElement("tr"); const cell = text("td", "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。"); cell.colSpan = 6; cell.className = "ma-empty"; row.append(cell); container.append(row); }
+
+      this.updateRuntimeFilterControls(runtimes);
+      this.filterMultiAgentRuntimes();
+
       clearTimeout(this.clientUpgradeRefreshTimer);
       if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes" && runtimes.some(runtime => ["queued", "installing", "verifying"].includes(runtime.upgrade?.status))) {
         this.clientUpgradeRefreshTimer = setTimeout(() => { if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes") this.refreshMultiAgentRuntimes(); }, 10000);
       }
+    },
 
+    updateRuntimeFilterControls(runtimes) {
+      const groupSelect = el("ma-runtime-filter-group");
+      const tagSelect = el("ma-runtime-filter-tag");
+      const currentGroup = groupSelect?.value || "";
+      const currentTag = tagSelect?.value || "";
+
+      if (groupSelect) {
+        groupSelect.replaceChildren();
+        const allOption = text("option", "全部所属分组");
+        allOption.value = "";
+        const noneOption = text("option", "未分配分组");
+        noneOption.value = "__none__";
+        groupSelect.append(allOption, noneOption);
+
+        const groups = Array.from(new Set(runtimes.map(r => r.group?.trim()).filter(Boolean))).sort();
+        groups.forEach(g => {
+          const count = runtimes.filter(r => r.group?.trim() === g).length;
+          const opt = text("option", `${g} (${count})`);
+          opt.value = g;
+          groupSelect.append(opt);
+        });
+        if (currentGroup) groupSelect.value = currentGroup;
+      }
+
+      if (tagSelect) {
+        tagSelect.replaceChildren();
+        const allOption = text("option", "全部标签");
+        allOption.value = "";
+        tagSelect.append(allOption);
+
+        const tags = Array.from(new Set(runtimes.flatMap(r => r.tags || []).map(t => t?.trim()).filter(Boolean))).sort();
+        tags.forEach(t => {
+          const count = runtimes.filter(r => (r.tags || []).map(x => x?.trim()).includes(t)).length;
+          const opt = text("option", `${t} (${count})`);
+          opt.value = t;
+          tagSelect.append(opt);
+        });
+        if (currentTag) tagSelect.value = currentTag;
+      }
+    },
+
+    filterMultiAgentRuntimes() {
+      const runtimes = this.multiAgentRuntimes || [];
+      const groupFilter = el("ma-runtime-filter-group")?.value || "";
+      const tagFilter = el("ma-runtime-filter-tag")?.value || "";
+      const searchKw = (el("ma-runtime-filter-search")?.value || "").trim().toLowerCase();
+
+      const filtered = runtimes.filter(runtime => {
+        if (groupFilter === "__none__") {
+          if (runtime.group && runtime.group.trim()) return false;
+        } else if (groupFilter) {
+          if (runtime.group?.trim() !== groupFilter) return false;
+        }
+
+        if (tagFilter) {
+          const tags = (runtime.tags || []).map(t => t?.trim());
+          if (!tags.includes(tagFilter)) return false;
+        }
+
+        if (searchKw) {
+          const agentStr = (runtime.agents || []).map(a => `${a.name} ${a.id} ${a.kind}`).join(" ").toLowerCase();
+          const tagStr = (runtime.tags || []).join(" ").toLowerCase();
+          const matchStr = `${runtime.name || ""} ${runtime.id || ""} ${runtime.group || ""} ${runtime.platform || ""} ${tagStr} ${agentStr}`.toLowerCase();
+          if (!matchStr.includes(searchKw)) return false;
+        }
+        return true;
+      });
+
+      const countEl = el("ma-runtime-filter-count");
+      if (countEl) {
+        countEl.textContent = `共 ${runtimes.length} 个执行环境 (当前显示 ${filtered.length})`;
+      }
+
+      const container = el("ma-runtimes");
+      if (!container) return;
+      container.replaceChildren();
+
+      filtered.forEach(runtime => {
+        const seen = new Date(runtime.last_seen).getTime();
+        const online = typeof runtime.online === "boolean" ? runtime.online : (seen > 0 && Math.abs(Date.now() - seen) < 90000);
+        const row = document.createElement("tr");
+
+        const selection = document.createElement("td");
+        const checkbox = document.createElement("input");
+        checkbox.type = "checkbox";
+        checkbox.setAttribute("aria-label", `选择客户端 ${runtime.name || runtime.id}`);
+        checkbox.disabled = this.currentUser?.role !== "admin" || !this.clientUpgradeEligible(runtime);
+        checkbox.checked = this.clientUpgradeSelection?.has(runtime.id) || false;
+        checkbox.onchange = () => {
+          if (checkbox.checked) this.clientUpgradeSelection.add(runtime.id);
+          else this.clientUpgradeSelection.delete(runtime.id);
+          const upgradeBtn = el("ma-upgrade-selected");
+          if (upgradeBtn) upgradeBtn.disabled = this.currentUser?.role !== "admin" || this.clientUpgradeSelection.size === 0;
+        };
+        selection.append(checkbox);
+
+        const identity = text("td", `${runtime.name}\n${runtime.id}\n${runtime.platform || "平台未上报"}`);
+        identity.className = "ma-multiline";
+
+        // 分组与标签列
+        const groupTagsCell = document.createElement("td");
+        groupTagsCell.style.cssText = "font-size: 11px; max-width: 200px;";
+        const badgesWrap = document.createElement("div");
+        badgesWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 4px; align-items: center;";
+
+        if (runtime.group) {
+          const grpBadge = document.createElement("span");
+          grpBadge.className = "badge";
+          grpBadge.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); font-size: 11px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 3px;";
+          grpBadge.textContent = `📁 ${runtime.group}`;
+          grpBadge.title = `分组: ${runtime.group}`;
+          badgesWrap.appendChild(grpBadge);
+        }
+
+        if (Array.isArray(runtime.tags) && runtime.tags.length > 0) {
+          runtime.tags.forEach(t => {
+            const tagBadge = document.createElement("span");
+            tagBadge.className = "badge";
+            tagBadge.style.cssText = "background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25); font-size: 10px; padding: 1px 5px; display: inline-flex; align-items: center; gap: 2px;";
+            tagBadge.textContent = `🏷️ ${t}`;
+            badgesWrap.appendChild(tagBadge);
+          });
+        }
+
+        if (!runtime.group && (!runtime.tags || runtime.tags.length === 0)) {
+          const unassigned = document.createElement("span");
+          unassigned.style.cssText = "color: var(--text-dim); font-size: 11px;";
+          unassigned.textContent = "未设置";
+          badgesWrap.appendChild(unassigned);
+        }
+        groupTagsCell.appendChild(badgesWrap);
+
+        const statusCell = text("td", `${runtime.approved ? "已批准" : "未批准"} · ${online ? "在线" : "离线"}`);
+
+        const version = text("td", this.clientUpgradeDescription(runtime));
+        version.className = "ma-multiline";
+        if (runtime.upgrade_available) version.style.color = "var(--warning, #f59e0b)";
+
+        const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册");
+        capabilities.className = "ma-multiline";
+
+        const actions = document.createElement("td");
+        const isAdmin = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("runtime:manage"));
+
+        if (isAdmin) {
+          const tagBtn = button("🏷️ 分组/标签", () => this.openRuntimeGroupModal(runtime.id));
+          tagBtn.className = "btn btn-secondary btn-xs";
+          tagBtn.style.cssText = "font-size: 11px; padding: 2px 6px; margin-right: 4px;";
+          tagBtn.title = "设置此执行环境的所属分组与特征标签";
+          actions.append(tagBtn);
+        }
+
+        if (isAdmin && this.clientUpgradeEligible(runtime)) {
+          actions.append(button("分发升级", () => this.distributeClientUpgrade(false, runtime.id)));
+        }
+
+        if (isAdmin) {
+          actions.append(button(runtime.approved ? "停用" : "批准", async () => {
+            try {
+              await this.multiAgentRequest("runtimes/" + runtime.id, "PUT", { approved: !runtime.approved });
+              await this.loadMultiAgentRuntimes();
+              if (!runtime.approved) {
+                this.showNotification(`已批准执行环境「${runtime.name || runtime.id}」，Token 已自动生成并将同步写入客户端配置文件。`, "success");
+              } else {
+                this.showNotification(`已停用执行环境「${runtime.name || runtime.id}」。`, "info");
+              }
+            } catch (error) {
+              el("ma-admin-message").textContent = error.message;
+            }
+          }));
+
+          actions.append(button("删除", async () => {
+            const cfg = this.multiAgentConfig;
+            const referencedBy = (cfg?.agents || []).find(a => (a.runtime_ids || []).includes(runtime.id));
+            if (referencedBy) {
+              alert(`环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用，请先在 Agent 配置中移除该环境后再删除。`);
+              return;
+            }
+            if (!confirm(`确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？已生成的注册凭据将永久失效。`)) {
+              return;
+            }
+            try {
+              await this.multiAgentRequest("runtimes/" + runtime.id, "DELETE");
+              await this.loadMultiAgentRuntimes();
+              el("ma-admin-message").textContent = `执行环境「${runtime.name || runtime.id}」已删除。`;
+            } catch (error) {
+              el("ma-admin-message").textContent = error.message;
+            }
+          }));
+        }
+
+        row.append(selection, identity, groupTagsCell, statusCell, version, capabilities, actions);
+        container.append(row);
+      });
+
+      if (!filtered.length) {
+        const row = document.createElement("tr");
+        const cell = text("td", runtimes.length === 0 ? "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。" : "没有符合当前筛选条件的执行环境。");
+        cell.colSpan = 7;
+        cell.className = "ma-empty";
+        row.append(cell);
+        container.append(row);
+      }
+    },
+
+    resetRuntimeFilters() {
+      const g = el("ma-runtime-filter-group");
+      if (g) g.value = "";
+      const t = el("ma-runtime-filter-tag");
+      if (t) t.value = "";
+      const s = el("ma-runtime-filter-search");
+      if (s) s.value = "";
+      this.filterMultiAgentRuntimes();
+    },
+
+    openRuntimeGroupModal(runtimeID) {
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+      if (!runtime) return;
+      this._editingRuntimeID = runtimeID;
+
+      const nameEl = el("modal-rt-name");
+      if (nameEl) nameEl.textContent = runtime.name || runtime.id;
+      const idEl = el("modal-rt-id");
+      if (idEl) idEl.textContent = runtime.id;
+      const metaEl = el("modal-rt-meta");
+      if (metaEl) metaEl.textContent = `${runtime.platform || "未知平台"} · 客户端 ${runtime.client_version || "未知版本"} · ${runtime.online ? "在线" : "离线"}`;
+
+      const groupInput = el("modal-rt-group");
+      if (groupInput) groupInput.value = runtime.group || "";
+
+      // 提取已有分组供 datalist 和快捷药丸使用
+      const groups = Array.from(new Set((this.multiAgentRuntimes || []).map(r => r.group?.trim()).filter(Boolean))).sort();
+      const datalist = el("modal-rt-group-list");
+      if (datalist) {
+        datalist.replaceChildren();
+        groups.forEach(g => {
+          const opt = document.createElement("option");
+          opt.value = g;
+          datalist.appendChild(opt);
+        });
+      }
+
+      const suggestionsWrap = el("modal-rt-group-suggestions");
+      if (suggestionsWrap) {
+        suggestionsWrap.replaceChildren();
+        if (groups.length > 0) {
+          const tip = document.createElement("span");
+          tip.style.cssText = "font-size: 11px; color: var(--text-dim); margin-right: 4px;";
+          tip.textContent = "已有分组快捷填入:";
+          suggestionsWrap.appendChild(tip);
+          groups.forEach(g => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "btn btn-secondary btn-xs";
+            btn.style.cssText = "font-size: 10px; padding: 1px 6px;";
+            btn.textContent = `📁 ${g}`;
+            btn.onclick = () => { if (groupInput) groupInput.value = g; };
+            suggestionsWrap.appendChild(btn);
+          });
+        }
+      }
+
+      const tagsInput = el("modal-rt-tags");
+      if (tagsInput) tagsInput.value = (runtime.tags || []).join(", ");
+      this.updateRuntimeTagsPreview();
+
+      const errEl = el("modal-rt-error");
+      if (errEl) { errEl.textContent = ""; errEl.style.display = "none"; }
+
+      this.openModal("modal-runtime-tags");
+    },
+
+    updateRuntimeTagsPreview() {
+      const input = el("modal-rt-tags");
+      const preview = el("modal-rt-tags-preview");
+      if (!preview) return;
+      preview.replaceChildren();
+
+      const raw = input?.value || "";
+      const tags = Array.from(new Set(raw.split(/[,\s，]+/).map(t => t.trim()).filter(Boolean)));
+      if (tags.length === 0) {
+        const span = document.createElement("span");
+        span.style.cssText = "color: var(--text-dim); font-size: 11px;";
+        span.textContent = "无标签";
+        preview.appendChild(span);
+        return;
+      }
+
+      tags.forEach(t => {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.style.cssText = "background: rgba(16, 185, 129, 0.12); color: #10b981; border: 1px solid rgba(16, 185, 129, 0.25); font-size: 10px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 4px;";
+        badge.textContent = `🏷️ ${t}`;
+        preview.appendChild(badge);
+      });
+    },
+
+    appendRuntimeTag(tag) {
+      const input = el("modal-rt-tags");
+      if (!input) return;
+      const current = input.value.trim();
+      const existing = current.split(/[,\s，]+/).map(t => t.trim()).filter(Boolean);
+      if (!existing.includes(tag)) {
+        existing.push(tag);
+        input.value = existing.join(", ");
+        this.updateRuntimeTagsPreview();
+      }
+    },
+
+    async saveRuntimeGroupAndTags() {
+      if (!this._editingRuntimeID) return;
+      const group = (el("modal-rt-group")?.value || "").trim();
+      const tagsRaw = el("modal-rt-tags")?.value || "";
+      const tags = Array.from(new Set(tagsRaw.split(/[,\s，]+/).map(t => t.trim()).filter(Boolean)));
+
+      const saveBtn = el("btn-modal-rt-save");
+      const errEl = el("modal-rt-error");
+      if (saveBtn) saveBtn.disabled = true;
+      if (errEl) { errEl.textContent = ""; errEl.style.display = "none"; }
+
+      try {
+        await this.multiAgentRequest("runtimes/" + this._editingRuntimeID, "PUT", { group, tags });
+        this.closeModal("modal-runtime-tags");
+        await this.loadMultiAgentRuntimes();
+        this.showNotification("执行环境分组与标签已成功保存", "success");
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = "保存失败：" + err.message;
+          errEl.style.display = "block";
+        } else {
+          alert("保存失败：" + err.message);
+        }
+      } finally {
+        if (saveBtn) saveBtn.disabled = false;
+      }
     },
 
     async submitMultiAgentGuidance() {

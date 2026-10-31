@@ -1240,8 +1240,29 @@
                     <button data-config-permission="admin" type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
                     <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>
                   </div>
+                  <!-- 环境多维分类与筛选工具栏 (便于管理员快速按分组/标签分别管理) -->
+                  <div class="ma-toolbar" id="ma-runtime-filter-toolbar" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; background: rgba(255, 255, 255, 0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <label for="ma-runtime-filter-group" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">📁 分组:</label>
+                      <select id="ma-runtime-filter-group" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
+                        <option value="">全部所属分组</option>
+                        <option value="__none__">未分配分组</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <label for="ma-runtime-filter-tag" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">🏷️ 标签:</label>
+                      <select id="ma-runtime-filter-tag" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
+                        <option value="">全部标签</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px;">
+                      <input type="text" id="ma-runtime-filter-search" class="form-control" style="font-size: 12px; padding: 4px 10px;" placeholder="🔍 搜索环境名称、ID、分组或标签..." oninput="app.filterMultiAgentRuntimes()">
+                      <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetRuntimeFilters()" title="重置筛选条件">重置</button>
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-dim); margin-left: auto;" id="ma-runtime-filter-count">共 0 个执行环境</div>
+                  </div>
                   <p id="ma-runtime-message" role="status"></p>
-                  <div class="table-responsive"><table><thead><tr><th>选择</th><th>环境名称 / ID</th><th>批准与连接状态</th><th>客户端版本 / 升级状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                  <div class="table-responsive"><table><thead><tr><th>选择</th><th>环境名称 / ID</th><th>分组与标签</th><th>批准与连接状态</th><th>客户端版本 / 升级状态</th><th>已注册执行器</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
                   <details class="ai-runtime-settings" id="agent-cli-template-settings">
                     <summary>客户端下载配置（高级设置）</summary>
                     <div class="card-body">
@@ -6639,6 +6660,63 @@
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentExpertEditor()">取消</button>
         <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" id="ma-save-agent" onclick="app.saveMultiAgentExpert()">添加 Agent 到配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 执行环境标签与分组设置 (供管理员多维分类与标注) -->
+  <div class="modal-overlay" id="modal-runtime-tags" style="z-index: 10010;">
+    <div class="modal-content" style="max-width: 540px; width: 92vw; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
+        <h3 class="modal-title">🏷️ 设置执行环境分组与标签</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-runtime-tags')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px; display: flex; flex-direction: column; gap: 14px;">
+        <div class="alert alert-info" style="margin: 0; padding: 10px 12px; font-size: 12px; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.2); border-radius: 4px;">
+          <div>当前环境：<strong id="modal-rt-name">-</strong> (<code id="modal-rt-id">-</code>)</div>
+          <div style="margin-top: 3px; color: var(--text-dim);" id="modal-rt-meta">-</div>
+        </div>
+
+        <div>
+          <label for="modal-rt-group" class="form-label" style="font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; margin-bottom: 4px;">
+            <span>环境所属分组 (Group)</span>
+            <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">用于物理机房/集群/用途归类</span>
+          </label>
+          <input type="text" id="modal-rt-group" class="form-control" list="modal-rt-group-list" placeholder="例如：生产集群、离线沙箱、华东机房等（可留空）" maxlength="64">
+          <datalist id="modal-rt-group-list"></datalist>
+          <div id="modal-rt-group-suggestions" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;"></div>
+        </div>
+
+        <div>
+          <label for="modal-rt-tags" class="form-label" style="font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; margin-bottom: 4px;">
+            <span>环境特征标签 (Tags)</span>
+            <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">多个标签请用英文逗号或空格隔开</span>
+          </label>
+          <input type="text" id="modal-rt-tags" class="form-control" placeholder="例如：GPU, ARM64, 生产专用, 高性能" oninput="app.updateRuntimeTagsPreview()">
+          <div style="margin-top: 6px;">
+            <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 4px;">标签预览：</div>
+            <div id="modal-rt-tags-preview" style="display: flex; gap: 6px; flex-wrap: wrap; min-height: 24px; align-items: center;">
+              <span style="color: var(--text-dim); font-size: 11px;">无标签</span>
+            </div>
+          </div>
+          <div style="margin-top: 10px;">
+            <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 4px;">常用候选标签（点击追加）：</div>
+            <div id="modal-rt-tag-quick-add" style="display: flex; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('生产专用')">+ 生产专用</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('测试节点')">+ 测试节点</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('GPU加速')">+ GPU加速</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('轻量环境')">+ 轻量环境</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('高可用')">+ 高可用</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.appendRuntimeTag('离线沙箱')">+ 离线沙箱</button>
+            </div>
+          </div>
+        </div>
+
+        <p id="modal-rt-error" class="text-danger" style="margin: 0; font-size: 12px; display: none;"></p>
+      </div>
+      <div class="modal-footer" style="padding: 12px 22px; display: flex; justify-content: flex-end; gap: 8px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-runtime-tags')">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="btn-modal-rt-save" onclick="app.saveRuntimeGroupAndTags()">保存设置</button>
       </div>
     </div>
   </div>
