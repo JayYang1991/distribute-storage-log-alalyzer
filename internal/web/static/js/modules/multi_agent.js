@@ -1680,7 +1680,8 @@
             const isRunning = activeRun.status === "running";
             const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
             if (summaryEl) {
-              summaryEl.textContent = `${statusIcon} · ${activeRun.id} · ${activeRun.runtime_id || "本地"}`;
+              const modelTag = (activeRun.resolved_model_name || activeRun.resolved_model_id) ? ` · 🤖 ${activeRun.resolved_model_name || activeRun.resolved_model_id}` : "";
+              summaryEl.textContent = `${statusIcon} · ${activeRun.id} · ${activeRun.runtime_id || "本地"}${modelTag}`;
             }
             if (isSquadRoot && activeRun) {
               const bannerText = detail.querySelector(".ma-squad-console-banner div");
@@ -3467,8 +3468,10 @@
 
             const details = document.createElement("div");
             details.style.cssText = "display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 8px; font-size: 12px; margin-top: 8px;";
+            const modelDesc = (run.resolved_model_name || run.resolved_model_id) ? `<div>解析模型: <strong>${this.escape(run.resolved_model_name || run.resolved_model_id)}</strong></div>` : "";
             details.innerHTML = `
               <div>执行环境: <strong>${run.runtime_id || "本地"}</strong></div>
+              ${modelDesc}
               <div>执行实例: <strong>${run.execution_instance_id || "无"}</strong></div>
               <div>Token 消耗: <strong>${run.usage?.total_tokens || "无记录"}</strong></div>
               <div>目录回收: <strong style="color: ${run.cleanup_status === 'cleaned' ? '#059669' : '#d97706'}">${run.cleanup_status === 'cleaned' ? '🧹 已安全清理' : run.cleanup_status}</strong></div>
@@ -4004,7 +4007,11 @@
         const isHostNative = isRemote && runtimes.some(r => r.host_capability?.host_native);
         row.append(identity, text("td", isRemote ? (isHostNative ? "宿主机原生执行" : "远端客户端") : "内置模型"));
         const environments = (agent.runtime_ids || []).map(id => this.multiAgentRuntimes.find(runtime => runtime.id === id)?.name || id);
-        const executor = text("td", isRemote ? `${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}${isHostNative ? " (独立执行目录/结束清理)" : ""}` : "使用 Manager 模型配置"); executor.className = "ma-multiline"; row.append(executor);
+        if (agent.runtime_group) environments.unshift(`[组: ${agent.runtime_group}]`);
+        const executorText = isRemote
+          ? `${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}${isHostNative ? " (独立执行目录/结束清理)" : ""}${agent.max_concurrent_runs > 1 ? ` · 并发: ${agent.max_concurrent_runs}` : ""}`
+          : (agent.model_group ? `模型组：${agent.model_group} (动态负载均衡)` : "使用 Manager 模型配置");
+        const executor = text("td", executorText); executor.className = "ma-multiline"; row.append(executor);
         const assignments = cfg.bindings.filter(binding => binding.agent_id === agent.id || binding.fallback_agent_id === agent.id).map(binding => binding.component + (binding.fallback_agent_id === agent.id ? "（备用）" : ""));
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
@@ -4049,6 +4056,10 @@
       el("ma-agent-instructions").value = agent?.instructions || "";
       el("ma-agent-knowledge").value = agent?.knowledge || "";
       el("ma-agent-executor").value = agent?.executor || "builtin";
+      if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
+      if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = agent?.runtime_group || "";
+      if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
+      this.populateMultiAgentGroupSuggestions();
       this.renderMultiAgentRuntimeChoices(agent?.runtime_ids || []);
       this.renderMultiAgentExecutorChoices(agent?.executor_id || "");
       this.toggleMultiAgentExecutor();
@@ -4210,8 +4221,43 @@
       el("ma-agent-design-status").textContent = "已回填审核通过的草稿。请检查后保存 Agent 配置。";
     },
 
+    populateMultiAgentGroupSuggestions() {
+      const rtGroupList = el("ma-agent-runtime-group-list");
+      if (rtGroupList) {
+        const groups = new Set();
+        (this.multiAgentRuntimes || []).forEach(rt => {
+          if (rt.group && rt.group.trim()) groups.add(rt.group.trim());
+        });
+        rtGroupList.replaceChildren();
+        groups.forEach(g => {
+          const opt = document.createElement("option");
+          opt.value = g;
+          rtGroupList.append(opt);
+        });
+      }
+      const modelGroupList = el("ma-agent-model-group-list");
+      if (modelGroupList) {
+        const mGroups = new Set();
+        const cfgData = this._aiConfigData || this._effectiveAIConfigData;
+        if (cfgData && Array.isArray(cfgData.models)) {
+          cfgData.models.forEach(m => {
+            if (m.group && m.group.trim()) mGroups.add(m.group.trim());
+          });
+        }
+        modelGroupList.replaceChildren();
+        mGroups.forEach(g => {
+          const opt = document.createElement("option");
+          opt.value = g;
+          modelGroupList.append(opt);
+        });
+      }
+    },
+
     toggleMultiAgentExecutor() {
-      el("ma-agent-remote-fields").hidden = el("ma-agent-executor").value !== "remote";
+      const isRemote = el("ma-agent-executor").value === "remote";
+      el("ma-agent-remote-fields").hidden = !isRemote;
+      const builtinFields = el("ma-agent-builtin-fields");
+      if (builtinFields) builtinFields.hidden = isRemote;
     },
 
     renderMultiAgentRuntimeChoices(selectedIDs) {
@@ -4409,8 +4455,16 @@
       }
       agent.skill_ids = Array.from(el("ma-agent-skills").selectedOptions).map(option => option.value);
       agent.executor_id = executorId;
-      if (agent.executor === "remote") agent.runtime_ids = Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value);
-      const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : agent.executor === "remote" && !agent.runtime_ids.length ? "请选择至少一个远程执行环境，或先在“执行环境”注册客户端。" : "";
+      if (agent.executor === "remote") {
+        agent.runtime_ids = Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value);
+        agent.runtime_group = el("ma-agent-runtime-group")?.value?.trim() || "";
+        const maxConcurrent = parseInt(el("ma-agent-max-concurrent")?.value, 10);
+        agent.max_concurrent_runs = (Number.isFinite(maxConcurrent) && maxConcurrent > 0) ? maxConcurrent : 1;
+      } else {
+        agent.model_group = el("ma-agent-model-group")?.value?.trim() || "";
+      }
+      const hasRemoteTarget = agent.executor !== "remote" || agent.runtime_ids.length > 0 || !!agent.runtime_group;
+      const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : !hasRemoteTarget ? "请选择至少一个远程执行环境或填写客户端分组。" : "";
       if (error) { el("ma-agent-editor-message").textContent = error; return; }
       const index = cfg.agents.findIndex(item => item.id === this.multiAgentEditingID);
       if (index >= 0) cfg.agents[index] = agent; else cfg.agents.push(agent);

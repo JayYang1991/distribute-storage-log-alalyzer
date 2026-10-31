@@ -20,6 +20,7 @@ func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now ti
 	if a.ID == "" {
 		return false
 	}
+	runningRunsForAgent := 0
 	for _, r := range j.Runs {
 		if r.Status != "running" || r.IssueID == issue.ID {
 			continue
@@ -29,17 +30,27 @@ func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now ti
 		}
 		otherIssue := Issue(j, r.IssueID)
 		if otherIssue != nil && otherIssue.AgentID == issue.AgentID {
-			return true
-		}
-		if a.Executor == "remote" {
-			for _, rtID := range a.RuntimeIDs {
-				if rtID == r.RuntimeID {
-					return true
-				}
-			}
+			runningRunsForAgent++
 		}
 	}
-	return false
+
+	// 1. 若配置了最大并行 Run 数，严格按配置执行
+	if a.MaxConcurrentRuns > 0 {
+		return runningRunsForAgent >= a.MaxConcurrentRuns
+	}
+
+	// 2. 若绑定了客户端分组或模型组，允许多任务并行调度
+	if a.RuntimeGroup != "" || a.ModelGroup != "" || len(a.ModelIDs) > 1 {
+		return false
+	}
+
+	// 3. 若配置了多个具体客户端，并发上限为具体客户端数
+	if a.Executor == "remote" && len(a.RuntimeIDs) > 1 {
+		return runningRunsForAgent >= len(a.RuntimeIDs)
+	}
+
+	// 4. 单客户端或缺省配置保持 1 个在跑即繁忙的原有互斥语义
+	return runningRunsForAgent >= 1
 }
 
 func containsString(items []string, value string) bool {
@@ -288,6 +299,50 @@ func RuntimeUnavailable(agent model.DiagnosisAgent, runtimes []model.DiagnosisRu
 	if agent.Executor == "builtin" {
 		return ""
 	}
+
+	// 若配置了客户端分组，只要组内存在 1 个健康可用节点，即视为整体可用
+	if agent.RuntimeGroup != "" {
+		groupFound := false
+		var groupReasons []string
+		for _, rt := range runtimes {
+			if rt.Group != agent.RuntimeGroup {
+				continue
+			}
+			groupFound = true
+			if !rt.Approved {
+				groupReasons = append(groupReasons, fmt.Sprintf("环境 %s 未批准或已停用", rt.ID))
+				continue
+			}
+			if rt.LastSeen.IsZero() || now.Sub(rt.LastSeen) > 90*time.Second {
+				groupReasons = append(groupReasons, fmt.Sprintf("环境 %s 离线", rt.ID))
+				continue
+			}
+			if agent.ExecutorID != "" {
+				available := false
+				for _, capability := range rt.Agents {
+					if capability.ID == agent.ExecutorID && capability.Available {
+						available = true
+						break
+					}
+				}
+				if !available {
+					groupReasons = append(groupReasons, fmt.Sprintf("环境 %s 缺少执行器", rt.ID))
+					continue
+				}
+			}
+			return ""
+		}
+		if !groupFound && len(agent.RuntimeIDs) == 0 {
+			return fmt.Sprintf("分组 %q 中不存在注册的执行环境", agent.RuntimeGroup)
+		}
+		if len(agent.RuntimeIDs) == 0 {
+			if len(groupReasons) > 0 {
+				return fmt.Sprintf("分组 %q 节点均不可用：%s", agent.RuntimeGroup, strings.Join(groupReasons, "；"))
+			}
+			return fmt.Sprintf("分组 %q 中没有可用节点", agent.RuntimeGroup)
+		}
+	}
+
 	reasons := []string{}
 	for _, id := range agent.RuntimeIDs {
 		found := false

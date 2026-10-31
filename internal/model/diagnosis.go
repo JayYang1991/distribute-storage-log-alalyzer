@@ -97,7 +97,11 @@ type DiagnosisAgent struct {
 	Knowledge    string   `json:"knowledge,omitempty"`
 	Executor     string   `json:"executor"` // builtin or remote
 	RuntimeIDs   []string `json:"runtime_ids,omitempty"`
-	ExecutorID   string   `json:"executor_id,omitempty"`
+	ExecutorID        string   `json:"executor_id,omitempty"`
+	ModelGroup        string   `json:"model_group,omitempty"`
+	ModelIDs          []string `json:"model_ids,omitempty"`
+	RuntimeGroup      string   `json:"runtime_group,omitempty"`
+	MaxConcurrentRuns int      `json:"max_concurrent_runs,omitempty"`
 }
 
 type ComponentFileAccess struct {
@@ -316,6 +320,8 @@ type DiagnosisRun struct {
 	CleanupStatus       string            `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
 	CleanupError        string            `json:"cleanup_error,omitempty"`
 	CleanedAt           time.Time         `json:"cleaned_at,omitempty"`
+	ResolvedModelID     string            `json:"resolved_model_id,omitempty"`
+	ResolvedModelName   string            `json:"resolved_model_name,omitempty"`
 }
 
 type DiagnosisUsage struct {

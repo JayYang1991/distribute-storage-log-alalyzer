@@ -155,6 +155,18 @@ func TestJavaScript_MultiAgentAdmin(t *testing.T) {
 	}
 }
 
+// TestJavaScript_ModelRuntimeGroupLoadBalancing 看护多模型分组与客户端分组负载均衡的前端读写与回填
+func TestJavaScript_ModelRuntimeGroupLoadBalancing(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_model_runtime_group.js")
+	if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
+		t.Fatalf("model & runtime group frontend test failed: %v\n%s", err, output)
+	}
+}
+
 // TestJavaScript_ChartGroupAdjustGuards 看护前端 PUMP 分组微调保存 (undefined split 防御) 与 0ms 纯前端瞬切
 func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	node, err := exec.LookPath("node")

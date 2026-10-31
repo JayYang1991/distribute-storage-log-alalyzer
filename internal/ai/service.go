@@ -33,6 +33,7 @@ type Service struct {
 	archiveCopilot *CopilotManager
 	cacheMgr       *SingleFileAICacheManager
 	orchestrator   *CopilotOrchestrator
+	modelRouter    *ModelRouter
 }
 
 // NewService 初始化 AI Service
@@ -47,6 +48,7 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 		copilot:        copilotMgr,
 		archiveCopilot: newScopedCopilotManager("archive", s),
 		cacheMgr:       NewSingleFileAICacheManager(s),
+		modelRouter:    NewModelRouter(),
 	}
 	svc.orchestrator = NewCopilotOrchestrator(s, svc)
 
@@ -89,6 +91,13 @@ func (s *Service) GetOrchestrator() *CopilotOrchestrator {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return s.orchestrator
+}
+
+// GetModelRouter 获取多模型分组路由器
+func (s *Service) GetModelRouter() *ModelRouter {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.modelRouter
 }
 
 // ReloadKnowledge 重新加载知识库 (术语、流程、误报规则)

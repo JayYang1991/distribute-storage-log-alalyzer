@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -158,8 +159,12 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				}
 			}
 		}
+		callingRTGroup := ""
+		if callingRT != nil {
+			callingRTGroup = callingRT.Group
+		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.ClaimWithConcurrency(j, runtime, now, maxConcurrency, jobCapabilities)
+		r, e := diagnosis.ClaimWithConcurrencyAndGroup(j, runtime, callingRTGroup, now, maxConcurrency, jobCapabilities)
 		if e != nil {
 			if e == diagnosis.ErrConflict {
 				continue
@@ -174,7 +179,7 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		}
 		var task *diagnosis.Task
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.ClaimWithConcurrency(job, runtime, now, maxConcurrency, jobCapabilities)
+			r, e := diagnosis.ClaimWithConcurrencyAndGroup(job, runtime, callingRTGroup, now, maxConcurrency, jobCapabilities)
 			if e != nil {
 				return e
 			}
@@ -213,7 +218,7 @@ func (s *Server) startDiagnosisScheduler(ctx context.Context) {
 			return
 		case <-ticker.C:
 		}
-		for _, runtime := range []string{"builtin/0", "builtin/1"} {
+		for _, runtime := range []string{"builtin/0", "builtin/1", "builtin/2", "builtin/3"} {
 			task, err := s.claimDiagnosis(runtime)
 			if err != nil {
 				log.Printf("[Diagnosis] scheduling: %v", err)
@@ -329,7 +334,12 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		// 2. Stream tokens in real time
 		var lastFlush time.Time
 		var pendingChunk strings.Builder
-		answer, aiCfg, u, err := s.aiSvc.CompleteDiagnosisStream(ctx, j.Owner, system, prompt, func(chunk string) error {
+		selector := ai.ModelSelector{
+			ModelGroup: task.Agent.ModelGroup,
+			ModelIDs:   task.Agent.ModelIDs,
+			SessionKey: sessionID,
+		}
+		answer, aiCfg, u, err := s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, j.Owner, selector, system, prompt, func(chunk string) error {
 			pendingChunk.WriteString(chunk)
 			if time.Since(lastFlush) > 200*time.Millisecond || strings.Contains(chunk, "\n") {
 				_ = checkpoint("", "reasoning", pendingChunk.String())
@@ -341,6 +351,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if pendingChunk.Len() > 0 {
 			_ = checkpoint("", "reasoning", pendingChunk.String())
 			pendingChunk.Reset()
+		}
+
+		if aiCfg.ActiveModelID != "" {
+			task.Run.ResolvedModelID = aiCfg.ActiveModelID
+			task.Run.ResolvedModelName = aiCfg.Model
 		}
 
 		usage.PromptTokens += u.PromptTokens
@@ -359,7 +374,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		// 3. Output Response Completion Banner
 		var endBanner strings.Builder
 		endBanner.WriteString("\n" + strings.Repeat("-", 80) + "\n")
-		endBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN RESPONSE] 内置模型第 %d 轮响应完成 (Provider=%s, Model=%s, 总字符: %d)\n", apiCallCount, aiCfg.Provider, aiCfg.Model, len(answer)))
+		endBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN RESPONSE] 内置模型第 %d 轮响应完成 (Provider=%s, Model=%s [ID: %s], 总字符: %d)\n", apiCallCount, aiCfg.Provider, aiCfg.Model, aiCfg.ActiveModelID, len(answer)))
 		endBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
 		_ = checkpoint("", "reasoning", endBanner.String())
 
@@ -392,6 +407,10 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			for n := range j.Runs {
 				if j.Runs[n].ID == task.Run.ID {
 					j.Runs[n].Usage = usage
+					if task.Run.ResolvedModelID != "" {
+						j.Runs[n].ResolvedModelID = task.Run.ResolvedModelID
+						j.Runs[n].ResolvedModelName = task.Run.ResolvedModelName
+					}
 				}
 			}
 			return nil

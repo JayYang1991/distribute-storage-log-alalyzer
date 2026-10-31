@@ -673,6 +673,10 @@
               <strong style="color: var(--text-primary); font-size: 13px;">${this.escape(m.name || m.model || '未命名模型')}</strong>
               ${isActive ? `<span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #10b981; border: 1px solid #10b981; font-size: 10px; padding: 1px 6px;">✓ 当前生效</span>` : ''}
               ${isEditing ? `<span class="badge" style="background: rgba(56, 189, 248, 0.2); color: #38bdf8; border: 1px solid rgba(56, 189, 248, 0.4); font-size: 10px; padding: 1px 6px;">编辑中</span>` : ''}
+              ${m.group ? `<span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 10px;">🏷️ ${this.escape(m.group)}</span>` : ''}
+              ${(m.weight && m.weight > 1) ? `<span class="badge" style="background: rgba(234, 179, 8, 0.15); color: #eab308; font-size: 10px;">权重: ${m.weight}</span>` : ''}
+              ${(m.max_concurrency && m.max_concurrency > 0) ? `<span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; font-size: 10px;">并发: ${m.max_concurrency}</span>` : ''}
+              ${m.enabled === false ? `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #ef4444; font-size: 10px;">已停用</span>` : ''}
             </div>
             <div style="display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--text-dim); flex-wrap: wrap;">
               <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: #a5b4fc; font-size: 10px;">${this.escape(m.provider || 'openai')}</span>
@@ -699,6 +703,24 @@
         </div>
       `;
     }).join("");
+
+    const groupDataList = document.getElementById("ai-cfg-profile-group-list");
+    if (groupDataList) {
+      const groups = new Set();
+      (models || []).forEach(item => {
+        if (item.group && item.group.trim()) groups.add(item.group.trim());
+      });
+      groupDataList.innerHTML = Array.from(groups).map(g => `<option value="${this.escape(g)}"></option>`).join("");
+    }
+
+    const rtGroupDataList = document.getElementById("ai-cfg-runtime-group-list");
+    if (rtGroupDataList && Array.isArray(this._aiExecutionRuntimes)) {
+      const rtGroups = new Set();
+      this._aiExecutionRuntimes.forEach(rt => {
+        if (rt.group && rt.group.trim()) rtGroups.add(rt.group.trim());
+      });
+      rtGroupDataList.innerHTML = Array.from(rtGroups).map(g => `<option value="${this.escape(g)}"></option>`).join("");
+    }
   },
 
   editAIModelProfile(modelId) {
@@ -709,6 +731,11 @@
     if (!m) return;
 
     const nameInput = document.getElementById("ai-cfg-profile-name");
+    const groupInput = document.getElementById("ai-cfg-profile-group");
+    const weightInput = document.getElementById("ai-cfg-profile-weight");
+    const maxConcurrencyInput = document.getElementById("ai-cfg-profile-maxconcurrency");
+    const enabledInput = document.getElementById("ai-cfg-profile-enabled");
+    const runtimeGroupInput = document.getElementById("ai-cfg-runtime-group");
     const provSel = document.getElementById("ai-cfg-provider");
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
@@ -720,6 +747,11 @@
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
     if (nameInput) nameInput.value = m.name || m.model || "";
+    if (groupInput) groupInput.value = m.group || "";
+    if (weightInput) weightInput.value = m.weight != null ? m.weight : 1;
+    if (maxConcurrencyInput) maxConcurrencyInput.value = m.max_concurrency || 0;
+    if (enabledInput) enabledInput.checked = m.enabled !== false;
+    if (runtimeGroupInput) runtimeGroupInput.value = m.runtime_group || "";
     if (provSel) provSel.value = m.provider || "ollama";
     document.getElementById("ai-cfg-api-proxy").checked = !!m.api_proxy;
     this._aiExecutionSelection = { runtimeID: m.runtime_id || "", executorID: m.executor_id || "" };
@@ -759,6 +791,11 @@
     const nextIdx = (data && data.models ? data.models.length : 0) + 1;
 
     const nameInput = document.getElementById("ai-cfg-profile-name");
+    const groupInput = document.getElementById("ai-cfg-profile-group");
+    const weightInput = document.getElementById("ai-cfg-profile-weight");
+    const maxConcurrencyInput = document.getElementById("ai-cfg-profile-maxconcurrency");
+    const enabledInput = document.getElementById("ai-cfg-profile-enabled");
+    const runtimeGroupInput = document.getElementById("ai-cfg-runtime-group");
     const provSel = document.getElementById("ai-cfg-provider");
     const urlInput = document.getElementById("ai-cfg-baseurl");
     const modelInput = document.getElementById("ai-cfg-model");
@@ -770,6 +807,11 @@
     const editingBadge = document.getElementById("ai-model-form-editing-badge");
 
     if (nameInput) nameInput.value = `推理模型 ${nextIdx}`;
+    if (groupInput) groupInput.value = "";
+    if (weightInput) weightInput.value = 1;
+    if (maxConcurrencyInput) maxConcurrencyInput.value = 0;
+    if (enabledInput) enabledInput.checked = true;
+    if (runtimeGroupInput) runtimeGroupInput.value = "";
     document.getElementById("ai-cfg-api-proxy").checked = false;
     this._aiExecutionSelection = { runtimeID: "", executorID: "" };
     if (provSel) provSel.value = "ollama";
@@ -1472,6 +1514,11 @@
     const configEpoch = this._aiConfigEpoch || 0;
     const enabled = document.getElementById("ai-cfg-enabled").checked;
     const profileName = (document.getElementById("ai-cfg-profile-name").value || "").trim();
+    const profileGroup = (document.getElementById("ai-cfg-profile-group")?.value || "").trim();
+    const profileWeight = parseInt(document.getElementById("ai-cfg-profile-weight")?.value, 10) || 1;
+    const profileMaxConcurrency = parseInt(document.getElementById("ai-cfg-profile-maxconcurrency")?.value, 10) || 0;
+    const profileEnabled = document.getElementById("ai-cfg-profile-enabled") ? document.getElementById("ai-cfg-profile-enabled").checked : true;
+    const runtimeGroup = (document.getElementById("ai-cfg-runtime-group")?.value || "").trim();
     const provider = document.getElementById("ai-cfg-provider").value;
     const proxy = provider === "execution_client";
     const apiProxy = !proxy && document.getElementById("ai-cfg-api-proxy").checked;
@@ -1548,6 +1595,11 @@
       targetProfile = {
         id: newId,
         name: profileName || model,
+        group: profileGroup,
+        weight: profileWeight > 0 ? profileWeight : 1,
+        max_concurrency: profileMaxConcurrency >= 0 ? profileMaxConcurrency : 0,
+        enabled: profileEnabled,
+        runtime_group: runtimeGroup,
         provider: provider,
         api_proxy: apiProxy,
         runtime_id: runtimeID,
@@ -1568,6 +1620,11 @@
       }
     } else {
       targetProfile.name = profileName || model;
+      targetProfile.group = profileGroup;
+      targetProfile.weight = profileWeight > 0 ? profileWeight : 1;
+      targetProfile.max_concurrency = profileMaxConcurrency >= 0 ? profileMaxConcurrency : 0;
+      targetProfile.enabled = profileEnabled;
+      targetProfile.runtime_group = runtimeGroup;
       targetProfile.provider = provider;
       targetProfile.api_proxy = apiProxy;
       targetProfile.runtime_id = runtimeID;
@@ -1596,6 +1653,7 @@
       pricing: activeProfile ? activeProfile.pricing : null,
       api_proxy: activeProfile ? !!activeProfile.api_proxy : apiProxy,
       runtime_id: activeProfile ? activeProfile.runtime_id : runtimeID,
+      runtime_group: activeProfile ? (activeProfile.runtime_group || "") : runtimeGroup,
       executor_id: activeProfile ? activeProfile.executor_id : executorID,
       enabled: enabled,
       provider: activeProfile ? activeProfile.provider : provider,

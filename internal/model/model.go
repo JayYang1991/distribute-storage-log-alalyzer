@@ -1958,7 +1958,12 @@ type AIModelProfile struct {
 	ContextFallback bool              `json:"context_fallback,omitempty"`
 	APIProxy        bool              `json:"api_proxy,omitempty"`
 	RuntimeID       string            `json:"runtime_id,omitempty"`
+	RuntimeGroup    string            `json:"runtime_group,omitempty"`
 	ExecutorID      string            `json:"executor_id,omitempty"`
+	Group           string            `json:"group,omitempty"`           // 所属模型分组名称 (如 "fast-pool", "reasoning")
+	Weight          int               `json:"weight,omitempty"`          // 调度权重 (默认 1, 1..100)
+	MaxConcurrency  int               `json:"max_concurrency,omitempty"` // 单端点最大并发请求上限 (0 表示不限)
+	Enabled         *bool             `json:"enabled,omitempty"`         // 是否参与调度 (默认 true)
 	ID              string            `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
 	Name            string            `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
 	Provider        string            `json:"provider"`                 // openai, ollama, vllm, mock
@@ -1979,6 +1984,7 @@ type AIConfig struct {
 	Pricing               *InferencePricing `json:"pricing,omitempty"`
 	APIProxy              bool              `json:"api_proxy,omitempty"`
 	RuntimeID             string            `json:"runtime_id,omitempty"`
+	RuntimeGroup          string            `json:"runtime_group,omitempty"`
 	ExecutorID            string            `json:"executor_id,omitempty"`
 	Enabled               bool              `json:"enabled"`                            // 是否启用 AI 分析
 	Provider              string            `json:"provider"`                           // openai, ollama, vllm, mock
@@ -2003,10 +2009,10 @@ func (c AIConfig) UsesExecutionProxy() bool {
 
 func (c AIConfig) IsConfigured() bool {
 	if c.APIProxy {
-		return c.BaseURL != "" && c.Model != "" && c.RuntimeID != "" && c.ExecutorID != ""
+		return c.BaseURL != "" && c.Model != "" && (c.RuntimeID != "" || c.RuntimeGroup != "") && c.ExecutorID != ""
 	}
 	if c.Provider == AIProviderExecutionClient {
-		return strings.TrimSpace(c.RuntimeID) != "" && strings.TrimSpace(c.ExecutorID) != ""
+		return (strings.TrimSpace(c.RuntimeID) != "" || strings.TrimSpace(c.RuntimeGroup) != "") && strings.TrimSpace(c.ExecutorID) != ""
 	}
 	return strings.TrimSpace(c.BaseURL) != ""
 }
@@ -2017,6 +2023,25 @@ func (c *AIConfig) IsArchiveCopilotBtnVisible() bool {
 		return *c.ShowArchiveCopilotBtn
 	}
 	return true
+}
+
+// IsEnabled 判断模型档案是否启用参与调度
+func (p AIModelProfile) IsEnabled() bool {
+	if p.Enabled != nil {
+		return *p.Enabled
+	}
+	return true
+}
+
+// EffectiveWeight 获取有效调度权重 (1..100，默认 1)
+func (p AIModelProfile) EffectiveWeight() int {
+	if p.Weight <= 0 {
+		return 1
+	}
+	if p.Weight > 100 {
+		return 100
+	}
+	return p.Weight
 }
 
 const (
@@ -2107,6 +2132,7 @@ func (c *AIConfig) EnsureModelProfiles() {
 				Pricing:       c.Pricing,
 				APIProxy:      c.APIProxy,
 				RuntimeID:     c.RuntimeID,
+				RuntimeGroup:  c.RuntimeGroup,
 				ExecutorID:    c.ExecutorID,
 				ID:            "default",
 				Name:          name,
@@ -2145,6 +2171,7 @@ func (c *AIConfig) SyncActiveFields() {
 			c.Pricing = m.Pricing
 			c.APIProxy = m.APIProxy
 			c.RuntimeID = m.RuntimeID
+			c.RuntimeGroup = m.RuntimeGroup
 			c.ExecutorID = m.ExecutorID
 			c.Provider = m.Provider
 			c.BaseURL = m.BaseURL

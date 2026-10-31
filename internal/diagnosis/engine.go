@@ -59,8 +59,8 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		if a.Executor != "builtin" && a.Executor != "remote" {
 			return errors.New("executor must be builtin or remote")
 		}
-		if a.Executor == "remote" && len(a.RuntimeIDs) == 0 {
-			return errors.New("remote expert requires approved runtime IDs")
+		if a.Executor == "remote" && len(a.RuntimeIDs) == 0 && strings.TrimSpace(a.RuntimeGroup) == "" {
+			return errors.New("remote expert requires approved runtime IDs or runtime group")
 		}
 		agents[a.ID] = true
 	}
@@ -344,9 +344,9 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 	}
 }
 
-// ClaimWithConcurrency admits a ready issue for the specified runtime while honoring
-// the runtime's configured maximum concurrency limit within the job.
-func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
+// ClaimWithConcurrencyAndGroup admits a ready issue for the specified runtime and runtime group,
+// honoring runtime capacity, pool memberships, and retry affinity / anti-affinity policies.
+func ClaimWithConcurrencyAndGroup(j *model.DiagnosisJob, runtime, runtimeGroup string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	Reap(j, now)
 	if maxConcurrency <= 0 {
 		maxConcurrency = 1
@@ -371,7 +371,11 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 			for _, id := range a.RuntimeIDs {
 				if id == runtime {
 					allowed = true
+					break
 				}
+			}
+			if a.RuntimeGroup != "" && runtimeGroup != "" && a.RuntimeGroup == runtimeGroup {
+				allowed = true
 			}
 		}
 		if a.Executor == "remote" && a.ExecutorID != "" {
@@ -380,7 +384,11 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 				for _, id := range list {
 					if id == a.ExecutorID {
 						found = true
+						break
 					}
+				}
+				if found {
+					break
 				}
 			}
 			if !found {
@@ -390,6 +398,35 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 		if !allowed {
 			continue
 		}
+
+		// 检查历史 Run 记录以实施重试亲和性与反亲和性调度策略：
+		var lastRun *model.DiagnosisRun
+		for idx := len(j.Runs) - 1; idx >= 0; idx-- {
+			if j.Runs[idx].IssueID == issue.ID {
+				lastRun = &j.Runs[idx]
+				break
+			}
+		}
+		if lastRun != nil {
+			hasMultipleCandidates := a.RuntimeGroup != "" || len(a.RuntimeIDs) > 1
+			if hasMultipleCandidates {
+				// 场景 1：如果上一次 Run 失败了 (failed 或 timed_out)，执行【故障节点反亲和】
+				// 优先让给同组内其他健康客户端，排队前 15 秒跳过刚刚出故障的客户端，避免在同一节点重复踩坑
+				if (lastRun.Status == "failed" || lastRun.Status == "timed_out") && lastRun.RuntimeID == runtime {
+					if !issue.QueuedAt.IsZero() && now.Sub(issue.QueuedAt) < 15*time.Second {
+						continue
+					}
+				}
+				// 场景 2：如果上一次 Run 正常结束挂起 (如 waiting_verification 或 continuation_queued)，执行【原节点软亲和】
+				// 前 10 秒优先保留给上次成功执行的客户端，复用本地已下载的日志缓存；超时后才放开给同组其他节点
+				if lastRun.Status == "succeeded" && lastRun.RuntimeID != runtime {
+					if !issue.QueuedAt.IsZero() && now.Sub(issue.QueuedAt) < 10*time.Second {
+						continue
+					}
+				}
+			}
+		}
+
 		issue.Status, issue.Phase = "in_progress", "analyzing"
 		if !issue.Unverified {
 			issue.Error = ""
@@ -405,6 +442,12 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 		return &j.Runs[len(j.Runs)-1], nil
 	}
 	return nil, nil
+}
+
+// ClaimWithConcurrency admits a ready issue for the specified runtime while honoring
+// the runtime's configured maximum concurrency limit within the job.
+func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
+	return ClaimWithConcurrencyAndGroup(j, runtime, "", now, maxConcurrency, capabilities...)
 }
 
 // Claim maintains backward compatibility for single-slot environments and legacy tests.

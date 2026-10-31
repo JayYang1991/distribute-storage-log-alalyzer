@@ -32,6 +32,7 @@ type modelProxyRequest struct {
 	lastChunkHash      [32]byte
 	completionHash     [32]byte
 	runtimeID          string
+	runtimeGroup       string
 	task               diagnosis.Task
 	ctx                context.Context
 	claimed, completed bool
@@ -49,6 +50,39 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 	if err != nil {
 		return err
 	}
+
+	// 如果配置了 RuntimeGroup，检查组内是否有可用的执行客户端
+	if cfg.RuntimeGroup != "" {
+		hasGroup := false
+		for _, rt := range runtimes {
+			if rt.Group != cfg.RuntimeGroup {
+				continue
+			}
+			hasGroup = true
+			if !rt.Approved || !rt.ModelProxy {
+				continue
+			}
+			if online && (rt.LastSeen.IsZero() || time.Since(rt.LastSeen) > 90*time.Second) {
+				continue
+			}
+			for _, cap := range rt.Agents {
+				if cap.ID == cfg.ExecutorID && cfg.APIProxy {
+					if cap.Kind == "api" && cap.APIForward {
+						return nil
+					}
+					continue
+				}
+				if cap.ID == cfg.ExecutorID && cap.Available {
+					return nil
+				}
+			}
+		}
+		if !hasGroup {
+			return fmt.Errorf("执行环境分组 %q 不存在", cfg.RuntimeGroup)
+		}
+		return fmt.Errorf("执行环境分组 %q 中当前没有就绪且支持模型代理的在线客户端", cfg.RuntimeGroup)
+	}
+
 	for _, rt := range runtimes {
 		if rt.ID != cfg.RuntimeID {
 			continue
@@ -83,7 +117,7 @@ func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
 	for i := range cfg.Models {
 		p := &cfg.Models[i]
 		if p.APIProxy {
-			candidate := model.AIConfig{APIProxy: true, Provider: p.Provider, BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model, RuntimeID: p.RuntimeID, ExecutorID: p.ExecutorID}
+			candidate := model.AIConfig{APIProxy: true, Provider: p.Provider, BaseURL: p.BaseURL, APIKey: p.APIKey, Model: p.Model, RuntimeID: p.RuntimeID, RuntimeGroup: p.RuntimeGroup, ExecutorID: p.ExecutorID}
 			if err := candidate.APITarget().Validate(); err != nil {
 				return err
 			}
@@ -96,7 +130,7 @@ func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
 			continue
 		}
 		p.BaseURL, p.APIKey, p.Model = "", "", p.ExecutorID
-		if err := s.executionRuntime(model.AIConfig{Provider: p.Provider, RuntimeID: p.RuntimeID, ExecutorID: p.ExecutorID}, false); err != nil {
+		if err := s.executionRuntime(model.AIConfig{Provider: p.Provider, RuntimeID: p.RuntimeID, RuntimeGroup: p.RuntimeGroup, ExecutorID: p.ExecutorID}, false); err != nil {
 			return err
 		}
 	}
@@ -159,7 +193,7 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	id := diagnosis.ID("model-")
-	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, ctx: ctx, response: make(chan modelProxyResponse, 16), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
+	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, runtimeGroup: cfg.RuntimeGroup, ctx: ctx, response: make(chan modelProxyResponse, 16), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
 	s.modelProxyMu.Lock()
 	if s.modelProxyRequests == nil {
 		s.modelProxyRequests = make(map[string]*modelProxyRequest)
@@ -251,7 +285,13 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 	defer s.modelProxyMu.Unlock()
 	var next *modelProxyRequest
 	for _, request := range s.modelProxyRequests {
-		if request.runtimeID != rt.ID || request.completed || request.ctx.Err() != nil {
+		matchRuntime := false
+		if request.runtimeID != "" && request.runtimeID == rt.ID {
+			matchRuntime = true
+		} else if request.runtimeID == "" && request.runtimeGroup != "" && rt.Group != "" && request.runtimeGroup == rt.Group {
+			matchRuntime = true
+		}
+		if !matchRuntime || request.completed || request.ctx.Err() != nil {
 			continue
 		}
 		if request.claimed {
@@ -266,7 +306,9 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 		return nil, nil
 	}
 	next.claimed = true
+	next.runtimeID = rt.ID
 	task := next.task
+	task.Run.RuntimeID = rt.ID
 	return &task, nil
 }
 
