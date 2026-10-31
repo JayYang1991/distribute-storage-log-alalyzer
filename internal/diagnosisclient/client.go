@@ -1318,6 +1318,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	var err error
 	var lastValidationDetail string
+	baseInstructions := t.Agent.Instructions
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
 		result, err = execute(executionCtx, t, complete, tool, checkpoint)
@@ -1353,23 +1354,43 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				strings.Contains(validation.detail, "制定验收标准") ||
 				strings.Contains(validation.detail, "验收标准需要唯一 ID"))
 			if isPlanningPhase {
-				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【首轮强制规划约束】：当前任务处于首次验收规划阶段，严禁使用 workflow_action='dispatch' 或 'complete'！必须返回 workflow_action='plan'，并在 acceptance_criteria 中生成 1..12 条具体可观测的验收标准（包含 id、description、verification），同时必须提供完整的 summary 与 memory（建议置于 criteria 之前以防截断）。不得在此轮包含 assignments。\n参考格式：{\"result\":{\"summary\":\"...\",\"memory\":\"...\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"...\",\"verification\":\"...\"}]}}"
 				_ = checkpoint("", "首轮规划校验驳回", fmt.Sprintf("\n[首轮规划校验驳回]\n[SQUAD VALIDATION REJECTED] %s\n[首轮整改引导] 当前阶段处于首轮验收标准制定阶段。必须返回 workflow_action='plan' 并提供 1..12 条验收标准 acceptance_criteria 以及完整的 summary 与 memory，严禁在此轮分派 dispatch 或交付 complete。\n", validation.detail))
 			} else if strings.Contains(validation.detail, "严禁因报告截断返回 blocked") || strings.Contains(validation.detail, "阶段交付报告已在平台完整记录") || strings.Contains(validation.detail, "完整提供") {
-				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
-					"\n【纠偏提示】：阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。请查阅上下文中的报告内容，直接核对验收标准 C1-C6 并修改输出，严禁再次返回 blocked！"
+				targetCriteriaDesc := "全部已固化验收标准"
+				if t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) > 0 {
+					var cIDs []string
+					for _, c := range t.Squad.Acceptance.Criteria {
+						if c.ID != "" {
+							cIDs = append(cIDs, c.ID)
+						}
+					}
+					if len(cIDs) > 0 {
+						targetCriteriaDesc = fmt.Sprintf("验收标准（%s）", strings.Join(cIDs, ", "))
+					}
+				}
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					fmt.Sprintf("\n【纠偏提示】：阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。请查阅上下文中的报告内容，直接核对%s并修改输出，严禁再次返回 blocked！", targetCriteriaDesc)
 				_ = checkpoint("", "截断误报校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 交付报告已完整存在于上下文中，请直接核对验收标准并修改输出。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "反幻觉门禁拦截") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【诊断证据门禁整改引导】：当前专业日志诊断任务要求通过的验收项必须提供真实登记的物理日志证据 ID（evidence_ids）。请核查已完成阶段或当前阶段已登记的证据 ID 并填入 acceptance_checks；若尚未完成取证，请使用 workflow_action='dispatch' 分派成员补充取证，严禁无证据直接宣告 passed。"
+				_ = checkpoint("", "证据门禁校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 通过的验收项必须提供真实登记的物理日志证据 ID（evidence_ids）。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "因果时序审查未通过") || strings.Contains(validation.detail, "根因结论必须提供可验证因果链") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【因果时序门禁整改引导】：当前判定了根因组件，必须提供合法的因果链 causal_links，且原因时间必须早于或等于结果时间。请核实证据时间戳并调整因果链起止组件；若证据不足以确认因果，请撤销 root_cause_component 或分派整改任务。"
+				_ = checkpoint("", "因果门禁校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 根因因果链必须严格满足时序先后因果关系。\n", validation.detail))
 			} else if t.Issue.Kind != "squad_leader" || strings.Contains(validation.detail, "只有队长") {
-				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"
 				_ = checkpoint("", "队员输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[队员整改引导] 队员无权制定验收标准、提交验收或分派任务。请在 report 中提供阶段交付成果，并返回 workflow_action='complete'，严禁包含 acceptance_criteria、acceptance_checks 或 assignments。\n", validation.detail))
 			} else if strings.Contains(validation.detail, "小队结果需要 summary 和 memory") {
-				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【输出完整性要求】：小队结果必须同时提供有效的 summary 与 memory 字段，并符合内容长度限制。若输出被截断，请精简冗余内容并确保关键字段完整输出。"
 				_ = checkpoint("", "小队输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 小队结果必须包含完整的 summary 与 memory。请补充完整后重新提交。\n", validation.detail))
 			} else {
-				t.Agent.Instructions += "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"
 				_ = checkpoint("", "小队验收校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 验收标准尚未全部通过。请使用 workflow_action='dispatch' 分派整改阶段任务，或使用 workflow_action='blocked' 等待人工介入。\n", validation.detail))
 			}
@@ -1377,7 +1398,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			// The rejected finding has not changed the job. Let the model correct
 			// its result within the same lease and existing server-side tool budget.
 			// In particular, peer replies never grant access to foreign evidence.
-			t.Agent.Instructions += "\nPrevious finding rejected by Manager validation: " + validation.detail +
+			t.Agent.Instructions = baseInstructions + "\nPrevious finding rejected by Manager validation: " + validation.detail +
 				"\nCorrect the finding using only registered evidence authorized for this component. " +
 				"Peer reports and verification replies do not expand your file scope. " +
 				"Do not cite evidence from another component's files; leave its conclusions for SRE synthesis."

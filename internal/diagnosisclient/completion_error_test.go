@@ -303,3 +303,91 @@ func TestSquadFailureAttributionChainPreserved(t *testing.T) {
 		t.Fatalf("expected fail report to preserve validation attribution, got: %s", reported)
 	}
 }
+
+func TestSquadValidationRetryDynamicCriteriaAndNoAccumulation(t *testing.T) {
+	var submissions, modelCalls atomic.Int32
+	var capturedBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			call := submissions.Add(1)
+			if call == 1 {
+				http.Error(w, "反幻觉门禁拦截：验收项 SPEC_A 未提供物理日志证据", http.StatusBadRequest)
+			} else if call == 2 {
+				http.Error(w, "阶段交付报告已在平台完整记录（详见任务上下文及 task.squad.tasks）。严禁因报告截断返回 blocked 中断任务！", http.StatusBadRequest)
+			} else {
+				fmt.Fprint(w, `{"ok":true}`)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, string(body))
+			callIdx := modelCalls.Add(1)
+			var answer string
+			if callIdx == 1 {
+				answer = `{"result":{"summary":"未核实证据","workflow_action":"complete","memory":"ok","acceptance_checks":[{"criterion_id":"SPEC_A","status":"passed","reason":"ok"}]}}`
+			} else if callIdx == 2 {
+				answer = `{"result":{"summary":"阶段未补充证据","workflow_action":"complete","memory":"partial","acceptance_checks":[{"criterion_id":"SPEC_A","status":"passed","reason":"partial"}]}}`
+			} else {
+				answer = `{"result":{"summary":"完成核对","workflow_action":"complete","memory":"done","acceptance_checks":[{"criterion_id":"SPEC_A","status":"passed","reason":"ok"}]}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-dyn-crit",
+		Issue: model.DiagnosisIssue{ID: "issue-lead-dyn", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-lead-dyn", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Executor: "remote", ExecutorID: "api", Instructions: "ORIGINAL_BASE_INSTRUCTIONS"},
+		Squad: &diagnosis.SquadContext{
+			Acceptance: &model.SquadAcceptance{
+				Criteria: []model.SquadAcceptanceCriterion{
+					{ID: "SPEC_A", Description: "自定义标准A"},
+					{ID: "SPEC_B", Description: "自定义标准B"},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+
+	if submissions.Load() != 3 || modelCalls.Load() != 3 {
+		t.Fatalf("expected 3 submissions and model calls, got sub=%d models=%d", submissions.Load(), modelCalls.Load())
+	}
+
+	// Turn 2 should contain anti-hallucination guidance
+	if !strings.Contains(capturedBodies[1], "【诊断证据门禁整改引导】") {
+		t.Errorf("turn 2 should contain anti-hallucination guidance")
+	}
+
+	// Turn 3 should dynamically mention SPEC_A and SPEC_B instead of hardcoded C1-C6
+	if !strings.Contains(capturedBodies[2], "SPEC_A, SPEC_B") {
+		t.Errorf("turn 3 prompt should dynamically mention criteria IDs SPEC_A, SPEC_B: %s", capturedBodies[2])
+	}
+	if strings.Contains(capturedBodies[2], "C1-C6") {
+		t.Errorf("turn 3 prompt should not hardcode C1-C6")
+	}
+
+	// Turn 3 should NOT accumulate turn 2's anti-hallucination guide on top of base instructions
+	if strings.Count(capturedBodies[2], "ORIGINAL_BASE_INSTRUCTIONS") != strings.Count(capturedBodies[0], "ORIGINAL_BASE_INSTRUCTIONS") {
+		t.Errorf("base instructions count should match initial turn: turn3=%d turn1=%d",
+			strings.Count(capturedBodies[2], "ORIGINAL_BASE_INSTRUCTIONS"), strings.Count(capturedBodies[0], "ORIGINAL_BASE_INSTRUCTIONS"))
+	}
+	if strings.Contains(capturedBodies[2], "【诊断证据门禁整改引导】") {
+		t.Errorf("turn 3 should reset to base instructions, not accumulate turn 2's evidence gate guide")
+	}
+}

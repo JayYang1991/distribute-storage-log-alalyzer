@@ -767,3 +767,110 @@ func TestSquadWorkflowActionNormalization(t *testing.T) {
 		t.Fatalf("expected error containing actual value and valid options, got: %v", err)
 	}
 }
+
+func TestSquadPromptDeduplicationAndStructure(t *testing.T) {
+	task := Task{
+		JobID: "job-dedup",
+		Kind:  "squad",
+		Issue: model.DiagnosisIssue{
+			ID:   "issue-lead",
+			Kind: "squad_leader",
+		},
+		Agent: model.DiagnosisAgent{
+			ID:           "leader",
+			Name:         "Squad Leader",
+			Instructions: "LEADER_EXCLUSIVE_INSTRUCTIONS",
+			Knowledge:    "LEADER_EXCLUSIVE_KNOWLEDGE",
+			Executor:     "builtin",
+		},
+		Skills: []model.DiagnosisSkill{
+			{ID: "skill-1", Name: "Skill 1", Content: "SKILL_CONTENT_SECRET"},
+		},
+		HumanGuidance: []model.DiagnosisHumanGuidance{
+			{Author: "admin", Content: "HIGH_PRIORITY_GUIDANCE"},
+		},
+		ArchiveID:       "arch-sample",
+		ConfiguredFiles: []string{"node1.log"},
+		Tools:           SquadToolCatalog(),
+	}
+
+	var capturedSystem, capturedPrompt string
+	_, err := Execute(context.Background(), task, func(ctx context.Context, system, prompt string) (string, error) {
+		capturedSystem = system
+		capturedPrompt = prompt
+		return `{"result":{"summary":"done","memory":"done","workflow_action":"complete"}}`, nil
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+
+	// 1. Leader prompt must have leader instructions, but NOT member instructions
+	if !strings.Contains(capturedSystem, "队长的【首轮执行】必须且仅能") {
+		t.Errorf("expected leader instructions in system prompt")
+	}
+	if strings.Contains(capturedSystem, "成员执行指南 (MEMBER)") || strings.Contains(capturedSystem, "【小队成员执行职责】") {
+		t.Errorf("leader system prompt should not contain member guide")
+	}
+
+	// 2. Structured memory instructions must be placed before EXPERT ROLE, not after SHARED SKILL
+	memIdx := strings.Index(capturedSystem, "【结构化记忆协议】")
+	roleIdx := strings.Index(capturedSystem, "## [专家角色与职责 / EXPERT ROLE]")
+	skillIdx := strings.Index(capturedSystem, "## [共享技能")
+	if memIdx < 0 || roleIdx < 0 || skillIdx < 0 {
+		t.Fatalf("missing required sections in system prompt")
+	}
+	if memIdx > roleIdx || memIdx > skillIdx {
+		t.Errorf("structured memory protocol should be inside PLATFORM PROTOCOL before EXPERT ROLE and SHARED SKILL")
+	}
+
+	// 3. Prompt JSON must NOT duplicate large knowledge or skill bodies already injected into System
+	promptJSONStart := strings.Index(capturedPrompt, "{")
+	promptJSONEnd := strings.LastIndex(capturedPrompt, "}")
+	if promptJSONStart >= 0 && promptJSONEnd > promptJSONStart {
+		jsonPart := capturedPrompt[promptJSONStart : promptJSONEnd+1]
+		if strings.Contains(jsonPart, "LEADER_EXCLUSIVE_KNOWLEDGE") {
+			t.Errorf("prompt JSON should not duplicate Agent.Knowledge")
+		}
+		if strings.Contains(jsonPart, "SKILL_CONTENT_SECRET") {
+			t.Errorf("prompt JSON should not duplicate Skills.Content")
+		}
+	}
+
+	// 4. HumanGuidance is rendered in markdown section
+	if !strings.Contains(capturedPrompt, "HIGH_PRIORITY_GUIDANCE") {
+		t.Errorf("prompt should contain human guidance in markdown")
+	}
+
+	// 5. Builtin executor should not advertise local $TASK_INPUTS directory
+	if strings.Contains(capturedPrompt, "$TASK_INPUTS (inputs/)") {
+		t.Errorf("builtin executor prompt must not promise local $TASK_INPUTS")
+	}
+	if !strings.Contains(capturedPrompt, "受控只读访问") {
+		t.Errorf("builtin executor prompt should mention platform tool read access")
+	}
+
+	// 6. Remote executor should advertise $TASK_INPUTS
+	taskRemote := task
+	taskRemote.Agent.Executor = "remote"
+	_, _ = Execute(context.Background(), taskRemote, func(ctx context.Context, system, prompt string) (string, error) {
+		if !strings.Contains(prompt, "$TASK_INPUTS (inputs/)") {
+			t.Errorf("remote executor prompt should advise local $TASK_INPUTS")
+		}
+		return `{"result":{"summary":"done","memory":"done","workflow_action":"complete"}}`, nil
+	}, nil, nil)
+}
+
+func TestSquadDiagnosticPromptIncludesGatesAndCausalContract(t *testing.T) {
+	if !strings.Contains(squadLeaderExecutorInstructions, "反幻觉物理证据门禁") {
+		t.Errorf("leader instructions must describe anti-hallucination evidence gate")
+	}
+	if !strings.Contains(squadLeaderExecutorInstructions, "时序因果审查门禁") {
+		t.Errorf("leader instructions must describe temporal causal gate")
+	}
+	if !strings.Contains(squadLeaderExecutorInstructions, "artifact_issue_ids") {
+		t.Errorf("leader instructions must describe cross-batch artifact_issue_ids")
+	}
+	if !strings.Contains(squadLeaderExecutorInstructions, "depends_on") {
+		t.Errorf("leader instructions must describe depends_on DAG constraints")
+	}
+}
