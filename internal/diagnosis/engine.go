@@ -153,7 +153,7 @@ func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig,
 	rootOutput.WriteString("[PHASE] 分布式存储系统故障分诊、领域专家唤醒与因果依赖拓扑（DAG）动态编排\n")
 	rootOutput.WriteString(fmt.Sprintf("[EXECUTION MODE] %s\n", modeDesc))
 	rootOutput.WriteString(strings.Repeat("-", 80) + "\n")
-	rootOutput.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+	rootOutput.WriteString(fmt.Sprintf("[DISPATCHED PROMPT / 下发提示词与上下文] (生成时间: %s)\n", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
 	if strings.TrimSpace(sysPrompt) != "" {
 		rootOutput.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
 		rootOutput.WriteString(strings.TrimSpace(sysPrompt))

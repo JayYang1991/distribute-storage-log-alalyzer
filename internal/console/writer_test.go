@@ -89,3 +89,71 @@ func TestConfigureLogTimestampsMultilineRecords(t *testing.T) {
 		t.Fatalf("multiline log lost timestamp: %q", data)
 	}
 }
+
+func TestTimestampWriterPreservesPromptBlockWithoutPerLineTimestamps(t *testing.T) {
+	var b bytes.Buffer
+	w := NewWriter(&b)
+	fixedTime := time.Date(2026, 10, 31, 8, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return fixedTime }
+
+	input := strings.Join([]string{
+		"[DISPATCHED PROMPT / 下发提示词与完整上下文] (生成时间: 2026-10-31 08:00:00 UTC)",
+		"--- [SYSTEM PROMPT / 角色设定] ---",
+		"你是负责分布式存储集群的专家。",
+		"请遵守排查铁律。",
+		"",
+		"--- [TASK PROMPT / 任务提示词] ---",
+		"## [任务上下文与历史记忆]",
+		"{\"task\": {\"id\": \"squad-1\", \"status\": \"in_progress\"}}",
+		"--------------------------------------------------------------------------------",
+		"[MODEL OUTPUT START]",
+		"开始分析故障...",
+		"根因推导完成。",
+	}, "\n") + "\n"
+
+	n, err := io.WriteString(w, input)
+	if err != nil || n != len(input) {
+		t.Fatalf("write failed: n=%d, err=%v", n, err)
+	}
+
+	out := b.String()
+	prefix := "[2026-10-31T08:00:00.000Z] "
+
+	// 1. 验证首行包含时间戳前缀
+	if !strings.HasPrefix(out, prefix+"[DISPATCHED PROMPT / 下发提示词与完整上下文] (生成时间: 2026-10-31 08:00:00 UTC)\n") {
+		t.Fatalf("expected prompt header line with timestamp prefix, got:\n%s", out)
+	}
+
+	// 2. 验证提示词内部各行不含时间戳前缀，保持纯净排版
+	for _, forbidden := range []string{
+		prefix + "--- [SYSTEM PROMPT",
+		prefix + "你是负责分布式存储集群的专家。",
+		prefix + "请遵守排查铁律。",
+		prefix + "--- [TASK PROMPT",
+		prefix + "## [任务上下文与历史记忆]",
+		prefix + "{\"task\":",
+	} {
+		if strings.Contains(out, forbidden) {
+			t.Errorf("prompt line unexpectedly contains per-line timestamp: %s", forbidden)
+		}
+	}
+
+	// 3. 验证提示词内容行本身完整存在
+	if !strings.Contains(out, "\n你是负责分布式存储集群的专家。\n") {
+		t.Errorf("prompt body content was corrupted or lost:\n%s", out)
+	}
+	if !strings.Contains(out, "\n{\"task\": {\"id\": \"squad-1\", \"status\": \"in_progress\"}}\n") {
+		t.Errorf("prompt JSON content was corrupted or lost:\n%s", out)
+	}
+
+	// 4. 验证模型输出起始标记及后续日志恢复逐行时间戳
+	if !strings.Contains(out, prefix+"[MODEL OUTPUT START]\n") {
+		t.Errorf("missing timestamp on [MODEL OUTPUT START]:\n%s", out)
+	}
+	if !strings.Contains(out, prefix+"开始分析故障...\n") {
+		t.Errorf("missing timestamp on output line 1:\n%s", out)
+	}
+	if !strings.Contains(out, prefix+"根因推导完成。\n") {
+		t.Errorf("missing timestamp on output line 2:\n%s", out)
+	}
+}

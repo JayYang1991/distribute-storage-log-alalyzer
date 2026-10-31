@@ -546,7 +546,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	banner.WriteString(fmt.Sprintf("[COMMAND] %s\n", cmdLine))
 	banner.WriteString(fmt.Sprintf("[WORKING DIR] %s\n", dir))
 	banner.WriteString(strings.Repeat("-", 80) + "\n")
-	banner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+	banner.WriteString(fmt.Sprintf("[DISPATCHED PROMPT / 下发提示词与上下文] (生成时间: %s)\n", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
 	if strings.TrimSpace(system) != "" {
 		banner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
 		banner.WriteString(strings.TrimSpace(system))

@@ -2864,7 +2864,7 @@
     extractDispatchedPrompt(output, issue, job) {
       let extractedPrompt = "";
       if (output) {
-        const promptMatch = output.match(/\[DISPATCHED PROMPT \/ 下发提示词与(?:完整)?上下文\]\n?([\s\S]*?)(?:\[(?:EXECUTOR|MODEL) OUTPUT START\]|\n={40,}|\n-{40,}|$)/);
+        const promptMatch = output.match(/\[DISPATCHED PROMPT \/ 下发提示词与(?:完整)?上下文\][^\n]*\n?([\s\S]*?)(?:(?:\n|^)(?:\[[^\]\n]+\]\s*)?\[(?:EXECUTOR|MODEL) OUTPUT START\]|\n={40,}|\n-{40,}|$)/);
         if (promptMatch && promptMatch[1]) {
           extractedPrompt = promptMatch[1].trim();
         }

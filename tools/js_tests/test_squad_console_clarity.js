@@ -159,7 +159,7 @@ async function run() {
   assert.match(buttons[0].innerHTML, /队长 · 总协调架构师/, 'Round 1 button must display leader role and agent name');
   assert.match(buttons[1].innerHTML, /队员 · 存储专职专家/, 'Round 2 button must display member role and agent name');
 
-  // 3. Test leader review prompt explanation tag
+  // 3. Test leader review prompt explanation tag & single generation time support
   app.multiAgentJob.issues.push({
     id: 'stage-3',
     parent_id: 'issue-root',
@@ -174,7 +174,7 @@ async function run() {
     issue_id: 'stage-3',
     status: 'running',
     started_at: new Date().toISOString(),
-    output: '[DISPATCHED PROMPT / 下发提示词与完整上下文]\nPrompt content with deliverables\n[MODEL OUTPUT START]\nAnalyzing...'
+    output: '[2026-10-31T08:00:00.000Z] [DISPATCHED PROMPT / 下发提示词与完整上下文] (生成时间: 2026-10-31 08:00:00 UTC)\nPrompt content with deliverables\n[2026-10-31T08:00:01.000Z] [MODEL OUTPUT START]\nAnalyzing...'
   });
   app.multiAgentDetailID = 'stage-3';
   app.multiAgentSelectedRunID = 'run-3';
@@ -185,6 +185,10 @@ async function run() {
   const promptDetails = termBlock.children.find(c => c.tag === 'details');
   assert.ok(promptDetails, 'Prompt details must exist');
   assert.match(promptDetails.innerHTML, /复核轮次：汇聚下级交付报告/, 'Leader review prompt must display review tag');
+
+  // Verify that prompt content extracted does not include header timestamp or generation time
+  const extracted = app.extractDispatchedPrompt(app.multiAgentJob.runs[2].output, app.multiAgentJob.issues[2], app.multiAgentJob);
+  assert.equal(extracted, 'Prompt content with deliverables', 'Extracted prompt should be pure content without generation time header');
 
   console.log('✔ All squad console clarity regression tests passed!');
 }

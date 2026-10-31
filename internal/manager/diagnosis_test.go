@@ -502,6 +502,17 @@ func TestSquadLeaderBuiltinModelOutput(t *testing.T) {
 	if !strings.Contains(output, "[DISPATCHED PROMPT / 下发提示词与完整上下文]") {
 		t.Fatalf("output missing dispatched prompt banner: %s", output)
 	}
+	if !strings.Contains(output, "(生成时间:") {
+		t.Fatalf("output prompt header line missing generation time: %s", output)
+	}
+	// 验证小队提示词内部各行未被逐行添加时间戳，保持纯净原始排版
+	for _, rawLine := range []string{"--- [SYSTEM PROMPT / 角色设定] ---", "--- [TASK PROMPT / 任务提示词] ---", "AUTOMATIC ACCEPTANCE CONTRACT"} {
+		for _, line := range strings.Split(output, "\n") {
+			if strings.Contains(line, rawLine) && strings.HasPrefix(line, "[202") {
+				t.Errorf("prompt body line should NOT have per-line timestamp prefix: %s", line)
+			}
+		}
+	}
 	if !strings.Contains(output, "[MODEL OUTPUT START]") {
 		t.Fatalf("output missing model output start banner: %s", output)
 	}

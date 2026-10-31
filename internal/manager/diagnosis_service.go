@@ -313,7 +313,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		startBanner.WriteString(fmt.Sprintf("[MANAGER-BUILTIN CALL] 内置模型调用 (第 %d 轮推演): Job=%s, Run=%s\n", apiCallCount, task.JobID, task.Run.ID))
 		startBanner.WriteString(fmt.Sprintf("[SESSION ID] %s\n", sessionID))
 		startBanner.WriteString(strings.Repeat("-", 80) + "\n")
-		startBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与完整上下文]\n")
+		startBanner.WriteString(fmt.Sprintf("[DISPATCHED PROMPT / 下发提示词与完整上下文] (生成时间: %s)\n", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
 		if strings.TrimSpace(system) != "" {
 			startBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
 			startBanner.WriteString(strings.TrimSpace(system))

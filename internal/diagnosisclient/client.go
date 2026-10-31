@@ -952,7 +952,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			apiStartBanner.WriteString(fmt.Sprintf("[AGENT-CLI CALL] API 模型调用 (第 1 轮推演): Provider=%s, Model=%s, BaseURL=%s\n", executor.Model.Provider, executor.Model.Model, executor.Model.BaseURL))
 			apiStartBanner.WriteString(fmt.Sprintf("[SESSION ID] %s (is_resume=false)\n", issueUUID(t.Issue.ID)))
 			apiStartBanner.WriteString(strings.Repeat("-", 80) + "\n")
-			apiStartBanner.WriteString("[DISPATCHED PROMPT / 下发提示词与上下文]\n")
+			apiStartBanner.WriteString(fmt.Sprintf("[DISPATCHED PROMPT / 下发提示词与上下文] (生成时间: %s)\n", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
 			if strings.TrimSpace(system) != "" {
 				apiStartBanner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
 				apiStartBanner.WriteString(strings.TrimSpace(system))
