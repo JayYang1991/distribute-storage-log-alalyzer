@@ -1222,6 +1222,37 @@
                           </label>
                         </div>
                       </div>
+
+                      <!-- 组 3: Agent 工具配额与证据门禁 -->
+                      <div class="card ma-policy-group-card" style="border-left: 3px solid #10b981;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center;">
+                          <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #10b981;">🛠️ 工具配额与证据门禁 (Tool Budgets)</h5>
+                          <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 10px;">防死循环与限流</span>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                            <label class="ma-field" style="margin: 0;" title="每个故障子项(Issue)允许调用的日志扫描类工具次数（search_logs、read_log_context、aggregate_log_pattern 等），默认 30 次。">
+                              <span>扫描工具上限 (次)<span class="field-help-tip" title="每个故障子项(Issue)允许调用的日志扫描检索类工具总次数（默认 30 次，允许 5..500）。防止 Agent 陷入无休止的大范围日志搜索。">ℹ️</span></span>
+                              <input id="ma-tool-scanning-max" class="form-control" type="number" min="5" max="500" value="30" onchange="app.markMultiAgentConfigDirty()" title="每个 Issue 日志扫描类工具调用上限（默认 30 次）">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="每个故障子项(Issue)允许调用的元数据及只读工具次数（query_analysis_results、list_files、stat_file 等），默认 50 次。">
+                              <span>元数据上限 (次)<span class="field-help-tip" title="每个故障子项(Issue)允许调用的元数据查询工具总次数（默认 50 次，允许 5..500）。">ℹ️</span></span>
+                              <input id="ma-tool-metadata-max" class="form-control" type="number" min="5" max="500" value="50" onchange="app.markMultiAgentConfigDirty()" title="每个 Issue 元数据类工具调用上限（默认 50 次）">
+                            </label>
+                          </div>
+                          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px;">
+                            <label class="ma-field" style="margin: 0;" title="每个故障子项(Issue)允许调用的跨专家协同与质询工具次数（request_verification 等），默认 15 次。">
+                              <span>协同质询上限 (次)<span class="field-help-tip" title="每个故障子项(Issue)允许发起的跨专家协同质询工具总次数（默认 15 次，允许 1..100）。">ℹ️</span></span>
+                              <input id="ma-tool-collab-max" class="form-control" type="number" min="1" max="100" value="15" onchange="app.markMultiAgentConfigDirty()" title="每个 Issue 协同质询工具调用上限（默认 15 次）">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="单次诊断任务全流程允许沉淀保存的最大权威证据条数，默认 1000 条。防止证据无限膨胀。">
+                              <span>任务证据上限 (条)<span class="field-help-tip" title="整场诊断任务全流程累计保留的权威证据总数上限（默认 1000 条，允许 50..10000）。">ℹ️</span></span>
+                              <input id="ma-max-evidence" class="form-control" type="number" min="50" max="10000" value="1000" onchange="app.markMultiAgentConfigDirty()" title="单任务权威证据条数上限（默认 1000 条）">
+                            </label>
+                          </div>
+                          <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">按 Issue 维度实施分级调用预算治理；剩余 2 次自动注入预警，耗尽硬拦截。</span>
+                        </div>
+                      </div>
                     </div>
 
                     <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">🛡️ <strong>全平台通用基础设施保护网</strong>：专业 SRE 协同诊断与 AI 小队任务共同严格继承上述时限与算力配额。防止单任务失控死锁或突发流量过度消耗 API 资源。</p>

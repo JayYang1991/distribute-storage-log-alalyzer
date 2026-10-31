@@ -37,27 +37,40 @@ func ToolCategory(toolName string) string {
 
 // InitOrGetToolBudget retrieves or initializes the budget record for an issue.
 func InitOrGetToolBudget(j *model.DiagnosisJob, issueID string) *model.ToolBudgetRecord {
-	if j.ToolBudgets == nil {
-		j.ToolBudgets = make(map[string]*model.ToolBudgetRecord)
-	}
-	b, ok := j.ToolBudgets[issueID]
-	if !ok || b == nil {
-		b = &model.ToolBudgetRecord{
+	if j == nil {
+		return &model.ToolBudgetRecord{
 			IssueID:          issueID,
 			MetadataMax:      DefaultMetadataMax,
 			ScanningMax:      DefaultScanningMax,
 			CollaborationMax: DefaultCollaborationMax,
 		}
+	}
+	if j.ToolBudgets == nil {
+		j.ToolBudgets = make(map[string]*model.ToolBudgetRecord)
+	}
+
+	metaMax := j.Config.GetToolBudgetMetadataMax()
+	scanMax := j.Config.GetToolBudgetScanningMax()
+	collabMax := j.Config.GetToolBudgetCollaborationMax()
+
+	b, ok := j.ToolBudgets[issueID]
+	if !ok || b == nil {
+		b = &model.ToolBudgetRecord{
+			IssueID:          issueID,
+			MetadataMax:      metaMax,
+			ScanningMax:      scanMax,
+			CollaborationMax: collabMax,
+		}
 		j.ToolBudgets[issueID] = b
 	}
 	if b.MetadataMax <= 0 {
-		b.MetadataMax = DefaultMetadataMax
+		b.MetadataMax = metaMax
 	}
 	if b.ScanningMax <= 0 {
-		b.ScanningMax = DefaultScanningMax
+		b.ScanningMax = scanMax
 	}
 	if b.CollaborationMax <= 0 {
-		b.CollaborationMax = DefaultCollaborationMax
+		b.CollaborationMax = collabMax
 	}
 	return b
 }

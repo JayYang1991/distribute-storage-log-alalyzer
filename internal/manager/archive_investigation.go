@@ -97,8 +97,9 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 				}
 				if len(newEvs) > 0 && j != nil {
 					_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+						maxEv := job.Config.GetMaxEvidencePerJob()
 						for _, ev := range newEvs {
-							if len(job.Evidence) < 1000 {
+							if len(job.Evidence) < maxEv {
 								job.Evidence = append(job.Evidence, ev)
 							}
 						}
@@ -128,8 +129,9 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 				}
 				if len(traceEvs) > 0 && j != nil {
 					_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+						maxEv := job.Config.GetMaxEvidencePerJob()
 						for _, ev := range traceEvs {
-							if len(job.Evidence) < 1000 {
+							if len(job.Evidence) < maxEv {
 								job.Evidence = append(job.Evidence, ev)
 							}
 						}
@@ -287,8 +289,9 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 		}
 		if len(traceEvs) > 0 && j != nil {
 			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+				maxEv := job.Config.GetMaxEvidencePerJob()
 				for _, ev := range traceEvs {
-					if len(job.Evidence) < 1000 {
+					if len(job.Evidence) < maxEv {
 						job.Evidence = append(job.Evidence, ev)
 					}
 				}

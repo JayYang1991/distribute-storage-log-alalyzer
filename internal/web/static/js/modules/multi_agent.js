@@ -3583,6 +3583,10 @@
       if (el("ma-agent-timeout")) cfg.agent_timeout_sec = Number(el("ma-agent-timeout").value || 7200);
       if (el("ma-job-timeout")) cfg.job_timeout_hours = Number(el("ma-job-timeout").value || 12);
       if (el("ma-debate-rounds")) cfg.debate_rounds_limit = Number(el("ma-debate-rounds").value || 2);
+      if (el("ma-tool-scanning-max")) cfg.tool_budget_scanning_max = Number(el("ma-tool-scanning-max").value || 30);
+      if (el("ma-tool-metadata-max")) cfg.tool_budget_metadata_max = Number(el("ma-tool-metadata-max").value || 50);
+      if (el("ma-tool-collab-max")) cfg.tool_budget_collaboration_max = Number(el("ma-tool-collab-max").value || 15);
+      if (el("ma-max-evidence")) cfg.max_evidence_per_job = Number(el("ma-max-evidence").value || 1000);
     },
 
     markMultiAgentConfigDirty() {
@@ -3665,6 +3669,10 @@
       if (el("ma-agent-timeout")) el("ma-agent-timeout").value = cfg.agent_timeout_sec || 7200;
       if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 12;
       if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
+      if (el("ma-tool-scanning-max")) el("ma-tool-scanning-max").value = cfg.tool_budget_scanning_max || 30;
+      if (el("ma-tool-metadata-max")) el("ma-tool-metadata-max").value = cfg.tool_budget_metadata_max || 50;
+      if (el("ma-tool-collab-max")) el("ma-tool-collab-max").value = cfg.tool_budget_collaboration_max || 15;
+      if (el("ma-max-evidence")) el("ma-max-evidence").value = cfg.max_evidence_per_job || 1000;
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
       if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();

@@ -454,6 +454,7 @@ func (s *Server) queryAnalysisResults(ctx context.Context, j *model.DiagnosisJob
 
 		if len(evidencesToSave) > 0 {
 			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+				maxEv := job.Config.GetMaxEvidencePerJob()
 				for _, sample := range evidencesToSave {
 					duplicate := false
 					for _, old := range job.Evidence {
@@ -462,7 +463,7 @@ func (s *Server) queryAnalysisResults(ctx context.Context, j *model.DiagnosisJob
 							break
 						}
 					}
-					if !duplicate && len(job.Evidence) < 1000 {
+					if !duplicate && len(job.Evidence) < maxEv {
 						job.Evidence = append(job.Evidence, sample)
 					}
 				}

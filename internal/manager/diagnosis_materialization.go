@@ -713,7 +713,7 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
 			return e
 		}
-		if len(job.Evidence) >= 1000 {
+		if len(job.Evidence) >= job.Config.GetMaxEvidencePerJob() {
 			return errors.New("diagnosis evidence budget exhausted")
 		}
 		job.Evidence = append(job.Evidence, ev)

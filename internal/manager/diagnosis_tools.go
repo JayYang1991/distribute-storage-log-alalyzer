@@ -624,7 +624,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		if _, e := diagnosis.ActiveRun(job, runID, runtime, time.Now()); e != nil {
 			return e
 		}
-		if len(job.Evidence)+len(samples) > 1000 {
+		if len(job.Evidence)+len(samples) > job.Config.GetMaxEvidencePerJob() {
 			return errors.New("diagnosis evidence budget exhausted")
 		}
 		for _, sample := range samples {

@@ -975,6 +975,34 @@ async function run() {
     assert(panel.textContent.includes("成本不完整"));
     assert(panel.textContent.includes("不可观测"));
   }
+  {
+    const b = browser();
+    const { app, get } = b;
+    app.multiAgentConfig = {
+      agents: [],
+      bindings: [],
+      tool_budget_scanning_max: 45,
+      tool_budget_metadata_max: 80,
+      tool_budget_collaboration_max: 20,
+      max_evidence_per_job: 2000,
+    };
+    app.renderMultiAgentConfig();
+    assert.equal(get("ma-tool-scanning-max").value, "45");
+    assert.equal(get("ma-tool-metadata-max").value, "80");
+    assert.equal(get("ma-tool-collab-max").value, "20");
+    assert.equal(get("ma-max-evidence").value, "2000");
+
+    // Modify values and capture
+    get("ma-tool-scanning-max").value = "60";
+    get("ma-tool-metadata-max").value = "90";
+    get("ma-tool-collab-max").value = "25";
+    get("ma-max-evidence").value = "3000";
+    app.captureMultiAgentPolicy();
+    assert.equal(app.multiAgentConfig.tool_budget_scanning_max, 60);
+    assert.equal(app.multiAgentConfig.tool_budget_metadata_max, 90);
+    assert.equal(app.multiAgentConfig.tool_budget_collaboration_max, 25);
+    assert.equal(app.multiAgentConfig.max_evidence_per_job, 3000);
+  }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, squad UI refactor, and modal/checkbox tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

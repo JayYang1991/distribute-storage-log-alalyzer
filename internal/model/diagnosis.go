@@ -19,8 +19,12 @@ type DiagnosisConfig struct {
 	QueueTimeoutSec   int                    `json:"queue_timeout_sec,omitempty"`
 	DebateRoundsLimit int                    `json:"debate_rounds_limit,omitempty"`
 	AgentTimeoutSec   int                    `json:"agent_timeout_sec,omitempty"`
-	JobTimeoutHours   int                    `json:"job_timeout_hours,omitempty"`
-	ClientMaxRetries  int                    `json:"client_max_retries,omitempty"`
+	JobTimeoutHours            int                    `json:"job_timeout_hours,omitempty"`
+	ClientMaxRetries           int                    `json:"client_max_retries,omitempty"`
+	ToolBudgetScanningMax      int                    `json:"tool_budget_scanning_max,omitempty"`
+	ToolBudgetMetadataMax      int                    `json:"tool_budget_metadata_max,omitempty"`
+	ToolBudgetCollaborationMax int                    `json:"tool_budget_collaboration_max,omitempty"`
+	MaxEvidencePerJob          int                    `json:"max_evidence_per_job,omitempty"`
 }
 
 func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
@@ -55,6 +59,34 @@ func (c DiagnosisConfig) GetDebateRoundsLimit() int {
 		return 5
 	}
 	return c.DebateRoundsLimit
+}
+
+func (c DiagnosisConfig) GetToolBudgetScanningMax() int {
+	if c.ToolBudgetScanningMax <= 0 {
+		return 30
+	}
+	return c.ToolBudgetScanningMax
+}
+
+func (c DiagnosisConfig) GetToolBudgetMetadataMax() int {
+	if c.ToolBudgetMetadataMax <= 0 {
+		return 50
+	}
+	return c.ToolBudgetMetadataMax
+}
+
+func (c DiagnosisConfig) GetToolBudgetCollaborationMax() int {
+	if c.ToolBudgetCollaborationMax <= 0 {
+		return 15
+	}
+	return c.ToolBudgetCollaborationMax
+}
+
+func (c DiagnosisConfig) GetMaxEvidencePerJob() int {
+	if c.MaxEvidencePerJob <= 0 {
+		return 1000
+	}
+	return c.MaxEvidencePerJob
 }
 
 type DiagnosisAgent struct {

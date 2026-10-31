@@ -88,6 +88,18 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.ClientMaxRetries < 0 || cfg.ClientMaxRetries > 10 {
 		return errors.New("client_max_retries must be 0..10")
 	}
+	if cfg.ToolBudgetScanningMax != 0 && (cfg.ToolBudgetScanningMax < 5 || cfg.ToolBudgetScanningMax > 500) {
+		return errors.New("tool_budget_scanning_max must be 0 (default 30) or 5..500")
+	}
+	if cfg.ToolBudgetMetadataMax != 0 && (cfg.ToolBudgetMetadataMax < 5 || cfg.ToolBudgetMetadataMax > 500) {
+		return errors.New("tool_budget_metadata_max must be 0 (default 50) or 5..500")
+	}
+	if cfg.ToolBudgetCollaborationMax != 0 && (cfg.ToolBudgetCollaborationMax < 1 || cfg.ToolBudgetCollaborationMax > 100) {
+		return errors.New("tool_budget_collaboration_max must be 0 (default 15) or 1..100")
+	}
+	if cfg.MaxEvidencePerJob != 0 && (cfg.MaxEvidencePerJob < 50 || cfg.MaxEvidencePerJob > 10000) {
+		return errors.New("max_evidence_per_job must be 0 (default 1000) or 50..10000")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {

@@ -294,3 +294,60 @@ func TestBatchD_RecordAdditionalEvidenceRequest(t *testing.T) {
 		t.Fatalf("expected error for missing required fields")
 	}
 }
+
+func TestBatchD_ConfigurableToolBudgetsAndLimits(t *testing.T) {
+	// 1. Validation tests
+	invalidConfigs := []model.DiagnosisConfig{
+		{ToolBudgetScanningMax: 3},
+		{ToolBudgetScanningMax: 501},
+		{ToolBudgetMetadataMax: 4},
+		{ToolBudgetMetadataMax: 501},
+		{ToolBudgetCollaborationMax: -1},
+		{ToolBudgetCollaborationMax: 101},
+		{MaxEvidencePerJob: 49},
+		{MaxEvidencePerJob: 10001},
+	}
+	for i, cfg := range invalidConfigs {
+		if err := ValidateConfig(cfg); err == nil {
+			t.Fatalf("[%d] expected validation error for config %+v", i, cfg)
+		}
+	}
+
+	validCfg := model.DiagnosisConfig{
+		ToolBudgetScanningMax:      10,
+		ToolBudgetMetadataMax:      12,
+		ToolBudgetCollaborationMax: 5,
+		MaxEvidencePerJob:          150,
+	}
+	if err := ValidateConfig(validCfg); err != nil {
+		t.Fatalf("expected valid config, got: %v", err)
+	}
+
+	// 2. Budget initialization with custom config
+	j := fixture(t)
+	j.Config = validCfg
+	issueID := j.Issues[0].ID
+
+	b := InitOrGetToolBudget(j, issueID)
+	if b.ScanningMax != 10 || b.MetadataMax != 12 || b.CollaborationMax != 5 {
+		t.Fatalf("expected custom budget [scan=10, meta=12, collab=5], got %+v", b)
+	}
+
+	// 3. Consume scanning up to custom limit
+	for i := 0; i < 10; i++ {
+		_, _, err := ConsumeToolBudget(j, issueID, "search_logs")
+		if err != nil {
+			t.Fatalf("call %d failed unexpectedly: %v", i+1, err)
+		}
+	}
+	// 11th call must fail
+	_, _, err := ConsumeToolBudget(j, issueID, "search_logs")
+	if err == nil || !strings.Contains(err.Error(), "budget exhausted for category 'scanning'") {
+		t.Fatalf("expected scanning budget exhaustion error, got: %v", err)
+	}
+
+	// 4. Verify MaxEvidencePerJob getter
+	if j.Config.GetMaxEvidencePerJob() != 150 {
+		t.Fatalf("expected MaxEvidencePerJob=150, got %d", j.Config.GetMaxEvidencePerJob())
+	}
+}

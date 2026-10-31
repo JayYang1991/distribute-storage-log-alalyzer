@@ -234,3 +234,59 @@ func TestBatchD_ManagerTools(t *testing.T) {
 		t.Fatalf("expected 1 persisted additional evidence request, got %d (err: %v)", len(savedJob.AdditionalEvidenceRequests), err)
 	}
 }
+
+func TestBatchD_CustomEvidenceBudgetEnforcement(t *testing.T) {
+	s, j, runID, runtimeID := setupBatchDJob(t)
+	ctx := context.Background()
+
+	// Update job config to custom MaxEvidencePerJob = 55
+	err := s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		job.Config.MaxEvidencePerJob = 55
+		// Pre-populate with 55 dummy evidences
+		job.Evidence = make([]model.DiagnosisEvidence, 55)
+		for idx := 0; idx < 55; idx++ {
+			job.Evidence[idx] = model.DiagnosisEvidence{
+				ID:       "dummy-ev-" + string(rune('a'+idx%26)),
+				File:     "storage/app.conf",
+				Verified: true,
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("failed to update diagnosis evidence: %v", err)
+	}
+
+	// Attempt to read_log_context which extracts fresh evidence lines into job
+	_, err = s.diagnosisTool(ctx, j.ID, runID, runtimeID, diagnosis.ToolRequest{
+		Name:      "read_log_context",
+		File:      "storage/storage.log",
+		StartLine: 1,
+		LineCount: 1,
+	})
+	if err == nil || !strings.Contains(err.Error(), "diagnosis evidence budget exhausted") {
+		t.Fatalf("expected evidence budget exhausted error, got: %v", err)
+	}
+
+	// 2. Expand MaxEvidencePerJob to 100 -> now the call succeeds
+	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		job.Config.MaxEvidencePerJob = 100
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("failed to update job config: %v", err)
+	}
+
+	res, err := s.diagnosisTool(ctx, j.ID, runID, runtimeID, diagnosis.ToolRequest{
+		Name:      "read_log_context",
+		File:      "storage/storage.log",
+		StartLine: 1,
+		LineCount: 1,
+	})
+	if err != nil {
+		t.Fatalf("expected success after expanding evidence budget, got: %v", err)
+	}
+	if len(res) == 0 {
+		t.Fatalf("expected non-empty tool response")
+	}
+}
