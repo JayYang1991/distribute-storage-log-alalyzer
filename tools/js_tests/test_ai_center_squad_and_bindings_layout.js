@@ -70,11 +70,14 @@ async function run() {
   assert.ok(html.includes('id="ma-bindings"'), 'must include ma-bindings tbody');
   assert.ok(html.includes('id="ma-bindings-empty"'), 'must include empty placeholder');
 
-  // SRE policy grouped into 3 categorized cards
+  // SRE policy decoupled into SRE-specific strategy and Global Governance
   assert.ok(html.includes('class="ma-sre-policy-grid"'), 'must include SRE policy grid');
+  assert.ok(html.includes('🛡️ SRE 诊断专有策略与辩论门禁'), 'must include SRE specific card');
+  assert.ok(html.includes('⚡ 全平台运行时限与算力配额治理'), 'must include global governance card');
   assert.ok(html.includes('🎯 核心指派 (Core Roles)'), 'must include Core Roles group');
   assert.ok(html.includes('⏱️ 执行时限控制 (Timeouts & SLAs)'), 'must include Timeouts & SLAs group');
-  assert.ok(html.includes('💰 预算预留与辩论门禁'), 'must include Budgets & Guards group');
+  assert.ok(html.includes('⚖️ 跨组件互证与辩论门禁 (Debate Guard)'), 'must include Debate Guard group');
+  assert.ok(html.includes('💰 算力与成本预算 (Inference Budget)'), 'must include Budgets group');
 
   // 5. Functional runtime simulation with VM
   const domNodes = new Map();
