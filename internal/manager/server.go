@@ -265,9 +265,52 @@ func (s *Server) Start(ctx context.Context) error {
 	// 启动登录会话后台过期清理协程 (24h 过期)
 	model.SafeGo("SessionCleanup", func() { s.startSessionCleanup(ctx) })
 
+	model.SafeGo("DiagnosisScheduler", func() { s.startDiagnosisScheduler(ctx) })
+
+	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
+	s.server = &http.Server{
+		Addr:              addr,
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 15 * time.Second,  // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
+		IdleTimeout:       120 * time.Second, // 空闲 keep-alive 连接回收
+		MaxHeaderBytes:    1 << 20,
+		// 注：针对支持 SSE 流式推演 (AI 根因分析可达数分钟) 与大日志包上传的服务器，
+		// WriteTimeout 与 ReadTimeout 默认为 0 (无全局强制硬断)，由业务连接控制器与探针控制生命周期。
+	}
+
+	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
+
+	// 启动后台日志生命周期与磁盘容量自愈巡检协程
+	model.SafeGo("RetentionLoop", func() { s.StartRetentionLoop(ctx) })
+
+	go func() {
+		<-ctx.Done()
+		if s.serverCancel != nil {
+			s.serverCancel()
+		}
+		if s.singleFileRunMgr != nil {
+			s.singleFileRunMgr.Shutdown()
+		}
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_ = s.server.Shutdown(shutdownCtx)
+	}()
+
+	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+// Handler 返回完整装配好的 HTTP 路由处理器（包含 CORS 与 HA 状态守卫，供生产运行与测试挂载使用）
+func (s *Server) Handler() http.Handler {
+	return s.corsMiddleware(s.haStateGuardMiddleware(s.buildMux()))
+}
+
+// buildMux 构建系统全量 HTTP 路由分发器
+func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/diagnosis/", s.handleDiagnosis)
-	model.SafeGo("DiagnosisScheduler", func() { s.startDiagnosisScheduler(ctx) })
 
 	// 静态前端文件托管
 	if s.staticFS != nil {
@@ -434,39 +477,7 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/readyz", s.handleReadyz)
 	mux.HandleFunc("/metrics", s.handleMetrics)
 
-	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
-	s.server = &http.Server{
-		Addr:              addr,
-		Handler:           s.corsMiddleware(s.haStateGuardMiddleware(mux)),
-		ReadHeaderTimeout: 15 * time.Second,  // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
-		IdleTimeout:       120 * time.Second, // 空闲 keep-alive 连接回收
-		MaxHeaderBytes:    1 << 20,
-		// 注：针对支持 SSE 流式推演 (AI 根因分析可达数分钟) 与大日志包上传的服务器，
-		// WriteTimeout 与 ReadTimeout 默认为 0 (无全局强制硬断)，由业务连接控制器与探针控制生命周期。
-	}
-
-	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
-
-	// 启动后台日志生命周期与磁盘容量自愈巡检协程
-	model.SafeGo("RetentionLoop", func() { s.StartRetentionLoop(ctx) })
-
-	go func() {
-		<-ctx.Done()
-		if s.serverCancel != nil {
-			s.serverCancel()
-		}
-		if s.singleFileRunMgr != nil {
-			s.singleFileRunMgr.Shutdown()
-		}
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = s.server.Shutdown(shutdownCtx)
-	}()
-
-	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-		return err
-	}
-	return nil
+	return mux
 }
 
 // VerifyClusterToken 常数时间比对集群凭证，防时序侧信道攻击
