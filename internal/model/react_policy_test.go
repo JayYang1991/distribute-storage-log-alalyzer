@@ -78,3 +78,23 @@ func TestDiagnosisConfig_EffectiveReActPolicyOverride(t *testing.T) {
 		t.Errorf("expected overridden ObsMaskHotTurns=5, got %d", agentEff.ObsMaskHotTurns)
 	}
 }
+
+func TestAIConfig_EffectiveCopilotReActPolicy(t *testing.T) {
+	// 默认未配置策略
+	cfg := AIConfig{}
+	eff := cfg.EffectiveCopilotReActPolicy()
+	if eff.LoopGuardMaxDuplicates != 2 || eff.LoopGuardMaxZeroHits != 3 || eff.MaxParallelTools != 4 {
+		t.Fatalf("unexpected default copilot policy: %+v", eff)
+	}
+
+	// 用户自定义策略覆盖
+	cfg.CopilotReActPolicy = &ReActEnginePolicy{
+		LoopGuardMaxDuplicates: 3,
+		LoopGuardMaxZeroHits:   5,
+		MaxParallelTools:       6,
+	}
+	custom := cfg.EffectiveCopilotReActPolicy()
+	if custom.LoopGuardMaxDuplicates != 3 || custom.LoopGuardMaxZeroHits != 5 || custom.MaxParallelTools != 6 {
+		t.Fatalf("unexpected custom copilot policy: %+v", custom)
+	}
+}

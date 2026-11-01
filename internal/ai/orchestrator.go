@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 	"dist-log-analyzer/internal/store"
 )
 
@@ -601,21 +602,17 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		systemPrompt += "\nArchive navigation extensions: list_archive_files {name}, list_archive_charts {filter}, read_diagnosis_report {}, analyze_business_workflow {}.\n"
 	}
 	maxExploreTurns := 3
-	currentTurn := 0
 	conversationLog := co.conversationWithMemory(run.Username, archive.ID, req.Message)
 	var finalOutput string
 	seq := 0
-	needFinalSummary := false
 
-	for currentTurn < maxExploreTurns {
-		currentTurn++
+	invoker := func(ctx context.Context, system, prompt string) (string, error) {
 		var turnResponse strings.Builder
-
 		asm := AssemblyResult{
 			SystemPrompt: systemPrompt,
 		}
 
-		err := client.StreamChat(ctx, conversationLog, asm, func(chunk string) error {
+		err := client.StreamChat(ctx, prompt, asm, func(chunk string) error {
 			select {
 			case <-ctx.Done():
 				return ctx.Err()
@@ -635,50 +632,38 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 
 		if err != nil {
 			if ctx.Err() == context.Canceled {
-				// 已由 CancelRun 处理
-				return
+				return "", ctx.Err()
 			}
-			// 真实模型调用失败或超时，绝不进入 completed，真实标记 failed
 			if run != nil {
 				run.Fail("model_invocation_failed", err.Error(), false)
 			}
-			return
+			return "", err
 		}
+		return turnResponse.String(), nil
+	}
 
-		output := turnResponse.String()
-		finalOutput = output
-
-		// 检查是否包含 ReAct Action 调用
-		actionName, actionInput := extractReActAction(output)
-		if actionName == "" || strings.Contains(output, "Final Answer:") {
-			// 模型未调用工具或输出了 Final Answer，探查完成
-			break
-		}
-
-		// 广播工具执行状态
+	toolExec := func(ctx context.Context, call react.ToolCall) react.ToolOutcome {
 		run.Broadcast(model.CopilotSSEEvent{
 			Event: "tool.status",
 			Data: map[string]interface{}{
-				"tool_name": actionName,
+				"tool_name": call.Name,
 				"status":    "running",
-				"summary":   fmt.Sprintf("正在调用工具 [%s] 查证中...", actionName),
+				"summary":   fmt.Sprintf("正在调用工具 [%s] 查证中...", call.Name),
 			},
 		})
 
-		// 执行工具调用
 		toolRes := &model.ToolResult{}
 		sharedCtx := ctx
-		switch strings.ToLower(actionName) {
+		switch strings.ToLower(call.Name) {
 		case "list_archive_nodes", "listarchivenodes", "list_archive_charts", "list_archive_files", "read_diagnosis_report", "analyze_business_workflow":
 			sharedCtx = context.WithValue(ctx, investigationKey{}, (*investigationSession)(nil))
 		}
-		if observation, handled := executeInvestigation(sharedCtx, actionName, actionInput); handled {
+		if observation, handled := executeInvestigation(sharedCtx, call.Name, call.InputRaw); handled {
 			toolRes = investigationResult(observation)
 		} else {
-			toolRes = co.registry.Execute(ctx, env, actionName, actionInput)
+			toolRes = co.registry.Execute(ctx, env, call.Name, call.InputRaw)
 		}
 
-		// 若产出客观证据，下发 evidence.added
 		for _, ev := range toolRes.Evidence {
 			run.Broadcast(model.CopilotSSEEvent{
 				Event: "evidence.added",
@@ -689,55 +674,43 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 		run.Broadcast(model.CopilotSSEEvent{
 			Event: "tool.status",
 			Data: map[string]interface{}{
-				"tool_name": actionName,
+				"tool_name": call.Name,
 				"status":    toolRes.Status,
-				"summary":   fmt.Sprintf("工具 [%s] 执行完成 (%s)", actionName, toolRes.Status),
+				"summary":   fmt.Sprintf("工具 [%s] 执行完成 (%s)", call.Name, toolRes.Status),
 			},
 		})
 
-		// 将客观观测回注为 Observation 继续下一轮推理
-		conversationLog += fmt.Sprintf("\n%s\n[Observation: %s]", output, toolRes.RawText)
-
-		if currentTurn >= maxExploreTurns {
-			needFinalSummary = true
+		return react.ToolOutcome{
+			Name:       call.Name,
+			InputRaw:   call.InputRaw,
+			Output:     []byte(toolRes.RawText),
+			OutputText: toolRes.RawText,
+			Status:     toolRes.Status,
 		}
 	}
 
-	// 强制总结阶段 (Final Summary Turn)
-	if needFinalSummary {
-		conversationLog += "\n[System Directive: 自主探查预算已耗尽。请综合上述全部步骤获取的客观 [Observation] 证据，直接给出面向运维工程师的最终排障结论与操作建议，必须以 Final Answer: 开头，切勿再次调用工具。]"
+	engine := react.NewEngine()
+	runRes, err := engine.Run(ctx, react.RunRequest{
+		SystemPrompt: systemPrompt,
+		BasePrompt:   conversationLog,
+		SliceLimit:   maxExploreTurns,
+		Policy:       cfg.EffectiveCopilotReActPolicy(),
+		Codec:        &orchestratorCodec{maxSteps: maxExploreTurns},
+		ModelInvoker: invoker,
+		ToolExecutor: toolExec,
+	})
 
-		var summaryResponse strings.Builder
-		asm := AssemblyResult{
-			SystemPrompt: systemPrompt,
-		}
-
-		err := client.StreamChat(ctx, conversationLog, asm, func(chunk string) error {
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			default:
-			}
-			summaryResponse.WriteString(chunk)
-			seq++
-			run.Broadcast(model.CopilotSSEEvent{
-				Event: "message.delta",
-				Data: map[string]interface{}{
-					"seq":        seq,
-					"delta_text": chunk,
-				},
-			})
-			return nil
-		})
-
-		if err == nil {
-			finalOutput = summaryResponse.String()
-		} else if ctx.Err() != context.Canceled {
-			if run != nil {
-				run.Fail("summary_invocation_failed", err.Error(), false)
-			}
+	if err != nil {
+		if ctx.Err() == context.Canceled {
 			return
 		}
+		if run != nil && !run.IsFinal() {
+			run.Fail("react_execution_failed", err.Error(), false)
+		}
+		return
+	}
+	if runRes != nil && runRes.FinalStep != nil {
+		finalOutput = runRes.FinalStep.Raw
 	}
 
 	// 5. 从大模型回复中提取并校验动作提议（Action Proposal）
@@ -778,6 +751,27 @@ func (co *CopilotOrchestrator) executeRunPipeline(
 			"duration_ms": time.Since(run.CreatedAt).Milliseconds(),
 		})
 	}
+}
+
+type orchestratorCodec struct {
+	react.HybridReActCodec
+	maxSteps int
+}
+
+func (c *orchestratorCodec) Decode(raw string) (*react.ParsedStep, error) {
+	actionName, _ := extractReActAction(raw)
+	if actionName == "" || strings.Contains(raw, "Final Answer:") {
+		return &react.ParsedStep{
+			IsFinal:   true,
+			Raw:       raw,
+			FinalText: raw,
+		}, nil
+	}
+	return c.HybridReActCodec.Decode(raw)
+}
+
+func (c *orchestratorCodec) FormatBudgetLimitWarning() string {
+	return "\n[System Directive: 自主探查预算已耗尽。请综合上述全部步骤获取的客观 [Observation] 证据，直接给出面向运维工程师的最终排障结论与操作建议，必须以 Final Answer: 开头，切勿再次调用工具。]"
 }
 
 // extractReActAction 从文本中解析 ReAct 格式的 Action 与 Action Input

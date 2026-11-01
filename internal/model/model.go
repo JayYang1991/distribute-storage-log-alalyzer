@@ -1980,25 +1980,26 @@ type AIModelProfile struct {
 
 // AIConfig 大模型配置
 type AIConfig struct {
-	Capabilities          []string          `json:"capabilities,omitempty"`
-	Pricing               *InferencePricing `json:"pricing,omitempty"`
-	APIProxy              bool              `json:"api_proxy,omitempty"`
-	RuntimeID             string            `json:"runtime_id,omitempty"`
-	RuntimeGroup          string            `json:"runtime_group,omitempty"`
-	ExecutorID            string            `json:"executor_id,omitempty"`
-	Enabled               bool              `json:"enabled"`                            // 是否启用 AI 分析
-	Provider              string            `json:"provider"`                           // openai, ollama, vllm, mock
-	BaseURL               string            `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
-	APIKey                string            `json:"api_key"`                            // API 密钥 (本地 Ollama/vLLM 可为空)
-	Model                 string            `json:"model"`                              // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
-	TimeoutSec            int               `json:"timeout_sec"`                        // 请求超时时间 (秒)，默认 600 (10分钟)
-	ContextWindow         int               `json:"context_window,omitempty"`           // 部署上下文总上限，0 自动探测
-	MaxTokens             int               `json:"max_tokens,omitempty"`               // 单次最大输出 Token 上限，默认 8192
-	Temperature           *float64          `json:"temperature,omitempty"`              // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	AutoAnalyzeCritical   bool              `json:"auto_analyze_critical"`              // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
-	ActiveModelID         string            `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
-	Models                []AIModelProfile  `json:"models,omitempty"`                   // 用户已配置的模型档案列表
-	ShowArchiveCopilotBtn *bool             `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
+	Capabilities          []string           `json:"capabilities,omitempty"`
+	Pricing               *InferencePricing  `json:"pricing,omitempty"`
+	APIProxy              bool               `json:"api_proxy,omitempty"`
+	RuntimeID             string             `json:"runtime_id,omitempty"`
+	RuntimeGroup          string             `json:"runtime_group,omitempty"`
+	ExecutorID            string             `json:"executor_id,omitempty"`
+	Enabled               bool               `json:"enabled"`                            // 是否启用 AI 分析
+	Provider              string             `json:"provider"`                           // openai, ollama, vllm, mock
+	BaseURL               string             `json:"base_url"`                           // 接口地址，如 http://localhost:11434/v1 或 https://api.deepseek.com/v1
+	APIKey                string             `json:"api_key"`                            // API 密钥 (本地 Ollama/vLLM 可为空)
+	Model                 string             `json:"model"`                              // 模型名称，如 deepseek-r1:70b, qwen2.5:72b, gpt-4o
+	TimeoutSec            int                `json:"timeout_sec"`                        // 请求超时时间 (秒)，默认 600 (10分钟)
+	ContextWindow         int                `json:"context_window,omitempty"`           // 部署上下文总上限，0 自动探测
+	MaxTokens             int                `json:"max_tokens,omitempty"`               // 单次最大输出 Token 上限，默认 8192
+	Temperature           *float64           `json:"temperature,omitempty"`              // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	AutoAnalyzeCritical   bool               `json:"auto_analyze_critical"`              // 是否对 CRITICAL/FATAL 级别日志自动执行后台分析
+	ActiveModelID         string             `json:"active_model_id,omitempty"`          // 当前生效模型档案 ID
+	Models                []AIModelProfile   `json:"models,omitempty"`                   // 用户已配置的模型档案列表
+	ShowArchiveCopilotBtn *bool              `json:"show_archive_copilot_btn,omitempty"` // 是否对普通用户在归档列表显示 Copilot 按钮 (默认 true)
+	CopilotReActPolicy    *ReActEnginePolicy `json:"copilot_react_policy,omitempty"`     // Copilot 与追问交互专用的 ReAct 引擎治理策略
 }
 
 const AIProviderExecutionClient = "execution_client"
@@ -2023,6 +2024,23 @@ func (c *AIConfig) IsArchiveCopilotBtnVisible() bool {
 		return *c.ShowArchiveCopilotBtn
 	}
 	return true
+}
+
+// EffectiveCopilotReActPolicy 获取生效的 Copilot ReAct 策略
+func (c *AIConfig) EffectiveCopilotReActPolicy() ReActEnginePolicy {
+	if c != nil && c.CopilotReActPolicy != nil {
+		return c.CopilotReActPolicy.Effective()
+	}
+	return DefaultCopilotReActPolicy()
+}
+
+// DefaultCopilotReActPolicy 返回 Copilot 的默认 ReAct 引擎治理策略
+func DefaultCopilotReActPolicy() ReActEnginePolicy {
+	def := DefaultReActEnginePolicy()
+	def.LoopGuardMaxDuplicates = 2
+	def.LoopGuardMaxZeroHits = 3
+	def.MaxParallelTools = 4
+	return def
 }
 
 // IsEnabled 判断模型档案是否启用参与调度

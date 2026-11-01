@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 	"dist-log-analyzer/internal/store"
 )
 
@@ -1162,21 +1164,16 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 	}
 
 	// 5. 调用外部大模型，驱动 ReAct 探针交互循环 (最多 3 步) 与 400 Context Exceeded 熔断自愈
-	// StreamChat prioritizes DynamicUserPrompt/StaticSystemPrompt over prompt.
-	// A report assembly here silently discarded the latest question and history.
 	asm := AssemblyResult{SystemPrompt: "你是一位分布式系统专家级 AI 运维排障助手 (AI SRE Copilot)。直接回答最新追问，依据会话证据，不要重复生成固定格式的 RCA。"}
 
-	var reactTraces []string
-	var fullAnswerBuilder strings.Builder
+	var usedTurns []CopilotTurn
+	var currentStep int
 
-	for step := 1; step <= 3; step++ {
-		prompt, usedTurns := assemblePrompt(pastTurns, reactTraces, step)
-
+	invoker := func(ctx context.Context, system, prompt string) (string, error) {
 		var roundOutput strings.Builder
 		streamWrapper := func(chunk string) error {
 			roundOutput.WriteString(chunk)
-			// 若达到终局第 3 步，或者已明确判定非 Action 调用，则实时推给前端保证 TTFT
-			if step == 3 || isDirectAnswerStream(roundOutput.String()) {
+			if currentStep == 3 || isDirectAnswerStream(roundOutput.String()) {
 				return onChunk(chunk)
 			}
 			return nil
@@ -1194,59 +1191,71 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 				prunedTurns := cm.PruneTurns50Percent(usedTurns)
 				if len(prunedTurns) < len(usedTurns) {
 					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(prunedTurns, reactTraces, step)
+					retryPrompt, _ := assemblePrompt(prunedTurns, nil, currentStep)
 					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到全量排障历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
 					err = client.StreamChat(ctx, retryPrompt, asm, streamWrapper)
 				} else if len(usedTurns) == 1 {
 					safeInputBudget = int(float64(safeInputBudget) * 0.7)
 					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(usedTurns, reactTraces, step)
+					retryPrompt, _ := assemblePrompt(usedTurns, nil, currentStep)
 					err = client.StreamChat(ctx, retryPrompt, asm, streamWrapper)
 				}
 			}
 		}
 
 		if err != nil {
-			return fmt.Errorf("AI Copilot 外部大模型交互失败: %w", err)
+			return "", fmt.Errorf("AI Copilot 外部大模型交互失败: %w", err)
 		}
+		return roundOutput.String(), nil
+	}
 
-		outText := roundOutput.String()
-
-		// 若已达到第 3 步，强制收拢结束
-		if step == 3 {
-			cleanAns := extractFinalReport(outText)
-			fullAnswerBuilder.WriteString(cleanAns)
-			break
+	toolExec := func(ctx context.Context, call react.ToolCall) react.ToolOutcome {
+		if extractPath == "" && investigationPrompt(ctx) == "" {
+			return react.ToolOutcome{Name: call.Name, Err: errors.New("tool execution not authorized")}
 		}
-
-		// 检查大模型是否发起了探针 Action 调用
-		actionMatch := reactActionRegex.FindStringSubmatch(outText)
-		if len(actionMatch) > 1 && (extractPath != "" || investigationPrompt(ctx) != "") {
-			action := strings.TrimSpace(actionMatch[1])
-			actionInput := extractParamInput(outText)
-			thought := extractParamThought(outText)
-
-			_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", action))
-
-			obs := ExecuteSRETool(ctx, extractPath, report, action, actionInput)
-			traceItem := fmt.Sprintf("Thought: %s\nAction: %s\nAction Input: %s\nObservation: %s", thought, action, actionInput, obs)
-			reactTraces = append(reactTraces, traceItem)
-
-			// 继续下一跳 ReAct
-			continue
+		_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", call.Name))
+		obs := ExecuteSRETool(ctx, extractPath, report, call.Name, call.InputRaw)
+		return react.ToolOutcome{
+			Name:       call.Name,
+			InputRaw:   call.InputRaw,
+			Output:     []byte(obs),
+			OutputText: obs,
 		}
+	}
 
-		// 无 Action 或已包含 Final Answer，直接收拢并退出循环
-		cleanAns := extractFinalReport(outText)
-		fullAnswerBuilder.WriteString(cleanAns)
-		if !isDirectAnswerStream(outText) {
-			_ = onChunk(cleanAns)
+	engine := react.NewEngine()
+	runRes, err := engine.Run(ctx, react.RunRequest{
+		SystemPrompt: asm.SystemPrompt,
+		BasePrompt:   trimmedUserMsg,
+		SliceLimit:   3,
+		Codec:        &copilotCodec{currentStep: &currentStep, maxSteps: 3},
+		GeneratePrompt: func(base string, traces []string, step int) string {
+			p, uTurns := assemblePrompt(pastTurns, traces, step)
+			usedTurns = uTurns
+			return p
+		},
+		ModelInvoker: invoker,
+		ToolExecutor: toolExec,
+		EventSink:    copilotStepSink{step: &currentStep},
+	})
+	if err != nil {
+		return err
+	}
+
+	var reactTraces []string
+	var fullAnswer string
+	if runRes != nil {
+		reactTraces = runRes.Traces
+		if runRes.FinalStep != nil {
+			fullAnswer = extractFinalReport(runRes.FinalStep.Raw)
+			if !isDirectAnswerStream(runRes.FinalStep.Raw) {
+				_ = onChunk(fullAnswer)
+			}
 		}
-		break
 	}
 
 	// 6. 追加原子 Turn 到会话状态机并持久化，异步更新因果状态机与滚雪球摘要
-	fullAnswer := strings.TrimSpace(fullAnswerBuilder.String())
+	fullAnswer = strings.TrimSpace(fullAnswer)
 	if fullAnswer != "" {
 		newTurn := CopilotTurn{
 			TurnID:          fmt.Sprintf("turn-%d", time.Now().UnixNano()),
@@ -1268,6 +1277,39 @@ func (cm *CopilotManager) StreamCopilotChatForUser(
 	}
 
 	return nil
+}
+
+type copilotStepSink struct {
+	react.NopEventSink
+	step *int
+}
+
+func (s copilotStepSink) OnStepStart(step int) {
+	if s.step != nil {
+		*(s.step) = step + 1
+	}
+}
+
+type copilotCodec struct {
+	react.HybridReActCodec
+	currentStep *int
+	maxSteps    int
+}
+
+func (c *copilotCodec) Decode(raw string) (*react.ParsedStep, error) {
+	if c.currentStep != nil && *c.currentStep >= c.maxSteps {
+		clean := extractFinalReport(raw)
+		return &react.ParsedStep{
+			IsFinal:   true,
+			Raw:       raw,
+			FinalText: clean,
+			ResultFinding: &model.DiagnosisFinding{
+				Summary: clean,
+				Report:  clean,
+			},
+		}, nil
+	}
+	return c.HybridReActCodec.Decode(raw)
 }
 
 func isDirectAnswerStream(s string) bool {

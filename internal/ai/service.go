@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 	"dist-log-analyzer/internal/store"
 )
 
@@ -1209,7 +1210,7 @@ func (s *Service) StreamSingleFileChat(
 	onChunk StreamCallback,
 ) error {
 	ctx = s.investigationContext(ctx, username, req.ArchiveID, req.FilePath)
-	client, _ := s.getClientForUser(username)
+	client, userCfg := s.getClientForUser(username)
 	isExternal := client.cfg.IsConfigured()
 	if !isExternal {
 		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
@@ -1391,27 +1392,24 @@ func (s *Service) StreamSingleFileChat(
 	}
 
 	// 3. 执行流式推理驱动 ReAct 探针交互循环 (最多 3 步) 与 400 Context Exceeded 熔断自愈机制
-	var reactTraces []string
-	var fullAnswerBuilder strings.Builder
+	var usedTurns []CopilotTurn
+	var currentStep int
 
-	for step := 1; step <= 3; step++ {
-		prompt, usedTurns := assemblePrompt(pastTurns, reactTraces, step)
-
+	invoker := func(ctx context.Context, system, prompt string) (string, error) {
 		var roundOutput strings.Builder
 		streamWrapper := func(chunk string) error {
 			roundOutput.WriteString(chunk)
-			if step == 3 || isDirectAnswerStream(roundOutput.String()) {
+			if currentStep == 3 || isDirectAnswerStream(roundOutput.String()) {
 				return onChunk(chunk)
 			}
 			return nil
 		}
 
-		err := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: sysHeader}, streamWrapper)
-		if err != nil {
-			errStr := err.Error()
-			isContextExceeded := IsContextExceeded(err)
+		callErr := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: sysHeader}, streamWrapper)
+		if callErr != nil {
+			errStr := callErr.Error()
+			isContextExceeded := IsContextExceeded(callErr)
 
-			// 触发 400 上下文超限自愈重试
 			if isContextExceeded && len(usedTurns) > 0 {
 				if learnedLimit, ok := client.learnModelContext(errStr); ok {
 					safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
@@ -1419,60 +1417,72 @@ func (s *Service) StreamSingleFileChat(
 				prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)
 				if len(prunedTurns) < len(usedTurns) {
 					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(prunedTurns, reactTraces, step)
+					retryPrompt, _ := assemblePrompt(prunedTurns, nil, currentStep)
 					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
-					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
+					callErr = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
 				} else if len(usedTurns) == 1 {
-					// Single oversized turn exceeded context: shrink safe budget and retry
 					safeInputBudget = int(float64(safeInputBudget) * 0.7)
 					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(usedTurns, reactTraces, step)
-					err = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
+					retryPrompt, _ := assemblePrompt(usedTurns, nil, currentStep)
+					callErr = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
 				}
 			}
 		}
 
-		if err != nil {
-			return err
+		if callErr != nil {
+			return "", callErr
 		}
+		return roundOutput.String(), nil
+	}
 
-		outText := roundOutput.String()
-
-		// 若已达到第 3 步，强制收拢结束
-		if step == 3 {
-			cleanAns := extractFinalReport(outText)
-			fullAnswerBuilder.WriteString(cleanAns)
-			break
+	toolExec := func(ctx context.Context, call react.ToolCall) react.ToolOutcome {
+		if extractPath == "" && investigationPrompt(ctx) == "" {
+			return react.ToolOutcome{Name: call.Name, Err: errors.New("tool execution not authorized")}
 		}
-
-		// 检查大模型是否发起了探针 Action 调用
-		actionMatch := reactActionRegex.FindStringSubmatch(outText)
-		if len(actionMatch) > 1 && (extractPath != "" || investigationPrompt(ctx) != "") {
-			action := strings.TrimSpace(actionMatch[1])
-			actionInput := extractParamInput(outText)
-			thought := extractParamThought(outText)
-
-			_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", action))
-
-			obs := ExecuteSRETool(ctx, extractPath, nil, action, actionInput)
-			traceItem := fmt.Sprintf("Thought: %s\nAction: %s\nAction Input: %s\nObservation: %s", thought, action, actionInput, obs)
-			reactTraces = append(reactTraces, traceItem)
-
-			// 继续下一跳 ReAct
-			continue
+		_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", call.Name))
+		obs := ExecuteSRETool(ctx, extractPath, nil, call.Name, call.InputRaw)
+		return react.ToolOutcome{
+			Name:       call.Name,
+			InputRaw:   call.InputRaw,
+			Output:     []byte(obs),
+			OutputText: obs,
 		}
+	}
 
-		// 无 Action 或已包含 Final Answer，直接收拢并退出循环
-		cleanAns := extractFinalReport(outText)
-		fullAnswerBuilder.WriteString(cleanAns)
-		if !isDirectAnswerStream(outText) {
-			_ = onChunk(cleanAns)
+	engine := react.NewEngine()
+	runRes, err := engine.Run(ctx, react.RunRequest{
+		SystemPrompt: sysHeader,
+		BasePrompt:   req.Question,
+		SliceLimit:   3,
+		Policy:       userCfg.EffectiveCopilotReActPolicy(),
+		Codec:        &copilotCodec{currentStep: &currentStep, maxSteps: 3},
+		GeneratePrompt: func(base string, traces []string, step int) string {
+			p, uTurns := assemblePrompt(pastTurns, traces, step)
+			usedTurns = uTurns
+			return p
+		},
+		ModelInvoker: invoker,
+		ToolExecutor: toolExec,
+		EventSink:    copilotStepSink{step: &currentStep},
+	})
+	if err != nil {
+		return err
+	}
+
+	var reactTraces []string
+	var fullAnswer string
+	if runRes != nil {
+		reactTraces = runRes.Traces
+		if runRes.FinalStep != nil {
+			fullAnswer = extractFinalReport(runRes.FinalStep.Raw)
+			if !isDirectAnswerStream(runRes.FinalStep.Raw) {
+				_ = onChunk(fullAnswer)
+			}
 		}
-		break
 	}
 
 	// 4. 将本轮问答作为完整 Turn 写入 Session 状态机，并异步更新因果状态机与滚雪球摘要
-	fullAnswer := strings.TrimSpace(fullAnswerBuilder.String())
+	fullAnswer = strings.TrimSpace(fullAnswer)
 	if fullAnswer != "" && req.ArchiveID != "" && req.FilePath != "" {
 		newTurn := CopilotTurn{
 			TurnID:          fmt.Sprintf("turn-%d", time.Now().UnixNano()),
