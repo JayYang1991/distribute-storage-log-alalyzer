@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"dist-log-analyzer/internal/model"
@@ -92,9 +93,9 @@ func TestReAct_ComplexDistributedStorageRootCause(t *testing.T) {
 	}
 
 	// 2. 模拟只读诊断工具处理
-	toolExecCount := 0
+	var toolExecCount int32
 	toolFunc := func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
-		toolExecCount++
+		atomic.AddInt32(&toolExecCount, 1)
 		switch req.Name {
 		case "list_directory":
 			var files []string
@@ -328,7 +329,8 @@ func TestReAct_ComplexDistributedStorageRootCause(t *testing.T) {
 	}
 
 	// 6. 深度断言校验：验证多步推演能力与机制成效
-	t.Logf("推演轮次统计: 模型交互轮次 = %d, 工具执行调用 = %d, 检查点记录 = %d", turn, toolExecCount, checkpointCalls)
+	execCount := atomic.LoadInt32(&toolExecCount)
+	t.Logf("推演轮次统计: 模型交互轮次 = %d, 工具执行调用 = %d, 检查点记录 = %d", turn, execCount, checkpointCalls)
 	for i, thought := range recordedThoughts {
 		t.Logf("  [%d] %s", i+1, thought)
 	}
@@ -339,8 +341,8 @@ func TestReAct_ComplexDistributedStorageRootCause(t *testing.T) {
 	}
 
 	// 验证工具至少执行了 5 次（其中第 2 轮和第 3 轮各为 2 次批量并行调用）
-	if toolExecCount < 5 {
-		t.Errorf("expected at least 5 tool executions (with batch parallels), got %d", toolExecCount)
+	if execCount < 5 {
+		t.Errorf("expected at least 5 tool executions (with batch parallels), got %d", execCount)
 	}
 
 	// 验证最终裁决的权威性与完整性

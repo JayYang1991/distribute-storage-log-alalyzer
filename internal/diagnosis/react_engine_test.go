@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -348,4 +349,36 @@ func TestReAct_InLoopValidationSelfHealing(t *testing.T) {
 	if !strings.Contains(receivedPromptAfterRejection, "IN-LOOP VALIDATION FAILED") && !strings.Contains(receivedPromptAfterRejection, "交付结果校验未通过") {
 		t.Errorf("expected prompt to contain validation rejection detail, got:\n%s", receivedPromptAfterRejection)
 	}
+}
+
+// TestReAct_LoopGuard_ConcurrencySafe 看护 LoopGuard 在高并发批量工具执行下的多线程安全性（杜绝 concurrent map writes）
+func TestReAct_LoopGuard_ConcurrencySafe(t *testing.T) {
+	lg := newLoopGuard(3, 5)
+
+	var wg sync.WaitGroup
+	workers := 20
+	iterations := 100
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func(workerID int) {
+			defer wg.Done()
+			for i := 0; i < iterations; i++ {
+				req := ToolRequest{
+					Name:  "search_logs",
+					Query: fmt.Sprintf("query-%d", (workerID*17+i)%10),
+				}
+				blocked, _ := lg.CheckCall(req)
+				_ = blocked
+
+				res := []byte(`{"matches":[],"match_count":0}`)
+				if i%2 == 0 {
+					res = []byte(`{"matches":[{"text":"found"}],"match_count":1}`)
+				}
+				lg.RecordResult(req, res, nil)
+			}
+		}(w)
+	}
+
+	wg.Wait()
 }

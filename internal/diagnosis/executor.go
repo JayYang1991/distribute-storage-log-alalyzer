@@ -790,6 +790,7 @@ func isSearchTool(name string) bool {
 }
 
 type loopGuard struct {
+	mu              sync.Mutex
 	maxDuplicates   int
 	maxZeroHits     int
 	callCounts      map[string]int
@@ -807,6 +808,10 @@ func newLoopGuard(maxDup, maxZero int) *loopGuard {
 func (g *loopGuard) CheckCall(req ToolRequest) (bool, string) {
 	keyBytes, _ := json.Marshal(req)
 	key := string(keyBytes)
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
 	g.callCounts[key]++
 	if g.callCounts[key] > g.maxDuplicates {
 		return true, fmt.Sprintf("【死循环拦截 / LOOP GUARD BLOCKED】相同工具调用参数已重复发起 %d 次（允许上限 %d 次）。请更换查询关键词、缩小/扩大范围，或直接基于已有结果开展分析。", g.callCounts[key], g.maxDuplicates)
@@ -836,6 +841,8 @@ func (g *loopGuard) RecordResult(req ToolRequest, res []byte, err error) {
 			strings.TrimSpace(resStr) == "{}" {
 			isZero = true
 		}
+		g.mu.Lock()
+		defer g.mu.Unlock()
 		if isZero {
 			g.consecutiveZero++
 		} else {
