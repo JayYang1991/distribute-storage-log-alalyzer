@@ -74,6 +74,11 @@ type Client struct {
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
+
+	clientID         string
+	relayEndpoints   []string
+	activeRelayIndex int
+	relayMu          sync.Mutex
 }
 
 type completionValidationError struct{ detail string }
@@ -161,6 +166,21 @@ func (c *Client) activeInstanceIDs() map[string]bool {
 	return instances
 }
 
+func (c *Client) switchNextRelay() bool {
+	c.relayMu.Lock()
+	defer c.relayMu.Unlock()
+	if len(c.relayEndpoints) <= 1 {
+		return false
+	}
+	c.activeRelayIndex = (c.activeRelayIndex + 1) % len(c.relayEndpoints)
+	nextEndpoint := c.relayEndpoints[c.activeRelayIndex]
+	c.ManagerURL = nextEndpoint
+	if c.Logger != nil {
+		c.Logger.Printf("[AgentClient] switched to backup relay endpoint: %s", nextEndpoint)
+	}
+	return true
+}
+
 func (c *Client) call(ctx context.Context, op string, body interface{}, out interface{}) error {
 	if c.ManagerURL == "" {
 		return fmt.Errorf("manager URL is empty")
@@ -169,58 +189,83 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.ManagerURL, "/")+"/api/diagnosis/client/"+op, bytes.NewReader(data))
-	if err != nil {
-		return err
+
+	maxAttempts := 1
+	c.relayMu.Lock()
+	if len(c.relayEndpoints) > 1 {
+		maxAttempts = len(c.relayEndpoints)
 	}
-	if c.Token != "" {
-		req.Header.Set("Authorization", "Bearer "+c.Token)
-	}
-	if c.TargetManagerURL != "" {
-		req.Header.Set("X-Target-Manager", c.TargetManagerURL)
-	}
-	if c.RelayIP != "" {
-		req.Header.Set("X-Relay-Client", c.RelayIP)
-	}
-	req.Header.Set("Content-Type", "application/json")
-	client := c.HTTP
-	if client == nil {
-		client = http.DefaultClient
-	}
-	if op == "materializations" || op == "tool" {
-		copyClient := *client
-		copyClient.Timeout = 0
-		client = &copyClient
-	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return fmt.Errorf("manager connection failed")
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		// Completion validation errors explain how an expert's finding violated
-		// the protocol. Preserve a bounded diagnostic instead of hiding the cause
-		// behind a bare HTTP 400; never include the runtime credential.
-		if (op == "complete" || op == "tool" || op == "inference-budget") && resp.StatusCode == http.StatusBadRequest {
-			body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-			detail := strings.TrimSpace(string(body))
-			if c.Token != "" {
-				detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
-			}
-			if detail != "" {
-				if op == "complete" {
-					return &completionValidationError{detail: detail}
-				}
-				return fmt.Errorf("manager %s returned HTTP 400: %s", op, detail)
-			}
+	c.relayMu.Unlock()
+
+	var lastErr error
+	for attempt := 0; attempt < maxAttempts; attempt++ {
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(c.ManagerURL, "/")+"/api/diagnosis/client/"+op, bytes.NewReader(data))
+		if err != nil {
+			return err
 		}
-		return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)
+		if c.Token != "" {
+			req.Header.Set("Authorization", "Bearer "+c.Token)
+		}
+		if c.TargetManagerURL != "" {
+			req.Header.Set("X-Target-Manager", c.TargetManagerURL)
+		}
+		if c.RelayIP != "" {
+			req.Header.Set("X-Relay-Client", c.RelayIP)
+		}
+		if c.clientID != "" {
+			req.Header.Set("X-Client-ID", c.clientID)
+		}
+		if op == "claim" {
+			req.Header.Set("X-Wait-MS", "3000")
+		}
+		req.Header.Set("Content-Type", "application/json")
+		client := c.HTTP
+		if client == nil {
+			client = http.DefaultClient
+		}
+		if op == "materializations" || op == "tool" {
+			copyClient := *client
+			copyClient.Timeout = 0
+			client = &copyClient
+		}
+		resp, err := client.Do(req)
+		if err != nil {
+			lastErr = fmt.Errorf("manager connection failed")
+			if c.switchNextRelay() && attempt < maxAttempts-1 {
+				continue
+			}
+			return lastErr
+		}
+		defer resp.Body.Close()
+		if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && c.switchNextRelay() && attempt < maxAttempts-1 {
+			continue
+		}
+		if resp.StatusCode != 200 {
+			// Completion validation errors explain how an expert's finding violated
+			// the protocol. Preserve a bounded diagnostic instead of hiding the cause
+			// behind a bare HTTP 400; never include the runtime credential.
+			if (op == "complete" || op == "tool" || op == "inference-budget") && resp.StatusCode == http.StatusBadRequest {
+				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+				detail := strings.TrimSpace(string(bodyBytes))
+				if c.Token != "" {
+					detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
+				}
+				if detail != "" {
+					if op == "complete" {
+						return &completionValidationError{detail: detail}
+					}
+					return fmt.Errorf("manager %s returned HTTP 400: %s", op, detail)
+				}
+			}
+			return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)
+		}
+		if out == nil {
+			_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
+			return err
+		}
+		return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
 	}
-	if out == nil {
-		_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
-		return err
-	}
-	return json.NewDecoder(io.LimitReader(resp.Body, 2<<20)).Decode(out)
+	return lastErr
 }
 
 const DefaultForwardPort = 8090
@@ -269,12 +314,41 @@ func ResolveRelayEndpoint(raw string, defaultPort int) (string, error) {
 	return endpoint, nil
 }
 
+// ResolveRelayEndpoints resolves one or more comma-separated relay addresses.
+func ResolveRelayEndpoints(raw string, defaultPort int) ([]string, error) {
+	parts := strings.Split(raw, ",")
+	endpoints := make([]string, 0, len(parts))
+	for _, p := range parts {
+		p = strings.TrimSpace(p)
+		if p == "" {
+			continue
+		}
+		ep, err := ResolveRelayEndpoint(p, defaultPort)
+		if err != nil {
+			return nil, err
+		}
+		endpoints = append(endpoints, ep)
+	}
+	if len(endpoints) == 0 {
+		return nil, errors.New("relay_ip cannot be empty")
+	}
+	return endpoints, nil
+}
+
 func (c *Client) prepare() error {
 	if c.RelayIP != "" {
-		endpoint, err := ResolveRelayEndpoint(c.RelayIP, DefaultForwardPort)
+		endpoints, err := ResolveRelayEndpoints(c.RelayIP, DefaultForwardPort)
 		if err != nil {
 			return err
 		}
+		c.relayMu.Lock()
+		c.relayEndpoints = endpoints
+		if c.activeRelayIndex >= len(endpoints) {
+			c.activeRelayIndex = 0
+		}
+		endpoint := endpoints[c.activeRelayIndex]
+		c.relayMu.Unlock()
+
 		if c.ManagerURL == "" {
 			c.ManagerURL = endpoint
 		} else if c.TargetManagerURL == "" && c.ManagerURL != endpoint {
@@ -385,6 +459,7 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		if idErr != nil {
 			return rt, fmt.Errorf("generate registration identity: %w", idErr)
 		}
+		c.clientID = clientID
 		payload["client_id"] = clientID
 		payload["registration_key"] = regKey
 		hostname, _ := os.Hostname()
@@ -407,6 +482,9 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		if resp.Runtime != nil && resp.Runtime.ID != "" {
 			resRt = *resp.Runtime
 		}
+		if resRt.ID != "" {
+			c.clientID = resRt.ID
+		}
 		if resp.Token != "" {
 			c.Token = resp.Token
 			if c.OnTokenReceived != nil {
@@ -426,6 +504,9 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	}
 
 	err := c.call(ctx, "register", payload, &rt)
+	if err == nil && rt.ID != "" {
+		c.clientID = rt.ID
+	}
 	return rt, err
 }
 
@@ -585,6 +666,9 @@ func (c *Client) Run(ctx context.Context) error {
 					}()
 					c.execute(ctx, t)
 				}(*task)
+				if len(sem) < cap(sem) {
+					continue
+				}
 			} else {
 				<-sem
 				if err != nil {
@@ -605,10 +689,14 @@ func (c *Client) Run(ctx context.Context) error {
 			c.state("executing")
 		}
 
+		delayDuration := 3 * time.Second
+		if len(sem) == 0 {
+			delayDuration = 500 * time.Millisecond
+		}
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-time.After(3 * time.Second):
+		case <-time.After(delayDuration):
 		}
 	}
 	return nil

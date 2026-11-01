@@ -25,6 +25,8 @@ type modelProxyResponse struct {
 	Usage         ai.TokenUsage `json:"usage"`
 }
 
+const modelProxyLeaseDuration = 30 * time.Second
+
 type modelProxyRequest struct {
 	streamMu           sync.Mutex
 	streamText         strings.Builder
@@ -33,10 +35,47 @@ type modelProxyRequest struct {
 	completionHash     [32]byte
 	runtimeID          string
 	runtimeGroup       string
+	cfg                model.AIConfig
+	wantStream         bool
 	task               diagnosis.Task
 	ctx                context.Context
 	claimed, completed bool
+	claimedAt          time.Time
+	leaseUntil         time.Time
+	reclaimCount       int
 	response           chan modelProxyResponse
+}
+
+func runtimeSupportsModelConfig(rt model.DiagnosisRuntime, cfg model.AIConfig, requireOnline bool) (supported bool, canStream bool) {
+	if !rt.Approved || !rt.ModelProxy {
+		return false, false
+	}
+	if requireOnline && (rt.LastSeen.IsZero() || time.Since(rt.LastSeen) > 90*time.Second) {
+		return false, false
+	}
+	if cfg.ExecutorID == "" {
+		for _, cap := range rt.Agents {
+			if cap.Kind == "api" && cap.APIStream {
+				return true, true
+			}
+		}
+		return true, false
+	}
+	for _, cap := range rt.Agents {
+		if cap.ID != cfg.ExecutorID {
+			continue
+		}
+		if cfg.APIProxy {
+			if cap.Kind == "api" && cap.APIForward {
+				return true, cap.APIStream
+			}
+			return false, false
+		}
+		if cap.Available {
+			return true, cap.Kind == "api" && cap.APIStream
+		}
+	}
+	return false, false
 }
 
 func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
@@ -59,22 +98,8 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 				continue
 			}
 			hasGroup = true
-			if !rt.Approved || !rt.ModelProxy {
-				continue
-			}
-			if online && (rt.LastSeen.IsZero() || time.Since(rt.LastSeen) > 90*time.Second) {
-				continue
-			}
-			for _, cap := range rt.Agents {
-				if cap.ID == cfg.ExecutorID && cfg.APIProxy {
-					if cap.Kind == "api" && cap.APIForward {
-						return nil
-					}
-					continue
-				}
-				if cap.ID == cfg.ExecutorID && cap.Available {
-					return nil
-				}
+			if ok, _ := runtimeSupportsModelConfig(rt, cfg, online); ok {
+				return nil
 			}
 		}
 		if !hasGroup {
@@ -96,16 +121,11 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 		if online && (rt.LastSeen.IsZero() || time.Since(rt.LastSeen) > 90*time.Second) {
 			return errors.New("执行环境当前离线")
 		}
-		for _, cap := range rt.Agents {
-			if cap.ID == cfg.ExecutorID && cfg.APIProxy {
-				if cap.Kind == "api" && cap.APIForward {
-					return nil
-				}
-				return errors.New("所选执行器不支持 API 转发，请选择升级客户端的 API 执行器")
-			}
-			if cap.ID == cfg.ExecutorID && cap.Available {
-				return nil
-			}
+		if ok, _ := runtimeSupportsModelConfig(rt, cfg, false); ok {
+			return nil
+		}
+		if cfg.APIProxy {
+			return errors.New("所选执行器不支持 API 转发，请选择升级客户端的 API 执行器")
 		}
 		return errors.New("所选执行器不存在或当前不可用")
 	}
@@ -170,16 +190,14 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	if len(request.System)+len(request.Prompt) > 2<<20 {
 		return "", ai.TokenUsage{}, errors.New("模型代理请求超过 2 MiB 限制")
 	}
+	wantStream := onChunk != nil
 	request.Stream = false
-	if onChunk != nil {
+	if wantStream && cfg.RuntimeID != "" {
 		runtimes, err := s.store.ListDiagnosisRuntimes()
-		if err != nil {
-			return "", ai.TokenUsage{}, err
-		}
-		for _, runtime := range runtimes {
-			if runtime.ID == cfg.RuntimeID {
-				for _, cap := range runtime.Agents {
-					if cap.ID == cfg.ExecutorID && cap.Kind == "api" && cap.APIStream {
+		if err == nil {
+			for _, runtime := range runtimes {
+				if runtime.ID == cfg.RuntimeID {
+					if _, canStream := runtimeSupportsModelConfig(runtime, cfg, false); canStream {
 						request.Stream = true
 					}
 				}
@@ -193,7 +211,25 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	ctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
 	id := diagnosis.ID("model-")
-	pending := &modelProxyRequest{runtimeID: cfg.RuntimeID, runtimeGroup: cfg.RuntimeGroup, ctx: ctx, response: make(chan modelProxyResponse, 16), task: diagnosis.Task{Kind: "model_proxy", JobID: id, ModelRequest: &request, Run: model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: deadline}, Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID}}}
+	pending := &modelProxyRequest{
+		runtimeID:    cfg.RuntimeID,
+		runtimeGroup: cfg.RuntimeGroup,
+		cfg:          cfg,
+		wantStream:   wantStream,
+		ctx:          ctx,
+		response:     make(chan modelProxyResponse, 16),
+		task: diagnosis.Task{
+			Kind:         "model_proxy",
+			JobID:        id,
+			ModelRequest: &request,
+			Run: model.DiagnosisRun{
+				ID:        id,
+				StartedAt: time.Now().UTC(),
+				Deadline:  deadline,
+			},
+			Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID},
+		},
+	}
 	s.modelProxyMu.Lock()
 	if s.modelProxyRequests == nil {
 		s.modelProxyRequests = make(map[string]*modelProxyRequest)
@@ -204,14 +240,37 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	}
 	s.modelProxyRequests[id] = pending
 	s.modelProxyMu.Unlock()
+	s.notifyTaskAvailable()
+
 	defer func() { s.modelProxyMu.Lock(); delete(s.modelProxyRequests, id); s.modelProxyMu.Unlock() }()
 	var emitted strings.Builder
+	leaseTicker := time.NewTicker(2 * time.Second)
+	defer leaseTicker.Stop()
+
 	for {
 		select {
 		case <-ctx.Done():
 			return emitted.String(), ai.TokenUsage{}, ctx.Err()
 		case <-s.ServerContext().Done():
 			return emitted.String(), ai.TokenUsage{}, errors.New("Manager 已停止")
+		case <-leaseTicker.C:
+			s.modelProxyMu.Lock()
+			if pending.claimed && !pending.completed && !pending.leaseUntil.IsZero() && time.Now().After(pending.leaseUntil) {
+				if pending.runtimeGroup != "" && pending.reclaimCount < 2 && pending.lastSequence == 0 {
+					// 租约超时且尚未输出流式，在 RuntimeGroup 内触发故障漂移
+					pending.claimed = false
+					pending.runtimeID = ""
+					pending.leaseUntil = time.Time{}
+					pending.reclaimCount++
+					s.modelProxyMu.Unlock()
+					s.notifyTaskAvailable()
+					continue
+				}
+				pending.completed = true
+				s.modelProxyMu.Unlock()
+				return emitted.String(), ai.TokenUsage{}, errors.New("客户端模型代理执行租约超时（节点失联或心跳中断）")
+			}
+			s.modelProxyMu.Unlock()
 		case response := <-pending.response:
 			if response.Delta != "" {
 				emitted.WriteString(response.Delta)
@@ -284,12 +343,22 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 	s.modelProxyMu.Lock()
 	defer s.modelProxyMu.Unlock()
 	var next *modelProxyRequest
+	var nextCanStream bool
 	for _, request := range s.modelProxyRequests {
 		matchRuntime := false
+		var canStream bool
 		if request.runtimeID != "" && request.runtimeID == rt.ID {
-			matchRuntime = true
+			ok, cs := runtimeSupportsModelConfig(rt, request.cfg, true)
+			if ok {
+				matchRuntime = true
+				canStream = cs
+			}
 		} else if request.runtimeID == "" && request.runtimeGroup != "" && rt.Group != "" && request.runtimeGroup == rt.Group {
-			matchRuntime = true
+			ok, cs := runtimeSupportsModelConfig(rt, request.cfg, true)
+			if ok {
+				matchRuntime = true
+				canStream = cs
+			}
 		}
 		if !matchRuntime || request.completed || request.ctx.Err() != nil {
 			continue
@@ -300,13 +369,20 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 		}
 		if next == nil || request.task.Run.StartedAt.Before(next.task.Run.StartedAt) || (request.task.Run.StartedAt.Equal(next.task.Run.StartedAt) && request.task.JobID < next.task.JobID) {
 			next = request
+			nextCanStream = canStream
 		}
 	}
 	if active >= capacity || next == nil {
 		return nil, nil
 	}
+	now = time.Now()
 	next.claimed = true
 	next.runtimeID = rt.ID
+	next.claimedAt = now
+	next.leaseUntil = now.Add(modelProxyLeaseDuration)
+	if next.task.ModelRequest != nil {
+		next.task.ModelRequest.Stream = next.wantStream && nextCanStream
+	}
 	task := next.task
 	task.Run.RuntimeID = rt.ID
 	return &task, nil
@@ -452,6 +528,9 @@ func (s *Server) handleExecutionModelChunk(w http.ResponseWriter, r *http.Reques
 	defer request.streamMu.Unlock()
 	s.modelProxyMu.Lock()
 	active := s.modelProxyRequests[body.RequestID] == request && request.runtimeID == rt.ID && request.claimed && !request.completed && request.ctx.Err() == nil
+	if active {
+		request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+	}
 	s.modelProxyMu.Unlock()
 	if !active || request.task.ModelRequest == nil || !request.task.ModelRequest.Stream {
 		http.Error(w, "模型流不可用", 409)

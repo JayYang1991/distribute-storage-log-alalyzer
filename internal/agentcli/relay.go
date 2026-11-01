@@ -146,7 +146,20 @@ func (r *ForwardingRouter) RecordRequest(clientID, remoteAddr, endpoint string, 
 	if remoteAddr != "" {
 		route.RemoteAddr = remoteAddr
 		if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
-			r.ipToClient[host] = clientID
+			if cur, exists := r.ipToClient[host]; !exists || cur == clientID || cur == "" {
+				r.ipToClient[host] = clientID
+			}
+		}
+	}
+
+	if len(r.routes) > 50 {
+		for cid, rt := range r.routes {
+			if rt == nil || now.Sub(rt.LastSeen) > 24*time.Hour {
+				delete(r.routes, cid)
+				if rt != nil && rt.TokenHash != "" {
+					delete(r.tokenToClient, rt.TokenHash)
+				}
+			}
 		}
 	}
 
@@ -308,6 +321,31 @@ func (r *ForwardingRouter) RouteCount() int {
 	return len(r.routes)
 }
 
+// PruneStale clears routes that have been inactive for over 24h, and removes finished/expired active tasks.
+func (r *ForwardingRouter) PruneStale(now time.Time) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+
+	pruned := 0
+	for cid, route := range r.routes {
+		if route == nil {
+			delete(r.routes, cid)
+			continue
+		}
+		if now.Sub(route.LastSeen) > 24*time.Hour {
+			delete(r.routes, cid)
+			if route.TokenHash != "" {
+				delete(r.tokenToClient, route.TokenHash)
+			}
+			for _, runID := range route.ActiveTasks {
+				delete(r.runToClient, runID)
+			}
+			pruned++
+		}
+	}
+	return pruned
+}
+
 // RelayServer forwards HTTP requests between downstream clients and upstream Manager.
 type RelayServer struct {
 	ManagerURL string
@@ -326,13 +364,27 @@ func NewRelayServer(managerURL, listenAddr string, logger *log.Logger) *RelaySer
 	if listenAddr == "" {
 		listenAddr = fmt.Sprintf("0.0.0.0:%d", diagnosisclient.DefaultForwardPort)
 	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: (&net.Dialer{
+			Timeout:   10 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		ForceAttemptHTTP2:     true,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   64,
+		IdleConnTimeout:       90 * time.Second,
+		TLSHandshakeTimeout:   10 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
 	return &RelayServer{
 		ManagerURL: managerURL,
 		ListenAddr: listenAddr,
 		Router:     NewForwardingRouter(),
 		Logger:     logger,
 		HTTPClient: &http.Client{
-			Timeout: 0, // No blanket timeout to support large file downloads and long-polling
+			Transport: transport,
+			Timeout:   0, // No blanket timeout to support large file downloads and long-polling
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},

@@ -995,6 +995,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.modelProxyMu.Lock()
 		pending := s.modelProxyRequests[body.RequestID]
 		active := pending != nil && pending.runtimeID == rt.ID && pending.claimed && !pending.completed && pending.ctx.Err() == nil
+		if active {
+			pending.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+		}
 		s.modelProxyMu.Unlock()
 		diagnosisJSON(w, 200, map[string]bool{"active": active})
 		return
@@ -1021,33 +1024,62 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
-		task, e := s.claimRuntimeTask(rt)
-		if e != nil {
-			diagnosisError(w, e)
-			return
-		}
-		if task == nil {
-			diagnosisJSON(w, 200, nil)
-			return
-		}
-		// Legacy runtimes retain v1 result persistence but are never assumed to
-		// implement intent-before-dispatch for host operations.
-		protocol := diagnosis.ContextProtocolVersion
-		matchedCapability := false
-		for _, capability := range rt.Agents {
-			if capability.Available && (task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID) {
-				matchedCapability = true
-				if capability.ContextProtocolVersion < protocol {
-					protocol = capability.ContextProtocolVersion
+		waitMs := 0
+		if v := r.Header.Get("X-Wait-MS"); v != "" {
+			if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
+				if parsed > 3000 {
+					parsed = 3000
 				}
+				waitMs = parsed
 			}
 		}
-		if protocol < 1 || !matchedCapability {
-			protocol = 1
+
+		deadline := time.Now().Add(time.Duration(waitMs) * time.Millisecond)
+		for {
+			notifyCh := s.waitTaskNotify()
+			task, e := s.claimRuntimeTask(rt)
+			if e != nil {
+				diagnosisError(w, e)
+				return
+			}
+			if task != nil || waitMs <= 0 || time.Now().After(deadline) {
+				if task == nil {
+					diagnosisJSON(w, 200, nil)
+					return
+				}
+				// Legacy runtimes retain v1 result persistence but are never assumed to
+				// implement intent-before-dispatch for host operations.
+				protocol := diagnosis.ContextProtocolVersion
+				matchedCapability := false
+				for _, capability := range rt.Agents {
+					if capability.Available && (task.Agent.ExecutorID == "" || task.Agent.ExecutorID == capability.ID) {
+						matchedCapability = true
+						if capability.ContextProtocolVersion < protocol {
+							protocol = capability.ContextProtocolVersion
+						}
+					}
+				}
+				if protocol < 1 || !matchedCapability {
+					protocol = 1
+				}
+				task.ExecutionCapabilities.ContextProtocolVersion = protocol
+				diagnosisJSON(w, 200, task)
+				return
+			}
+
+			timer := time.NewTimer(time.Until(deadline))
+			select {
+			case <-notifyCh:
+				timer.Stop()
+			case <-timer.C:
+			case <-r.Context().Done():
+				timer.Stop()
+				return
+			case <-s.ServerContext().Done():
+				timer.Stop()
+				return
+			}
 		}
-		task.ExecutionCapabilities.ContextProtocolVersion = protocol
-		diagnosisJSON(w, 200, task)
-		return
 	}
 	var body struct {
 		JobID        string                      `json:"job_id"`

@@ -264,3 +264,263 @@ func TestAPIForwardRejectsOldAndCommandExecutors(t *testing.T) {
 		t.Fatal("command executor accepted API credentials")
 	}
 }
+
+func TestRuntimeGroup_StreamingAndHeterogeneousMatching(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	// 注册组内节点 1: 不支持 api 转发
+	hash1 := sha256.Sum256([]byte("token-1"))
+	rt1 := model.DiagnosisRuntime{
+		ID:         "rt-node-1",
+		Group:      "group-gpu",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now(),
+		TokenHash:  hex.EncodeToString(hash1[:]),
+		Agents:     []model.DiagnosisCapability{{ID: "codex", Kind: "command", Available: true}},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt1); err != nil {
+		t.Fatal(err)
+	}
+
+	// 注册组内节点 2: 支持 api 转发与 stream
+	hash2 := sha256.Sum256([]byte("token-2"))
+	rt2 := model.DiagnosisRuntime{
+		ID:         "rt-node-2",
+		Group:      "group-gpu",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now(),
+		TokenHash:  hex.EncodeToString(hash2[:]),
+		Agents:     []model.DiagnosisCapability{{ID: "api", Kind: "api", Available: true, APIForward: true, APIStream: true}},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt2); err != nil {
+		t.Fatal(err)
+	}
+
+	// 配置 RuntimeGroup
+	cfg := model.AIConfig{
+		Enabled:      true,
+		Provider:     "openai",
+		APIProxy:     true,
+		RuntimeGroup: "group-gpu",
+		ExecutorID:   "api",
+		BaseURL:      "http://127.0.0.1:8000/v1",
+		Model:        "gpt-4",
+	}
+
+	// 节点 1 认领应当失败（没有 api 执行器能力）
+	task1, err := s.claimRuntimeTask(rt1)
+	if err != nil {
+		t.Fatalf("claim rt1: %v", err)
+	}
+	if task1 != nil {
+		t.Fatalf("rt1 should not claim task without matching executor")
+	}
+
+	// 发布一个模型代理请求
+	id := diagnosis.ID("model-")
+	modelReq := model.ExecutionModelRequest{System: "sys", Prompt: "p"}
+	pending := &modelProxyRequest{
+		runtimeGroup: "group-gpu",
+		cfg:          cfg,
+		wantStream:   true,
+		ctx:          context.Background(),
+		response:     make(chan modelProxyResponse, 2),
+		task: diagnosis.Task{
+			Kind:         "model_proxy",
+			JobID:        id,
+			ModelRequest: &modelReq,
+			Run:          model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Minute)},
+			Agent:        model.DiagnosisAgent{ExecutorID: "api"},
+		},
+	}
+	s.modelProxyMu.Lock()
+	if s.modelProxyRequests == nil {
+		s.modelProxyRequests = make(map[string]*modelProxyRequest)
+	}
+	s.modelProxyRequests[id] = pending
+	s.modelProxyMu.Unlock()
+
+	// 节点 1 尝试认领依然失败
+	task1, _ = s.claimRuntimeTask(rt1)
+	if task1 != nil {
+		t.Fatalf("rt1 without matching executor unexpectedly claimed task")
+	}
+
+	// 节点 2 认领应成功，且 Stream 应正确被设为 true
+	task2, err := s.claimRuntimeTask(rt2)
+	if err != nil {
+		t.Fatalf("claim rt2: %v", err)
+	}
+	if task2 == nil {
+		t.Fatalf("rt2 expected to claim task")
+	}
+	if task2.ModelRequest == nil || !task2.ModelRequest.Stream {
+		t.Fatalf("task2 should have Stream=true enabled for RuntimeGroup matching streaming node")
+	}
+}
+
+func TestModelProxy_LeaseExpiryAndGroupFailover(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	hash1 := sha256.Sum256([]byte("token-1"))
+	rt1 := model.DiagnosisRuntime{
+		ID:         "rt-node-1",
+		Group:      "failover-group",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now(),
+		TokenHash:  hex.EncodeToString(hash1[:]),
+		Agents:     []model.DiagnosisCapability{{ID: "api", Kind: "api", Available: true, APIForward: true}},
+	}
+	hash2 := sha256.Sum256([]byte("token-2"))
+	rt2 := model.DiagnosisRuntime{
+		ID:         "rt-node-2",
+		Group:      "failover-group",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now(),
+		TokenHash:  hex.EncodeToString(hash2[:]),
+		Agents:     []model.DiagnosisCapability{{ID: "api", Kind: "api", Available: true, APIForward: true}},
+	}
+	_ = s.store.SaveDiagnosisRuntime(rt1)
+	_ = s.store.SaveDiagnosisRuntime(rt2)
+
+	cfg := model.AIConfig{
+		Provider:     "openai",
+		APIProxy:     true,
+		RuntimeGroup: "failover-group",
+		ExecutorID:   "api",
+		BaseURL:      "http://127.0.0.1:8000/v1",
+		Model:        "gpt-4",
+	}
+
+	id := diagnosis.ID("model-")
+	modelReq := model.ExecutionModelRequest{System: "sys", Prompt: "p"}
+	pending := &modelProxyRequest{
+		runtimeGroup: "failover-group",
+		cfg:          cfg,
+		wantStream:   false,
+		ctx:          context.Background(),
+		response:     make(chan modelProxyResponse, 2),
+		task: diagnosis.Task{
+			Kind:         "model_proxy",
+			JobID:        id,
+			ModelRequest: &modelReq,
+			Run:          model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Minute)},
+			Agent:        model.DiagnosisAgent{ExecutorID: "api"},
+		},
+	}
+	s.modelProxyMu.Lock()
+	if s.modelProxyRequests == nil {
+		s.modelProxyRequests = make(map[string]*modelProxyRequest)
+	}
+	s.modelProxyRequests[id] = pending
+	s.modelProxyMu.Unlock()
+
+	// 节点 1 认领
+	t1, _ := s.claimRuntimeTask(rt1)
+	if t1 == nil {
+		t.Fatalf("expected rt1 to claim task")
+	}
+
+	s.modelProxyMu.Lock()
+	if !pending.claimed || pending.runtimeID != "rt-node-1" {
+		s.modelProxyMu.Unlock()
+		t.Fatalf("expected pending claimed by rt-node-1")
+	}
+	// 模拟租约过期
+	pending.leaseUntil = time.Now().Add(-1 * time.Second)
+	s.modelProxyMu.Unlock()
+
+	// 模拟 streamExecutionModel 租约检查触发漂移
+	s.modelProxyMu.Lock()
+	if pending.claimed && !pending.completed && time.Now().After(pending.leaseUntil) {
+		if pending.runtimeGroup != "" && pending.reclaimCount < 2 && pending.lastSequence == 0 {
+			pending.claimed = false
+			pending.runtimeID = ""
+			pending.leaseUntil = time.Time{}
+			pending.reclaimCount++
+			s.notifyTaskAvailable()
+		}
+	}
+	s.modelProxyMu.Unlock()
+
+	// 此时节点 2 应该能接管认领该任务！
+	t2, _ := s.claimRuntimeTask(rt2)
+	if t2 == nil {
+		t.Fatalf("expected rt2 to failover-claim task after rt1 lease expired")
+	}
+	if t2.Run.RuntimeID != "rt-node-2" {
+		t.Fatalf("expected task assigned to rt-node-2, got %s", t2.Run.RuntimeID)
+	}
+}
+
+func TestClaim_HeaderWaitMsInstantWakeup(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	rt := executionTestRuntime(t, s)
+
+	server := httptest.NewServer(http.HandlerFunc(s.handleDiagnosis))
+	defer server.Close()
+
+	// 启动协程使用 X-Wait-MS 发起长轮询
+	claimedCh := make(chan *diagnosis.Task, 1)
+	start := time.Now()
+	go func() {
+		req, _ := http.NewRequest(http.MethodPost, server.URL+"/api/diagnosis/client/claim", strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer proxy-token")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Wait-MS", "3000")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			claimedCh <- nil
+			return
+		}
+		defer resp.Body.Close()
+		var task *diagnosis.Task
+		_ = json.NewDecoder(resp.Body).Decode(&task)
+		claimedCh <- task
+	}()
+
+	// 确认协程已在等待
+	time.Sleep(50 * time.Millisecond)
+
+	// Manager 放入任务并触发 notifyTaskAvailable
+	id := diagnosis.ID("model-")
+	modelReq := model.ExecutionModelRequest{System: "sys", Prompt: "p"}
+	pending := &modelProxyRequest{
+		runtimeID:  rt.ID,
+		cfg:        model.AIConfig{Provider: model.AIProviderExecutionClient, RuntimeID: rt.ID, ExecutorID: "api"},
+		wantStream: false,
+		ctx:        context.Background(),
+		response:   make(chan modelProxyResponse, 2),
+		task: diagnosis.Task{
+			Kind:         "model_proxy",
+			JobID:        id,
+			ModelRequest: &modelReq,
+			Run:          model.DiagnosisRun{ID: id, StartedAt: time.Now().UTC(), Deadline: time.Now().Add(time.Minute)},
+			Agent:        model.DiagnosisAgent{ExecutorID: "api"},
+		},
+	}
+	s.modelProxyMu.Lock()
+	if s.modelProxyRequests == nil {
+		s.modelProxyRequests = make(map[string]*modelProxyRequest)
+	}
+	s.modelProxyRequests[id] = pending
+	s.modelProxyMu.Unlock()
+	s.notifyTaskAvailable()
+
+	select {
+	case task := <-claimedCh:
+		elapsed := time.Since(start)
+		if task == nil {
+			t.Fatalf("expected claimed task, got nil")
+		}
+		if elapsed > 1500*time.Millisecond {
+			t.Fatalf("expected instant wakeup within 1.5s, took %v", elapsed)
+		}
+	case <-time.After(3500 * time.Millisecond):
+		t.Fatalf("timed out waiting for instant claim wakeup")
+	}
+}

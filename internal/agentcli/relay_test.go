@@ -478,3 +478,122 @@ func TestProtocolDiscoveryDoesNotCreateRelayClientRoute(t *testing.T) {
 		t.Fatal("capability metadata created phantom client route")
 	}
 }
+
+func TestForwardingRouter_PruneStale(t *testing.T) {
+	router := NewForwardingRouter()
+	now := time.Now().UTC()
+
+	// 添加一个过期路由 (25小时前)
+	router.RecordRequest("stale-client", "192.168.1.20:5000", "/api/diagnosis/client/heartbeat", 100)
+	router.mu.Lock()
+	router.routes["stale-client"].LastSeen = now.Add(-25 * time.Hour)
+	router.routes["stale-client"].ActiveTasks = []string{"run-stale-1"}
+	router.runToClient["run-stale-1"] = "stale-client"
+	router.mu.Unlock()
+
+	// 添加一个活跃路由 (10分钟前)
+	router.RecordRequest("active-client", "192.168.1.21:5000", "/api/diagnosis/client/heartbeat", 100)
+	router.mu.Lock()
+	router.routes["active-client"].LastSeen = now.Add(-10 * time.Minute)
+	router.mu.Unlock()
+
+	pruned := router.PruneStale(now)
+	if pruned != 1 {
+		t.Fatalf("expected 1 pruned route, got %d", pruned)
+	}
+
+	routes := router.GetRoutes()
+	if len(routes) != 1 || routes[0].ClientID != "active-client" {
+		t.Fatalf("expected only active-client to remain, got %+v", routes)
+	}
+	router.mu.RLock()
+	if _, exists := router.runToClient["run-stale-1"]; exists {
+		router.mu.RUnlock()
+		t.Fatalf("expected run-stale-1 mapping to be cleaned")
+	}
+	router.mu.RUnlock()
+}
+
+func TestForwardingRouter_XClientID_NATIsolation(t *testing.T) {
+	router := NewForwardingRouter()
+
+	// 模拟同一个 NAT 网关出口 IP: 192.168.10.2
+	req1, _ := http.NewRequest(http.MethodPost, "http://relay/api/diagnosis/client/heartbeat", nil)
+	req1.RemoteAddr = "192.168.10.2:40001"
+	req1.Header.Set("X-Client-ID", "worker-node-A")
+
+	req2, _ := http.NewRequest(http.MethodPost, "http://relay/api/diagnosis/client/heartbeat", nil)
+	req2.RemoteAddr = "192.168.10.2:40002"
+	req2.Header.Set("X-Client-ID", "worker-node-B")
+
+	cid1, _ := router.IdentifyClient(req1, nil)
+	cid2, _ := router.IdentifyClient(req2, nil)
+
+	if cid1 != "worker-node-A" {
+		t.Fatalf("expected worker-node-A, got %s", cid1)
+	}
+	if cid2 != "worker-node-B" {
+		t.Fatalf("expected worker-node-B, got %s", cid2)
+	}
+
+	router.RecordRequest(cid1, req1.RemoteAddr, "/heartbeat", 50)
+	router.RecordRequest(cid2, req2.RemoteAddr, "/heartbeat", 60)
+
+	routes := router.GetRoutes()
+	if len(routes) != 2 {
+		t.Fatalf("expected 2 isolated routes under same NAT IP, got %d", len(routes))
+	}
+}
+
+func TestResolveRelayEndpoints_MultiAndFailover(t *testing.T) {
+	// 1. 测试多地址解析
+	raw := "192.168.1.10:8090, 192.168.1.11:8090, http://192.168.1.12:9000 "
+	endpoints, err := diagnosisclient.ResolveRelayEndpoints(raw, 8090)
+	if err != nil {
+		t.Fatalf("unexpected error resolving endpoints: %v", err)
+	}
+	if len(endpoints) != 3 {
+		t.Fatalf("expected 3 endpoints, got %d", len(endpoints))
+	}
+	if endpoints[0] != "http://192.168.1.10:8090" || endpoints[1] != "http://192.168.1.11:8090" || endpoints[2] != "http://192.168.1.12:9000" {
+		t.Fatalf("unexpected endpoints: %+v", endpoints)
+	}
+
+	// 2. 测试 Client 自动 Failover 轮转
+	// 创建一个挂掉的 Relay 1 (返回 502 Bad Gateway)
+	badRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "bad gateway upstream down", http.StatusBadGateway)
+	}))
+	defer badRelay.Close()
+
+	// 创建一个正常的 Relay 2 (返回 200 OK)
+	goodRelay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"id":"runtime-good","approved":true}`)
+	}))
+	defer goodRelay.Close()
+
+	// 客户端配置包含 badRelay 与 goodRelay
+	multiRelayConfig := fmt.Sprintf("%s, %s", strings.TrimPrefix(badRelay.URL, "http://"), strings.TrimPrefix(goodRelay.URL, "http://"))
+	client := &diagnosisclient.Client{
+		RelayIP:    multiRelayConfig,
+		ManagerURL: "http://manager.placeholder.internal",
+		Token:      "test-token",
+		WorkDir:    t.TempDir(),
+		Executors: []diagnosisclient.Executor{
+			{ID: "mock", Kind: "command", Command: "echo"},
+		},
+	}
+	if err := client.Validate(); err != nil {
+		t.Fatalf("client validate failed: %v", err)
+	}
+
+	// 发起调用，期望首选中转节点失败后自动切到备选中转节点并成功返回！
+	rt, err := client.Register(context.Background())
+	if err != nil {
+		t.Fatalf("client call with multi-relay failover expected success, got: %v", err)
+	}
+	if rt.ID != "runtime-good" || !rt.Approved {
+		t.Fatalf("unexpected response from failover relay: %+v", rt)
+	}
+}

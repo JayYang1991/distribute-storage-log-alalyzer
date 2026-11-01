@@ -50,6 +50,26 @@ type Server struct {
 	runtimeDiagnosisNext map[string]bool // guarded by diagnosisMu
 	modelProxyMu         sync.Mutex
 	modelProxyRequests   map[string]*modelProxyRequest
+	taskNotifyMu         sync.Mutex
+	taskNotifyCh         chan struct{}
+}
+
+func (s *Server) notifyTaskAvailable() {
+	s.taskNotifyMu.Lock()
+	defer s.taskNotifyMu.Unlock()
+	if s.taskNotifyCh != nil {
+		close(s.taskNotifyCh)
+		s.taskNotifyCh = nil
+	}
+}
+
+func (s *Server) waitTaskNotify() <-chan struct{} {
+	s.taskNotifyMu.Lock()
+	defer s.taskNotifyMu.Unlock()
+	if s.taskNotifyCh == nil {
+		s.taskNotifyCh = make(chan struct{})
+	}
+	return s.taskNotifyCh
 }
 
 func (s *Server) ServerContext() context.Context {
