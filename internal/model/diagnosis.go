@@ -8,23 +8,156 @@ import (
 
 // DiagnosisConfig is administrator-owned. A job retains its own immutable snapshot.
 type DiagnosisConfig struct {
-	InferenceBudget   *InferenceBudgetPolicy `json:"inference_budget,omitempty"`
-	Squads            []AgentSquad           `json:"squads,omitempty"`
-	Skills            []DiagnosisSkill       `json:"skills,omitempty"`
-	Revision          int                    `json:"revision"`
-	Agents            []DiagnosisAgent       `json:"agents"`
-	Bindings          []DiagnosisBinding     `json:"bindings"`
-	SREAgentID        string                 `json:"sre_agent_id"`
-	GeneralAgentID    string                 `json:"general_agent_id,omitempty"`
-	QueueTimeoutSec   int                    `json:"queue_timeout_sec,omitempty"`
-	DebateRoundsLimit int                    `json:"debate_rounds_limit,omitempty"`
-	AgentTimeoutSec   int                    `json:"agent_timeout_sec,omitempty"`
+	InferenceBudget            *InferenceBudgetPolicy `json:"inference_budget,omitempty"`
+	ReActPolicy                *ReActEnginePolicy     `json:"react_policy,omitempty"`
+	Squads                     []AgentSquad           `json:"squads,omitempty"`
+	Skills                     []DiagnosisSkill       `json:"skills,omitempty"`
+	Revision                   int                    `json:"revision"`
+	Agents                     []DiagnosisAgent       `json:"agents"`
+	Bindings                   []DiagnosisBinding     `json:"bindings"`
+	SREAgentID                 string                 `json:"sre_agent_id"`
+	GeneralAgentID             string                 `json:"general_agent_id,omitempty"`
+	QueueTimeoutSec            int                    `json:"queue_timeout_sec,omitempty"`
+	DebateRoundsLimit          int                    `json:"debate_rounds_limit,omitempty"`
+	AgentTimeoutSec            int                    `json:"agent_timeout_sec,omitempty"`
 	JobTimeoutHours            int                    `json:"job_timeout_hours,omitempty"`
 	ClientMaxRetries           int                    `json:"client_max_retries,omitempty"`
 	ToolBudgetScanningMax      int                    `json:"tool_budget_scanning_max,omitempty"`
 	ToolBudgetMetadataMax      int                    `json:"tool_budget_metadata_max,omitempty"`
 	ToolBudgetCollaborationMax int                    `json:"tool_budget_collaboration_max,omitempty"`
 	MaxEvidencePerJob          int                    `json:"max_evidence_per_job,omitempty"`
+}
+
+// ReActEnginePolicy controls the agent's iterative reasoning, tool execution, and self-healing loop.
+type ReActEnginePolicy struct {
+	MaxStepsPerSlice        int `json:"max_steps_per_slice,omitempty"`
+	SoftDeadlineWarnSteps   int `json:"soft_deadline_warn_steps,omitempty"`
+	MaxParallelTools        int `json:"max_parallel_tools,omitempty"`
+	LoopGuardMaxDuplicates  int `json:"loop_guard_max_duplicates,omitempty"`
+	LoopGuardMaxZeroHits    int `json:"loop_guard_max_zero_hits,omitempty"`
+	ObsMaskHotTurns         int `json:"obs_mask_hot_turns,omitempty"`
+	ObsMaskThresholdBytes   int `json:"obs_mask_threshold_bytes,omitempty"`
+	CompactionWatermarkPct  int `json:"compaction_watermark_pct,omitempty"`
+	InLoopValidationRetries int `json:"in_loop_validation_retries,omitempty"`
+}
+
+func DefaultReActEnginePolicy() ReActEnginePolicy {
+	return ReActEnginePolicy{
+		MaxStepsPerSlice:        20,
+		SoftDeadlineWarnSteps:   2,
+		MaxParallelTools:        4,
+		LoopGuardMaxDuplicates:  2,
+		LoopGuardMaxZeroHits:    4,
+		ObsMaskHotTurns:         3,
+		ObsMaskThresholdBytes:   1500,
+		CompactionWatermarkPct:  80,
+		InLoopValidationRetries: 2,
+	}
+}
+
+func (p ReActEnginePolicy) Effective() ReActEnginePolicy {
+	def := DefaultReActEnginePolicy()
+	if p.MaxStepsPerSlice <= 0 {
+		p.MaxStepsPerSlice = def.MaxStepsPerSlice
+	} else if p.MaxStepsPerSlice < 5 {
+		p.MaxStepsPerSlice = 5
+	} else if p.MaxStepsPerSlice > 120 {
+		p.MaxStepsPerSlice = 120
+	}
+
+	if p.SoftDeadlineWarnSteps <= 0 {
+		p.SoftDeadlineWarnSteps = def.SoftDeadlineWarnSteps
+	} else if p.SoftDeadlineWarnSteps > 5 {
+		p.SoftDeadlineWarnSteps = 5
+	}
+
+	if p.MaxParallelTools <= 0 {
+		p.MaxParallelTools = def.MaxParallelTools
+	} else if p.MaxParallelTools > 8 {
+		p.MaxParallelTools = 8
+	}
+
+	if p.LoopGuardMaxDuplicates <= 0 {
+		p.LoopGuardMaxDuplicates = def.LoopGuardMaxDuplicates
+	} else if p.LoopGuardMaxDuplicates > 5 {
+		p.LoopGuardMaxDuplicates = 5
+	}
+
+	if p.LoopGuardMaxZeroHits <= 0 {
+		p.LoopGuardMaxZeroHits = def.LoopGuardMaxZeroHits
+	} else if p.LoopGuardMaxZeroHits < 2 {
+		p.LoopGuardMaxZeroHits = 2
+	} else if p.LoopGuardMaxZeroHits > 10 {
+		p.LoopGuardMaxZeroHits = 10
+	}
+
+	if p.ObsMaskHotTurns <= 0 {
+		p.ObsMaskHotTurns = def.ObsMaskHotTurns
+	} else if p.ObsMaskHotTurns > 10 {
+		p.ObsMaskHotTurns = 10
+	}
+
+	if p.ObsMaskThresholdBytes <= 0 {
+		p.ObsMaskThresholdBytes = def.ObsMaskThresholdBytes
+	} else if p.ObsMaskThresholdBytes < 500 {
+		p.ObsMaskThresholdBytes = 500
+	} else if p.ObsMaskThresholdBytes > 32000 {
+		p.ObsMaskThresholdBytes = 32000
+	}
+
+	if p.CompactionWatermarkPct <= 0 {
+		p.CompactionWatermarkPct = def.CompactionWatermarkPct
+	} else if p.CompactionWatermarkPct < 50 {
+		p.CompactionWatermarkPct = 50
+	} else if p.CompactionWatermarkPct > 95 {
+		p.CompactionWatermarkPct = 95
+	}
+
+	if p.InLoopValidationRetries < 0 {
+		p.InLoopValidationRetries = def.InLoopValidationRetries
+	} else if p.InLoopValidationRetries > 5 {
+		p.InLoopValidationRetries = 5
+	}
+	return p
+}
+
+func (c DiagnosisConfig) EffectiveReActPolicy(agent *DiagnosisAgent) ReActEnginePolicy {
+	base := DefaultReActEnginePolicy()
+	if c.ReActPolicy != nil {
+		base = c.ReActPolicy.Effective()
+	}
+	if agent != nil && agent.ReActPolicy != nil {
+		ov := *agent.ReActPolicy
+		if ov.MaxStepsPerSlice > 0 {
+			base.MaxStepsPerSlice = ov.MaxStepsPerSlice
+		}
+		if ov.SoftDeadlineWarnSteps > 0 {
+			base.SoftDeadlineWarnSteps = ov.SoftDeadlineWarnSteps
+		}
+		if ov.MaxParallelTools > 0 {
+			base.MaxParallelTools = ov.MaxParallelTools
+		}
+		if ov.LoopGuardMaxDuplicates > 0 {
+			base.LoopGuardMaxDuplicates = ov.LoopGuardMaxDuplicates
+		}
+		if ov.LoopGuardMaxZeroHits > 0 {
+			base.LoopGuardMaxZeroHits = ov.LoopGuardMaxZeroHits
+		}
+		if ov.ObsMaskHotTurns > 0 {
+			base.ObsMaskHotTurns = ov.ObsMaskHotTurns
+		}
+		if ov.ObsMaskThresholdBytes > 0 {
+			base.ObsMaskThresholdBytes = ov.ObsMaskThresholdBytes
+		}
+		if ov.CompactionWatermarkPct > 0 {
+			base.CompactionWatermarkPct = ov.CompactionWatermarkPct
+		}
+		if ov.InLoopValidationRetries > 0 {
+			base.InLoopValidationRetries = ov.InLoopValidationRetries
+		}
+		base = base.Effective()
+	}
+	return base
 }
 
 func (c DiagnosisConfig) GetAgentTimeout() time.Duration {
@@ -90,18 +223,19 @@ func (c DiagnosisConfig) GetMaxEvidencePerJob() int {
 }
 
 type DiagnosisAgent struct {
-	SkillIDs     []string `json:"skill_ids,omitempty"`
-	ID           string   `json:"id"`
-	Name         string   `json:"name"`
-	Instructions string   `json:"instructions"`
-	Knowledge    string   `json:"knowledge,omitempty"`
-	Executor     string   `json:"executor"` // builtin or remote
-	RuntimeIDs   []string `json:"runtime_ids,omitempty"`
-	ExecutorID        string   `json:"executor_id,omitempty"`
-	ModelGroup        string   `json:"model_group,omitempty"`
-	ModelIDs          []string `json:"model_ids,omitempty"`
-	RuntimeGroup      string   `json:"runtime_group,omitempty"`
-	MaxConcurrentRuns int      `json:"max_concurrent_runs,omitempty"`
+	SkillIDs          []string           `json:"skill_ids,omitempty"`
+	ID                string             `json:"id"`
+	Name              string             `json:"name"`
+	Instructions      string             `json:"instructions"`
+	Knowledge         string             `json:"knowledge,omitempty"`
+	Executor          string             `json:"executor"` // builtin or remote
+	RuntimeIDs        []string           `json:"runtime_ids,omitempty"`
+	ExecutorID        string             `json:"executor_id,omitempty"`
+	ModelGroup        string             `json:"model_group,omitempty"`
+	ModelIDs          []string           `json:"model_ids,omitempty"`
+	RuntimeGroup      string             `json:"runtime_group,omitempty"`
+	MaxConcurrentRuns int                `json:"max_concurrent_runs,omitempty"`
+	ReActPolicy       *ReActEnginePolicy `json:"react_policy,omitempty"`
 }
 
 type ComponentFileAccess struct {

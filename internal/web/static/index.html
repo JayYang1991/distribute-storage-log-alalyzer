@@ -1253,6 +1253,63 @@
                           <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">按 Issue 维度实施分级调用预算治理；剩余 2 次自动注入预警，耗尽硬拦截。</span>
                         </div>
                       </div>
+
+                      <!-- 组 4: 🧠 ReAct 推演与自愈引擎 (ReAct Engine) -->
+                      <div class="card ma-policy-group-card" style="border-left: 3px solid #8b5cf6; grid-column: span 3;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                          <div style="display: flex; align-items: center; gap: 8px;">
+                            <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #a78bfa;">🧠 ReAct 推演与自愈引擎 (ReAct Engine)</h5>
+                            <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #c4b5fd; font-size: 10px;">批量并行 · 死循环守卫 · 观测折叠 · 原位自愈</span>
+                          </div>
+                          <!-- 快捷预设模板按钮 -->
+                          <div class="btn-group btn-group-sm" role="group" aria-label="ReAct 预设模板">
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="app.applyReActPreset('quick')" title="快速排查模板：低步数、高并发、精简热区">🚀 快速排查</button>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="app.applyReActPreset('balanced')" title="均衡深度推演模板（推荐默认）：20步、4并发、3轮热区">⚖️ 均衡深度</button>
+                            <button type="button" class="btn btn-secondary btn-sm" onclick="app.applyReActPreset('exhaustive')" title="穷尽根因调查模板：40步、高容忍、深度因果闭环">🔬 穷尽根因</button>
+                          </div>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+                          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+                            <label class="ma-field" style="margin: 0;" title="单次执行片段(Slice)允许的最大 ReAct 推演步数（默认 20 步，5..120）。达到软截止期前将强制收敛，避免发散。">
+                              <span>片段步数上限 (步)<span class="field-help-tip" title="单次执行片段允许的最大思考与工具交互步数（默认 20 步，范围 5..120）。">ℹ️</span></span>
+                              <input id="ma-react-max-steps" class="form-control" type="number" min="5" max="120" value="20" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="尾步软截止期警示步数（默认 2 步，1..5）。剩余该步数时自动注入警示，禁止发散探索。">
+                              <span>软截止期警示 (步)<span class="field-help-tip" title="在执行片段结束前剩余若干步时触发软截止期收敛警告（默认 2 步，范围 1..5）。">ℹ️</span></span>
+                              <input id="ma-react-soft-deadline" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="批量只读工具并发调度上限（默认 4，1..8）。支持在一次决策中批量并行执行无副作用的只读日志查询。">
+                              <span>只读工具并行上限<span class="field-help-tip" title="支持在一次推理中批量并发执行只读工具的最大并发数（默认 4，范围 1..8）。">ℹ️</span></span>
+                              <input id="ma-react-max-parallel" class="form-control" type="number" min="1" max="8" value="4" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="死循环相同参数重复调用容忍上限（默认 2 次，1..5）。超过后自动拦截短路，防止模型无意义复读。">
+                              <span>参数重复容忍 (次)<span class="field-help-tip" title="相同工具及完全一致的调用参数允许重复出现的最高次数（默认 2 次，范围 1..5）。">ℹ️</span></span>
+                              <input id="ma-react-loop-dup" class="form-control" type="number" min="1" max="5" value="2" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="连续零命中查询熔断阈值（默认 4 次，2..10）。当连续多次查询结果为空时立即熔断发散探索。">
+                              <span>零命中熔断阈值 (次)<span class="field-help-tip" title="搜索查询类工具连续返回 0 条命中的熔断阈值（默认 4 次，范围 2..10）。">ℹ️</span></span>
+                              <input id="ma-react-loop-zero" class="form-control" type="number" min="2" max="10" value="4" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="最近热区完整保留轮次（默认 3 轮，1..10）。热区内保留完整观测输出，历史轮次自动分层折叠。">
+                              <span>热区保留轮次<span class="field-help-tip" title="保留完整工具输出的最近轮次数（默认 3 轮，范围 1..10）。">ℹ️</span></span>
+                              <input id="ma-react-obs-hot" class="form-control" type="number" min="1" max="10" value="3" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="历史观测折叠字节阈值（默认 1500 字节，500..32000）。历史轮次超过此大小的文本折叠为摘要，常驻证据账本保留。">
+                              <span>观测折叠阈值 (字节)<span class="field-help-tip" title="历史轮次工具返回内容超过该字节数时触发观测折叠（默认 1500 字节，范围 500..32000）。">ℹ️</span></span>
+                              <input id="ma-react-obs-threshold" class="form-control" type="number" min="500" max="32000" value="1500" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="上下文自愈折叠水线百分比（默认 80%，50..95）。当模型上下文占用达到此水线时触发深层持久化压缩。">
+                              <span>压缩触发水线 (%)<span class="field-help-tip" title="上下文预算占用达到该百分比时触发持久化压缩（默认 80%，范围 50..95）。">ℹ️</span></span>
+                              <input id="ma-react-watermark" class="form-control" type="number" min="50" max="95" value="80" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                            <label class="ma-field" style="margin: 0;" title="循环内内联自愈重试次数（默认 2 次，0..5）。交付物验收失败时在当前 ReAct 上下文原位纠偏，不消耗 Job 重试。">
+                              <span>原位自愈重试 (次)<span class="field-help-tip" title="交付物验收失败时在当前 ReAct 循环原位提示模型修正的最大次数（默认 2 次，范围 0..5）。">ℹ️</span></span>
+                              <input id="ma-react-validation-retries" class="form-control" type="number" min="0" max="5" value="2" onchange="app.markMultiAgentConfigDirty()">
+                            </label>
+                          </div>
+                          <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">⚡ 提示：上述参数作为平台全局基线策略生效。单个专家角色可在【专家列表 → 编辑】中按需配置独立覆盖。</span>
+                        </div>
+                      </div>
                     </div>
 
                     <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">🛡️ <strong>全平台通用基础设施保护网</strong>：专业 SRE 协同诊断与 AI 小队任务共同严格继承上述时限与算力配额。防止单任务失控死锁或突发流量过度消耗 API 资源。</p>
@@ -6751,6 +6808,43 @@
           <select id="ma-agent-skills" multiple size="4" style="display: none;"></select>
           <span class="ma-hint">从共享技能库勾选添加；取消勾选即可卸载。技能文件随新任务下发并加载。</span>
         </label>
+
+        <!-- 可选: 局部覆盖 ReAct 策略 -->
+        <details id="ma-agent-react-override-details" class="card" style="margin-top: 14px; border: 1px solid rgba(139, 92, 246, 0.3);">
+          <summary style="padding: 10px 14px; font-weight: 600; cursor: pointer; color: #a78bfa; display: flex; align-items: center; justify-content: space-between;">
+            <span>🧠 角色专属 ReAct 推演与自愈策略覆盖（可选）</span>
+            <span class="badge" style="background: rgba(139, 92, 246, 0.15); color: #c4b5fd; font-size: 10px;">继承全局 / 局部自定义</span>
+          </summary>
+          <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 10px;">
+            <p class="ma-hint" style="margin: 0;">留空或设为 0 将自动继承全局 ReAct 策略；填写具体数值可为当前角色单独定制执行深度与容错门槛。</p>
+            <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px;">
+              <label class="ma-field" style="margin: 0;">
+                <span>片段步数上限 (5..120，0 继承)</span>
+                <input id="ma-agent-react-max-steps" class="form-control" type="number" min="0" max="120" placeholder="0 (继承全局)">
+              </label>
+              <label class="ma-field" style="margin: 0;">
+                <span>软截止期警示 (1..5 步，0 继承)</span>
+                <input id="ma-agent-react-soft-deadline" class="form-control" type="number" min="0" max="5" placeholder="0 (继承全局)">
+              </label>
+              <label class="ma-field" style="margin: 0;">
+                <span>只读工具并行度 (1..8，0 继承)</span>
+                <input id="ma-agent-react-max-parallel" class="form-control" type="number" min="0" max="8" placeholder="0 (继承全局)">
+              </label>
+              <label class="ma-field" style="margin: 0;">
+                <span>参数重复容忍 (1..5 次，0 继承)</span>
+                <input id="ma-agent-react-loop-dup" class="form-control" type="number" min="0" max="5" placeholder="0 (继承全局)">
+              </label>
+              <label class="ma-field" style="margin: 0;">
+                <span>零命中熔断阈值 (2..10 次，0 继承)</span>
+                <input id="ma-agent-react-loop-zero" class="form-control" type="number" min="0" max="10" placeholder="0 (继承全局)">
+              </label>
+              <label class="ma-field" style="margin: 0;">
+                <span>原位自愈重试 (0..5 次，留空继承)</span>
+                <input id="ma-agent-react-validation-retries" class="form-control" type="number" min="0" max="5" placeholder="留空 (继承全局)">
+              </label>
+            </div>
+          </div>
+        </details>
         <p id="ma-agent-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">

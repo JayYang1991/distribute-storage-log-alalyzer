@@ -167,6 +167,20 @@ func TestJavaScript_ModelRuntimeGroupLoadBalancing(t *testing.T) {
 	}
 }
 
+// TestJavaScript_ReActPolicyUI 看护前端 ReAct 策略全局回填、预设模板切换与 Agent 角色专属覆盖
+func TestJavaScript_ReActPolicyUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_react_policy_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("ReAct policy frontend test failed: %v\n%s", err, output)
+	}
+	t.Logf("✔ 前端 ReAct 策略与参数配置看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_ChartGroupAdjustGuards 看护前端 PUMP 分组微调保存 (undefined split 防御) 与 0ms 纯前端瞬切
 func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	node, err := exec.LookPath("node")

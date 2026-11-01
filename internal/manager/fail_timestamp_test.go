@@ -28,11 +28,11 @@ func TestDiagnosis_FailOutputIncludesTimestamp(t *testing.T) {
 		Symptom:   "test symptom",
 		CreatedAt: now,
 		Issues: []model.DiagnosisIssue{{
-			ID:        "issue-1",
-			Kind:      "root",
-			Status:    "in_progress",
-			Phase:     "analyzing",
-			AgentID:   "expert",
+			ID:      "issue-1",
+			Kind:    "root",
+			Status:  "in_progress",
+			Phase:   "analyzing",
+			AgentID: "expert",
 		}},
 		Runs: []model.DiagnosisRun{{
 			ID:         runID,

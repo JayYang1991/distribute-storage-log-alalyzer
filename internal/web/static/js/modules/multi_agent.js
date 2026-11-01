@@ -3590,6 +3590,19 @@
       if (el("ma-tool-metadata-max")) cfg.tool_budget_metadata_max = Number(el("ma-tool-metadata-max").value || 50);
       if (el("ma-tool-collab-max")) cfg.tool_budget_collaboration_max = Number(el("ma-tool-collab-max").value || 15);
       if (el("ma-max-evidence")) cfg.max_evidence_per_job = Number(el("ma-max-evidence").value || 1000);
+      if (el("ma-react-max-steps")) {
+        cfg.react_policy = {
+          max_steps_per_slice: Number(el("ma-react-max-steps").value || 20),
+          soft_deadline_warn_steps: Number(el("ma-react-soft-deadline").value || 2),
+          max_parallel_tools: Number(el("ma-react-max-parallel").value || 4),
+          loop_guard_max_duplicates: Number(el("ma-react-loop-dup").value || 2),
+          loop_guard_max_zero_hits: Number(el("ma-react-loop-zero").value || 4),
+          obs_mask_hot_turns: Number(el("ma-react-obs-hot").value || 3),
+          obs_mask_threshold_bytes: Number(el("ma-react-obs-threshold").value || 1500),
+          compaction_watermark_pct: Number(el("ma-react-watermark").value || 80),
+          in_loop_validation_retries: Number(el("ma-react-validation-retries").value || 2)
+        };
+      }
     },
 
     markMultiAgentConfigDirty() {
@@ -3624,6 +3637,59 @@
         btn.classList.toggle("btn-warning", isDirty);
         btn.classList.toggle("btn-primary", !isDirty);
       });
+    },
+
+    applyReActPreset(presetKey) {
+      const presets = {
+        quick: {
+          max_steps_per_slice: 12,
+          soft_deadline_warn_steps: 2,
+          max_parallel_tools: 6,
+          loop_guard_max_duplicates: 2,
+          loop_guard_max_zero_hits: 3,
+          obs_mask_hot_turns: 2,
+          obs_mask_threshold_bytes: 1000,
+          compaction_watermark_pct: 75,
+          in_loop_validation_retries: 2
+        },
+        balanced: {
+          max_steps_per_slice: 20,
+          soft_deadline_warn_steps: 2,
+          max_parallel_tools: 4,
+          loop_guard_max_duplicates: 2,
+          loop_guard_max_zero_hits: 4,
+          obs_mask_hot_turns: 3,
+          obs_mask_threshold_bytes: 1500,
+          compaction_watermark_pct: 80,
+          in_loop_validation_retries: 2
+        },
+        exhaustive: {
+          max_steps_per_slice: 40,
+          soft_deadline_warn_steps: 3,
+          max_parallel_tools: 4,
+          loop_guard_max_duplicates: 3,
+          loop_guard_max_zero_hits: 6,
+          obs_mask_hot_turns: 5,
+          obs_mask_threshold_bytes: 3000,
+          compaction_watermark_pct: 85,
+          in_loop_validation_retries: 3
+        }
+      };
+      const p = presets[presetKey] || presets.balanced;
+      if (el("ma-react-max-steps")) el("ma-react-max-steps").value = p.max_steps_per_slice;
+      if (el("ma-react-soft-deadline")) el("ma-react-soft-deadline").value = p.soft_deadline_warn_steps;
+      if (el("ma-react-max-parallel")) el("ma-react-max-parallel").value = p.max_parallel_tools;
+      if (el("ma-react-loop-dup")) el("ma-react-loop-dup").value = p.loop_guard_max_duplicates;
+      if (el("ma-react-loop-zero")) el("ma-react-loop-zero").value = p.loop_guard_max_zero_hits;
+      if (el("ma-react-obs-hot")) el("ma-react-obs-hot").value = p.obs_mask_hot_turns;
+      if (el("ma-react-obs-threshold")) el("ma-react-obs-threshold").value = p.obs_mask_threshold_bytes;
+      if (el("ma-react-watermark")) el("ma-react-watermark").value = p.compaction_watermark_pct;
+      if (el("ma-react-validation-retries")) el("ma-react-validation-retries").value = p.in_loop_validation_retries;
+      this.markMultiAgentConfigDirty();
+      if (typeof this.showNotification === "function") {
+        const labels = { quick: "🚀 快速排查", balanced: "⚖️ 均衡深度推演", exhaustive: "🔬 穷尽根因调查" };
+        this.showNotification(`已应用 ReAct 策略预设：${labels[presetKey] || presetKey}`, "success");
+      }
     },
 
     async discardMultiAgentConfigChanges() {
@@ -3676,6 +3742,16 @@
       if (el("ma-tool-metadata-max")) el("ma-tool-metadata-max").value = cfg.tool_budget_metadata_max || 50;
       if (el("ma-tool-collab-max")) el("ma-tool-collab-max").value = cfg.tool_budget_collaboration_max || 15;
       if (el("ma-max-evidence")) el("ma-max-evidence").value = cfg.max_evidence_per_job || 1000;
+      const reactPol = cfg.react_policy || {};
+      if (el("ma-react-max-steps")) el("ma-react-max-steps").value = reactPol.max_steps_per_slice || 20;
+      if (el("ma-react-soft-deadline")) el("ma-react-soft-deadline").value = reactPol.soft_deadline_warn_steps || 2;
+      if (el("ma-react-max-parallel")) el("ma-react-max-parallel").value = reactPol.max_parallel_tools || 4;
+      if (el("ma-react-loop-dup")) el("ma-react-loop-dup").value = reactPol.loop_guard_max_duplicates || 2;
+      if (el("ma-react-loop-zero")) el("ma-react-loop-zero").value = reactPol.loop_guard_max_zero_hits || 4;
+      if (el("ma-react-obs-hot")) el("ma-react-obs-hot").value = reactPol.obs_mask_hot_turns || 3;
+      if (el("ma-react-obs-threshold")) el("ma-react-obs-threshold").value = reactPol.obs_mask_threshold_bytes || 1500;
+      if (el("ma-react-watermark")) el("ma-react-watermark").value = reactPol.compaction_watermark_pct || 80;
+      if (el("ma-react-validation-retries")) el("ma-react-validation-retries").value = (typeof reactPol.in_loop_validation_retries === "number") ? reactPol.in_loop_validation_retries : 2;
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
       if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
@@ -4059,6 +4135,23 @@
       if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
       if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = agent?.runtime_group || "";
       if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
+      const agentPol = agent?.react_policy || {};
+      if (el("ma-agent-react-max-steps")) el("ma-agent-react-max-steps").value = agentPol.max_steps_per_slice || "";
+      if (el("ma-agent-react-soft-deadline")) el("ma-agent-react-soft-deadline").value = agentPol.soft_deadline_warn_steps || "";
+      if (el("ma-agent-react-max-parallel")) el("ma-agent-react-max-parallel").value = agentPol.max_parallel_tools || "";
+      if (el("ma-agent-react-loop-dup")) el("ma-agent-react-loop-dup").value = agentPol.loop_guard_max_duplicates || "";
+      if (el("ma-agent-react-loop-zero")) el("ma-agent-react-loop-zero").value = agentPol.loop_guard_max_zero_hits || "";
+      if (el("ma-agent-react-validation-retries")) el("ma-agent-react-validation-retries").value = (typeof agentPol.in_loop_validation_retries === "number") ? agentPol.in_loop_validation_retries : "";
+      const hasAgentOverride = Boolean(
+        agentPol.max_steps_per_slice ||
+        agentPol.soft_deadline_warn_steps ||
+        agentPol.max_parallel_tools ||
+        agentPol.loop_guard_max_duplicates ||
+        agentPol.loop_guard_max_zero_hits ||
+        typeof agentPol.in_loop_validation_retries === "number"
+      );
+      const detailsEl = el("ma-agent-react-override-details");
+      if (detailsEl) detailsEl.open = hasAgentOverride;
       this.populateMultiAgentGroupSuggestions();
       this.renderMultiAgentRuntimeChoices(agent?.runtime_ids || []);
       this.renderMultiAgentExecutorChoices(agent?.executor_id || "");
@@ -4462,6 +4555,23 @@
         agent.max_concurrent_runs = (Number.isFinite(maxConcurrent) && maxConcurrent > 0) ? maxConcurrent : 1;
       } else {
         agent.model_group = el("ma-agent-model-group")?.value?.trim() || "";
+      }
+      const overrideSteps = parseInt(el("ma-agent-react-max-steps")?.value, 10) || 0;
+      const overrideDeadline = parseInt(el("ma-agent-react-soft-deadline")?.value, 10) || 0;
+      const overrideParallel = parseInt(el("ma-agent-react-max-parallel")?.value, 10) || 0;
+      const overrideDup = parseInt(el("ma-agent-react-loop-dup")?.value, 10) || 0;
+      const overrideZero = parseInt(el("ma-agent-react-loop-zero")?.value, 10) || 0;
+      const retriesRaw = el("ma-agent-react-validation-retries")?.value?.trim();
+      const overrideRetries = retriesRaw !== undefined && retriesRaw !== "" && !isNaN(parseInt(retriesRaw, 10)) ? parseInt(retriesRaw, 10) : -1;
+
+      if (overrideSteps > 0 || overrideDeadline > 0 || overrideParallel > 0 || overrideDup > 0 || overrideZero > 0 || overrideRetries >= 0) {
+        agent.react_policy = {};
+        if (overrideSteps > 0) agent.react_policy.max_steps_per_slice = overrideSteps;
+        if (overrideDeadline > 0) agent.react_policy.soft_deadline_warn_steps = overrideDeadline;
+        if (overrideParallel > 0) agent.react_policy.max_parallel_tools = overrideParallel;
+        if (overrideDup > 0) agent.react_policy.loop_guard_max_duplicates = overrideDup;
+        if (overrideZero > 0) agent.react_policy.loop_guard_max_zero_hits = overrideZero;
+        if (overrideRetries >= 0) agent.react_policy.in_loop_validation_retries = overrideRetries;
       }
       const hasRemoteTarget = agent.executor !== "remote" || agent.runtime_ids.length > 0 || !!agent.runtime_group;
       const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : !hasRemoteTarget ? "请选择至少一个远程执行环境或填写客户端分组。" : "";

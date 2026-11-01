@@ -382,6 +382,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	}
 	var lastValidationDetail string
 	baseInstructions := task.Agent.Instructions
+	if task.ValidateResult == nil {
+		task.ValidateResult = func(res model.DiagnosisFinding) error {
+			return diagnosis.ValidateFinding(j, &task.Issue, res)
+		}
+	}
 	for correction := 0; correction < 3; correction++ {
 		var result model.DiagnosisFinding
 		result, err = diagnosis.Execute(s.aiSvc.DiagnosisBudgetContext(ctx, j.Owner), task, complete, tool, checkpoint)

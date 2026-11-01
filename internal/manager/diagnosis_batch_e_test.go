@@ -121,8 +121,8 @@ func TestBatch5_RemoteStructuredQuery(t *testing.T) {
 	}
 
 	cfg := model.DiagnosisConfig{
-		Agents:   []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}},
-		Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}},
+		Agents:     []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}},
+		Bindings:   []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}},
 		SREAgentID: "expert",
 	}
 	j, err := diagnosis.NewJob("admin", remoteArch.ID, symptom, cfg)
@@ -244,10 +244,10 @@ func TestBatch5_RemoteStructuredQuery(t *testing.T) {
 		t.Fatal(err)
 	}
 	rawBL, err := s.diagnosisTool(ctx, j.ID, task.Run.ID, "builtin/0", diagnosis.ToolRequest{
-		Name:               "compare_baseline",
-		BaselineArchiveID:  baseArch.ID,
-		File:               "storage.log",
-		BaselineFile:       "storage.log",
+		Name:              "compare_baseline",
+		BaselineArchiveID: baseArch.ID,
+		File:              "storage.log",
+		BaselineFile:      "storage.log",
 	})
 	if err != nil {
 		t.Fatalf("compare_baseline across remote/local failed: %v", err)
@@ -280,8 +280,8 @@ main;handle;readDisk 30
 	_ = os.WriteFile(filepath.Join(dir, "storage.perf.folded"), []byte(foldedData), 0600)
 
 	cfg := model.DiagnosisConfig{
-		Agents:   []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}},
-		Bindings: []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}},
+		Agents:     []model.DiagnosisAgent{{ID: "expert", Executor: "builtin", Instructions: "inspect"}},
+		Bindings:   []model.DiagnosisBinding{{Component: "storage", AgentID: "expert"}},
 		SREAgentID: "expert",
 	}
 	j, err := diagnosis.NewJob("admin", "archive", "CPU 瓶颈与锁自旋", cfg)
@@ -353,7 +353,7 @@ main;handle;readDisk 30
 		t.Fatalf("search_diagnostic_knowledge failed: %v", err)
 	}
 	var kbOut struct {
-		Total   int                            `json:"total"`
+		Total   int                             `json:"total"`
 		Results []model.DiagnosticKnowledgeItem `json:"results"`
 	}
 	if err := json.Unmarshal(rawKB, &kbOut); err != nil {

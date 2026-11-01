@@ -2,9 +2,9 @@ package diagnosis
 
 import (
 	"context"
-	"encoding/json"
 	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/model"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"

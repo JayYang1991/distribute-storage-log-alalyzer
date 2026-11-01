@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
+	"sync"
 
 	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/diagnostictools"
@@ -30,34 +32,36 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 }
 
 type Task struct {
-	InferenceBudgetPolicy *model.InferenceBudgetPolicy   `json:"inference_budget_policy,omitempty"`
-	InferenceBudget       *model.InferenceBudgetState    `json:"inference_budget,omitempty"`
-	ExecutionCapabilities TaskExecutionCapabilities      `json:"execution_capabilities"`
-	ArchiveID             string                         `json:"archive_id,omitempty"`
-	LogAnalyses           []model.LogAnalysisRecord      `json:"log_analyses,omitempty"`
-	ModelRequest          *model.ExecutionModelRequest   `json:"model_request,omitempty"`
-	Kind                  string                         `json:"kind,omitempty"`
-	Squad                 *SquadContext                  `json:"squad,omitempty"`
-	Skills                []model.DiagnosisSkill         `json:"skills,omitempty"`
-	JobID                 string                         `json:"job_id"`
-	Run                   model.DiagnosisRun             `json:"run"`
-	Issue                 model.DiagnosisIssue           `json:"issue"`
-	Agent                 model.DiagnosisAgent           `json:"agent"`
-	Symptom               string                         `json:"symptom"`
-	Workflow              string                         `json:"workflow,omitempty"`
-	WindowStart           string                         `json:"window_start,omitempty"`
-	WindowEnd             string                         `json:"window_end,omitempty"`
-	Reports               []IssueReport                  `json:"reports"`
-	Evidence              []model.DiagnosisEvidence      `json:"evidence"`
-	Problems              []model.DiagnosisProblem       `json:"problems,omitempty"`
-	Collaborators         []Collaborator                 `json:"collaborators"`
-	Collaboration         CollaborationPage              `json:"collaboration"`
-	Tools                 []ToolDefinition               `json:"tools,omitempty"`
-	Blackboard            model.IncidentBlackboard       `json:"blackboard"`
-	HumanGuidance         []model.DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
-	MaxRetries            int                            `json:"max_retries,omitempty"`
-	FileAccess            *model.ComponentFileAccess     `json:"file_access,omitempty"`
-	ConfiguredFiles       []string                       `json:"configured_files,omitempty"`
+	InferenceBudgetPolicy *model.InferenceBudgetPolicy       `json:"inference_budget_policy,omitempty"`
+	InferenceBudget       *model.InferenceBudgetState        `json:"inference_budget,omitempty"`
+	ExecutionCapabilities TaskExecutionCapabilities          `json:"execution_capabilities"`
+	ArchiveID             string                             `json:"archive_id,omitempty"`
+	LogAnalyses           []model.LogAnalysisRecord          `json:"log_analyses,omitempty"`
+	ModelRequest          *model.ExecutionModelRequest       `json:"model_request,omitempty"`
+	Kind                  string                             `json:"kind,omitempty"`
+	Squad                 *SquadContext                      `json:"squad,omitempty"`
+	Skills                []model.DiagnosisSkill             `json:"skills,omitempty"`
+	JobID                 string                             `json:"job_id"`
+	Run                   model.DiagnosisRun                 `json:"run"`
+	Issue                 model.DiagnosisIssue               `json:"issue"`
+	Agent                 model.DiagnosisAgent               `json:"agent"`
+	Symptom               string                             `json:"symptom"`
+	Workflow              string                             `json:"workflow,omitempty"`
+	WindowStart           string                             `json:"window_start,omitempty"`
+	WindowEnd             string                             `json:"window_end,omitempty"`
+	Reports               []IssueReport                      `json:"reports"`
+	Evidence              []model.DiagnosisEvidence          `json:"evidence"`
+	Problems              []model.DiagnosisProblem           `json:"problems,omitempty"`
+	Collaborators         []Collaborator                     `json:"collaborators"`
+	Collaboration         CollaborationPage                  `json:"collaboration"`
+	Tools                 []ToolDefinition                   `json:"tools,omitempty"`
+	ReActPolicy           *model.ReActEnginePolicy           `json:"react_policy,omitempty"`
+	ValidateResult        func(model.DiagnosisFinding) error `json:"-"`
+	Blackboard            model.IncidentBlackboard           `json:"blackboard"`
+	HumanGuidance         []model.DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
+	MaxRetries            int                                `json:"max_retries,omitempty"`
+	FileAccess            *model.ComponentFileAccess         `json:"file_access,omitempty"`
+	ConfiguredFiles       []string                           `json:"configured_files,omitempty"`
 }
 
 type IssueReport struct {
@@ -75,6 +79,8 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	t.InferenceBudgetPolicy = j.Config.InferenceBudget
 	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
+	reactPol := j.Config.EffectiveReActPolicy(&t.Agent)
+	t.ReActPolicy = &reactPol
 	for _, skill := range j.Config.Skills {
 		for _, id := range t.Agent.SkillIDs {
 			if skill.ID == id {
@@ -452,7 +458,7 @@ func wrapDirectFindingIfApplicable(data []byte) []byte {
 	if err := json.Unmarshal(data, &probe); err != nil {
 		return data
 	}
-	if probe["tool"] != nil || probe["result"] != nil {
+	if probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil {
 		return data
 	}
 	if probe["summary"] != nil && (probe["workflow_action"] != nil || probe["acceptance_checks"] != nil || probe["acceptance_criteria"] != nil || probe["verdict"] != nil || probe["report"] != nil || probe["memory"] != nil) {
@@ -482,11 +488,11 @@ func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 	var probe map[string]json.RawMessage
 	// 1. Direct unmarshal check
 	candidate := wrapDirectFindingIfApplicable([]byte(trimmed))
-	if err := json.Unmarshal(candidate, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+	if err := json.Unmarshal(candidate, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 		return candidate, false
 	}
 	sanitized := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(candidate))))
-	if err := json.Unmarshal(sanitized, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+	if err := json.Unmarshal(sanitized, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 		return sanitized, false
 	}
 
@@ -505,11 +511,11 @@ func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 				strippedCandidate = cand
 			}
 			wrappedCand := wrapDirectFindingIfApplicable([]byte(cand))
-			if err := json.Unmarshal(wrappedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+			if err := json.Unmarshal(wrappedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 				return wrappedCand, false
 			}
 			sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrappedCand))))
-			if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+			if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 				return sanitizedCand, false
 			}
 			if extracted := extractBracedJSON(cand); len(extracted) > 0 {
@@ -522,7 +528,7 @@ func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 			}
 			if repaired, wasTrunc := repairTruncatedJSONDetailed(cand); len(repaired) > 0 {
 				wrappedRep := wrapDirectFindingIfApplicable(repaired)
-				if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+				if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 					return wrappedRep, wasTrunc
 				}
 			}
@@ -544,7 +550,7 @@ func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 	}
 	if repaired, wasTrunc := repairTruncatedJSONDetailed(targetForRepair); len(repaired) > 0 {
 		wrappedRep := wrapDirectFindingIfApplicable(repaired)
-		if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+		if err := json.Unmarshal(wrappedRep, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 			return wrappedRep, wasTrunc
 		}
 	}
@@ -562,7 +568,7 @@ func extractEnvelopeJSONDetailed(raw string) ([]byte, bool) {
 }
 
 func extractBracedJSON(text string) []byte {
-	targets := []string{`"tool"`, `"result"`, `"workflow_action"`, `"acceptance_checks"`}
+	targets := []string{`"tool"`, `"tools"`, `"result"`, `"workflow_action"`, `"acceptance_checks"`}
 	var probe map[string]json.RawMessage
 
 	for _, target := range targets {
@@ -601,21 +607,21 @@ func extractBracedJSON(text string) []byte {
 							if depth == 0 {
 								candidate := strings.TrimSpace(text[start : i+1])
 								wrapped := wrapDirectFindingIfApplicable([]byte(candidate))
-								if err := json.Unmarshal(wrapped, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+								if err := json.Unmarshal(wrapped, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 									return wrapped
 								}
 								sanitizedCand := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrapped))))
-								if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+								if err := json.Unmarshal(sanitizedCand, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 									return sanitizedCand
 								}
 								if strings.HasPrefix(candidate, "{{") && strings.HasSuffix(candidate, "}}") {
 									inner := strings.TrimSpace(candidate[1 : len(candidate)-1])
 									wrappedInner := wrapDirectFindingIfApplicable([]byte(inner))
-									if err := json.Unmarshal(wrappedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+									if err := json.Unmarshal(wrappedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 										return wrappedInner
 									}
 									sanitizedInner := wrapDirectFindingIfApplicable([]byte(sanitizeJSONTrailingCommas(string(wrappedInner))))
-									if err := json.Unmarshal(sanitizedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil) {
+									if err := json.Unmarshal(sanitizedInner, &probe); err == nil && (probe["tool"] != nil || probe["result"] != nil || probe["tools"] != nil) {
 										return sanitizedInner
 									}
 								}
@@ -761,6 +767,127 @@ func checkIncompleteResult(t Task, f *model.DiagnosisFinding, wasTruncated ...bo
 		}
 	}
 	return ""
+}
+
+func isReadOnlyTool(name string) bool {
+	switch name {
+	case "search_logs", "read_log_context", "read_memory", "list_directory",
+		"find_files", "query_analysis_results", "read_blackboard", "list_local_inputs",
+		"list_tools", "get_task_status", "check_log_scan", "compare_files", "query_event_timeline":
+		return true
+	default:
+		return false
+	}
+}
+
+func isSearchTool(name string) bool {
+	switch name {
+	case "search_logs", "read_log_context", "find_files":
+		return true
+	default:
+		return false
+	}
+}
+
+type loopGuard struct {
+	maxDuplicates   int
+	maxZeroHits     int
+	callCounts      map[string]int
+	consecutiveZero int
+}
+
+func newLoopGuard(maxDup, maxZero int) *loopGuard {
+	return &loopGuard{
+		maxDuplicates: maxDup,
+		maxZeroHits:   maxZero,
+		callCounts:    make(map[string]int),
+	}
+}
+
+func (g *loopGuard) CheckCall(req ToolRequest) (bool, string) {
+	keyBytes, _ := json.Marshal(req)
+	key := string(keyBytes)
+	g.callCounts[key]++
+	if g.callCounts[key] > g.maxDuplicates {
+		return true, fmt.Sprintf("【死循环拦截 / LOOP GUARD BLOCKED】相同工具调用参数已重复发起 %d 次（允许上限 %d 次）。请更换查询关键词、缩小/扩大范围，或直接基于已有结果开展分析。", g.callCounts[key], g.maxDuplicates)
+	}
+
+	if isSearchTool(req.Name) && g.consecutiveZero >= g.maxZeroHits {
+		return true, fmt.Sprintf("【连续零命中熔断 / ZERO HITS MELTDOWN】连续 %d 次查询命中均为 0。根据大日志分析协议，严禁循环重试不同关键词。请立即以 verdict='insufficient' 结束分析，保持 observations 与 hypotheses 为空，并在 unknowns 中说明缺失日志或排查项。", g.consecutiveZero)
+	}
+
+	return false, ""
+}
+
+func (g *loopGuard) RecordResult(req ToolRequest, res []byte, err error) {
+	if err != nil {
+		return
+	}
+	if isSearchTool(req.Name) {
+		resStr := string(res)
+		isZero := false
+		if strings.Contains(resStr, `"match_count":0`) ||
+			strings.Contains(resStr, `"match_count": 0`) ||
+			strings.Contains(resStr, `"matches":[]`) ||
+			strings.Contains(resStr, `"matches": []`) ||
+			strings.Contains(resStr, `"files":[]`) ||
+			strings.Contains(resStr, `"files": []`) ||
+			strings.TrimSpace(resStr) == "[]" ||
+			strings.TrimSpace(resStr) == "{}" {
+			isZero = true
+		}
+		if isZero {
+			g.consecutiveZero++
+		} else {
+			g.consecutiveZero = 0
+		}
+	}
+}
+
+var evRegex = regexp.MustCompile(`\bev-[a-zA-Z0-9_\-\.]+\b`)
+
+func extractEvidenceIDs(text string) []string {
+	matches := evRegex.FindAllString(text, -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]bool)
+	var result []string
+	for _, m := range matches {
+		if !seen[m] {
+			seen[m] = true
+			result = append(result, m)
+		}
+	}
+	return result
+}
+
+func maskObservation(text string, thresholdBytes int) string {
+	if len(text) <= thresholdBytes {
+		return text
+	}
+	headLen := thresholdBytes / 3
+	tailLen := thresholdBytes / 4
+	if headLen < 60 {
+		headLen = 60
+	}
+	if tailLen < 40 {
+		tailLen = 40
+	}
+	if headLen+tailLen >= len(text) {
+		headLen = len(text) / 3
+		tailLen = len(text) / 4
+	}
+	if headLen <= 0 || tailLen <= 0 || headLen+tailLen >= len(text) {
+		return text
+	}
+	collapsed := len(text) - headLen - tailLen
+	return fmt.Sprintf("%s\n... [已折叠 %d 字节历史观测数据；完整输出已持久化于工具回执] ...\n%s", text[:headLen], collapsed, text[len(text)-tailLen:])
+}
+
+type reactTurn struct {
+	toolReqText string
+	toolResText string
 }
 
 func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint CheckpointFunc, incremental bool) (model.DiagnosisFinding, error) {
@@ -913,9 +1040,20 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		recoveryPending = true
 	}
+	reactPol := model.DefaultReActEnginePolicy()
+	if t.ReActPolicy != nil {
+		reactPol = t.ReActPolicy.Effective()
+	}
+	lg := newLoopGuard(reactPol.LoopGuardMaxDuplicates, reactPol.LoopGuardMaxZeroHits)
+	inLoopValidationRetries := 0
+	var turns []reactTurn
+	var evidenceLedger []string
+	evidenceSeen := make(map[string]bool)
+
+	sliceLimit := ToolSliceLimit(t)
 	contextBytes := len(prompt) + len(system)
 	invalidResponses := 0
-	for step := 0; step < ToolSliceLimit(t); step++ {
+	for step := 0; step < sliceLimit; step++ {
 		if err := ctx.Err(); err != nil {
 			return model.DiagnosisFinding{}, err
 		}
@@ -923,7 +1061,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			return model.DiagnosisFinding{}, errors.New("expert context budget exhausted; use report pagination or narrow scope")
 		}
 		if !incremental && latestTool != "" && compactions < 4 {
-			if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*8/10 {
+			if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*reactPol.CompactionWatermarkPct/100 {
 				compact := recoveryPrompt(basePrompt, recoverySnapshot(recoveryMemory, receipts), latestTool)
 				if len(compact) < len(prompt) {
 					if err := checkpoint(recoverySnapshot(recoveryMemory, receipts), "context_compaction", "[CONTEXT COMPACTION] Persisted result references retained.\n"); err != nil {
@@ -974,16 +1112,27 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		var envelope struct {
 			Tool   *ToolRequest            `json:"tool"`
+			Tools  []ToolRequest           `json:"tools"`
 			Result *model.DiagnosisFinding `json:"result"`
 			Memory string                  `json:"memory"`
 		}
 		rawBytes, wasTruncated := extractEnvelopeJSONDetailed(answer)
-		if err = json.Unmarshal(rawBytes, &envelope); err != nil || (envelope.Tool == nil) == (envelope.Result == nil) {
+		var toolRequests []ToolRequest
+		if unErr := json.Unmarshal(rawBytes, &envelope); unErr == nil {
+			if envelope.Tool != nil {
+				toolRequests = append(toolRequests, *envelope.Tool)
+			}
+			if len(envelope.Tools) > 0 {
+				toolRequests = append(toolRequests, envelope.Tools...)
+			}
+		}
+
+		if err = json.Unmarshal(rawBytes, &envelope); err != nil || (len(toolRequests) == 0) == (envelope.Result == nil) {
 			invalidResponses++
 			if invalidResponses >= 3 {
 				return model.DiagnosisFinding{}, errors.New("expert returned invalid tool/result JSON")
 			}
-			correction := "Return valid JSON with exactly one tool or result. Use exact parameter names from task.tools."
+			correction := "Return valid JSON with either a tool call ({\"tool\":{...}} or {\"tools\":[...]}) or final result ({\"result\":{...}}). Use exact parameter names from task.tools."
 			if err != nil {
 				correction += " Decoder error: " + err.Error()
 			}
@@ -1080,57 +1229,239 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				}
 				continue
 			}
+
+			// In-Loop Validation & Self-Healing: 前置内联校验自愈
+			if t.ValidateResult != nil && inLoopValidationRetries < reactPol.InLoopValidationRetries {
+				if valErr := t.ValidateResult(*envelope.Result); valErr != nil {
+					inLoopValidationRetries++
+					correction := fmt.Sprintf("【交付结果校验未通过，请原地修正 / IN-LOOP VALIDATION FAILED】\n驳回原因: %s\n请根据上述具体问题，在当前上下文中直接纠正并重新输出合法的 result JSON（无需重新执行工具）。", valErr.Error())
+					if incremental {
+						prompt = "Previous result validation failed:\n" + correction
+						contextBytes += len(prompt)
+					} else {
+						prompt += "\n" + correction
+						contextBytes = len(prompt) + len(system)
+					}
+					continue
+				}
+			}
+
 			return *envelope.Result, nil
 		}
-		toolReqJSON, _ := json.Marshal(envelope.Tool)
-		toolCallLog := fmt.Sprintf("\n[TOOL CALL] %s\n%s\n", envelope.Tool.Name, string(toolReqJSON))
-		if err = checkpoint(envelope.Memory, "工具："+envelope.Tool.Name, toolCallLog); err != nil {
-			return model.DiagnosisFinding{}, err
-		}
-		out, err := tool(ctx, *envelope.Tool)
-		if aicontext.IsPersistence(err) {
-			return model.DiagnosisFinding{}, err
-		}
-		if err != nil {
-			help := FindTool(t.Tools, envelope.Tool.Name)
-			recoveryMsg := "Use the task.tools catalog or list_tools. Correct parameters."
-			var availableTools []string
-			for _, def := range t.Tools {
-				availableTools = append(availableTools, def.Name)
+
+		// 步数预算尾步感知与软截止期守卫
+		remainingSteps := sliceLimit - step
+		if remainingSteps <= 1 {
+			invalidResponses++
+			if invalidResponses >= 3 {
+				return model.DiagnosisFinding{
+					Summary:  "达到执行片段最大步数预算限制，自动收敛",
+					Verdict:  "insufficient",
+					Memory:   recoveryMemory,
+					Unknowns: []string{"达到最大步数预算限制，未能在预算内完成所有排查"},
+				}, nil
 			}
-			if help == nil {
-				recoveryMsg = fmt.Sprintf("Tool %q is not available in this stage. Available tools: [%s]. If no further tools are needed, output final results/deliverables.", envelope.Tool.Name, strings.Join(availableTools, ", "))
+			correction := "⚠️【步数预算耗尽 / HARD STEP LIMIT REACHED】本轮执行片段已达最大步数限制（已耗尽所有探索步数）。严禁继续发起工具调用！请立即根据已有排查结论和证据输出最终 {\"result\": {...}}。"
+			step--
+			if incremental {
+				prompt = "Execution limit reached:\n" + correction
+				contextBytes += len(prompt)
+			} else {
+				prompt += "\n" + correction
+				contextBytes = len(prompt) + len(system)
 			}
-			errMap := map[string]any{
-				"error":     err.Error(),
-				"tool_help": help,
-				"recovery":  recoveryMsg,
-			}
-			if help == nil && len(availableTools) > 0 {
-				errMap["available_tools"] = availableTools
-			}
-			out, _ = json.Marshal(errMap)
+			continue
 		}
-		toolResLog := fmt.Sprintf("[TOOL RESULT] %s\n%s\n\n", envelope.Tool.Name, string(out))
-		if err != nil {
-			toolResLog = fmt.Sprintf("[TOOL RESULT ERROR] %s\n%s\n\n", envelope.Tool.Name, string(out))
-		}
+
 		if envelope.Memory != "" {
 			recoveryMemory = envelope.Memory
+			for _, evID := range extractEvidenceIDs(envelope.Memory) {
+				if !evidenceSeen[evID] {
+					evidenceSeen[evID] = true
+					evidenceLedger = append(evidenceLedger, evID)
+				}
+			}
 		}
-		receipts = append(receipts, newRecoveryReceipt(envelope.Tool.Name, toolReqJSON, out, err))
-		if saveErr := checkpoint(recoverySnapshot(recoveryMemory, receipts), "工具完成："+envelope.Tool.Name, toolResLog); saveErr != nil {
+
+		// 执行工具请求（支持单工具或批量只读工具并发）
+		type toolExecResult struct {
+			req         ToolRequest
+			reqJSON     []byte
+			out         []byte
+			err         error
+			toolCallLog string
+			toolResLog  string
+		}
+
+		execResults := make([]toolExecResult, len(toolRequests))
+		allReadOnly := true
+		for _, r := range toolRequests {
+			if !isReadOnlyTool(r.Name) {
+				allReadOnly = false
+				break
+			}
+		}
+
+		executeSingle := func(idx int, req ToolRequest) toolExecResult {
+			reqJSON, _ := json.Marshal(req)
+			callLog := fmt.Sprintf("\n[TOOL CALL] %s\n%s\n", req.Name, string(reqJSON))
+
+			// Loop Guard 检查
+			if blocked, blockReason := lg.CheckCall(req); blocked {
+				errMap := map[string]any{
+					"error": blockReason,
+				}
+				outBytes, _ := json.Marshal(errMap)
+				resLog := fmt.Sprintf("[TOOL RESULT BLOCKED] %s\n%s\n\n", req.Name, string(outBytes))
+				return toolExecResult{
+					req:         req,
+					reqJSON:     reqJSON,
+					out:         outBytes,
+					err:         errors.New(blockReason),
+					toolCallLog: callLog,
+					toolResLog:  resLog,
+				}
+			}
+
+			out, callErr := tool(ctx, req)
+			if aicontext.IsPersistence(callErr) {
+				return toolExecResult{req: req, reqJSON: reqJSON, out: out, err: callErr}
+			}
+			if callErr != nil {
+				help := FindTool(t.Tools, req.Name)
+				recoveryMsg := "Use the task.tools catalog or list_tools. Correct parameters."
+				var availableTools []string
+				for _, def := range t.Tools {
+					availableTools = append(availableTools, def.Name)
+				}
+				if help == nil {
+					recoveryMsg = fmt.Sprintf("Tool %q is not available in this stage. Available tools: [%s]. If no further tools are needed, output final results/deliverables.", req.Name, strings.Join(availableTools, ", "))
+				}
+				errMap := map[string]any{
+					"error":     callErr.Error(),
+					"tool_help": help,
+					"recovery":  recoveryMsg,
+				}
+				if help == nil && len(availableTools) > 0 {
+					errMap["available_tools"] = availableTools
+				}
+				out, _ = json.Marshal(errMap)
+			}
+
+			resLog := fmt.Sprintf("[TOOL RESULT] %s\n%s\n\n", req.Name, string(out))
+			if callErr != nil {
+				resLog = fmt.Sprintf("[TOOL RESULT ERROR] %s\n%s\n\n", req.Name, string(out))
+			}
+			return toolExecResult{
+				req:         req,
+				reqJSON:     reqJSON,
+				out:         out,
+				err:         callErr,
+				toolCallLog: callLog,
+				toolResLog:  resLog,
+			}
+		}
+
+		if len(toolRequests) > 1 && allReadOnly && reactPol.MaxParallelTools > 1 {
+			// 并发执行只读工具
+			maxWorkers := reactPol.MaxParallelTools
+			if maxWorkers > len(toolRequests) {
+				maxWorkers = len(toolRequests)
+			}
+			sem := make(chan struct{}, maxWorkers)
+			var wg sync.WaitGroup
+			for idx, req := range toolRequests {
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(i int, r ToolRequest) {
+					defer func() {
+						<-sem
+						wg.Done()
+					}()
+					execResults[i] = executeSingle(i, r)
+				}(idx, req)
+			}
+			wg.Wait()
+		} else {
+			// 串行执行
+			for idx, req := range toolRequests {
+				execResults[idx] = executeSingle(idx, req)
+				if aicontext.IsPersistence(execResults[idx].err) {
+					return model.DiagnosisFinding{}, execResults[idx].err
+				}
+			}
+		}
+
+		// 持久化与状态更新
+		var batchCallLog strings.Builder
+		var batchResLog strings.Builder
+		for _, res := range execResults {
+			if aicontext.IsPersistence(res.err) {
+				return model.DiagnosisFinding{}, res.err
+			}
+			lg.RecordResult(res.req, res.out, res.err)
+			receipts = append(receipts, newRecoveryReceipt(res.req.Name, res.reqJSON, res.out, res.err))
+			batchCallLog.WriteString(res.toolCallLog)
+			batchResLog.WriteString(res.toolResLog)
+			for _, evID := range extractEvidenceIDs(string(res.out)) {
+				if !evidenceSeen[evID] {
+					evidenceSeen[evID] = true
+					evidenceLedger = append(evidenceLedger, evID)
+				}
+			}
+		}
+
+		firstToolName := toolRequests[0].Name
+		if len(toolRequests) > 1 {
+			firstToolName = fmt.Sprintf("%s(等%d个并发工具)", firstToolName, len(toolRequests))
+		}
+		if saveErr := checkpoint(envelope.Memory, "工具："+firstToolName, batchCallLog.String()); saveErr != nil {
+			return model.DiagnosisFinding{}, saveErr
+		}
+		if saveErr := checkpoint(recoverySnapshot(recoveryMemory, receipts), "工具完成："+firstToolName, batchResLog.String()); saveErr != nil {
 			return model.DiagnosisFinding{}, fmt.Errorf("persist tool outcome: %w", saveErr)
 		}
+
+		// 软截止期警示提示
+		stepResStr := batchResLog.String()
+		if remainingSteps-1 <= reactPol.SoftDeadlineWarnSteps {
+			stepResStr += fmt.Sprintf("\n⚠️【预算警示 / BUDGET DEADLINE WARNING】当前执行片段仅剩 %d 步！禁止发起新的发散探索工具调用。必须在下一步整理已有证据并返回最终 {\"result\": {...}}。若证据不足请明确给出 verdict=\"insufficient\" 并在 unknowns 中陈述。\n", remainingSteps-1)
+		}
+
 		raw := string(rawBytes)
-		latestTool = "\nAssistant tool request:\n" + raw + "\nTool result:\n" + string(out)
+		latestTool = "\nAssistant tool request:\n" + raw + "\nTool result:\n" + stepResStr
+		turns = append(turns, reactTurn{toolReqText: raw, toolResText: stepResStr})
+
 		if incremental {
-			prompt = "Tool result:\n" + string(out)
+			prompt = "Tool result:\n" + stepResStr
+			if len(evidenceLedger) > 0 {
+				prompt += "\n## [常驻证据账本 / PERSISTENT EVIDENCE LEDGER]: " + strings.Join(evidenceLedger, ", ") + "\n"
+			}
 			contextBytes += len(raw) + len(prompt)
 		} else {
-			prompt += "\nAssistant tool request:\n" + raw + "\nTool result:\n" + string(out)
+			// 非增量模式：采用渐进式观测折叠构建 prompt，同时常驻证据账本
+			var fullHistory strings.Builder
+			fullHistory.WriteString(basePrompt)
+			for turnIdx, tItem := range turns {
+				resBody := tItem.toolResText
+				// 历史冷热区分层折叠
+				if len(turns)-turnIdx > reactPol.ObsMaskHotTurns && len(resBody) > reactPol.ObsMaskThresholdBytes {
+					resBody = maskObservation(resBody, reactPol.ObsMaskThresholdBytes)
+				}
+				fullHistory.WriteString("\nAssistant tool request:\n")
+				fullHistory.WriteString(tItem.toolReqText)
+				fullHistory.WriteString("\nTool result:\n")
+				fullHistory.WriteString(resBody)
+			}
+			if len(evidenceLedger) > 0 {
+				fullHistory.WriteString("\n\n## [已确认有效证据账本 / VERIFIED EVIDENCE LEDGER (DO NOT LOSE)]\n- 跨轮常驻已登记物理证据: ")
+				fullHistory.WriteString(strings.Join(evidenceLedger, ", "))
+				fullHistory.WriteString("\n")
+			}
+			prompt = fullHistory.String()
 			contextBytes = len(prompt) + len(system)
 		}
+
 		if contextBytes > 1500000 {
 			return model.DiagnosisFinding{}, fmt.Errorf("expert context budget exhausted")
 		}

@@ -332,13 +332,13 @@ type ComponentCategory struct {
 
 // ShareLink 日志分享链接实体 (支持一键生成安全直达链接)
 type ShareLink struct {
-	ID        string    `json:"id"`                 // 分享唯一标识/Token，如 "sh_abc123"
-	ArchiveID string    `json:"archive_id"`         // 所属日志归档包ID
-	FilePath  string    `json:"file_path"`          // 可选：指定直接打开的文件路径
-	JobID     string    `json:"job_id,omitempty"`   // 可选：指定直接打开的诊断任务ID
-	CreatedBy string    `json:"created_by"`         // 创建分享的用户名
-	CreatedAt time.Time `json:"created_at"`         // 创建时间
-	ExpiresAt time.Time `json:"expires_at"`         // 过期时间 (零值表示永久有效)
+	ID        string    `json:"id"`               // 分享唯一标识/Token，如 "sh_abc123"
+	ArchiveID string    `json:"archive_id"`       // 所属日志归档包ID
+	FilePath  string    `json:"file_path"`        // 可选：指定直接打开的文件路径
+	JobID     string    `json:"job_id,omitempty"` // 可选：指定直接打开的诊断任务ID
+	CreatedBy string    `json:"created_by"`       // 创建分享的用户名
+	CreatedAt time.Time `json:"created_at"`       // 创建时间
+	ExpiresAt time.Time `json:"expires_at"`       // 过期时间 (零值表示永久有效)
 }
 
 // RetentionConfig 日志生命周期保留与磁盘高水位自愈配置
@@ -1964,16 +1964,16 @@ type AIModelProfile struct {
 	Weight          int               `json:"weight,omitempty"`          // 调度权重 (默认 1, 1..100)
 	MaxConcurrency  int               `json:"max_concurrency,omitempty"` // 单端点最大并发请求上限 (0 表示不限)
 	Enabled         *bool             `json:"enabled,omitempty"`         // 是否参与调度 (默认 true)
-	ID              string            `json:"id"`                       // 唯一标识 (UUID 或 prof-xxx)
-	Name            string            `json:"name"`                     // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
-	Provider        string            `json:"provider"`                 // openai, ollama, vllm, mock
-	BaseURL         string            `json:"base_url"`                 // 接口端点地址
-	APIKey          string            `json:"api_key,omitempty"`        // 访问凭据 (存储脱敏或明文)
-	Model           string            `json:"model"`                    // 真实模型名称 (如 deepseek-r1:70b)
-	Temperature     *float64          `json:"temperature,omitempty"`    // 采样温度 (0.0 ~ 2.0，默认 0.35)
-	TimeoutSec      int               `json:"timeout_sec,omitempty"`    // 单次推演超时秒数 (默认 600)
-	ContextWindow   int               `json:"context_window,omitempty"` // 部署上下文总上限，0 自动探测
-	MaxTokens       int               `json:"max_tokens,omitempty"`     // 单次最大输出 Token (默认 8192)
+	ID              string            `json:"id"`                        // 唯一标识 (UUID 或 prof-xxx)
+	Name            string            `json:"name"`                      // 展示备注名称 (如 "Ollama 本地私有 R1", "阿里云百炼 Qwen-Plus")
+	Provider        string            `json:"provider"`                  // openai, ollama, vllm, mock
+	BaseURL         string            `json:"base_url"`                  // 接口端点地址
+	APIKey          string            `json:"api_key,omitempty"`         // 访问凭据 (存储脱敏或明文)
+	Model           string            `json:"model"`                     // 真实模型名称 (如 deepseek-r1:70b)
+	Temperature     *float64          `json:"temperature,omitempty"`     // 采样温度 (0.0 ~ 2.0，默认 0.35)
+	TimeoutSec      int               `json:"timeout_sec,omitempty"`     // 单次推演超时秒数 (默认 600)
+	ContextWindow   int               `json:"context_window,omitempty"`  // 部署上下文总上限，0 自动探测
+	MaxTokens       int               `json:"max_tokens,omitempty"`      // 单次最大输出 Token (默认 8192)
 	CreatedAt       string            `json:"created_at,omitempty"`
 	UpdatedAt       string            `json:"updated_at,omitempty"`
 }

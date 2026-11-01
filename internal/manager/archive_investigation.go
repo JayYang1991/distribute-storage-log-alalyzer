@@ -357,12 +357,12 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 					data, err := os.ReadFile(filepath.Join(dir, e.Name()))
 					if err == nil {
 						var card struct {
-							CardID           string   `json:"card_id"`
-							RepoID           string   `json:"repo_id"`
-							Module           string   `json:"module"`
-							SourceCommit     string   `json:"source_commit"`
-							ProductVersions  []string `json:"product_versions"`
-							Log              struct {
+							CardID          string   `json:"card_id"`
+							RepoID          string   `json:"repo_id"`
+							Module          string   `json:"module"`
+							SourceCommit    string   `json:"source_commit"`
+							ProductVersions []string `json:"product_versions"`
+							Log             struct {
 								RawFormat string `json:"raw_format"`
 								Level     string `json:"level"`
 							} `json:"log"`

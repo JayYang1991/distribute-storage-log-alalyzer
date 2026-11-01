@@ -373,16 +373,16 @@ func TestHTML_DOM_CriticalModalsAndUniqueIDs(t *testing.T) {
 
 	// 1. 验证关键模态框必须存在且具有正确 ID
 	criticalModals := []string{
-		"modal-login",          // 核心登录对话框 (曾因未闭合故障隐形)
-		"modal-edit-user",      // 用户属性编辑
-		"modal-config-profile", // 自研分布式系统配置差分规则与调试台
-		"modal-file-browser",   // 在线日志文件查看器
-		"modal-diagnosis",      // 智能诊断报告
-		"modal-rule",           // 自定义规则
-		"modal-upgrade",        // 系统平滑升级
-		"modal-ha-config",      // 高可用 HA 配置
-		"modal-change-password",// 修改密码
-		"modal-generic-confirm",// 全局操作确认模态框
+		"modal-login",           // 核心登录对话框 (曾因未闭合故障隐形)
+		"modal-edit-user",       // 用户属性编辑
+		"modal-config-profile",  // 自研分布式系统配置差分规则与调试台
+		"modal-file-browser",    // 在线日志文件查看器
+		"modal-diagnosis",       // 智能诊断报告
+		"modal-rule",            // 自定义规则
+		"modal-upgrade",         // 系统平滑升级
+		"modal-ha-config",       // 高可用 HA 配置
+		"modal-change-password", // 修改密码
+		"modal-generic-confirm", // 全局操作确认模态框
 	}
 
 	for _, reqID := range criticalModals {

@@ -12,6 +12,9 @@ var ErrWorkSlice = errors.New("expert work slice exhausted; persisted continuati
 // ToolSliceLimit reserves navigation capacity for larger squads without removing a hard bound.
 func ToolSliceLimit(t Task) int {
 	n := 20
+	if t.ReActPolicy != nil && t.ReActPolicy.MaxStepsPerSlice > 0 {
+		n = t.ReActPolicy.MaxStepsPerSlice
+	}
 	if t.Squad != nil {
 		n += 2 * len(t.Squad.Tasks)
 	}

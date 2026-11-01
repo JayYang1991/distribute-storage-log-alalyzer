@@ -41,4 +41,3 @@ func TestExecutionProxy_OutputBudgetAllowsUpTo1280KB(t *testing.T) {
 		t.Fatalf("expected HTTP 200 for 1.2MB output within 1.28MB limit, got HTTP %d: %s", w.Code, w.Body.String())
 	}
 }
-
