@@ -629,3 +629,93 @@ func (c *HybridReActCodec) FormatBudgetLimitWarning() string {
 func (c *HybridReActCodec) FormatSoftDeadlineWarning(remainingSteps int) string {
 	return fmt.Sprintf("\n[Warning: 探查步数仅剩 %d 步，请尽快基于已有观测证据给出 Final Answer。]\n", remainingSteps)
 }
+
+// IsFinalAnswer 检查文本是否包含 ReAct 最终答复标识
+func IsFinalAnswer(output string) bool {
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, "final answer:") ||
+		strings.Contains(output, "最终结论:") ||
+		strings.Contains(output, "最终诊断:") ||
+		strings.Contains(output, "最终报告:") ||
+		strings.Contains(output, "排障结论:")
+}
+
+// ExtractReActFinalReport 从模型输出中提取 Final Answer 后的纯净文本
+func ExtractReActFinalReport(output string) string {
+	if fam := reactFinalAnswerRegex.FindStringSubmatch(output); len(fam) > 1 && strings.TrimSpace(fam[1]) != "" {
+		return strings.TrimSpace(fam[1])
+	}
+	for _, marker := range []string{"Final Answer:", "final answer:", "最终结论:", "最终诊断:", "最终报告:", "排障结论:"} {
+		if idx := strings.Index(output, marker); idx >= 0 {
+			sub := strings.TrimSpace(output[idx+len(marker):])
+			if sub != "" {
+				return sub
+			}
+		}
+	}
+	return strings.TrimSpace(output)
+}
+
+// ExtractReActAction 从文本中解析 ReAct 格式的 Action 与 Action Input
+func ExtractReActAction(text string) (string, string) {
+	if IsFinalAnswer(text) {
+		return "", ""
+	}
+	mAction := reactActionRegex.FindStringSubmatch(text)
+	if len(mAction) < 2 {
+		return "", ""
+	}
+	actionName := strings.TrimSpace(mAction[1])
+	return actionName, ExtractReActActionInput(text)
+}
+
+// ExtractReActActionInput 从文本中提取 Action Input 内容
+func ExtractReActActionInput(text string) string {
+	if mInput := reactActionInputRegex.FindStringSubmatch(text); len(mInput) > 1 {
+		return strings.TrimSpace(mInput[1])
+	}
+	idx := strings.Index(text, "Action Input:")
+	if idx >= 0 {
+		sub := strings.TrimSpace(text[idx+len("Action Input:"):])
+		if end := strings.Index(sub, "\n"); end >= 0 {
+			return strings.TrimSpace(sub[:end])
+		}
+		return sub
+	}
+	return "{}"
+}
+
+// ExtractReActThought 从文本中提取 ReAct 思考过程 Thought
+func ExtractReActThought(text string) string {
+	if m := reactThoughtRegex.FindStringSubmatch(text); len(m) > 1 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+// IsReActActionMatch 快速判断是否包含 Action 声明
+func IsReActActionMatch(text string) bool {
+	return reactActionRegex.MatchString(text)
+}
+
+// IsIncompleteToolJSON 检查工具调用的 JSON 入参是否存在物理截断或不完整
+func IsIncompleteToolJSON(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return false
+	}
+	trimmed = strings.TrimPrefix(trimmed, "```json")
+	trimmed = strings.TrimPrefix(trimmed, "```")
+	trimmed = strings.TrimSuffix(trimmed, "```")
+	trimmed = strings.TrimSpace(trimmed)
+	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "{") {
+		if !strings.HasSuffix(trimmed, "}") {
+			return true
+		}
+		var js json.RawMessage
+		if err := json.Unmarshal([]byte(trimmed), &js); err != nil {
+			return true
+		}
+	}
+	return false
+}

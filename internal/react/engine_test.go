@@ -261,3 +261,47 @@ func TestEngine_ParallelToolExecution(t *testing.T) {
 		t.Fatalf("unexpected final finding: %+v", res.FinalFinding)
 	}
 }
+
+func TestReAct_CodecHelpers(t *testing.T) {
+	text1 := "我需要查看一下日志上下文。\nThought: 观察到了超时错误，需要下钻。\nAction: read_log_window\nAction Input: {\"file_path\": \"ceph-osd.0.log\", \"start_line\": 10, \"end_line\": 20}\n"
+	if !IsReActActionMatch(text1) {
+		t.Fatalf("expected action match")
+	}
+	if IsFinalAnswer(text1) {
+		t.Fatalf("expected not final answer")
+	}
+
+	act, input := ExtractReActAction(text1)
+	if act != "read_log_window" {
+		t.Fatalf("unexpected action: %s", act)
+	}
+	if input != `{"file_path": "ceph-osd.0.log", "start_line": 10, "end_line": 20}` {
+		t.Fatalf("unexpected input: %s", input)
+	}
+
+	thought := ExtractReActThought(text1)
+	if thought != "观察到了超时错误，需要下钻。" {
+		t.Fatalf("unexpected thought: %s", thought)
+	}
+
+	text2 := "排查发现确实存在心跳超时。\nFinal Answer: 集群因为 OSD.1 崩溃导致心跳无响应。"
+	if !IsFinalAnswer(text2) {
+		t.Fatalf("expected final answer")
+	}
+	act2, _ := ExtractReActAction(text2)
+	if act2 != "" {
+		t.Fatalf("expected empty action for final answer, got: %s", act2)
+	}
+	report := ExtractReActFinalReport(text2)
+	if report != "集群因为 OSD.1 崩溃导致心跳无响应。" {
+		t.Fatalf("unexpected report: %s", report)
+	}
+
+	// Test IsIncompleteToolJSON
+	if !IsIncompleteToolJSON(`{"file": "test.log"`) {
+		t.Fatalf("expected incomplete for unclosed brace")
+	}
+	if IsIncompleteToolJSON(`{"file": "test.log"}`) {
+		t.Fatalf("expected complete for valid JSON")
+	}
+}

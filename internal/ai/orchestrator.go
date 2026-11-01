@@ -776,20 +776,7 @@ func (c *orchestratorCodec) FormatBudgetLimitWarning() string {
 
 // extractReActAction 从文本中解析 ReAct 格式的 Action 与 Action Input
 func extractReActAction(text string) (string, string) {
-	reAction := regexp.MustCompile(`(?i)(?:^|\n)Action:\s*([a-zA-Z0-9_-]+)`)
-	mAction := reAction.FindStringSubmatch(text)
-	if len(mAction) < 2 {
-		return "", ""
-	}
-	actionName := strings.TrimSpace(mAction[1])
-
-	reInput := regexp.MustCompile(`(?is)(?:^|\n)Action\s*Input:\s*(\{.*?\}|\[.*?\]|"[^"]*"|[^\n]+)`)
-	mInput := reInput.FindStringSubmatch(text)
-	actionInput := "{}"
-	if len(mInput) >= 2 {
-		actionInput = strings.TrimSpace(mInput[1])
-	}
-	return actionName, actionInput
+	return react.ExtractReActAction(text)
 }
 
 // inspectReadOnlyEvidences 提取只读探查证据（例如锁定目标守护进程的关键错误行）

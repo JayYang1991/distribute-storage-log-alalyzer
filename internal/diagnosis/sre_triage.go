@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 )
 
 // SREDispatchedTask represents a specialized component task formulated by the SRE Leader.
@@ -134,26 +135,14 @@ func extractJSONBlock(raw string) []byte {
 				if json.Valid([]byte(candidate)) {
 					return []byte(candidate)
 				}
-				if inner := extractBracedJSONGeneral(candidate); len(inner) > 0 {
+				if inner := react.ExtractBracedJSON(candidate); len(inner) > 0 {
 					return inner
 				}
 			}
 		}
 	}
 
-	return extractBracedJSONGeneral(trimmed)
-}
-
-func extractBracedJSONGeneral(text string) []byte {
-	firstBrace := strings.Index(text, "{")
-	lastBrace := strings.LastIndex(text, "}")
-	if firstBrace >= 0 && lastBrace > firstBrace {
-		candidate := strings.TrimSpace(text[firstBrace : lastBrace+1])
-		if json.Valid([]byte(candidate)) {
-			return []byte(candidate)
-		}
-	}
-	return nil
+	return react.ExtractBracedJSON(trimmed)
 }
 
 // ParseSRETriageResult parses model output into a validated SRETriageResult.

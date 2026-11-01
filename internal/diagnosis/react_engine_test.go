@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 )
 
 func TestReAct_BatchParallelTools(t *testing.T) {
@@ -353,7 +354,7 @@ func TestReAct_InLoopValidationSelfHealing(t *testing.T) {
 
 // TestReAct_LoopGuard_ConcurrencySafe 看护 LoopGuard 在高并发批量工具执行下的多线程安全性（杜绝 concurrent map writes）
 func TestReAct_LoopGuard_ConcurrencySafe(t *testing.T) {
-	lg := newLoopGuard(3, 5)
+	lg := react.NewLoopGuard(3, 5, isSearchTool)
 
 	var wg sync.WaitGroup
 	workers := 20
@@ -364,18 +365,18 @@ func TestReAct_LoopGuard_ConcurrencySafe(t *testing.T) {
 		go func(workerID int) {
 			defer wg.Done()
 			for i := 0; i < iterations; i++ {
-				req := ToolRequest{
-					Name:  "search_logs",
-					Query: fmt.Sprintf("query-%d", (workerID*17+i)%10),
+				call := react.ToolCall{
+					Name:     "search_logs",
+					InputRaw: fmt.Sprintf(`{"query":"query-%d"}`, (workerID*17+i)%10),
 				}
-				blocked, _ := lg.CheckCall(req)
+				blocked, _ := lg.CheckCall(call)
 				_ = blocked
 
 				res := []byte(`{"matches":[],"match_count":0}`)
 				if i%2 == 0 {
 					res = []byte(`{"matches":[{"text":"found"}],"match_count":1}`)
 				}
-				lg.RecordResult(req, res, nil)
+				lg.RecordResult(call, res, nil)
 			}
 		}(w)
 	}

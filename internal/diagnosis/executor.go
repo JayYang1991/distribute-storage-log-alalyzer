@@ -272,27 +272,6 @@ func sanitizeJSONTrailingCommas(raw string) string {
 	return react.SanitizeJSONTrailingCommas(raw)
 }
 
-func stripThinkingTags(text string) string {
-	return react.StripThinkingTags(text)
-}
-
-func repairTruncatedJSON(raw string) []byte {
-	data, _ := react.RepairTruncatedJSONDetailed(raw)
-	return data
-}
-
-func repairTruncatedJSONDetailed(raw string) ([]byte, bool) {
-	return react.RepairTruncatedJSONDetailed(raw)
-}
-
-func wrapDirectFindingIfApplicable(data []byte) []byte {
-	return react.WrapDirectFindingIfApplicable(data)
-}
-
-func extractBracedJSON(text string) []byte {
-	return react.ExtractBracedJSON(text)
-}
-
 func extractEnvelopeJSON(raw string) []byte {
 	data, _ := react.ExtractEnvelopeJSONDetailed(raw)
 	return data
@@ -418,40 +397,6 @@ func isSearchTool(name string) bool {
 	default:
 		return false
 	}
-}
-
-type loopGuard struct {
-	inner *react.LoopGuard
-}
-
-func newLoopGuard(maxDup, maxZero int) *loopGuard {
-	return &loopGuard{
-		inner: react.NewLoopGuard(maxDup, maxZero, isSearchTool),
-	}
-}
-
-func (g *loopGuard) CheckCall(req ToolRequest) (bool, string) {
-	reqJSON, _ := json.Marshal(req)
-	return g.inner.CheckCall(react.ToolCall{
-		Name:     req.Name,
-		InputRaw: string(reqJSON),
-	})
-}
-
-func (g *loopGuard) RecordResult(req ToolRequest, res []byte, err error) {
-	reqJSON, _ := json.Marshal(req)
-	g.inner.RecordResult(react.ToolCall{
-		Name:     req.Name,
-		InputRaw: string(reqJSON),
-	}, res, err)
-}
-
-func extractEvidenceIDs(text string) []string {
-	return react.ExtractEvidenceIDs(text)
-}
-
-func maskObservation(text string, thresholdBytes int) string {
-	return react.MaskObservation(text, thresholdBytes)
 }
 
 func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, checkpoint CheckpointFunc, incremental bool) (model.DiagnosisFinding, error) {

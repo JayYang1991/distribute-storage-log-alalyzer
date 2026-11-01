@@ -1313,32 +1313,22 @@ func (c *copilotCodec) Decode(raw string) (*react.ParsedStep, error) {
 }
 
 func isDirectAnswerStream(s string) bool {
-	if len(s) > 120 && !reactActionRegex.MatchString(s) {
+	if len(s) > 120 && !react.IsReActActionMatch(s) {
 		return true
 	}
-	return isFinalAnswer(s)
+	return react.IsFinalAnswer(s)
+}
+
+func extractFinalReport(output string) string {
+	return react.ExtractReActFinalReport(output)
 }
 
 func extractParamInput(s string) string {
-	if m := reactActionInputRegex.FindStringSubmatch(s); len(m) > 1 {
-		return strings.TrimSpace(m[1])
-	}
-	idx := strings.Index(s, "Action Input:")
-	if idx >= 0 {
-		sub := strings.TrimSpace(s[idx+len("Action Input:"):])
-		if end := strings.Index(sub, "\n"); end >= 0 {
-			return strings.TrimSpace(sub[:end])
-		}
-		return sub
-	}
-	return "{}"
+	return react.ExtractReActActionInput(s)
 }
 
 func extractParamThought(s string) string {
-	if m := reactThoughtRegex.FindStringSubmatch(s); len(m) > 1 {
-		return strings.TrimSpace(m[1])
-	}
-	return ""
+	return react.ExtractReActThought(s)
 }
 
 // ExportMarkdownReport 将指定排障会话格式化导出为标准 Markdown 故障复盘排查报告 (开头包含【故障排查复盘摘要卡片】)

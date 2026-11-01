@@ -5,43 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/react"
 )
-
-var (
-	reactActionRegex      = regexp.MustCompile(`(?i)Action:\s*([A-Za-z0-9_]+)`)
-	reactActionInputRegex = regexp.MustCompile(`(?is)Action\s*Input:\s*(.+?)(?:\n\s*(?:Observation:|Thought:|Final\s*Answer:|最终结论:|最终诊断:|最终报告:|排障结论:)|$)`)
-	reactThoughtRegex     = regexp.MustCompile(`(?is)Thought:\s*(.+?)(?:\n\s*(?:Action:|Final\s*Answer:|最终结论:|最终诊断:|最终报告:|排障结论:)|$)`)
-	reactFinalAnswerRegex = regexp.MustCompile(`(?is)(?:Final\s*Answer|最终结论|最终诊断|最终报告|排障结论):\s*(.+)`)
-)
-
-func isFinalAnswer(output string) bool {
-	lower := strings.ToLower(output)
-	return strings.Contains(lower, "final answer:") ||
-		strings.Contains(output, "最终结论:") ||
-		strings.Contains(output, "最终诊断:") ||
-		strings.Contains(output, "最终报告:") ||
-		strings.Contains(output, "排障结论:")
-}
-
-func extractFinalReport(output string) string {
-	if fam := reactFinalAnswerRegex.FindStringSubmatch(output); len(fam) > 1 && strings.TrimSpace(fam[1]) != "" {
-		return strings.TrimSpace(fam[1])
-	}
-	for _, marker := range []string{"Final Answer:", "final answer:", "最终结论:", "最终诊断:", "最终报告:", "排障结论:"} {
-		if idx := strings.Index(output, marker); idx >= 0 {
-			sub := strings.TrimSpace(output[idx+len(marker):])
-			if sub != "" {
-				return sub
-			}
-		}
-	}
-	return strings.TrimSpace(output)
-}
 
 // AgentReActConfig 控制 Agent ReAct 自主下钻执行参数
 type AgentReActConfig struct {
@@ -52,27 +21,6 @@ type AgentReActConfig struct {
 	PrimaryRelPath     string
 	PreferredComponent string
 	TimeoutSec         int
-}
-
-func isIncompleteToolJSON(raw string) bool {
-	trimmed := strings.TrimSpace(raw)
-	if trimmed == "" {
-		return false
-	}
-	trimmed = strings.TrimPrefix(trimmed, "```json")
-	trimmed = strings.TrimPrefix(trimmed, "```")
-	trimmed = strings.TrimSuffix(trimmed, "```")
-	trimmed = strings.TrimSpace(trimmed)
-	if strings.HasPrefix(trimmed, "{") || strings.Contains(trimmed, "{") {
-		if !strings.HasSuffix(trimmed, "}") {
-			return true
-		}
-		var js json.RawMessage
-		if err := json.Unmarshal([]byte(trimmed), &js); err != nil {
-			return true
-		}
-	}
-	return false
 }
 
 // AgentReActResult 记录 ReAct 探索执行产物
@@ -255,7 +203,7 @@ func (r *AgentReActRunner) Execute(
 		if err != nil {
 			currentStreamedText := chunkAccumulator.String()
 			if strings.TrimSpace(currentStreamedText) != "" && result.FinalMarkdown == "" {
-				rep := extractFinalReport(currentStreamedText)
+				rep := react.ExtractReActFinalReport(currentStreamedText)
 				if rep == "" {
 					rep = currentStreamedText
 				}
@@ -299,19 +247,19 @@ func (r *AgentReActRunner) Execute(
 			thought = strings.TrimSpace(strings.ReplaceAll(parts[0], "<think>", ""))
 			output = strings.TrimSpace(parts[1])
 		}
-		if tm := reactThoughtRegex.FindStringSubmatch(output); len(tm) > 1 {
+		if tPart := react.ExtractReActThought(output); tPart != "" {
 			if thought != "" {
-				thought += "\n" + strings.TrimSpace(tm[1])
+				thought += "\n" + tPart
 			} else {
-				thought = strings.TrimSpace(tm[1])
+				thought = tPart
 			}
 		}
 
 		// 检查是否有 Action
-		actionMatch := reactActionRegex.FindStringSubmatch(output)
-		if len(actionMatch) < 2 || isFinalAnswer(output) {
+		action, actionInputRaw := react.ExtractReActAction(output)
+		if action == "" || react.IsFinalAnswer(output) {
 			// 没有 Action 或已给出 Final Answer，探索阶段结束
-			finalReport := extractFinalReport(output)
+			finalReport := react.ExtractReActFinalReport(output)
 			if strings.TrimSpace(finalReport) == "" {
 				fallback := r.synthesizeFallbackReport()
 				result.FinalMarkdown = fallback
@@ -338,21 +286,15 @@ func (r *AgentReActRunner) Execute(
 			return result, nil
 		}
 
-		action := strings.TrimSpace(actionMatch[1])
-		actionInputRaw := ""
-		if aim := reactActionInputRegex.FindStringSubmatch(output); len(aim) > 1 {
-			actionInputRaw = strings.TrimSpace(aim[1])
-		}
-
 		// 关键防护: 检查本轮是否完整。若本轮流未完整结束 (roundOutcome.Completed=false) 或工具入参 JSON 残缺，严禁执行工具调用！
-		if (roundOutcome != nil && !roundOutcome.Completed) || isIncompleteToolJSON(actionInputRaw) {
+		if (roundOutcome != nil && !roundOutcome.Completed) || react.IsIncompleteToolJSON(actionInputRaw) {
 			result.Status = "partial"
 			if roundOutcome != nil && !roundOutcome.Completed {
 				result.Warnings = append(result.Warnings, fmt.Sprintf("大模型交互数据流未完整结束 (reason=%s)，停止下钻避免误执行", roundOutcome.FinishReason))
 			} else {
 				result.Warnings = append(result.Warnings, "工具调用参数 JSON 不完整或被截断，停止下钻")
 			}
-			report := extractFinalReport(output)
+			report := react.ExtractReActFinalReport(output)
 			if report == "" {
 				report = output
 			}
@@ -366,7 +308,7 @@ func (r *AgentReActRunner) Execute(
 		actLower := strings.ToLower(action)
 		if actLower == "none" || actLower == "null" || actLower == "no" || actLower == "finish" || actLower == "done" || actLower == "n/a" {
 			// 模型显式表明无需进一步调用工具，直接提取结论报告
-			finalReport := extractFinalReport(output)
+			finalReport := react.ExtractReActFinalReport(output)
 			if strings.TrimSpace(finalReport) == "" {
 				fallback := r.synthesizeFallbackReport()
 				result.FinalMarkdown = fallback
@@ -401,7 +343,7 @@ func (r *AgentReActRunner) Execute(
 				result.PeerEvidences = r.peerEvidences
 				result.Status = "partial"
 				if result.FinalMarkdown == "" {
-					rep := extractFinalReport(output)
+					rep := react.ExtractReActFinalReport(output)
 					if rep == "" {
 						rep = output
 					}
@@ -417,7 +359,7 @@ func (r *AgentReActRunner) Execute(
 				result.PeerEvidences = r.peerEvidences
 				result.Status = "partial"
 				if result.FinalMarkdown == "" {
-					rep := extractFinalReport(output)
+					rep := react.ExtractReActFinalReport(output)
 					if rep == "" {
 						rep = output
 					}
@@ -655,7 +597,7 @@ func (r *AgentReActRunner) Execute(
 				result.PeerEvidences = r.peerEvidences
 				result.Status = "partial"
 				if result.FinalMarkdown == "" {
-					rep := extractFinalReport(output)
+					rep := react.ExtractReActFinalReport(output)
 					if rep == "" {
 						rep = output
 					}
@@ -672,7 +614,7 @@ func (r *AgentReActRunner) Execute(
 				result.PeerEvidences = r.peerEvidences
 				result.Status = "partial"
 				if result.FinalMarkdown == "" {
-					rep := extractFinalReport(output)
+					rep := react.ExtractReActFinalReport(output)
 					if rep == "" {
 						rep = output
 					}
@@ -749,7 +691,7 @@ func (r *AgentReActRunner) Execute(
 		trimmedSynth := strings.TrimSpace(synthOutput)
 
 		if trimmedSynth != "" {
-			extracted := extractFinalReport(trimmedSynth)
+			extracted := react.ExtractReActFinalReport(trimmedSynth)
 			if extracted == "" {
 				extracted = trimmedSynth
 			}
