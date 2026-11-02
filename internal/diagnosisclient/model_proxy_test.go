@@ -1,8 +1,11 @@
 package diagnosisclient
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -76,8 +79,85 @@ func TestAPIForwardErrorsDoNotLeakSecretsOrFollowRedirects(t *testing.T) {
 		if err == nil || answer != "" || strings.Contains(err.Error(), "target-secret") || strings.Contains(err.Error(), "runtime-secret") {
 			t.Fatalf("unsafe failure: %q %v", answer, err)
 		}
+		if base == target.URL && !strings.Contains(err.Error(), "[REDACTED]") {
+			t.Fatalf("expected redacted key in error detail, got: %v", err)
+		}
 	}
 	if leaked.Load() != 0 {
 		t.Fatal("forwarder followed redirect")
+	}
+}
+
+func TestManagerConnectionFailedPreservesTargetURLAndError(t *testing.T) {
+	c := &Client{
+		ManagerURL: "http://127.0.0.1:59999", // Unused port to guarantee connection refused
+		Token:      "secret-token-12345",
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	var dummy interface{}
+	err := c.call(ctx, "claim", struct{}{}, &dummy)
+	if err == nil {
+		t.Fatal("expected connection error, got nil")
+	}
+	errStr := err.Error()
+	if !strings.Contains(errStr, "manager connection failed") {
+		t.Fatalf("expected 'manager connection failed' in error, got: %s", errStr)
+	}
+	if !strings.Contains(errStr, "http://127.0.0.1:59999/api/diagnosis/client/claim") {
+		t.Fatalf("expected target URL in error, got: %s", errStr)
+	}
+	if strings.Contains(errStr, "secret-token-12345") {
+		t.Fatalf("token leaked in connection error: %s", errStr)
+	}
+}
+
+func TestExecuteModelProxyLifecycleLogging(t *testing.T) {
+	var logBuf bytes.Buffer
+	logger := log.New(&logBuf, "", 0)
+
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(200)
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{"active": true})
+	}))
+	defer manager.Close()
+
+	c := &Client{
+		ManagerURL: manager.URL,
+		Logger:     logger,
+		Executors: []Executor{
+			{ID: "api", Kind: "api", ForwardOnly: true},
+		},
+	}
+
+	task := diagnosis.Task{
+		Kind: "model_proxy",
+		Run: model.DiagnosisRun{
+			ID: "run-test-proxy-123",
+		},
+		Agent: model.DiagnosisAgent{ExecutorID: "api"},
+		ModelRequest: &model.ExecutionModelRequest{
+			Prompt: "hello",
+			Target: &model.ExecutionAPITarget{
+				Provider: "openai",
+				BaseURL:  "http://127.0.0.1:59998", // unreachable target
+				Model:    "test-model",
+				APIKey:   "secret-key",
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+
+	c.executeModelProxy(ctx, task)
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "[ModelProxy] 开始执行模型代理任务 (id: run-test-proxy-123") {
+		t.Fatalf("missing start lifecycle log in: %s", logs)
+	}
+	if !strings.Contains(logs, "[ModelProxy] 任务 run-test-proxy-123 执行失败") {
+		t.Fatalf("missing failure lifecycle log in: %s", logs)
 	}
 }

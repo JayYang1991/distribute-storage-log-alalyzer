@@ -230,7 +230,12 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		}
 		resp, err := client.Do(req)
 		if err != nil {
-			lastErr = fmt.Errorf("manager connection failed")
+			targetURL := strings.TrimRight(c.ManagerURL, "/") + "/api/diagnosis/client/" + op
+			safeErrMsg := err.Error()
+			if c.Token != "" {
+				safeErrMsg = strings.ReplaceAll(safeErrMsg, c.Token, "[REDACTED]")
+			}
+			lastErr = fmt.Errorf("manager connection failed (%s): %s", targetURL, safeErrMsg)
 			if c.switchNextRelay() && attempt < maxAttempts-1 {
 				continue
 			}

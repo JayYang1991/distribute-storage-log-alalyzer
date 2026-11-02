@@ -3,6 +3,7 @@ package diagnosisclient
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -60,6 +61,11 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 	}()
 	c.trackTaskStart(&ActiveTask{RunID: task.Run.ID, JobID: task.JobID, IssueTitle: "AI 模型代理请求", ExecutorID: task.Agent.ExecutorID, StartedAt: time.Now().UTC(), Phase: "reasoning", CurrentAction: "执行模型代理请求"})
 	defer c.trackTaskEnd(task.Run.ID)
+	targetDesc := "local executor: " + task.Agent.ExecutorID
+	if task.ModelRequest != nil && task.ModelRequest.Target != nil {
+		targetDesc = fmt.Sprintf("target=%s, model=%s", task.ModelRequest.Target.BaseURL, task.ModelRequest.Target.Model)
+	}
+	c.logf("[ModelProxy] 开始执行模型代理任务 (id: %s, %s)", task.Run.ID, targetDesc)
 	var relay *modelChunkRelay
 	var onChunk ai.StreamCallback
 	if task.ModelRequest != nil && task.ModelRequest.Stream {
@@ -78,12 +84,15 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 		body["text"] = ""
 	}
 	if err != nil {
+		c.logf("[ModelProxy] 任务 %s 执行失败: %v", task.Run.ID, err)
 		body["text"] = ""
 		detail := err.Error()
 		if len(detail) > 2000 {
 			detail = detail[:2000]
 		}
 		body["error"] = detail
+	} else {
+		c.logf("[ModelProxy] 任务 %s 执行完成，正在回传结果", task.Run.ID)
 	}
 	// Submit failures even when the execution deadline has just expired.
 	submit, stop := context.WithTimeout(parent, 10*time.Second)
@@ -166,7 +175,14 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 		} else if ai.IsContextExceeded(err) {
 			err = ai.ErrModelContextExceeded
 		} else {
-			err = errors.New("目标 API 请求失败；请检查客户端网络、目标地址、凭据和模型配置")
+			safeErr := err.Error()
+			if cfg.APIKey != "" {
+				safeErr = strings.ReplaceAll(safeErr, cfg.APIKey, "[REDACTED]")
+			}
+			if c.Token != "" {
+				safeErr = strings.ReplaceAll(safeErr, c.Token, "[REDACTED]")
+			}
+			err = fmt.Errorf("目标 API 请求失败 (%s)；请检查客户端网络、目标地址、凭据和模型配置", safeErr)
 		}
 	}
 	return answer.String(), usage, err
