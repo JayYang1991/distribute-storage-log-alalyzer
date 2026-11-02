@@ -19,6 +19,92 @@
     }
   },
 
+  parseChartSearchTokens(raw) {
+    if (!raw || !String(raw).trim()) return null;
+    const parts = String(raw).trim().split(/[,;，|\s]+/).filter(Boolean);
+    if (parts.length === 0) return null;
+
+    const tokens = [];
+    for (const part of parts) {
+      const p = part.toLowerCase();
+      // 1. 范围语法: cpu0-cpu3, 0-7, cpu4~15, 0到7
+      const rangeMatch = p.match(/^(?:cpu)?(\d+)\s*[-~至到]\s*(?:cpu)?(\d+)$/i);
+      if (rangeMatch) {
+        const a = parseInt(rangeMatch[1], 10);
+        const b = parseInt(rangeMatch[2], 10);
+        tokens.push({
+          type: "range",
+          min: Math.min(a, b),
+          max: Math.max(a, b)
+        });
+        continue;
+      }
+
+      // 2. 纯数字语法: 0, 1, 15 (用于 CPU 核心精确匹配)
+      if (/^\d+$/.test(p)) {
+        tokens.push({
+          type: "number",
+          num: parseInt(p, 10),
+          raw: p
+        });
+        continue;
+      }
+
+      // 3. 通配符语法: sda*, nvme?n1
+      if (p.includes("*") || p.includes("?")) {
+        const regexStr = "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
+        try {
+          tokens.push({ type: "regex", regex: new RegExp(regexStr, "i") });
+          continue;
+        } catch (_) {}
+      }
+
+      // 4. 普通子串模糊匹配
+      tokens.push({ type: "substring", val: p });
+    }
+    return tokens.length > 0 ? tokens : null;
+  },
+
+  matchesChartSearchTokens(candidate, tokens, isCpu = false) {
+    if (!tokens || tokens.length === 0) return true;
+    const candidates = Array.isArray(candidate) ? candidate : [candidate];
+
+    for (const item of candidates) {
+      const cStr = String(item || "").trim().toLowerCase();
+      if (!cStr) continue;
+
+      let candNum = null;
+      const numMatch = cStr.match(/^(?:cpu)?(\d+)$/i);
+      if (numMatch) {
+        candNum = parseInt(numMatch[1], 10);
+      }
+
+      for (const token of tokens) {
+        if (token.type === "range") {
+          if (candNum !== null && candNum >= token.min && candNum <= token.max) {
+            return true;
+          }
+        } else if (token.type === "number") {
+          if (candNum !== null && candNum === token.num) {
+            return true;
+          }
+          if (!isCpu && cStr.includes(token.raw)) {
+            return true;
+          }
+        } else if (token.type === "regex") {
+          if (token.regex.test(cStr)) {
+            return true;
+          }
+        } else if (token.type === "substring") {
+          if (cStr.includes(token.val)) {
+            return true;
+          }
+        }
+      }
+    }
+    return false;
+  },
+
   // ================= 时序点位图表脚本与动态可视化引擎 =================
 
   async loadChartScripts() {
@@ -1570,14 +1656,18 @@ print(json.dumps(result))
       }
     }
 
-    // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric)
+    // 2. 按搜索词模糊过滤 (匹配设备名称 target、全名 name 或 metric，支持多词逗号/空格与范围语法)
     if (kw) {
-      list = list.filter(s => {
-        const target = (s.target || s.Target || "").toLowerCase();
-        const name = (s.name || "").toLowerCase();
-        const metric = (s.metric || s.Metric || "").toLowerCase();
-        return target.includes(kw) || name.includes(kw) || metric.includes(kw);
-      });
+      const tokens = this.parseChartSearchTokens(kw);
+      if (tokens) {
+        const isCpu = !isPump && !curGroup.includes("磁盘") && !(this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat"));
+        list = list.filter(s => {
+          const target = s.target || s.Target || "";
+          const name = s.name || "";
+          const metric = s.metric || s.Metric || "";
+          return this.matchesChartSearchTokens([target, name, metric], tokens, isCpu);
+        });
+      }
     }
 
     // 3. Top 5 峰值聚焦模式 (仅在用户主动点击“🔥 聚焦 Top 5”按钮时开启，默认展示当前组全部指标)
@@ -2839,10 +2929,13 @@ print(json.dumps(result))
       if (chartSearchInp) {
         if (isPump) {
           chartSearchInp.placeholder = "🔍 搜索点位名 (如 OSD, lat)...";
+          chartSearchInp.title = "支持单个或多个点位搜索 (逗号/空格分隔)";
         } else if (isDiskMode) {
-          chartSearchInp.placeholder = "🔍 搜索磁盘 (如 sda, nvme)...";
+          chartSearchInp.placeholder = "🔍 搜索磁盘 (如 sda, sdb)...";
+          chartSearchInp.title = "支持单个或多个磁盘搜索 (逗号/空格分隔，如 sda, sdb)";
         } else {
-          chartSearchInp.placeholder = "🔍 搜索设备 (如 cpu0, sda)...";
+          chartSearchInp.placeholder = "🔍 搜索CPU (如 cpu0, cpu1 或 0-7)...";
+          chartSearchInp.title = "支持单个或多个CPU搜索 (逗号/空格分隔，如 cpu0, cpu1) 及范围表达式 (如 0-7)";
         }
       }
 
@@ -3366,19 +3459,22 @@ print(json.dumps(result))
       indices.sort((a, b) => a - b);
     }
 
-    // 3. 点位/设备精确过滤与模糊检索 (支持指定点位与搜索词)
+    // 3. 点位/设备精确过滤与模糊检索 (支持指定点位、多项逗号/空格分隔与CPU范围表达式)
     const selSeries = this.activeChartState.selectedSeries;
-    const kw = (this.activeChartState.searchKeyword || "").trim().toLowerCase();
+    const kw = (this.activeChartState.searchKeyword || "").trim();
     if (selSeries && selSeries !== "__all__") {
       indices = indices.filter(idx => {
         const cName = heatmap.cores ? heatmap.cores[idx] : "";
         return cName === selSeries;
       });
     } else if (kw) {
-      indices = indices.filter(idx => {
-        const cName = (heatmap.cores ? heatmap.cores[idx] : "").toLowerCase();
-        return cName.includes(kw);
-      });
+      const tokens = this.parseChartSearchTokens(kw);
+      if (tokens) {
+        indices = indices.filter(idx => {
+          const cName = heatmap.cores ? heatmap.cores[idx] : "";
+          return this.matchesChartSearchTokens(cName, tokens, !isDisk);
+        });
+      }
     }
 
     return indices;
@@ -3674,15 +3770,19 @@ print(json.dumps(result))
       searchInput.placeholder = isMultiSelectGroup ? `搜索${entityUnit}名称并勾选...` : (isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...");
     }
 
-    // 过滤选项
+    // 过滤选项 (支持多项逗号/空格分隔与CPU范围语法)
     let filtered = groupSeries;
     if (kw) {
-      filtered = groupSeries.filter(s => {
-        const name = (s.name || "").toLowerCase();
-        const target = (s.target || s.Target || "").toLowerCase();
-        const metric = (s.metric || s.Metric || "").toLowerCase();
-        return name.includes(kw) || target.includes(kw) || metric.includes(kw);
-      });
+      const tokens = this.parseChartSearchTokens(kw);
+      if (tokens) {
+        const isCpu = !isPump && !curGroup.includes("磁盘") && !(this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat"));
+        filtered = groupSeries.filter(s => {
+          const target = s.target || s.Target || "";
+          const name = s.name || "";
+          const metric = s.metric || s.Metric || "";
+          return this.matchesChartSearchTokens([target, name, metric], tokens, isCpu);
+        });
+      }
     }
 
     if (isMultiSelectGroup) {

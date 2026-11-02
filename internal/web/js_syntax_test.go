@@ -120,6 +120,20 @@ func TestJavaScript_ChartPatternCompatibility(t *testing.T) {
 	}
 }
 
+// TestJavaScript_ChartMultiDeviceSearch 看护 CPU 热力图、磁盘热力图与时序折线图的多设备/多CPU及范围检索能力
+func TestJavaScript_ChartMultiDeviceSearch(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_chart_multi_device_search.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("chart multi device search regression: %v\n%s", err, output)
+	}
+	t.Logf("✔ CPU 热力图与时序图表多设备/多核心检索看护用例 100%% 通过:\n%s", string(output))
+}
+
 func TestJavaScript_AIConfigInheritance(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
