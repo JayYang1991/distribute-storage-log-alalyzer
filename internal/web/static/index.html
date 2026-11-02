@@ -5335,9 +5335,14 @@
             <span style="font-size: 14px;">🔬</span>
             <span id="chart-drilldown-label">已下钻剖析详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">cpu0</strong> (一次性展示全部细分指标)</span>
           </div>
-          <button type="button" class="btn btn-primary btn-xs" onclick="app.returnToHeatmap()" style="display: flex; align-items: center; gap: 4px;">
-            ◀ 返回全景热力图
-          </button>
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <button id="btn-chart-drilldown-toggle-metrics" type="button" class="btn btn-secondary btn-xs" onclick="app.toggleCpuDrilldownAllMetrics()" style="display: none; align-items: center; gap: 4px;">
+              🔬 展开该核全部指标
+            </button>
+            <button type="button" class="btn btn-primary btn-xs" onclick="app.returnToHeatmap()" style="display: flex; align-items: center; gap: 4px;">
+              ◀ 返回全景热力图
+            </button>
+          </div>
         </div>
 
         <!-- 📊 上方概览：全核/全盘 Max/Avg/P95 分位数趋势带 (高 68px) -->

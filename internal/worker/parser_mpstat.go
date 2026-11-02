@@ -233,6 +233,36 @@ func normalizeCPUTarget(raw string) (string, bool) {
 	return "", false
 }
 
+// parseDrilldownCores 解析多核/单核下钻请求字符串 (如 "cpu37", "37,38", "cpu0, cpu1")
+func parseDrilldownCores(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	tokens := strings.FieldsFunc(raw, func(r rune) bool {
+		return r == ',' || r == ' ' || r == ';'
+	})
+	seen := make(map[string]bool)
+	var result []string
+	for _, tok := range tokens {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if norm, ok := normalizeCPUTarget(tok); ok {
+			if norm != "all" && !seen[norm] {
+				seen[norm] = true
+				result = append(result, norm)
+			}
+		} else {
+			if tok != "all" && !seen[tok] {
+				seen[tok] = true
+				result = append(result, tok)
+			}
+		}
+	}
+	return result
+}
+
 // sortCPUTargets 对 CPU 目标进行人类直观排序：all 最前，接下来是 cpu0, cpu1, cpu2, ... cpu15 等自然数顺序
 func sortCPUTargets(targets []string) {
 	sort.Slice(targets, func(i, j int) bool {
@@ -495,6 +525,17 @@ func parseMpstatChunkRange(
 	currDate := baseDate
 	lastHour := -1
 
+	var drillSet map[string]bool
+	if drillCore != "" {
+		cores := parseDrilldownCores(drillCore)
+		if len(cores) > 0 {
+			drillSet = make(map[string]bool, len(cores))
+			for _, c := range cores {
+				drillSet[c] = true
+			}
+		}
+	}
+
 	var reader *bufio.Reader
 	var bytesConsumed int64
 	lineBuf := make([]byte, 0, 4096)
@@ -703,7 +744,7 @@ func parseMpstatChunkRange(
 			continue
 		}
 
-		if drillCore != "" && cpuTarget != "all" && cpuTarget != drillCore {
+		if drillSet != nil && cpuTarget != "all" && !drillSet[cpuTarget] {
 			if rErr == io.EOF {
 				break
 			}
@@ -845,6 +886,17 @@ func parseMpstatChunkFast(
 	if state := chartStateFromContext(ctx); state != nil {
 		currDate = state.date
 		lastHour = state.hour
+	}
+
+	var drillSet map[string]bool
+	if drillCore != "" {
+		cores := parseDrilldownCores(drillCore)
+		if len(cores) > 0 {
+			drillSet = make(map[string]bool, len(cores))
+			for _, c := range cores {
+				drillSet[c] = true
+			}
+		}
 	}
 
 	var clockCache chartTimestampCache
@@ -1044,7 +1096,7 @@ func parseMpstatChunkFast(
 			}
 		}
 
-		if drillCore != "" && targetName != "all" && targetName != drillCore {
+		if drillSet != nil && targetName != "all" && !drillSet[targetName] {
 			if rErr == io.EOF {
 				break
 			}
@@ -1168,15 +1220,13 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 		initialLayout = defaultFallbackMpstatLayout()
 	}
 
-	// 针对单核下钻模式，提前归一化下钻目标核心标识 (如 "cpu37" 或 "37" 统一为 "cpu37")
+	// 针对单核/多核下钻模式，提前归一化下钻目标核心标识 (如 "cpu37" 或 "37" 统一为 "cpu37"，支持逗号多核)
+	drillCores := parseDrilldownCores(pCtx.CoreDrilldown)
 	var drillCore string
-	if pCtx.CoreDrilldown != "" {
-		if dc, ok := normalizeCPUTarget(pCtx.CoreDrilldown); ok {
-			drillCore = dc
-		} else {
-			drillCore = pCtx.CoreDrilldown
-		}
+	if len(drillCores) > 0 {
+		drillCore = drillCores[0]
 	}
+	drillCoreParam := pCtx.CoreDrilldown
 
 	useReducer := fileSize >= 32*1024*1024 || pCtx.ForceStreaming || pCtx.BucketCount > 0
 	if useReducer {
@@ -1224,7 +1274,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				go func(idx int, c FileChunkRange) {
 					defer wg.Done()
 					workerDate := chunkStates[idx].date
-					r, err := parseMpstatChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), filePath, c, startUnix, endUnix, numBuckets, workerDate, pCtx.StartTime, pCtx.EndTime, initialLayout, drillCore, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
+					r, err := parseMpstatChunkFast(context.WithValue(ctx, chartChunkStateKey{}, &chunkStates[idx]), filePath, c, startUnix, endUnix, numBuckets, workerDate, pCtx.StartTime, pCtx.EndTime, initialLayout, drillCoreParam, pCtx.MaxTargets, pCtx.MaxMemoryBudget)
 					if err != nil && r.err == nil {
 						r.err = err
 					}
@@ -1562,11 +1612,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 					}
 				}
 
-				// 2. 生成 Series (按 drillCore 与视图模式精确过滤目标，解决 #6)
+				// 2. 生成 Series (按 drillCores 与视图模式精确过滤目标，解决 #6)
 				var targetsToGenerate []string
 				viewMode := "heatmap"
-				if drillCore != "" {
-					targetsToGenerate = []string{"all", drillCore}
+				if len(drillCores) > 0 {
+					targetsToGenerate = append([]string{"all"}, drillCores...)
 					viewMode = "line"
 				} else if pCtx.ViewMode == "line" || pCtx.TargetGroup == "__all__" {
 					targetsToGenerate = allTargets
@@ -1600,7 +1650,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 							continue
 						}
 						sGroup := meta.Group
-						if drillCore != "" {
+						if len(drillCores) > 0 {
 							sGroup = "单核全量指标"
 						}
 						series = append(series, model.ChartSeries{
@@ -1619,19 +1669,23 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				}
 
 				var finalGroups []model.ChartGroupMeta
-				if drillCore != "" {
+				if len(drillCores) > 0 {
 					var metricList []string
 					for _, s := range series {
 						if s.Target == drillCore && s.Metric != "" {
 							metricList = append(metricList, s.Metric)
 						}
 					}
+					targetDesc := drillCore
+					if len(drillCores) > 1 {
+						targetDesc = strings.Join(drillCores, ", ")
+					}
 					finalGroups = []model.ChartGroupMeta{
 						{
 							ID:          "cpu_drilldown",
 							Name:        "单核全量指标",
 							Unit:        "%",
-							Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", drillCore, strings.Join(metricList, ", ")),
+							Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", targetDesc, strings.Join(metricList, ", ")),
 							ViewMode:    "line",
 						},
 					}
@@ -1661,12 +1715,18 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 						Data:        globalTimestamps,
 						LineNumbers: globalLineNumbers,
 					},
-					Groups:       finalGroups,
-					Series:       series,
-					Heatmap:      heatmapData,
-					TotalPoints:  rawTotal,
-					ViewMode:     viewMode,
-					SelectedCore: drillCore,
+					Groups:          finalGroups,
+					Series:          series,
+					AvailablePoints: pureCores,
+					Heatmap:         heatmapData,
+					TotalPoints:     rawTotal,
+					ViewMode:        viewMode,
+					SelectedCore: func() string {
+						if len(drillCores) > 1 {
+							return strings.Join(drillCores, ",")
+						}
+						return drillCore
+					}(),
 					TimeFormat: func() string {
 						if is12HourGlobal {
 							return "12h"
@@ -1691,7 +1751,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 				resp = FinalizeChartResponse(resp, "mpstat", len(chunkRanges), maxPoints)
 
-				if drillCore == "" && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
+				if len(drillCores) == 0 && pCtx.TargetGroup != "" && pCtx.TargetGroup != "__all__" {
 					resp = filterResponseByGroup(resp, pCtx.TargetGroup)
 				}
 
@@ -1720,7 +1780,7 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 				chunkResults[cp.Index] = &mpstatChunkData{err: ctx.Err()}
 				return
 			}
-			cData, cErr := parseMpstatChunkRange(ctx, filePath, cp.StartOffset, cp.EndOffset, cp.StartLine, cp.InheritedDate, startTimeWindow, endTimeWindow, drillCore, cp.InheritedLayout)
+			cData, cErr := parseMpstatChunkRange(ctx, filePath, cp.StartOffset, cp.EndOffset, cp.StartLine, cp.InheritedDate, startTimeWindow, endTimeWindow, drillCoreParam, cp.InheritedLayout)
 			if cErr != nil {
 				cData = &mpstatChunkData{err: cErr}
 			}
@@ -2168,11 +2228,11 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	isDrilldown := false
 	viewMode := "heatmap"
 
-	if drillCore != "" {
-		// 单核下钻模式：仅生成该特定单核与整体对比
+	if len(drillCores) > 0 {
+		// 单核/多核下钻模式：仅生成该特定单核/多核与整体对比
 		isDrilldown = true
 		viewMode = "line"
-		targetsToGenerate = []string{"all", drillCore}
+		targetsToGenerate = append([]string{"all"}, drillCores...)
 	} else if pCtx.ViewMode == "line" {
 		// 显式指定全量折线模式
 		targetsToGenerate = finalCPUOrder
@@ -2263,19 +2323,23 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 
 	var finalGroups []model.ChartGroupMeta
 	if isDrilldown {
-		// 单核下钻模式：无需按多维度划分分组，统一归并为单个单核全量指标分组
+		// 单核/多核下钻模式：无需按多维度划分分组，统一归并为单个单核全量指标分组
 		var metricList []string
 		for _, s := range series {
 			if s.Target == drillCore && s.Metric != "" {
 				metricList = append(metricList, s.Metric)
 			}
 		}
+		targetDesc := drillCore
+		if len(drillCores) > 1 {
+			targetDesc = strings.Join(drillCores, ", ")
+		}
 		finalGroups = []model.ChartGroupMeta{
 			{
 				ID:          "cpu_drilldown",
 				Name:        "单核全量指标",
 				Unit:        "%",
-				Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", drillCore, strings.Join(metricList, ", ")),
+				Description: fmt.Sprintf("已下钻剖析 %s 全部细分指标 (%s) 及整机综合利用率全局基准", targetDesc, strings.Join(metricList, ", ")),
 				ViewMode:    "line",
 			},
 		}
@@ -2318,8 +2382,12 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 	chartTitle := "Linux mpstat CPU 多核时序性能深度分析"
 	chartDesc := "监控各独立物理/逻辑核心在用户态、内核态、I/O 等待等细分维度的负载表现"
 	if isDrilldown {
-		chartTitle = fmt.Sprintf("Linux mpstat CPU 单核深度指标分析 (%s)", drillCore)
-		chartDesc = fmt.Sprintf("已下钻深度剖析核心 %s，展示其在综合利用率、用户态、内核态、I/O 等待等细分指标并与整机全局平均对比", drillCore)
+		targetDesc := drillCore
+		if len(drillCores) > 1 {
+			targetDesc = strings.Join(drillCores, ", ")
+		}
+		chartTitle = fmt.Sprintf("Linux mpstat CPU 单核深度指标分析 (%s)", targetDesc)
+		chartDesc = fmt.Sprintf("已下钻深度剖析核心 %s，展示其在综合利用率、用户态、内核态、I/O 等待等细分指标并与整机全局平均对比", targetDesc)
 	} else if heatmapData != nil {
 		chartTitle = fmt.Sprintf("Linux mpstat CPU %d 核全景时序热力图", len(pureCores))
 		chartDesc = fmt.Sprintf("Go 原生流式并发引擎，宏观掌控 %d 核心时序冷热分布、突变激光线与上方全核 Max/Avg 分位数趋势带 (支持点击任意核心下钻)", len(pureCores))
@@ -2334,12 +2402,18 @@ func (p *mpstatNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			Data:        finalTimestamps,
 			LineNumbers: finalTimeLineNumbers,
 		},
-		Groups:       finalGroups,
-		Series:       series,
-		TotalPoints:  rawTotal,
-		Heatmap:      heatmapData,
-		SelectedCore: pCtx.CoreDrilldown,
-		ViewMode:     viewMode,
+		Groups:          finalGroups,
+		Series:          series,
+		AvailablePoints: pureCores,
+		TotalPoints:     rawTotal,
+		Heatmap:         heatmapData,
+		SelectedCore: func() string {
+			if len(drillCores) > 1 {
+				return strings.Join(drillCores, ",")
+			}
+			return drillCore
+		}(),
+		ViewMode: viewMode,
 		TimeFormat: func() string {
 			if is12HourGlobal {
 				return "12h"

@@ -320,5 +320,55 @@ func TestMpstatHeatmap128CoresAndDrilldown(t *testing.T) {
 			t.Errorf("expected TargetGroup '内核系统态与中断' to map to 'kernel', got '%s'", resp.Heatmap.MetricDimension)
 		}
 	})
+
+	// 8. 测试多核下钻与全量可用点位名录 (AvailablePoints)
+	t.Run("Multi Core Drilldown and AvailablePoints", func(t *testing.T) {
+		resp, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath: logFile,
+			CoreDrilldown:  "cpu37,cpu38",
+			BucketCount:    20,
+		})
+		if err != nil {
+			t.Fatalf("ParseStream multi-core drilldown failed: %v", err)
+		}
+
+		if resp.SelectedCore != "cpu37,cpu38" {
+			t.Errorf("expected SelectedCore 'cpu37,cpu38', got '%s'", resp.SelectedCore)
+		}
+		if len(resp.AvailablePoints) != numCores {
+			t.Errorf("expected %d available cores in AvailablePoints, got %d", numCores, len(resp.AvailablePoints))
+		}
+
+		// 验证返回的系列精确包含 cpu37, cpu38 和 all
+		seenTargets := make(map[string]bool)
+		for _, s := range resp.Series {
+			seenTargets[s.Target] = true
+			if s.Target != "cpu37" && s.Target != "cpu38" && s.Target != "all" {
+				t.Errorf("unexpected series target %s in multi-core drilldown", s.Target)
+			}
+		}
+		if !seenTargets["cpu37"] {
+			t.Errorf("cpu37 series missing in multi-core drilldown")
+		}
+		if !seenTargets["cpu38"] {
+			t.Errorf("cpu38 series missing in multi-core drilldown")
+		}
+		if !seenTargets["all"] {
+			t.Errorf("all comparison series missing in multi-core drilldown")
+		}
+
+		// 验证也支持数字简写 "37, 38"
+		respNum, err := parser.ParseStream(context.Background(), NativeParseContext{
+			TargetFilePath: logFile,
+			CoreDrilldown:  "37, 38",
+			BucketCount:    20,
+		})
+		if err != nil {
+			t.Fatalf("ParseStream numeric multi-core drilldown failed: %v", err)
+		}
+		if respNum.SelectedCore != "cpu37,cpu38" {
+			t.Errorf("expected SelectedCore 'cpu37,cpu38' from numeric input, got '%s'", respNum.SelectedCore)
+		}
+	})
 }
 

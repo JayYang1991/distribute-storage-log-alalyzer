@@ -176,6 +176,125 @@ async function run() {
   assert.equal(visibleRange.length, 3);
   assert.deepEqual(visibleRange.map(s => s.target), ['cpu1', 'cpu2', 'cpu3']);
 
+  // 6. 测试 CPU 热力图下钻默认继承对应指标并支持跨 CPU 同指标对比
+  // 模拟从 128 核热力图 (kernel 维度) 下钻至 cpu37
+  app.activeChartState = {
+    coreDrilldown: 'cpu37',
+    viewMode: 'line',
+    currentGroup: '',
+    selectedSeries: '__all__',
+    searchKeyword: '',
+    metricDimension: 'kernel',
+    drilldownCompareCores: new Set(['cpu37', 'all']),
+    drilldownAllMetricsMode: false
+  };
+
+  const sampleTimestamps = ['10:00:01', '10:00:02', '10:00:03'];
+  app.activeChartData = {
+    x_axis: { data: sampleTimestamps },
+    available_points: ['cpu0', 'cpu1', 'cpu2', 'cpu37', 'cpu38'],
+    heatmap: {
+      cores: ['cpu0', 'cpu1', 'cpu2', 'cpu37', 'cpu38'],
+      core_summaries: [
+        { core: 'cpu0', peak_util: 20, peak_sys: 5, peak_iowait: 2, peak_usr: 10 },
+        { core: 'cpu1', peak_util: 45, peak_sys: 25, peak_iowait: 5, peak_usr: 15 },
+        { core: 'cpu2', peak_util: 80, peak_sys: 60, peak_iowait: 8, peak_usr: 12 },
+        { core: 'cpu37', peak_util: 95, peak_sys: 70, peak_iowait: 10, peak_usr: 15 },
+        { core: 'cpu38', peak_util: 30, peak_sys: 15, peak_iowait: 3, peak_usr: 12 }
+      ],
+      dimensions: {
+        kernel: {
+          matrix: [
+            [5, 5, 5],      // cpu0
+            [20, 25, 20],   // cpu1
+            [50, 60, 55],   // cpu2
+            [65, 70, 60],   // cpu37
+            [10, 15, 12]    // cpu38
+          ]
+        },
+        util: {
+          matrix: [
+            [20, 20, 20],
+            [40, 45, 40],
+            [75, 80, 78],
+            [90, 95, 92],
+            [25, 30, 28]
+          ]
+        }
+      }
+    },
+    series: [
+      { name: 'all 整体综合利用率 (全局基准)', target: 'all', metric: '%util', data: [35, 40, 38] },
+      { name: 'cpu37 综合利用率 (%util)', target: 'cpu37', metric: '%util', data: [90, 95, 92] },
+      { name: 'cpu37 系统内核态占比 (%sys)', target: 'cpu37', metric: '%sys', data: [65, 70, 60] },
+      { name: 'cpu37 软中断处理 (%soft)', target: 'cpu37', metric: '%soft', data: [5, 6, 5] },
+      { name: 'cpu37 硬中断处理 (%irq)', target: 'cpu37', metric: '%irq', data: [1, 2, 1] },
+      { name: 'cpu37 用户态占比 (%usr)', target: 'cpu37', metric: '%usr', data: [15, 15, 15] },
+      { name: 'cpu37 I/O等待时间占比 (%iowait)', target: 'cpu37', metric: '%iowait', data: [9, 10, 9] },
+      { name: 'cpu1 系统内核态占比 (%sys)', target: 'cpu1', metric: '%sys', data: [20, 25, 20] },
+      { name: 'cpu2 系统内核态占比 (%sys)', target: 'cpu2', metric: '%sys', data: [50, 60, 55] }
+    ]
+  };
+  app.getGroupAllSeries = () => app.activeChartData.series;
+
+  // 6.1 验证下钻默认行为：仅展示当前热力图维度 (kernel: %sys, %soft, %irq) 且仅展示当前下钻核 (cpu37) 与全局基准
+  // 其他 CPU (cpu0, cpu1, cpu2, cpu38) 默认不勾选、不展示
+  const defaultVisible = app.getVisibleSeries();
+  const visibleTargets = Array.from(new Set(defaultVisible.map(s => s.target)));
+  assert.deepEqual(visibleTargets.sort(), ['all', 'cpu37'], '默认下钻仅展示当前核与全局基准，其他核心默认不展示');
+
+  const visibleMetrics = Array.from(new Set(defaultVisible.map(s => s.metric)));
+  assert.ok(visibleMetrics.includes('%sys'), '应展示当前内核维度指标 %sys');
+  assert.ok(visibleMetrics.includes('%soft'), '应展示当前内核维度指标 %soft');
+  assert.ok(!visibleMetrics.includes('%usr'), '非当前维度的用户态指标不应展示');
+  assert.ok(!visibleMetrics.includes('%iowait'), '非当前维度的IO指标不应展示');
+
+  // 6.2 验证选择其他 CPU (例如勾选 cpu1)：横向叠加 cpu1 同指标对比折线
+  app.activeChartState.drilldownCompareCores.add('cpu1');
+  const comparedVisible = app.getVisibleSeries();
+  const comparedTargets = Array.from(new Set(comparedVisible.map(s => s.target)));
+  assert.deepEqual(comparedTargets.sort(), ['all', 'cpu1', 'cpu37'], '勾选 cpu1 后应同维展示 all, cpu1, cpu37');
+  const cpu1Series = comparedVisible.filter(s => s.target === 'cpu1');
+  assert.equal(cpu1Series.length, 1);
+  assert.equal(cpu1Series[0].metric, '%sys');
+
+  // 6.3 验证展开单核全量指标归因模式 (drilldownAllMetricsMode = true)
+  app.activeChartState.drilldownAllMetricsMode = true;
+  const allMetricsVisible = app.getVisibleSeries();
+  const allTargetsInMode = Array.from(new Set(allMetricsVisible.map(s => s.target)));
+  assert.deepEqual(allTargetsInMode.sort(), ['all', 'cpu37'], '全量归因模式仅展示单核 cpu37 与 all');
+  const cpu37MetricsInMode = allMetricsVisible.filter(s => s.target === 'cpu37').map(s => s.metric);
+  assert.ok(cpu37MetricsInMode.includes('%util'));
+  assert.ok(cpu37MetricsInMode.includes('%sys'));
+  assert.ok(cpu37MetricsInMode.includes('%usr'));
+  assert.ok(cpu37MetricsInMode.includes('%iowait'));
+
+  // 6.4 恢复同维对比模式并切换维度至 util
+  app.activeChartState.drilldownAllMetricsMode = false;
+  app.activeChartState.metricDimension = 'util';
+  app.activeChartState.drilldownCompareCores = new Set(['cpu37', 'all']);
+  const utilVisible = app.getVisibleSeries();
+  assert.equal(utilVisible.length, 2);
+  assert.deepEqual(utilVisible.map(s => s.target).sort(), ['all', 'cpu37']);
+  assert.ok(utilVisible.every(s => s.metric === '%util'));
+
+  // 6.5 验证从缓存热力图即时合成缺失核心系列 (0ms 离线动态补充)
+  app.activeChartState.drilldownCompareCores.add('cpu0'); // cpu0 在 data.series 中不存在，但在 heatmap.matrix 中存在
+  app.ensureDrilldownSeriesSynthesized();
+  const synthesizedCore0 = app.activeChartData.series.find(s => s.target === 'cpu0');
+  assert.ok(synthesizedCore0, '应成功从热力图矩阵动态合成 cpu0 曲线');
+  assert.deepEqual(synthesizedCore0.data, [20, 20, 20], '合成的数据应与热力图矩阵行数据一致');
+
+  // 6.6 验证快捷操作 Top 3 峰值核与仅看当前核
+  app.activeChartState.metricDimension = 'kernel';
+  app.selectTopCoresForComparison(3);
+  // 在 kernel 维度峰值最高的是 cpu37(70), cpu2(60), cpu1(25)
+  assert.ok(app.activeChartState.drilldownCompareCores.has('cpu2'), 'Top 3 应包含高内核态峰值核 cpu2');
+  assert.ok(app.activeChartState.drilldownCompareCores.has('cpu1'), 'Top 3 应包含高内核态峰值核 cpu1');
+
+  app.resetToOnlyDrillCore();
+  assert.deepEqual(Array.from(app.activeChartState.drilldownCompareCores).sort(), ['all', 'cpu37'], '重置后仅保留当前下钻核与全局基准');
+
   console.log('✔ CPU Heatmap & Chart multi-device/multi-CPU and range search tests passed 100%!');
 }
 

@@ -1529,6 +1529,9 @@ print(json.dumps(result))
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
 
     if (isDrilldown || isAllGroup) {
+      if (isDrilldown) {
+        this.ensureDrilldownSeriesSynthesized();
+      }
       return data.series;
     }
 
@@ -1597,8 +1600,11 @@ print(json.dumps(result))
     const isTop5 = this.activeChartState.isTop5Focus ? 1 : 0;
     const filtSize = this.activeChartState.filteredConfirmedSeries ? this.activeChartState.filteredConfirmedSeries.size : 0;
     const allSize = this.activeChartState.allConfirmedSeries ? this.activeChartState.allConfirmedSeries.size : 0;
+    const compareSize = this.activeChartState.drilldownCompareCores ? this.activeChartState.drilldownCompareCores.size : 0;
+    const allMetricsMode = this.activeChartState.drilldownAllMetricsMode ? 1 : 0;
+    const metricDim = this.activeChartState.metricDimension || "util";
 
-    const cacheKey = `${curGroup}|${kw}|${selSeries}|${isTop5}|${isDrilldown ? 1 : 0}|${filtSize}|${allSize}`;
+    const cacheKey = `${curGroup}|${kw}|${selSeries}|${isTop5}|${isDrilldown ? 1 : 0}|${filtSize}|${allSize}|${compareSize}|${allMetricsMode}|${metricDim}`;
     if (this._cachedVisibleSeries && this._cachedVisibleSeriesKey === cacheKey && this._lastVisibleData === data) {
       return this._cachedVisibleSeries;
     }
@@ -1623,6 +1629,41 @@ print(json.dumps(result))
     const isPump = (data.matched_file && data.matched_file.includes("pump")) ||
                    (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")) ||
                    (data.groups && data.groups.some(g => g.is_user_defined));
+
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
+    const isCpuDrilldown = isDrilldown && !isDiskMode && !isPump;
+
+    // CPU 单核下钻模式：默认同维跨核对比 (仅展示当前热力图维度指标与已勾选核心，释放 Y 轴量程)
+    if (isCpuDrilldown) {
+      const drillCore = this.activeChartState.coreDrilldown;
+      if (this.activeChartState.drilldownAllMetricsMode) {
+        // 单核全量指标归因模式：展示 drillCore 全部细分指标与全局基准
+        list = list.filter(s => {
+          const tgt = s.target || s.Target || "";
+          return tgt === drillCore || tgt === "all";
+        });
+      } else {
+        // 同维跨核对比模式：仅展示当前指标维度，且核心限定于 drilldownCompareCores (默认仅下钻核与全局基准)
+        const compareCores = this.activeChartState.drilldownCompareCores || new Set([drillCore, "all"]);
+        const curDim = this.activeChartState.metricDimension || "util";
+        const allowedMetrics = this.getCpuDimensionMetrics(curDim);
+        list = list.filter(s => {
+          const tgt = s.target || s.Target || "";
+          if (!compareCores.has(tgt)) {
+            return false;
+          }
+          const m = s.metric || s.Metric || "";
+          if (allowedMetrics.includes(m)) {
+            return true;
+          }
+          // 全局基准特例兜底：%util 始终可作为参考基准线
+          if (tgt === "all" && m === "%util") {
+            return true;
+          }
+          return false;
+        });
+      }
+    }
     if (isPump && isAllGroup && !isDrilldown) {
       const allConfirmed = this.activeChartState.allConfirmedSeries;
       if (!allConfirmed || allConfirmed.size === 0) {
@@ -1696,16 +1737,59 @@ print(json.dumps(result))
     if (!container) return;
     container.innerHTML = "";
 
-    // 单核下钻模式或单分组时隐藏分组选择栏（一次性展示该核心所有指标）
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
+    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump")) ||
+                    (groups && groups.some(g => g.is_user_defined));
+    const isCpuDrilldown = !!this.activeChartState.coreDrilldown && !isDiskMode && !isPump;
+
+    // CPU 下钻专属维度切换药丸栏
+    if (isCpuDrilldown) {
+      if (bar) bar.style.display = "flex";
+      const tabs = [
+        { id: "util", name: "🔥 CPU综合利用率", dim: "util" },
+        { id: "kernel", name: "⚙️ 内核态与中断", dim: "kernel" },
+        { id: "io", name: "💽 I/O等待与窃取", dim: "io" },
+        { id: "user", name: "💻 用户态与应用", dim: "user" },
+        { id: "all_metrics", name: "🔬 单核全量指标", dim: "all_metrics" }
+      ];
+      tabs.forEach(tab => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        let isAct = false;
+        if (this.activeChartState.drilldownAllMetricsMode) {
+          isAct = (tab.id === "all_metrics");
+        } else {
+          isAct = (tab.dim === (this.activeChartState.metricDimension || "util"));
+        }
+        btn.className = `btn btn-xs ${isAct ? "btn-primary active" : "btn-secondary"}`;
+        btn.innerText = tab.name;
+        btn.onclick = () => {
+          if (tab.id === "all_metrics") {
+            this.activeChartState.drilldownAllMetricsMode = true;
+          } else {
+            this.activeChartState.drilldownAllMetricsMode = false;
+            this.activeChartState.metricDimension = tab.dim;
+          }
+          this.ensureDrilldownSeriesSynthesized();
+          this._cachedVisibleSeries = null;
+          this.updateChartControls();
+          this.renderChartGroupTabs(this.activeChartData?.groups, this.activeChartData?.series);
+          this.renderChartSeriesSelector();
+          this.renderChartLegends();
+          this.drawChart();
+        };
+        container.appendChild(btn);
+      });
+      return;
+    }
+
+    // 单盘下钻模式或单分组时隐藏分组选择栏
     if (this.activeChartState.coreDrilldown || !groups || groups.length <= 1) {
       if (bar) bar.style.display = "none";
       return;
     }
     if (bar) bar.style.display = "flex";
-
-    const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
-                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump")) ||
-                    (groups && groups.some(g => g.is_user_defined));
 
     const pumpAdjustBtn = document.getElementById("btn-chart-pump-adjust");
     if (pumpAdjustBtn) {
@@ -2768,6 +2852,9 @@ print(json.dumps(result))
       if (!res.ok) throw new Error(await res.text());
 
       const data = await res.json();
+      if (data.heatmap) {
+        this._cachedHeatmapData = data.heatmap;
+      }
       this.activeChartData = data;
       this.activeChartData._groupSeriesCache = new Map();
       this._cachedAnomalies = null;
@@ -2882,9 +2969,26 @@ print(json.dumps(result))
       const drilldownLabel = document.getElementById("chart-drilldown-label");
       const groupTabsBar = document.getElementById("chart-group-tabs-bar");
       const top5Btn = document.getElementById("btn-chart-top5");
+      const toggleMetricsBtn = document.getElementById("btn-chart-drilldown-toggle-metrics");
+
       if (drilldownBar) {
         if (state.coreDrilldown) {
           drilldownBar.style.display = "flex";
+          if (toggleMetricsBtn) {
+            if (isDiskMode) {
+              toggleMetricsBtn.style.display = "none";
+            } else {
+              toggleMetricsBtn.style.display = "inline-flex";
+              if (state.drilldownAllMetricsMode) {
+                toggleMetricsBtn.innerHTML = "📊 返回同维跨核对比";
+                toggleMetricsBtn.title = "点击返回当前热力图维度的跨核横向对比折线图";
+              } else {
+                toggleMetricsBtn.innerHTML = "🔬 展开该核全部指标";
+                toggleMetricsBtn.title = "点击展开查看该单核的全部 10 项细分指标";
+              }
+            }
+          }
+
           if (drilldownLabel) {
             const curDim = state.metricDimension || "util";
             let dimLabel = "磁盘利用率 (%util)";
@@ -2894,9 +2998,23 @@ print(json.dumps(result))
             else if (curDim === "write_latency") dimLabel = "写时延 (w_await)";
             else if (curDim === "queue") dimLabel = "队列深度 (aqu-sz)";
 
-            let labelHtml = isDiskMode 
-              ? `已下钻剖析磁盘指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示${dimLabel})`
-              : `已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (一次性展示单核所有指标，便于瓶颈快速归因分析)`;
+            let labelHtml = "";
+            if (isDiskMode) {
+              labelHtml = `已下钻剖析磁盘指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示${dimLabel})`;
+            } else if (state.drilldownAllMetricsMode) {
+              labelHtml = `已下钻剖析单核详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (展示全部 10 项细分指标及基准)`;
+            } else {
+              const cpuDimLabels = {
+                util: "综合利用率 (%util)",
+                kernel: "内核态与中断 (%sys, %soft, %irq)",
+                io: "I/O等待与虚拟化窃取 (%iowait, %steal)",
+                user: "用户态与应用负载 (%usr, %nice)",
+              };
+              const cDimLabel = cpuDimLabels[curDim] || "综合利用率 (%util)";
+              const compareCount = state.drilldownCompareCores ? state.drilldownCompareCores.size : 2;
+              labelHtml = `已下钻对比: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">${this.escape(state.coreDrilldown)}</strong> (同维指标: <span style="color: #38bdf8; font-weight: 600;">${cDimLabel}</span>，跨核对比中 [${compareCount} 核])`;
+            }
+
             if (state.targetTime) {
               labelHtml += ` <span style="margin-left: 8px; color: #38bdf8; background: rgba(56, 189, 248, 0.15); border: 1px solid rgba(56, 189, 248, 0.3); padding: 1px 6px; border-radius: 4px; font-size: 11px;">📍 定位时刻: ${this.escape(state.targetTime)}</span>`;
             }
@@ -2910,10 +3028,15 @@ print(json.dumps(result))
       const isPump = (data.matched_file && data.matched_file.includes("pump")) ||
                      (state.ruleID && state.ruleID.includes("pump")) ||
                      (data.groups && data.groups.some(g => g.is_user_defined));
+      const isCpuDrilldown = !!state.coreDrilldown && !isDiskMode && !isPump;
 
       if (groupTabsBar) {
-        // 单盘/单核下钻模式下，或单分组时隐藏顶层分组药丸栏；在多维度热力图时展示分组药丸供用户切换透视维度！
-        groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
+        // 单盘/单核下钻模式下，若是 CPU 下钻保留药丸栏用于切换维度；若单盘或单分组且无热力图时隐藏
+        if (isCpuDrilldown) {
+          groupTabsBar.style.display = "flex";
+        } else {
+          groupTabsBar.style.display = (state.coreDrilldown || !data.groups || data.groups.length <= 1) ? "none" : "flex";
+        }
       }
       if (top5Btn) {
         // 热力图模式与单盘下钻模式下隐藏 Top 5 按钮 (仅常规多指标折线图时展示)
@@ -3127,19 +3250,43 @@ print(json.dumps(result))
   drilldownCore(coreName, targetTime) {
     if (!coreName) return;
     this.unpinChartTooltip();
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
+    const isPump = !!((this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
+                      (this.activeChartState.ruleID && this.activeChartState.ruleID.includes("pump")));
+    const isCpu = !isDiskMode && !isPump;
+
+    if (this.activeChartData?.heatmap) {
+      this._cachedHeatmapData = this.activeChartData.heatmap;
+    }
+
     this.activeChartState.coreDrilldown = coreName;
     this.activeChartState.viewMode = "line";
-    this.activeChartState.currentGroup = "";
     this.activeChartState.selectedSeries = "__all__";
     this.activeChartState.searchKeyword = "";
     this.activeChartState.targetTime = targetTime || "";
     this.activeChartState.locatedTimeIndex = -1;
+
+    if (isCpu) {
+      if (!this.activeChartState.metricDimension) {
+        this.activeChartState.metricDimension = "util";
+      }
+      this.activeChartState.drilldownCompareCores = new Set([coreName, "all"]);
+      this.activeChartState.drilldownAllMetricsMode = false;
+      this.activeChartState.currentGroup = "";
+    } else {
+      this.activeChartState.currentGroup = "";
+      this.activeChartState.drilldownCompareCores = null;
+      this.activeChartState.drilldownAllMetricsMode = false;
+    }
+
     this.fetchAndRenderChart();
   },
 
   returnToHeatmap() {
     const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
     this.activeChartState.coreDrilldown = "";
+    this.activeChartState.drilldownCompareCores = null;
+    this.activeChartState.drilldownAllMetricsMode = false;
     this.activeChartState.viewMode = "heatmap";
     this.activeChartState.currentGroup = isDiskMode ? "磁盘利用率" : "";
     this.activeChartState.selectedSeries = "__all__";
@@ -3148,6 +3295,190 @@ print(json.dumps(result))
     this.activeChartState.locatedTimeIndex = -1;
     this.unpinChartTooltip();
     this.fetchAndRenderChart();
+  },
+
+  getCpuDimensionMetrics(dim) {
+    switch (dim) {
+      case "kernel":
+      case "cpu_sys":
+        return ["%sys", "%soft", "%irq", "%kernel_irq"];
+      case "io":
+      case "cpu_wait_steal":
+        return ["%iowait", "%steal", "%iowait_steal"];
+      case "user":
+      case "cpu_user":
+        return ["%usr", "%nice", "%guest", "%gnice"];
+      case "util":
+      case "cpu_util":
+      default:
+        return ["%util"];
+    }
+  },
+
+  getCpuAvailableCores() {
+    const data = this.activeChartData;
+    if (data?.available_points && data.available_points.length > 0) {
+      return data.available_points;
+    }
+    const heatmap = this._cachedHeatmapData || data?.heatmap;
+    if (heatmap?.cores && heatmap.cores.length > 0) {
+      return heatmap.cores;
+    }
+    const set = new Set();
+    (data?.series || []).forEach(s => {
+      const tgt = s.target || s.Target;
+      if (tgt && tgt !== "all") set.add(tgt);
+    });
+    return Array.from(set);
+  },
+
+  ensureDrilldownSeriesSynthesized() {
+    const data = this.activeChartData;
+    if (!data || !data.series) return;
+    const compareCores = this.activeChartState.drilldownCompareCores;
+    if (!compareCores || compareCores.size === 0) return;
+    const heatmap = this._cachedHeatmapData || data.heatmap;
+    if (!heatmap || !heatmap.cores || !heatmap.dimensions) return;
+
+    const dim = this.activeChartState.metricDimension || "util";
+    const dimData = heatmap.dimensions[dim];
+    if (!dimData || !dimData.matrix) return;
+
+    const dimMetaMap = {
+      util: { metric: "%util", label: "综合利用率 (%util)", color: "#ec4899" },
+      kernel: { metric: "%kernel_irq", label: "内核态与中断 (%kernel_irq)", color: "#f59e0b" },
+      io: { metric: "%iowait_steal", label: "I/O等待与窃取 (%iowait_steal)", color: "#ef4444" },
+      user: { metric: "%usr", label: "用户态与应用 (%usr)", color: "#38bdf8" },
+    };
+    const meta = dimMetaMap[dim] || dimMetaMap.util;
+
+    const existingCores = new Set();
+    data.series.forEach(s => {
+      const tgt = s.target || s.Target;
+      if (tgt) existingCores.add(tgt);
+    });
+
+    const coreIndexMap = new Map();
+    heatmap.cores.forEach((c, idx) => coreIndexMap.set(c, idx));
+
+    compareCores.forEach(core => {
+      if (core === "all") return;
+      if (!existingCores.has(core)) {
+        const cIdx = coreIndexMap.get(core);
+        if (cIdx !== undefined && dimData.matrix[cIdx]) {
+          const rowData = dimData.matrix[cIdx];
+          const newSeries = {
+            name: `${core} ${meta.label}`,
+            group: "单核全量指标",
+            target: core,
+            metric: meta.metric,
+            unit: "%",
+            chart_type: "line",
+            color: meta.color,
+            tags: { cpu: core },
+            data: rowData,
+            line_numbers: []
+          };
+          data.series.push(newSeries);
+          existingCores.add(core);
+        }
+      }
+    });
+  },
+
+  toggleCompareCore(coreName) {
+    if (!this.activeChartState.drilldownCompareCores) {
+      this.activeChartState.drilldownCompareCores = new Set([this.activeChartState.coreDrilldown || "", "all"]);
+    }
+    const set = this.activeChartState.drilldownCompareCores;
+    if (set.has(coreName)) {
+      if (set.size > 1) {
+        set.delete(coreName);
+      }
+    } else {
+      set.add(coreName);
+    }
+    this.ensureDrilldownSeriesSynthesized();
+    this._cachedVisibleSeries = null;
+    this.updateChartControls();
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
+  selectTopCoresForComparison(count = 3) {
+    const heatmap = this._cachedHeatmapData || this.activeChartData?.heatmap;
+    const drillCore = this.activeChartState.coreDrilldown || "";
+    const newSet = new Set([drillCore, "all"]);
+
+    if (heatmap && heatmap.core_summaries && heatmap.core_summaries.length > 0) {
+      const dim = this.activeChartState.metricDimension || "util";
+      const sorted = [...heatmap.core_summaries].sort((a, b) => {
+        let valA = a.peak_util || 0;
+        let valB = b.peak_util || 0;
+        if (dim === "kernel") {
+          valA = a.peak_sys || 0;
+          valB = b.peak_sys || 0;
+        } else if (dim === "io") {
+          valA = a.peak_iowait || 0;
+          valB = b.peak_iowait || 0;
+        } else if (dim === "user") {
+          valA = a.peak_usr || 0;
+          valB = b.peak_usr || 0;
+        }
+        return valB - valA;
+      });
+      let added = 0;
+      for (const cs of sorted) {
+        if (cs.core && cs.core !== drillCore) {
+          newSet.add(cs.core);
+          added++;
+          if (added >= count) break;
+        }
+      }
+    } else {
+      const available = this.getCpuAvailableCores();
+      let added = 0;
+      for (const c of available) {
+        if (c !== drillCore && c !== "all") {
+          newSet.add(c);
+          added++;
+          if (added >= count) break;
+        }
+      }
+    }
+
+    this.activeChartState.drilldownCompareCores = newSet;
+    this.ensureDrilldownSeriesSynthesized();
+    this._cachedVisibleSeries = null;
+    this.updateChartControls();
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
+  resetToOnlyDrillCore() {
+    const drillCore = this.activeChartState.coreDrilldown || "";
+    this.activeChartState.drilldownCompareCores = new Set([drillCore, "all"]);
+    this._cachedVisibleSeries = null;
+    this.updateChartControls();
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.drawChart();
+  },
+
+  toggleCpuDrilldownAllMetrics(forceVal) {
+    if (typeof forceVal === "boolean") {
+      this.activeChartState.drilldownAllMetricsMode = forceVal;
+    } else {
+      this.activeChartState.drilldownAllMetricsMode = !this.activeChartState.drilldownAllMetricsMode;
+    }
+    this._cachedVisibleSeries = null;
+    this.updateChartControls();
+    this.renderChartGroupTabs(this.activeChartData?.groups, this.activeChartData?.series);
+    this.renderChartSeriesSelector();
+    this.renderChartLegends();
+    this.drawChart();
   },
 
   updateChartControls() {
@@ -3680,8 +4011,10 @@ print(json.dumps(result))
     const curGroup = this.activeChartState.currentGroup || "";
     const isFilteredGroup = curGroup.includes("过滤");
     const isDrilldown = !!this.activeChartState.coreDrilldown;
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
     const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    const isCpuDrilldown = isDrilldown && !isDiskMode && !isPump;
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     const isMultiSelectGroup = isFilteredGroup || (isPump && isAllGroup && !isDrilldown);
     const entityUnit = isPump ? "点位" : "指标";
@@ -3710,8 +4043,19 @@ print(json.dumps(result))
 
     // 2. 更新自定义搜索选择器的触发器文案
     const triggerText = document.getElementById("chart-series-trigger-text");
+
     if (triggerText) {
-      if (isMultiSelectGroup) {
+      if (isCpuDrilldown) {
+        if (this.activeChartState.drilldownAllMetricsMode) {
+          triggerText.innerText = `🔬 ${this.activeChartState.coreDrilldown || "该核"} 全部细分指标 (${visibleSeries.length} 项)`;
+        } else {
+          const curDim = this.activeChartState.metricDimension || "util";
+          const dimLabels = { util: "综合利用率", kernel: "内核态与中断", io: "I/O等待与窃取", user: "用户态与应用" };
+          const dName = dimLabels[curDim] || "综合利用率";
+          const cCount = this.activeChartState.drilldownCompareCores ? this.activeChartState.drilldownCompareCores.size : 2;
+          triggerText.innerText = `⚡ 跨核对比 (${dName}, 已选 ${cCount} 核)`;
+        }
+      } else if (isMultiSelectGroup) {
         const confirmedSet = isFilteredGroup 
           ? this.activeChartState.filteredConfirmedSeries 
           : this.activeChartState.allConfirmedSeries;
@@ -3751,8 +4095,10 @@ print(json.dumps(result))
     const searchInput = document.getElementById("chart-series-search-input");
     const kw = searchInput ? (searchInput.value || "").trim().toLowerCase() : "";
     const isDrilldown = !!this.activeChartState.coreDrilldown;
+    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
     const isPump = (this.activeChartData?.matched_file && this.activeChartData.matched_file.includes("pump")) ||
                    (this.activeChartData?.script_rule_id && this.activeChartData.script_rule_id.includes("pump"));
+    const isCpuDrilldown = isDrilldown && !isDiskMode && !isPump;
     const isAllGroup = curGroup === "__all__" || curGroup === "all" || curGroup.includes("全部");
     const isMultiSelectGroup = isFilteredGroup || (isPump && isAllGroup && !isDrilldown);
     const entityUnit = isPump ? "点位" : "指标";
@@ -3767,7 +4113,125 @@ print(json.dumps(result))
     }
 
     if (searchInput) {
-      searchInput.placeholder = isMultiSelectGroup ? `搜索${entityUnit}名称并勾选...` : (isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...");
+      if (isCpuDrilldown && !this.activeChartState.drilldownAllMetricsMode) {
+        searchInput.placeholder = "输入核心(如 0, 0-7, 37, 38)快速勾选对比...";
+      } else {
+        searchInput.placeholder = isMultiSelectGroup ? `搜索${entityUnit}名称并勾选...` : (isPump ? "输入点位名称快速过滤..." : "输入名称或设备快速过滤...");
+      }
+    }
+
+    // CPU 单核下钻模式：专属跨核心同维度多选横向对比面板
+    if (isCpuDrilldown && !this.activeChartState.drilldownAllMetricsMode) {
+      const drillCore = this.activeChartState.coreDrilldown || "";
+      const compareCores = this.activeChartState.drilldownCompareCores || new Set([drillCore, "all"]);
+      const allCores = this.getCpuAvailableCores();
+      const curDim = this.activeChartState.metricDimension || "util";
+      const dimNames = { util: "综合利用率", kernel: "内核态与中断", io: "I/O等待与窃取", user: "用户态与应用" };
+      const dName = dimNames[curDim] || "综合利用率";
+
+      // 快捷操作工具条
+      const toolbar = document.createElement("div");
+      toolbar.style.cssText = "display: flex; flex-direction: column; padding: 6px 10px; background: rgba(0,0,0,0.3); border-bottom: 1px solid rgba(255,255,255,0.08); font-size: 11px; position: sticky; top: 0; z-index: 10;";
+      toolbar.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; width: 100%;">
+          <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-xs btn-primary" id="btn-drill-compare-top3" style="font-size: 10px; padding: 2px 6px;" title="对比该维度峰值最高的 3 个核心">⚡ 对比 Top 3 峰值核</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-drill-compare-reset" style="font-size: 10px; padding: 2px 6px;" title="仅保留当前下钻单核与全局基准">🔄 仅看当前核</button>
+            <button type="button" class="btn btn-xs btn-secondary" id="btn-drill-clear-all" style="font-size: 10px; padding: 2px 6px;" title="清空所有其他核心">清空其他</button>
+          </div>
+          <span style="color: var(--text-dim); font-size: 11px;">已选: <strong style="color: #38bdf8;">${compareCores.size}</strong> / ${allCores.length + 1} 核</span>
+        </div>
+      `;
+      listEl.appendChild(toolbar);
+
+      toolbar.querySelector("#btn-drill-compare-top3").onclick = (e) => {
+        e.stopPropagation();
+        this.selectTopCoresForComparison(3);
+      };
+      toolbar.querySelector("#btn-drill-compare-reset").onclick = (e) => {
+        e.stopPropagation();
+        this.resetToOnlyDrillCore();
+      };
+      toolbar.querySelector("#btn-drill-clear-all").onclick = (e) => {
+        e.stopPropagation();
+        this.activeChartState.drilldownCompareCores = new Set([drillCore, "all"]);
+        this._cachedVisibleSeries = null;
+        this.renderChartSeriesSelector();
+        this.renderChartLegends();
+        this.drawChart();
+      };
+
+      // 候选核心列表 (all 放在最前面)
+      const coreCandidates = ["all", ...allCores];
+      let filteredCores = coreCandidates;
+      if (kw) {
+        const tokens = this.parseChartSearchTokens(kw);
+        if (tokens) {
+          filteredCores = coreCandidates.filter(c => {
+            if (c === "all") return kw.includes("all") || kw.includes("基准") || kw.includes("全部");
+            return this.matchesChartSearchTokens(c, tokens, true);
+          });
+        }
+      }
+
+      if (filteredCores.length === 0) {
+        const emptyItem = document.createElement("div");
+        emptyItem.className = "chart-select-option-empty";
+        emptyItem.innerText = `未找到匹配 "${kw}" 的 CPU 核心`;
+        listEl.appendChild(emptyItem);
+        return;
+      }
+
+      const displayLimit = this._seriesDropdownLimit || 120;
+      const toRender = filteredCores.slice(0, displayLimit);
+
+      toRender.forEach(core => {
+        const isChecked = compareCores.has(core);
+        const item = document.createElement("div");
+        item.className = `chart-select-option ${isChecked ? "selected" : ""}`;
+        item.style.cssText = "display: flex; align-items: center; justify-content: space-between; padding: 5px 12px; cursor: pointer;";
+        item.onclick = (e) => {
+          e.stopPropagation();
+          this.toggleCompareCore(core);
+        };
+
+        const isPrimary = (core === drillCore);
+        const isAll = (core === "all");
+        let badgeHtml = "";
+        if (isPrimary) {
+          badgeHtml = `<span style="font-size: 10px; color: #38bdf8; background: rgba(56, 189, 248, 0.15); padding: 1px 5px; border-radius: 3px; margin-left: 6px;">下钻核心</span>`;
+        } else if (isAll) {
+          badgeHtml = `<span style="font-size: 10px; color: #94a3b8; background: rgba(148, 163, 184, 0.15); padding: 1px 5px; border-radius: 3px; margin-left: 6px;">全局基准</span>`;
+        }
+
+        item.innerHTML = `
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <input type="checkbox" ${isChecked ? "checked" : ""} style="pointer-events: none; accent-color: var(--primary-color);">
+            <span style="font-family: monospace; font-size: 12px; font-weight: ${isChecked ? '600' : 'normal'}; color: ${isChecked ? '#f1f5f9' : 'var(--text-color)'};">${this.escape(core)}</span>
+            ${badgeHtml}
+          </div>
+          <span style="font-size: 10px; color: var(--text-dim);">${dName}</span>
+        `;
+        listEl.appendChild(item);
+      });
+
+      if (filteredCores.length > displayLimit) {
+        const moreBtn = document.createElement("div");
+        moreBtn.className = "chart-select-option-more";
+        moreBtn.style.cssText = "text-align: center; cursor: pointer; padding: 7px 12px; color: #38bdf8; font-size: 11px; font-weight: 500; background: rgba(56, 189, 248, 0.08); border-top: 1px dashed rgba(56, 189, 248, 0.3);";
+        moreBtn.innerText = `⬇️ 点击展开更多核心 (已显 ${toRender.length} / 共 ${filteredCores.length})`;
+        moreBtn.onclick = (e) => {
+          e.stopPropagation();
+          this._seriesDropdownLimit = (this._seriesDropdownLimit || 120) + 120;
+          this.renderSeriesDropdownOptions(true);
+        };
+        listEl.appendChild(moreBtn);
+      }
+
+      if (preserveScroll) {
+        listEl.scrollTop = prevScrollTop;
+      }
+      return;
     }
 
     // 过滤选项 (支持多项逗号/空格分隔与CPU范围语法)
