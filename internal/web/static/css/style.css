@@ -6161,3 +6161,57 @@ th.sortable-th.sorted-desc .sort-indicator {
 .ma-policy-group-card:hover {
   border-color: rgba(99, 102, 241, 0.4);
 }
+
+/* ========================================================
+   Agent 弹窗心智模型重构：执行载体卡片与拓扑透视
+   ======================================================== */
+.ma-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-radius: var(--radius-md, 8px);
+  cursor: pointer;
+  transition: all 0.2s ease;
+  flex: 1;
+  min-width: 260px;
+  box-sizing: border-box;
+}
+
+.ma-mode-card:hover {
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(99, 102, 241, 0.4);
+}
+
+.ma-mode-card.active {
+  background: rgba(99, 102, 241, 0.12);
+  border-color: #6366f1;
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.3);
+}
+
+.ma-mode-card input[type="radio"] {
+  margin-top: 3px;
+  accent-color: #6366f1;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.ma-topology-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 11.5px;
+  color: var(--text-primary);
+}
+
+.ma-topology-arrow {
+  color: #818cf8;
+  font-weight: bold;
+  font-size: 12px;
+}

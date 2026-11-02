@@ -277,3 +277,17 @@ func TestJavaScript_CSVChineseAndTreePath(t *testing.T) {
 	}
 	t.Logf("✔ 前端 CSV 中文解析与目录树看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_AgentModalMentalModel 看护 Agent 弹窗心智模型重构、执行底座解耦、三档推理大脑选择与调度拓扑透视
+func TestJavaScript_AgentModalMentalModel(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_agent_modal_mental_model.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Agent 弹窗心智模型前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Agent 弹窗心智模型前端看护测试 100%% 通过:\n%s", string(output))
+}

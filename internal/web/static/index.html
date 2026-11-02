@@ -6746,15 +6746,112 @@
               <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-id-regen" onclick="app.regenerateMultiAgentExpertID()" title="重新生成唯一 Agent ID" style="white-space: nowrap; padding: 4px 8px;">🔄 重新生成</button>
             </div>
           </label>
-          <label>显示名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
-          <label>执行方式（调度通道二选一）<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor(true)"><option value="builtin">Manager 内置模型（走模型分组）</option><option value="remote">远程客户端（走执行环境分组）</option></select></label>
+          <label>显示名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家" oninput="app.updateMultiAgentTopologyPreview()"></label>
+          <select id="ma-agent-executor" class="form-control" style="display: none;" onchange="app.toggleMultiAgentExecutor(true)">
+            <option value="builtin">Manager 内置模型（走模型分组）</option>
+            <option value="remote">远程客户端（走执行环境分组）</option>
+          </select>
         </div>
-        <div id="ma-agent-builtin-fields" class="ma-form-grid" style="margin-top: 10px;">
-          <label style="grid-column: 1 / -1;">🧠 绑定模型分组（Model Group，仅内置模型生效）
-            <input id="ma-agent-model-group" class="form-control" list="ma-agent-model-group-list" placeholder="留空使用系统生效模型；填写分组名称（例如 deepseek-cluster）进行多模型并发负载均衡">
-            <datalist id="ma-agent-model-group-list"></datalist>
-            <span class="ma-hint">内置模型调度通道：配置模型分组后，系统将在组内所有健康模型间按 Least-InFlight 与权重智能路由，遇到超限/故障时自动同组 Failover（与远程客户端互斥）。</span>
-          </label>
+
+        <!-- 步骤一：运行底座与执行载体 -->
+        <div style="margin-top: 14px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px;">
+            <label style="font-weight: 600; font-size: 13px; color: var(--text-primary); margin: 0;">
+              ⚙️ 运行底座与执行载体（Execution Platform）
+            </label>
+            <span class="ma-hint" style="margin: 0;">决定 Agent 动作与诊断工具在何处执行</span>
+          </div>
+          <div style="display: flex; gap: 12px; flex-wrap: wrap;">
+            <label class="ma-mode-card active" id="ma-agent-mode-card-builtin" onclick="app.selectMultiAgentExecutorMode('builtin')">
+              <input type="radio" name="ma-agent-executor-mode" id="ma-agent-mode-builtin" value="builtin" checked onchange="app.selectMultiAgentExecutorMode('builtin')">
+              <div style="flex: 1;">
+                <div style="font-weight: 600; font-size: 13px; color: #e0e7ff; display: flex; align-items: center; gap: 6px;">
+                  <span>🏢 Manager 平台内置执行</span>
+                  <span class="badge" style="background: rgba(99, 102, 241, 0.2); color: #818cf8; font-size: 10px;">平台托管</span>
+                </div>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.4;">
+                  在 Manager 平台直接运行 ReAct 诊断引擎，分析归档日志与指标；免外部客户端安装，开箱即用。
+                </div>
+              </div>
+            </label>
+            <label class="ma-mode-card" id="ma-agent-mode-card-remote" onclick="app.selectMultiAgentExecutorMode('remote')">
+              <input type="radio" name="ma-agent-executor-mode" id="ma-agent-mode-remote" value="remote" onchange="app.selectMultiAgentExecutorMode('remote')">
+              <div style="flex: 1;">
+                <div style="font-weight: 600; font-size: 13px; color: #e0e7ff; display: flex; align-items: center; gap: 6px;">
+                  <span>🖥️ 宿主机远程客户端</span>
+                  <span class="badge" style="background: rgba(16, 185, 129, 0.2); color: #34d399; font-size: 10px;">分布式宿主</span>
+                </div>
+                <div style="font-size: 12px; color: var(--text-secondary); margin-top: 4px; line-height: 1.4;">
+                  通过任务通道分发至 agent-cli 宿主机执行；支持调用宿主机 CLI 执行器（OpenCode / Codex 等）或本地工具。
+                </div>
+              </div>
+            </label>
+          </div>
+        </div>
+
+        <!-- 步骤二 (内置模式): 推理大脑与大模型配置 -->
+        <div id="ma-agent-builtin-fields" style="margin-top: 14px; background: rgba(99, 102, 241, 0.04); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 8px; padding: 14px 16px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px;">
+            <div style="font-weight: 600; font-size: 13px; color: #e0e7ff; display: flex; align-items: center; gap: 6px;">
+              <span>🧠 推理大脑与大模型配置（Reasoning Brain）</span>
+            </div>
+            <span class="ma-hint" style="margin: 0;">决定 Agent 思考推理与决策所调用的模型</span>
+          </div>
+
+          <!-- 三档模型选择单选栏 -->
+          <div style="display: flex; gap: 16px; flex-wrap: wrap; margin-bottom: 12px; padding-bottom: 10px; border-bottom: 1px dashed rgba(255, 255, 255, 0.1);">
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 12.5px;">
+              <input type="radio" name="ma-builtin-model-mode" id="ma-builtin-model-mode-global" value="global" checked onchange="app.onMultiAgentBuiltinModelModeChange()">
+              <span style="color: #c7d2fe; font-weight: 500;">🌐 跟随平台全局默认（推荐）</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 12.5px;">
+              <input type="radio" name="ma-builtin-model-mode" id="ma-builtin-model-mode-specific" value="specific" onchange="app.onMultiAgentBuiltinModelModeChange()">
+              <span style="color: #cbd5e1; font-weight: 500;">🎯 定向指定特定模型</span>
+            </label>
+            <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 12.5px;">
+              <input type="radio" name="ma-builtin-model-mode" id="ma-builtin-model-mode-group" value="group" onchange="app.onMultiAgentBuiltinModelModeChange()">
+              <span style="color: #cbd5e1; font-weight: 500;">🔀 绑定模型并发容灾池</span>
+            </label>
+          </div>
+
+          <!-- 档位 1: 跟随全局默认展示面板 -->
+          <div id="ma-builtin-model-global-panel">
+            <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(0, 0, 0, 0.2); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 6px; padding: 10px 14px;">
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span style="font-size: 20px;">⚡</span>
+                <div>
+                  <div style="font-weight: 600; font-size: 13px; color: var(--text-primary); display: flex; align-items: center; gap: 8px;">
+                    <span id="ma-agent-global-model-name">正在获取平台当前激活模型…</span>
+                    <span id="ma-agent-global-model-badge" class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 10px;">🟢 当前生效</span>
+                  </div>
+                  <div id="ma-agent-global-model-desc" style="font-size: 11.5px; color: var(--text-secondary); margin-top: 3px;">
+                    自动随管理员在系统设置中切换的激活模型动态同步，开箱即用。
+                  </div>
+                </div>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.refreshMultiAgentModelConfig()" title="刷新模型配置" style="padding: 4px 8px;">🔄 刷新状态</button>
+            </div>
+          </div>
+
+          <!-- 档位 2: 定向指定单模型面板 -->
+          <div id="ma-builtin-model-specific-panel" hidden>
+            <label style="margin: 0;">选择指定大模型档案
+              <select id="ma-agent-specific-model" class="form-control" onchange="app.onMultiAgentSpecificModelChange()">
+                <option value="">-- 请选择系统配置的大模型 --</option>
+              </select>
+              <span class="ma-hint" id="ma-agent-specific-model-hint">为当前角色单独指定推理模型；若指定模型下线，系统自动平滑回退至平台全局模型。</span>
+            </label>
+          </div>
+
+          <!-- 档位 3: 绑定模型容灾池面板 -->
+          <div id="ma-builtin-model-group-panel" hidden>
+            <label style="margin: 0;">绑定模型分组（Model Group）
+              <input id="ma-agent-model-group" class="form-control" list="ma-agent-model-group-list" placeholder="填写模型分组名称（例如 deepseek-cluster）进行多模型并发负载均衡" oninput="app.onMultiAgentModelGroupChange()">
+              <datalist id="ma-agent-model-group-list"></datalist>
+              <div id="ma-agent-model-group-preview" style="margin-top: 6px; font-size: 12px; color: #a5b4fc;"></div>
+              <span class="ma-hint">配置模型分组后，系统将在组内所有健康模型间按 Least-InFlight 与权重智能路由，遇到限流或故障时自动同组 Failover。</span>
+            </label>
+          </div>
         </div>
         <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
           <div style="grid-column: 1 / -1; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px; padding: 10px 14px;">
@@ -6802,6 +6899,15 @@
             <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）" oninput="app.updateMultiAgentExecutorHint()">
             <span class="ma-hint" id="ma-agent-executor-hint">选择宿主机/沙箱上报的工具能力；同一能力在客户端组内多个可用节点间自动负载均衡执行。</span>
           </label>
+        </div>
+
+        <!-- 调度全景透视卡片 -->
+        <div id="ma-agent-topology-preview" style="margin-top: 14px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.25); border-radius: 8px; padding: 10px 14px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+            <span style="font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; color: #818cf8; font-weight: 600;">🧭 调度全景透视 (Execution &amp; Inference Topology)</span>
+            <span id="ma-agent-topology-status" class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 10px;">🟢 就绪</span>
+          </div>
+          <div id="ma-agent-topology-flow" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12px;"></div>
         </div>
         <div class="card" style="margin-top: 14px; border: 1px solid rgba(99, 102, 241, 0.3);">
           <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>

@@ -4178,6 +4178,32 @@
       if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
       if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = agent?.runtime_group || "";
       if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
+
+      // 判定内置模式下的三档模型模式
+      const hasSpecificModel = Boolean(agent?.model_ids && agent.model_ids.length > 0 && agent.model_ids[0]);
+      const hasModelGroup = Boolean(agent?.model_group && agent.model_group.trim());
+      let builtinMode = "global";
+      if (hasSpecificModel) {
+        builtinMode = "specific";
+      } else if (hasModelGroup) {
+        builtinMode = "group";
+      }
+      const radioGlobal = el("ma-builtin-model-mode-global");
+      const radioSpecific = el("ma-builtin-model-mode-specific");
+      const radioGroup = el("ma-builtin-model-mode-group");
+      if (radioGlobal) radioGlobal.checked = (builtinMode === "global");
+      if (radioSpecific) radioSpecific.checked = (builtinMode === "specific");
+      if (radioGroup) radioGroup.checked = (builtinMode === "group");
+      this.onMultiAgentBuiltinModelModeChange();
+      this.populateMultiAgentGroupSuggestions();
+      this.renderMultiAgentModelChoices(agent);
+      if (!this._aiConfigData && !this._effectiveAIConfigData && typeof this.loadEffectiveAIConfig === "function") {
+        this.loadEffectiveAIConfig().then(() => {
+          this.populateMultiAgentGroupSuggestions();
+          this.renderMultiAgentModelChoices(agent);
+        }).catch(() => {});
+      }
+
       const hasGroup = Boolean(agent?.runtime_group);
       const hasRuntimes = Boolean(agent?.runtime_ids && agent.runtime_ids.length > 0);
       const targetMode = (!hasGroup && hasRuntimes) ? "individual" : "group";
@@ -4203,10 +4229,10 @@
       );
       const detailsEl = el("ma-agent-react-override-details");
       if (detailsEl) detailsEl.open = hasAgentOverride;
-      this.populateMultiAgentGroupSuggestions();
       this.renderMultiAgentRuntimeChoices(agent?.runtime_ids || []);
       this.renderMultiAgentExecutorChoices(agent?.executor_id || "");
       this.toggleMultiAgentExecutor();
+      this.updateMultiAgentTopologyPreview();
       setTimeout(() => {
         const nameInput = el("ma-agent-name");
         if (nameInput) nameInput.focus();
@@ -4254,6 +4280,7 @@
               const opt = Array.from(select.options).find(o => o.value === skill.id);
               if (opt) opt.selected = cb.checked;
             }
+            this.updateMultiAgentTopologyPreview();
           };
 
           card.append(cb, labelSpan, badgeSpan);
@@ -4413,19 +4440,61 @@
       }
     },
 
+    selectMultiAgentExecutorMode(mode) {
+      const select = el("ma-agent-executor");
+      if (select) select.value = mode;
+      const radioBuiltin = el("ma-agent-mode-builtin");
+      const radioRemote = el("ma-agent-mode-remote");
+      if (radioBuiltin) radioBuiltin.checked = (mode === "builtin");
+      if (radioRemote) radioRemote.checked = (mode === "remote");
+      const cardBuiltin = el("ma-agent-mode-card-builtin");
+      const cardRemote = el("ma-agent-mode-card-remote");
+      if (cardBuiltin) {
+        if (mode === "builtin") cardBuiltin.classList.add("active");
+        else cardBuiltin.classList.remove("active");
+      }
+      if (cardRemote) {
+        if (mode === "remote") cardRemote.classList.add("active");
+        else cardRemote.classList.remove("active");
+      }
+      this.toggleMultiAgentExecutor(true);
+    },
+
     toggleMultiAgentExecutor(cleanOther = false) {
-      const isRemote = el("ma-agent-executor").value === "remote";
-      el("ma-agent-remote-fields").hidden = !isRemote;
+      const isRemote = el("ma-agent-executor") ? el("ma-agent-executor").value === "remote" : false;
+      const remoteFields = el("ma-agent-remote-fields");
+      if (remoteFields) remoteFields.hidden = !isRemote;
       const builtinFields = el("ma-agent-builtin-fields");
       if (builtinFields) builtinFields.hidden = isRemote;
 
+      const radioBuiltin = el("ma-agent-mode-builtin");
+      const radioRemote = el("ma-agent-mode-remote");
+      if (radioBuiltin) radioBuiltin.checked = !isRemote;
+      if (radioRemote) radioRemote.checked = isRemote;
+      const cardBuiltin = el("ma-agent-mode-card-builtin");
+      const cardRemote = el("ma-agent-mode-card-remote");
+      if (cardBuiltin) {
+        if (!isRemote) cardBuiltin.classList.add("active");
+        else cardBuiltin.classList.remove("active");
+      }
+      if (cardRemote) {
+        if (isRemote) cardRemote.classList.add("active");
+        else cardRemote.classList.remove("active");
+      }
+
       if (isRemote) {
         this.onMultiAgentRemoteTargetModeChange(false);
+      } else {
+        this.onMultiAgentBuiltinModelModeChange();
       }
 
       if (cleanOther) {
         if (isRemote) {
           if (el("ma-agent-model-group")) el("ma-agent-model-group").value = "";
+          if (el("ma-agent-specific-model")) el("ma-agent-specific-model").value = "";
+          const radioGlobal = el("ma-builtin-model-mode-global");
+          if (radioGlobal) radioGlobal.checked = true;
+          this.onMultiAgentBuiltinModelModeChange();
         } else {
           if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = "";
           if (el("ma-agent-runtimes")) {
@@ -4446,6 +4515,270 @@
           this.updateMultiAgentExecutorHint();
         }
       }
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    onMultiAgentBuiltinModelModeChange() {
+      const mode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-builtin-model-mode']:checked")?.value) || (el("ma-builtin-model-mode-specific")?.checked ? "specific" : (el("ma-builtin-model-mode-group")?.checked ? "group" : "global"));
+      const globalPanel = el("ma-builtin-model-global-panel");
+      const specificPanel = el("ma-builtin-model-specific-panel");
+      const groupPanel = el("ma-builtin-model-group-panel");
+
+      if (globalPanel) globalPanel.hidden = (mode !== "global");
+      if (specificPanel) specificPanel.hidden = (mode !== "specific");
+      if (groupPanel) groupPanel.hidden = (mode !== "group");
+
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    renderMultiAgentModelChoices(agent = null) {
+      const cfgData = this._aiConfigData || this._effectiveAIConfigData;
+      const globalNameEl = el("ma-agent-global-model-name");
+      const globalBadgeEl = el("ma-agent-global-model-badge");
+      const globalDescEl = el("ma-agent-global-model-desc");
+      const specificSelect = el("ma-agent-specific-model");
+
+      const activeId = cfgData?.active_model_id || "";
+      const models = Array.isArray(cfgData?.models) ? cfgData.models : [];
+      const activeModel = models.find(m => m.id === activeId) || models.find(m => m.enabled !== false);
+
+      if (globalNameEl) {
+        if (activeModel) {
+          const providerText = activeModel.provider ? activeModel.provider.toUpperCase() : "AI";
+          globalNameEl.textContent = `${activeModel.name || activeModel.model} (${activeModel.model || "未命名"})`;
+          if (globalBadgeEl) {
+            globalBadgeEl.textContent = `🟢 ${providerText} · 当前生效`;
+          }
+          if (globalDescEl) {
+            const ctxText = activeModel.context_window ? ` · 上下文 ${activeModel.context_window} Tokens` : "";
+            const tempText = (typeof activeModel.temperature === "number") ? ` · 采样温度 ${activeModel.temperature}` : "";
+            globalDescEl.textContent = `自动随管理员在系统设置中切换的激活模型动态同步；${providerText} 协议端点${ctxText}${tempText}。`;
+          }
+        } else if (cfgData?.model) {
+          globalNameEl.textContent = cfgData.model;
+          if (globalBadgeEl) globalBadgeEl.textContent = "🟢 默认生效";
+          if (globalDescEl) globalDescEl.textContent = "使用系统全局配置的大模型端点。";
+        } else {
+          globalNameEl.textContent = "未配置全局生效模型（请前往系统设置配置 AI 模型）";
+          if (globalBadgeEl) {
+            globalBadgeEl.textContent = "⚠️ 尚未配置";
+            globalBadgeEl.style.background = "rgba(239, 68, 68, 0.15)";
+            globalBadgeEl.style.color = "#ef4444";
+          }
+        }
+      }
+
+      if (specificSelect) {
+        const curSelected = (agent?.model_ids && agent.model_ids[0]) || specificSelect.value || "";
+        specificSelect.replaceChildren();
+        const placeholderOpt = document.createElement("option");
+        placeholderOpt.value = "";
+        placeholderOpt.textContent = models.length > 0 ? "-- 请选择系统已配置的大模型 --" : "-- 暂无可用的模型配置档案 --";
+        specificSelect.append(placeholderOpt);
+
+        models.forEach(m => {
+          if (m.enabled === false) return;
+          const opt = document.createElement("option");
+          opt.value = m.id;
+          const label = `${m.name ? `${m.name} · ` : ""}${m.model} [${(m.provider || "openai").toUpperCase()}]`;
+          opt.textContent = label;
+          if (m.id === curSelected) {
+            opt.selected = true;
+          }
+          specificSelect.append(opt);
+        });
+
+        if (curSelected && !models.some(m => m.id === curSelected)) {
+          const missingOpt = document.createElement("option");
+          missingOpt.value = curSelected;
+          missingOpt.textContent = `已配置模型 (${curSelected}) · 可能已下线`;
+          missingOpt.selected = true;
+          specificSelect.append(missingOpt);
+        }
+        specificSelect.value = curSelected;
+      }
+
+      this.onMultiAgentSpecificModelChange();
+      this.onMultiAgentModelGroupChange();
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    async refreshMultiAgentModelConfig() {
+      if (typeof this.loadEffectiveAIConfig === "function") {
+        try {
+          await this.loadEffectiveAIConfig();
+        } catch (e) {
+          console.warn("刷新生效模型配置失败", e);
+        }
+      }
+      this.populateMultiAgentGroupSuggestions();
+      this.renderMultiAgentModelChoices();
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    onMultiAgentSpecificModelChange() {
+      const select = el("ma-agent-specific-model");
+      const hint = el("ma-agent-specific-model-hint");
+      if (!select || !hint) return;
+      const modelId = select.value;
+      const cfgData = this._aiConfigData || this._effectiveAIConfigData;
+      const models = Array.isArray(cfgData?.models) ? cfgData.models : [];
+      const m = models.find(item => item.id === modelId);
+      if (m) {
+        const prov = (m.provider || "openai").toUpperCase();
+        const ctx = m.context_window ? ` · 上下文 ${m.context_window} Tokens` : "";
+        hint.textContent = `💡 已选专属模型：${m.name || m.model} (${prov}${ctx})；仅当前角色独享此配置。`;
+      } else if (modelId) {
+        hint.textContent = `⚠️ 模型 ID「${modelId}」未在当前平台模型列表中找到；调度时若无法连接将自动回退至平台默认模型。`;
+      } else {
+        hint.textContent = "为当前角色单独指定推理模型；若指定模型下线，系统自动平滑回退至平台全局模型。";
+      }
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    onMultiAgentModelGroupChange() {
+      const groupInput = el("ma-agent-model-group");
+      const previewEl = el("ma-agent-model-group-preview");
+      if (!groupInput || !previewEl) return;
+      const grp = groupInput.value.trim();
+      previewEl.replaceChildren();
+      if (!grp) {
+        this.updateMultiAgentTopologyPreview();
+        return;
+      }
+      const cfgData = this._aiConfigData || this._effectiveAIConfigData;
+      const models = Array.isArray(cfgData?.models) ? cfgData.models : [];
+      const groupModels = models.filter(m => (m.group || "").trim() === grp && m.enabled !== false);
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      if (groupModels.length > 0) {
+        const names = groupModels.map(m => m.name || m.model).join("、");
+        badge.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;";
+        badge.textContent = `组内就绪端点 (${groupModels.length})：${names}`;
+      } else {
+        badge.style.cssText = "background: rgba(245, 158, 11, 0.15); color: #fbbf24; font-size: 11px;";
+        badge.textContent = `⚠️ 当前系统设置中暂无所属分组为「${grp}」的模型档案`;
+      }
+      previewEl.append(badge);
+      this.updateMultiAgentTopologyPreview();
+    },
+
+    updateMultiAgentTopologyPreview() {
+      const flowEl = el("ma-agent-topology-flow");
+      const statusBadge = el("ma-agent-topology-status");
+      if (!flowEl) return;
+
+      const isRemote = el("ma-agent-executor") ? el("ma-agent-executor").value === "remote" : false;
+      const cfgData = this._aiConfigData || this._effectiveAIConfigData;
+      const models = Array.isArray(cfgData?.models) ? cfgData.models : [];
+
+      let brainText = "";
+      let brainBadge = "🧠 推理大脑";
+      let runtimeText = "";
+      let runtimeBadge = "⚙️ 运行底座";
+      let toolText = "";
+      let toolBadge = "🛠️ 工具能力";
+      let isReady = true;
+
+      if (!isRemote) {
+        runtimeText = "Manager 平台托管 ReAct 引擎";
+        runtimeBadge = "平台沙箱";
+
+        const builtinMode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-builtin-model-mode']:checked")?.value) || (el("ma-builtin-model-mode-specific")?.checked ? "specific" : (el("ma-builtin-model-mode-group")?.checked ? "group" : "global"));
+
+        if (builtinMode === "specific") {
+          const specModelId = el("ma-agent-specific-model")?.value || "";
+          const m = models.find(item => item.id === specModelId);
+          if (m) {
+            brainText = `专属模型: ${m.name || m.model}`;
+          } else if (specModelId) {
+            brainText = `指定模型: ${specModelId}`;
+          } else {
+            brainText = "未选择具体模型";
+            isReady = false;
+          }
+        } else if (builtinMode === "group") {
+          const grp = el("ma-agent-model-group")?.value?.trim() || "";
+          if (grp) {
+            const count = models.filter(m => (m.group || "").trim() === grp && m.enabled !== false).length;
+            brainText = `容灾分组 [${grp}]${count > 0 ? ` (${count}个端点)` : ""}`;
+          } else {
+            brainText = "未指定模型分组";
+            isReady = false;
+          }
+        } else {
+          const activeId = cfgData?.active_model_id || "";
+          const activeModel = models.find(m => m.id === activeId) || models.find(m => m.enabled !== false);
+          brainText = activeModel ? `平台默认 (${activeModel.name || activeModel.model})` : (cfgData?.model ? `平台默认 (${cfgData.model})` : "平台默认激活模型");
+        }
+
+        const skillCount = el("ma-agent-skills")?.selectedOptions ? el("ma-agent-skills").selectedOptions.length : 0;
+        toolText = `内置日志诊断工具箱${skillCount > 0 ? ` + ${skillCount} 个共享技能` : ""}`;
+      } else {
+        const mode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-remote-target-mode']:checked")?.value) || (el("ma-remote-mode-individual")?.checked ? "individual" : "group");
+        const grpVal = el("ma-agent-runtime-group")?.value?.trim() || "";
+        const selectedRts = el("ma-agent-runtimes")?.selectedOptions ? Array.from(el("ma-agent-runtimes").selectedOptions).map(o => o.value) : [];
+
+        if (mode === "group") {
+          runtimeText = grpVal ? `客户端分组 [${grpVal}]` : "未配置客户端分组";
+          if (!grpVal) isReady = false;
+        } else {
+          runtimeText = selectedRts.length > 0 ? `指定 ${selectedRts.length} 台宿主机节点` : "未勾选执行节点";
+          if (selectedRts.length === 0) isReady = false;
+        }
+
+        const customInput = el("ma-agent-custom-executor-input");
+        const isCustom = customInput && customInput.style.display !== "none";
+        const executorId = isCustom ? customInput.value.trim() : (el("ma-agent-local-executor")?.value?.trim() || "");
+
+        if (executorId) {
+          brainText = `宿主机/CLI 执行器驱动 (${executorId})`;
+          toolText = `宿主机环境原生能力 [${executorId}]`;
+        } else {
+          brainText = "客户端默认执行引擎";
+          toolText = "客户端默认能力";
+        }
+
+        const skillCount = el("ma-agent-skills")?.selectedOptions ? el("ma-agent-skills").selectedOptions.length : 0;
+        if (skillCount > 0) {
+          toolText += ` + ${skillCount} 个共享技能`;
+        }
+      }
+
+      if (statusBadge) {
+        statusBadge.textContent = isReady ? "🟢 拓扑就绪" : "⚠️ 待补全配置";
+        statusBadge.style.background = isReady ? "rgba(16, 185, 129, 0.15)" : "rgba(245, 158, 11, 0.15)";
+        statusBadge.style.color = isReady ? "#34d399" : "#fbbf24";
+      }
+
+      flowEl.replaceChildren();
+
+      const createPill = (badge, text) => {
+        const pill = document.createElement("div");
+        pill.className = "ma-topology-pill";
+        const badgeSpan = document.createElement("span");
+        badgeSpan.className = "badge";
+        badgeSpan.style.cssText = "background: rgba(99, 102, 241, 0.2); color: #818cf8; font-size: 10px;";
+        badgeSpan.textContent = badge;
+        const textSpan = document.createElement("span");
+        textSpan.style.fontWeight = "500";
+        textSpan.textContent = text;
+        pill.append(badgeSpan, textSpan);
+        return pill;
+      };
+
+      const createArrow = () => {
+        const arrow = document.createElement("span");
+        arrow.className = "ma-topology-arrow";
+        arrow.textContent = "➔";
+        return arrow;
+      };
+
+      flowEl.append(createPill(brainBadge, brainText));
+      flowEl.append(createArrow());
+      flowEl.append(createPill(runtimeBadge, runtimeText));
+      flowEl.append(createArrow());
+      flowEl.append(createPill(toolBadge, toolText));
     },
 
     onMultiAgentRemoteTargetModeChange(cleanOther = false) {
@@ -4783,7 +5116,32 @@
         agent.model_group = "";
         agent.model_ids = [];
       } else {
-        agent.model_group = el("ma-agent-model-group")?.value?.trim() || "";
+        const builtinMode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-builtin-model-mode']:checked")?.value) || (el("ma-builtin-model-mode-specific")?.checked ? "specific" : (el("ma-builtin-model-mode-group")?.checked ? "group" : (el("ma-builtin-model-mode-global")?.checked ? "global" : "")));
+
+        const specModel = el("ma-agent-specific-model")?.value?.trim() || "";
+        const groupVal = el("ma-agent-model-group")?.value?.trim() || "";
+
+        if (builtinMode === "specific") {
+          agent.model_ids = specModel ? [specModel] : [];
+          agent.model_group = "";
+        } else if (builtinMode === "group") {
+          agent.model_group = groupVal;
+          agent.model_ids = [];
+        } else if (builtinMode === "global") {
+          agent.model_group = "";
+          agent.model_ids = [];
+        } else {
+          if (groupVal) {
+            agent.model_group = groupVal;
+            agent.model_ids = [];
+          } else if (specModel) {
+            agent.model_ids = [specModel];
+            agent.model_group = "";
+          } else {
+            agent.model_group = "";
+            agent.model_ids = [];
+          }
+        }
         agent.runtime_ids = [];
         agent.runtime_group = "";
         agent.executor_id = "";
