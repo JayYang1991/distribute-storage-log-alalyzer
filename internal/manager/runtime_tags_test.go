@@ -162,5 +162,44 @@ func TestDiagnosisRuntime_TagsAndGroupManagement(t *testing.T) {
 		t.Fatalf("expected tag[0] truncated to 32 chars, got %d", len(overflowed.Tags[0]))
 	}
 
-	t.Logf("✔ 执行环境标签与分组管理、权限隔离、心跳保护与超长防呆测试 100%% 通过！")
+	// 8. 测试多分组支持：通过 groups 数组配置多个分组，以及通过逗号分隔字符串配置
+	wMultiGroups := diagnosisRequest(s, "PUT", "runtimes/"+runtimeID, adminToken, map[string]interface{}{
+		"groups": []string{"  gpu-workers  ", "storage-pool", "GPU-WORKERS", "prod-nodes", ""},
+		"tags":   []string{"多分组测试"},
+	})
+	if wMultiGroups.Code != 200 {
+		t.Fatalf("failed to update multiple groups: %d %s", wMultiGroups.Code, wMultiGroups.Body)
+	}
+	var multiGroupRT model.DiagnosisRuntime
+	_ = json.Unmarshal(wMultiGroups.Body.Bytes(), &multiGroupRT)
+	if len(multiGroupRT.Groups) != 3 {
+		t.Fatalf("expected 3 deduplicated groups, got %d: %v", len(multiGroupRT.Groups), multiGroupRT.Groups)
+	}
+	if multiGroupRT.Group != "gpu-workers" {
+		t.Fatalf("expected primary group to be first group 'gpu-workers', got '%s'", multiGroupRT.Group)
+	}
+	if !multiGroupRT.HasGroup("gpu-workers") || !multiGroupRT.HasGroup("storage-pool") || !multiGroupRT.HasGroup("prod-nodes") {
+		t.Fatalf("HasGroup should return true for all configured groups: %v", multiGroupRT.Groups)
+	}
+	if multiGroupRT.HasGroup("non-existent") {
+		t.Fatalf("HasGroup should return false for unassigned group")
+	}
+
+	// 逗号分隔字符串更新测试
+	wCommaGroups := diagnosisRequest(s, "PUT", "runtimes/"+runtimeID, adminToken, map[string]interface{}{
+		"group": "  cluster-a, cluster-b, cluster-c  ",
+	})
+	if wCommaGroups.Code != 200 {
+		t.Fatalf("failed comma group update: %d %s", wCommaGroups.Code, wCommaGroups.Body)
+	}
+	var commaRT model.DiagnosisRuntime
+	_ = json.Unmarshal(wCommaGroups.Body.Bytes(), &commaRT)
+	if len(commaRT.Groups) != 3 {
+		t.Fatalf("expected 3 comma parsed groups, got %d: %v", len(commaRT.Groups), commaRT.Groups)
+	}
+	if !commaRT.HasGroup("cluster-a") || !commaRT.HasGroup("cluster-b") || !commaRT.HasGroup("cluster-c") {
+		t.Fatalf("HasGroup should match all comma parsed groups: %v", commaRT.Groups)
+	}
+
+	t.Logf("✔ 执行环境标签与多分组管理、权限隔离、心跳保护与超长防呆测试 100%% 通过！")
 }

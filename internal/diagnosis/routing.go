@@ -305,7 +305,7 @@ func RuntimeUnavailable(agent model.DiagnosisAgent, runtimes []model.DiagnosisRu
 		groupFound := false
 		var groupReasons []string
 		for _, rt := range runtimes {
-			if rt.Group != agent.RuntimeGroup {
+			if !rt.HasGroup(agent.RuntimeGroup) {
 				continue
 			}
 			groupFound = true

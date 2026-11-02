@@ -228,3 +228,91 @@ func TestExecutionModelProxy_RuntimeGroupLoadBalancing(t *testing.T) {
 		t.Fatalf("streamExecutionModel timed out waiting for proxy response")
 	}
 }
+
+func TestRemoteAgent_RuntimeMultipleGroupsDispatch(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	h := sha256.Sum256([]byte("token-multi"))
+
+	// 注册一个同时属于 storage-pool 和 gpu-pool 两个分组的执行节点
+	rtMulti := model.DiagnosisRuntime{
+		ID:        "client-node-multi",
+		Group:     "storage-pool",
+		Groups:    []string{"storage-pool", "gpu-pool"},
+		Approved:  true,
+		LastSeen:  time.Now(),
+		TokenHash: hex.EncodeToString(h[:]),
+		Agents: []model.DiagnosisCapability{
+			{ID: "universal-tool", Available: true},
+		},
+		HostCapability: &model.HostExecutionCapability{MaxConcurrency: 4},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rtMulti); err != nil {
+		t.Fatalf("failed saving rtMulti: %v", err)
+	}
+
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{
+				ID:           "sre-lead",
+				Name:         "SRE Leader",
+				Instructions: "synthesis",
+				Executor:     "builtin",
+			},
+			{
+				ID:           "storage-agent",
+				Name:         "Storage Agent",
+				Instructions: "storage checks",
+				Executor:     "remote",
+				RuntimeGroup: "storage-pool",
+				ExecutorID:   "universal-tool",
+			},
+			{
+				ID:           "gpu-agent",
+				Name:         "GPU Agent",
+				Instructions: "gpu analysis",
+				Executor:     "remote",
+				RuntimeGroup: "gpu-pool",
+				ExecutorID:   "universal-tool",
+			},
+		},
+		SREAgentID: "sre-lead",
+		Bindings: []model.DiagnosisBinding{
+			{Component: "comp-storage", AgentID: "storage-agent"},
+			{Component: "comp-gpu", AgentID: "gpu-agent"},
+		},
+	}
+
+	job, err := diagnosis.NewJob("admin", "archive", "cluster storage and gpu issue", cfg)
+	if err != nil {
+		t.Fatalf("failed creating job: %v", err)
+	}
+	if err := s.store.CreateDiagnosis(job); err != nil {
+		t.Fatalf("failed saving job: %v", err)
+	}
+
+	// 验证：同一个节点 client-node-multi 能够认领指定 storage-pool 的任务
+	taskStorage, err := s.claimDiagnosis("client-node-multi")
+	if err != nil || taskStorage == nil {
+		t.Fatalf("expected storage task claimed by client-node-multi: task=%v, err=%v", taskStorage, err)
+	}
+	if taskStorage.Run.RuntimeID != "client-node-multi" {
+		t.Fatalf("expected runtime client-node-multi, got %s", taskStorage.Run.RuntimeID)
+	}
+
+	// 验证：同一个节点 client-node-multi 也能够同时认领指定 gpu-pool 的任务！
+	taskGPU, err := s.claimDiagnosis("client-node-multi")
+	if err != nil || taskGPU == nil {
+		t.Fatalf("expected gpu task claimed concurrently by client-node-multi: task=%v, err=%v", taskGPU, err)
+	}
+	if taskGPU.Run.RuntimeID != "client-node-multi" {
+		t.Fatalf("expected runtime client-node-multi, got %s", taskGPU.Run.RuntimeID)
+	}
+
+	// 两个任务的 Issue 属于不同分组的 Agent
+	if taskStorage.Issue.AgentID == taskGPU.Issue.AgentID {
+		t.Fatalf("expected distinct agent tasks from different runtime groups")
+	}
+
+	t.Logf("✔ 单执行环境多分组跨池调度与任务认领测试通过！")
+}

@@ -4314,12 +4314,28 @@
       el("ma-agent-design-status").textContent = "已回填审核通过的草稿。请检查后保存 Agent 配置。";
     },
 
+    getRuntimeGroups(runtime) {
+      if (!runtime) return [];
+      const list = [];
+      if (Array.isArray(runtime.groups)) {
+        runtime.groups.forEach(g => {
+          const trimmed = typeof g === "string" ? g.trim() : "";
+          if (trimmed && !list.includes(trimmed)) list.push(trimmed);
+        });
+      }
+      if (typeof runtime.group === "string" && runtime.group.trim()) {
+        const trimmed = runtime.group.trim();
+        if (!list.includes(trimmed)) list.push(trimmed);
+      }
+      return list;
+    },
+
     populateMultiAgentGroupSuggestions() {
       const rtGroupList = el("ma-agent-runtime-group-list");
       if (rtGroupList) {
         const groups = new Set();
         (this.multiAgentRuntimes || []).forEach(rt => {
-          if (rt.group && rt.group.trim()) groups.add(rt.group.trim());
+          this.getRuntimeGroups(rt).forEach(g => groups.add(g));
         });
         rtGroupList.replaceChildren();
         groups.forEach(g => {
@@ -4388,8 +4404,9 @@
         const rtName = runtime?.name || id;
         const isSelected = chosen.includes(id);
 
+        const allGroups = this.getRuntimeGroups(runtime);
         if (select) {
-          const groupPrefix = runtime?.group ? `[${runtime.group}] ` : "";
+          const groupPrefix = allGroups.length > 0 ? `[${allGroups.join(", ")}] ` : "";
           const option = text("option", `${groupPrefix}${rtName} · ${isApproved ? "已批准" : "未批准 / 不可用"} · ${id}`);
           option.value = id;
           option.selected = isSelected;
@@ -4409,13 +4426,13 @@
 
           const labelSpan = text("span", rtName);
           labelSpan.className = "ma-cb-label";
-          if (runtime?.group) {
+          allGroups.forEach(g => {
             const grp = document.createElement("span");
             grp.className = "badge";
             grp.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 10px; margin-left: 6px; padding: 1px 5px;";
-            grp.textContent = `📁 ${runtime.group}`;
+            grp.textContent = `📁 ${g}`;
             labelSpan.appendChild(grp);
-          }
+          });
           if (Array.isArray(runtime?.tags)) {
             runtime.tags.forEach(t => {
               const tagEl = document.createElement("span");
@@ -4486,7 +4503,7 @@
           entry.providers.push({
             runtimeId: runtime.id,
             runtimeName: runtime.name || runtime.id,
-            group: (runtime.group || "").trim(),
+            groups: this.getRuntimeGroups(runtime),
             approved: Boolean(runtime.approved),
             available: Boolean(cap.available),
           });
@@ -4501,7 +4518,7 @@
 
         let scopeLabel = "";
         if (currentGroup) {
-          const groupProviders = entry.providers.filter(p => p.group === currentGroup);
+          const groupProviders = entry.providers.filter(p => p.groups.includes(currentGroup));
           const groupReady = groupProviders.filter(p => p.approved && p.available);
           if (groupProviders.length > 0) {
             scopeLabel = `[组 ${currentGroup}: ${groupReady.length}/${groupProviders.length} 节点就绪]`;
@@ -4573,7 +4590,7 @@
         if (found) {
           matchingProviders.push({
             name: runtime.name || runtime.id,
-            group: (runtime.group || "").trim(),
+            groups: this.getRuntimeGroups(runtime),
             ready: Boolean(runtime.approved),
           });
         }
@@ -4587,7 +4604,7 @@
       const readyProviders = matchingProviders.filter(p => p.ready);
       const names = readyProviders.map(p => p.name).join("、") || matchingProviders.map(p => p.name).join("、");
       if (currentGroup) {
-        const groupMatch = matchingProviders.filter(p => p.group === currentGroup && p.ready);
+        const groupMatch = matchingProviders.filter(p => p.groups.includes(currentGroup) && p.ready);
         if (groupMatch.length > 0) {
           hint.textContent = `💡 工具「${val}」在「${currentGroup}」组内 ${groupMatch.length} 个就绪节点支持，全自动抢占式负载均衡。`;
         } else {
@@ -5193,9 +5210,11 @@
         noneOption.value = "__none__";
         groupSelect.append(allOption, noneOption);
 
-        const groups = Array.from(new Set(runtimes.map(r => r.group?.trim()).filter(Boolean))).sort();
+        const allGroupSet = new Set();
+        runtimes.forEach(r => this.getRuntimeGroups(r).forEach(g => allGroupSet.add(g)));
+        const groups = Array.from(allGroupSet).sort();
         groups.forEach(g => {
-          const count = runtimes.filter(r => r.group?.trim() === g).length;
+          const count = runtimes.filter(r => this.getRuntimeGroups(r).includes(g)).length;
           const opt = text("option", `${g} (${count})`);
           opt.value = g;
           groupSelect.append(opt);
@@ -5227,10 +5246,11 @@
       const searchKw = (el("ma-runtime-filter-search")?.value || "").trim().toLowerCase();
 
       const filtered = runtimes.filter(runtime => {
+        const rtGroups = this.getRuntimeGroups(runtime);
         if (groupFilter === "__none__") {
-          if (runtime.group && runtime.group.trim()) return false;
+          if (rtGroups.length > 0) return false;
         } else if (groupFilter) {
-          if (runtime.group?.trim() !== groupFilter) return false;
+          if (!rtGroups.includes(groupFilter)) return false;
         }
 
         if (tagFilter) {
@@ -5241,7 +5261,8 @@
         if (searchKw) {
           const agentStr = (runtime.agents || []).map(a => `${a.name} ${a.id} ${a.kind}`).join(" ").toLowerCase();
           const tagStr = (runtime.tags || []).join(" ").toLowerCase();
-          const matchStr = `${runtime.name || ""} ${runtime.id || ""} ${runtime.group || ""} ${runtime.platform || ""} ${tagStr} ${agentStr}`.toLowerCase();
+          const groupStr = rtGroups.join(" ").toLowerCase();
+          const matchStr = `${runtime.name || ""} ${runtime.id || ""} ${groupStr} ${runtime.platform || ""} ${tagStr} ${agentStr}`.toLowerCase();
           if (!matchStr.includes(searchKw)) return false;
         }
         return true;
@@ -5284,13 +5305,16 @@
         const badgesWrap = document.createElement("div");
         badgesWrap.style.cssText = "display: flex; flex-wrap: wrap; gap: 4px; align-items: center;";
 
-        if (runtime.group) {
-          const grpBadge = document.createElement("span");
-          grpBadge.className = "badge";
-          grpBadge.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); font-size: 11px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 3px;";
-          grpBadge.textContent = `📁 ${runtime.group}`;
-          grpBadge.title = `分组: ${runtime.group}`;
-          badgesWrap.appendChild(grpBadge);
+        const rtGroups = this.getRuntimeGroups(runtime);
+        if (rtGroups.length > 0) {
+          rtGroups.forEach(g => {
+            const grpBadge = document.createElement("span");
+            grpBadge.className = "badge";
+            grpBadge.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); font-size: 11px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 3px;";
+            grpBadge.textContent = `📁 ${g}`;
+            grpBadge.title = `分组: ${g}`;
+            badgesWrap.appendChild(grpBadge);
+          });
         }
 
         if (Array.isArray(runtime.tags) && runtime.tags.length > 0) {
@@ -5303,7 +5327,7 @@
           });
         }
 
-        if (!runtime.group && (!runtime.tags || runtime.tags.length === 0)) {
+        if (rtGroups.length === 0 && (!runtime.tags || runtime.tags.length === 0)) {
           const unassigned = document.createElement("span");
           unassigned.style.cssText = "color: var(--text-dim); font-size: 11px;";
           unassigned.textContent = "未设置";
@@ -5407,10 +5431,14 @@
       if (metaEl) metaEl.textContent = `${runtime.platform || "未知平台"} · 客户端 ${runtime.client_version || "未知版本"} · ${runtime.online ? "在线" : "离线"}`;
 
       const groupInput = el("modal-rt-group");
-      if (groupInput) groupInput.value = runtime.group || "";
+      const rtGroups = this.getRuntimeGroups(runtime);
+      if (groupInput) groupInput.value = rtGroups.join(", ");
+      this.updateRuntimeGroupsPreview();
 
       // 提取已有分组供 datalist 和快捷药丸使用
-      const groups = Array.from(new Set((this.multiAgentRuntimes || []).map(r => r.group?.trim()).filter(Boolean))).sort();
+      const allGroupSet = new Set();
+      (this.multiAgentRuntimes || []).forEach(r => this.getRuntimeGroups(r).forEach(g => allGroupSet.add(g)));
+      const groups = Array.from(allGroupSet).sort();
       const datalist = el("modal-rt-group-list");
       if (datalist) {
         datalist.replaceChildren();
@@ -5427,15 +5455,15 @@
         if (groups.length > 0) {
           const tip = document.createElement("span");
           tip.style.cssText = "font-size: 11px; color: var(--text-dim); margin-right: 4px;";
-          tip.textContent = "已有分组快捷填入:";
+          tip.textContent = "已有分组快捷追加:";
           suggestionsWrap.appendChild(tip);
           groups.forEach(g => {
             const btn = document.createElement("button");
             btn.type = "button";
             btn.className = "btn btn-secondary btn-xs";
             btn.style.cssText = "font-size: 10px; padding: 1px 6px;";
-            btn.textContent = `📁 ${g}`;
-            btn.onclick = () => { if (groupInput) groupInput.value = g; };
+            btn.textContent = `+ 📁 ${g}`;
+            btn.onclick = () => { this.appendRuntimeGroup(g); };
             suggestionsWrap.appendChild(btn);
           });
         }
@@ -5449,6 +5477,45 @@
       if (errEl) { errEl.textContent = ""; errEl.style.display = "none"; }
 
       this.openModal("modal-runtime-tags");
+    },
+
+    updateRuntimeGroupsPreview() {
+      const input = el("modal-rt-group");
+      const preview = el("modal-rt-groups-preview");
+      if (!preview) return;
+      preview.replaceChildren();
+
+      const raw = input?.value || "";
+      const groups = Array.from(new Set(raw.split(/[,\s，]+/).map(g => g.trim()).filter(Boolean)));
+      if (groups.length === 0) {
+        const span = document.createElement("span");
+        span.style.cssText = "color: var(--text-dim); font-size: 11px;";
+        span.textContent = "无分组";
+        preview.appendChild(span);
+        return;
+      }
+
+      groups.forEach(g => {
+        const badge = document.createElement("span");
+        badge.className = "badge";
+        badge.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.3); font-size: 10px; padding: 2px 6px; display: inline-flex; align-items: center; gap: 4px;";
+        badge.textContent = `📁 ${g}`;
+        preview.appendChild(badge);
+      });
+    },
+
+    appendRuntimeGroup(groupName) {
+      const input = el("modal-rt-group");
+      if (!input) return;
+      const g = (groupName || "").trim();
+      if (!g) return;
+      const current = input.value.trim();
+      const existing = current.split(/[,\s，]+/).map(item => item.trim()).filter(Boolean);
+      if (!existing.includes(g)) {
+        existing.push(g);
+        input.value = existing.join(", ");
+        this.updateRuntimeGroupsPreview();
+      }
     },
 
     updateRuntimeTagsPreview() {
@@ -5490,7 +5557,9 @@
 
     async saveRuntimeGroupAndTags() {
       if (!this._editingRuntimeID) return;
-      const group = (el("modal-rt-group")?.value || "").trim();
+      const groupRaw = (el("modal-rt-group")?.value || "").trim();
+      const groups = Array.from(new Set(groupRaw.split(/[,\s，]+/).map(g => g.trim()).filter(Boolean)));
+      const group = groups.length > 0 ? groups[0] : "";
       const tagsRaw = el("modal-rt-tags")?.value || "";
       const tags = Array.from(new Set(tagsRaw.split(/[,\s，]+/).map(t => t.trim()).filter(Boolean)));
 
@@ -5500,7 +5569,7 @@
       if (errEl) { errEl.textContent = ""; errEl.style.display = "none"; }
 
       try {
-        await this.multiAgentRequest("runtimes/" + this._editingRuntimeID, "PUT", { group, tags });
+        await this.multiAgentRequest("runtimes/" + this._editingRuntimeID, "PUT", { groups, group, tags });
         this.closeModal("modal-runtime-tags");
         await this.loadMultiAgentRuntimes();
         this.showNotification("执行环境分组与标签已成功保存", "success");

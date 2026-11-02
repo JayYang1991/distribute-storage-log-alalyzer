@@ -588,6 +588,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		var body struct {
 			Approved *bool    `json:"approved,omitempty"`
 			Group    *string  `json:"group,omitempty"`
+			Groups   []string `json:"groups,omitempty"`
 			Tags     []string `json:"tags,omitempty"`
 			Name     *string  `json:"name,omitempty"`
 		}
@@ -606,12 +607,41 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 						rt.ApprovedToken = token
 					}
 				}
-				if body.Group != nil {
-					grp := strings.TrimSpace(*body.Group)
-					if len(grp) > 64 {
-						grp = grp[:64]
+				if body.Groups != nil || body.Group != nil {
+					var rawList []string
+					if body.Groups != nil {
+						rawList = body.Groups
+					} else if body.Group != nil {
+						rawList = strings.FieldsFunc(*body.Group, func(c rune) bool {
+							return c == ',' || c == '，' || c == ' '
+						})
 					}
-					rt.Group = grp
+					cleanedGroups := make([]string, 0, len(rawList))
+					seenGroup := make(map[string]bool)
+					for _, g := range rawList {
+						g = strings.TrimSpace(g)
+						if g == "" {
+							continue
+						}
+						if len(g) > 64 {
+							g = g[:64]
+						}
+						lower := strings.ToLower(g)
+						if seenGroup[lower] {
+							continue
+						}
+						seenGroup[lower] = true
+						cleanedGroups = append(cleanedGroups, g)
+						if len(cleanedGroups) >= 20 {
+							break
+						}
+					}
+					rt.Groups = cleanedGroups
+					if len(cleanedGroups) > 0 {
+						rt.Group = cleanedGroups[0]
+					} else {
+						rt.Group = ""
+					}
 				}
 				if body.Tags != nil {
 					cleanedTags := make([]string, 0, len(body.Tags))

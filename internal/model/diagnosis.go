@@ -1,6 +1,7 @@
 package model
 
 import (
+	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/logdata"
@@ -542,6 +543,7 @@ type DiagnosisRuntime struct {
 	ID                  string                   `json:"id"`
 	Name                string                   `json:"name"`
 	Group               string                   `json:"group,omitempty"`
+	Groups              []string                 `json:"groups,omitempty"`
 	Tags                []string                 `json:"tags,omitempty"`
 	Approved            bool                     `json:"approved"`
 	Online              bool                     `json:"online"`
@@ -553,6 +555,40 @@ type DiagnosisRuntime struct {
 	ClientVersion       string                   `json:"client_version,omitempty"`
 	Agents              []DiagnosisCapability    `json:"agents,omitempty"`
 	HostCapability      *HostExecutionCapability `json:"host_capability,omitempty"`
+}
+
+// HasGroup 检查当前执行环境是否属于指定分组（不区分大小写与首尾空格）
+func (r DiagnosisRuntime) HasGroup(targetGroup string) bool {
+	target := strings.TrimSpace(targetGroup)
+	if target == "" {
+		return false
+	}
+	for _, g := range r.AllGroups() {
+		if strings.EqualFold(g, target) {
+			return true
+		}
+	}
+	return false
+}
+
+// AllGroups 返回当前执行环境所属的去重分组列表（已去除首尾空格）
+func (r DiagnosisRuntime) AllGroups() []string {
+	seen := make(map[string]bool)
+	var list []string
+	add := func(g string) {
+		trimmed := strings.TrimSpace(g)
+		if trimmed != "" && !seen[strings.ToLower(trimmed)] {
+			seen[strings.ToLower(trimmed)] = true
+			list = append(list, trimmed)
+		}
+	}
+	for _, g := range r.Groups {
+		add(g)
+	}
+	if r.Group != "" {
+		add(r.Group)
+	}
+	return list
 }
 
 type DiagnosisCapability struct {

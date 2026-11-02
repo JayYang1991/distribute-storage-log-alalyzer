@@ -6874,12 +6874,18 @@
 
         <div>
           <label for="modal-rt-group" class="form-label" style="font-weight: 600; font-size: 13px; display: flex; justify-content: space-between; margin-bottom: 4px;">
-            <span>环境所属分组 (Group)</span>
-            <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">用于物理机房/集群/用途归类</span>
+            <span>环境所属分组 (Groups)</span>
+            <span style="font-size: 11px; font-weight: normal; color: var(--text-dim);">支持设置多个分组，用逗号或空格隔开</span>
           </label>
-          <input type="text" id="modal-rt-group" class="form-control" list="modal-rt-group-list" placeholder="例如：生产集群、离线沙箱、华东机房等（可留空）" maxlength="64">
+          <input type="text" id="modal-rt-group" class="form-control" list="modal-rt-group-list" placeholder="例如：生产集群, gpu-workers, 华东机房（支持多个，可留空）" maxlength="256" oninput="app.updateRuntimeGroupsPreview()">
           <datalist id="modal-rt-group-list"></datalist>
-          <div id="modal-rt-group-suggestions" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px;"></div>
+          <div style="margin-top: 6px;">
+            <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 4px;">分组预览：</div>
+            <div id="modal-rt-groups-preview" style="display: flex; gap: 6px; flex-wrap: wrap; min-height: 24px; align-items: center;">
+              <span style="color: var(--text-dim); font-size: 11px;">无分组</span>
+            </div>
+          </div>
+          <div id="modal-rt-group-suggestions" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;"></div>
         </div>
 
         <div>

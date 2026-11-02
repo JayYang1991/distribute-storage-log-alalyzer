@@ -159,12 +159,12 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				}
 			}
 		}
-		callingRTGroup := ""
+		var callingRTGroups []string
 		if callingRT != nil {
-			callingRTGroup = callingRT.Group
+			callingRTGroups = callingRT.AllGroups()
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.ClaimWithConcurrencyAndGroup(j, runtime, callingRTGroup, now, maxConcurrency, jobCapabilities)
+		r, e := diagnosis.ClaimWithConcurrencyAndGroups(j, runtime, callingRTGroups, now, maxConcurrency, jobCapabilities)
 		if e != nil {
 			if e == diagnosis.ErrConflict {
 				continue
@@ -179,7 +179,7 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		}
 		var task *diagnosis.Task
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.ClaimWithConcurrencyAndGroup(job, runtime, callingRTGroup, now, maxConcurrency, jobCapabilities)
+			r, e := diagnosis.ClaimWithConcurrencyAndGroups(job, runtime, callingRTGroups, now, maxConcurrency, jobCapabilities)
 			if e != nil {
 				return e
 			}

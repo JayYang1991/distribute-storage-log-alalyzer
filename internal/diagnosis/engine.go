@@ -347,6 +347,16 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 // ClaimWithConcurrencyAndGroup admits a ready issue for the specified runtime and runtime group,
 // honoring runtime capacity, pool memberships, and retry affinity / anti-affinity policies.
 func ClaimWithConcurrencyAndGroup(j *model.DiagnosisJob, runtime, runtimeGroup string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
+	var groups []string
+	if strings.TrimSpace(runtimeGroup) != "" {
+		groups = []string{strings.TrimSpace(runtimeGroup)}
+	}
+	return ClaimWithConcurrencyAndGroups(j, runtime, groups, now, maxConcurrency, capabilities...)
+}
+
+// ClaimWithConcurrencyAndGroups admits a ready issue for the specified runtime and multiple runtime groups,
+// honoring runtime capacity, multiple pool memberships, and retry affinity / anti-affinity policies.
+func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtimeGroups []string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	Reap(j, now)
 	if maxConcurrency <= 0 {
 		maxConcurrency = 1
@@ -374,8 +384,13 @@ func ClaimWithConcurrencyAndGroup(j *model.DiagnosisJob, runtime, runtimeGroup s
 					break
 				}
 			}
-			if a.RuntimeGroup != "" && runtimeGroup != "" && a.RuntimeGroup == runtimeGroup {
-				allowed = true
+			if a.RuntimeGroup != "" && len(runtimeGroups) > 0 {
+				for _, rg := range runtimeGroups {
+					if strings.EqualFold(strings.TrimSpace(a.RuntimeGroup), strings.TrimSpace(rg)) {
+						allowed = true
+						break
+					}
+				}
 			}
 		}
 		if a.Executor == "remote" && a.ExecutorID != "" {

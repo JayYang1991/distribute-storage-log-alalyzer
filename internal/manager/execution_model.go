@@ -94,7 +94,7 @@ func (s *Server) executionRuntime(cfg model.AIConfig, online bool) error {
 	if cfg.RuntimeGroup != "" {
 		hasGroup := false
 		for _, rt := range runtimes {
-			if rt.Group != cfg.RuntimeGroup {
+			if !rt.HasGroup(cfg.RuntimeGroup) {
 				continue
 			}
 			hasGroup = true
@@ -353,7 +353,7 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 				matchRuntime = true
 				canStream = cs
 			}
-		} else if request.runtimeID == "" && request.runtimeGroup != "" && rt.Group != "" && request.runtimeGroup == rt.Group {
+		} else if request.runtimeID == "" && request.runtimeGroup != "" && rt.HasGroup(request.runtimeGroup) {
 			ok, cs := runtimeSupportsModelConfig(rt, request.cfg, true)
 			if ok {
 				matchRuntime = true
