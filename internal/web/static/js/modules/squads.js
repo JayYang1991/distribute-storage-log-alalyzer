@@ -65,66 +65,40 @@
       };
     },
 
-    async loadGlobalSquadTasks() {
-      clearTimeout(this.globalSquadTimer);
-      const user = this.currentUser;
-      const sequence = this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
-      const current = () => this.activeTab === "squad-tasks" && this.currentUser === user && this.globalSquadLoadSequence === sequence;
-      try {
-        const jobs = await this.multiAgentRequest("squad-tasks");
-        if (!current()) return;
-        this.globalSquadJobs = jobs;
-        el("global-squad-message").textContent = `共 ${jobs.length} 个任务 · 自动刷新中`;
-        this.renderGlobalSquadTasks(true);
-      } catch (error) {
-        if (!current()) return;
-        this.globalSquadJobs = [];
-        this.renderGlobalSquadTasks(true);
-        el("global-squad-message").textContent = "任务加载失败：" + error.message;
-      }
-      if (current()) this.globalSquadTimer = setTimeout(() => this.loadGlobalSquadTasks(), 5000);
-    },
-
-    renderGlobalSquadTasks(keepPage = false) {
-      const status = el("global-squad-status").value;
-      const query = el("global-squad-search").value.trim().toLowerCase();
-      const jobs = (this.globalSquadJobs || []).filter(job => (!status || job.status === status) && [job.title, job.squad?.name, job.owner, job.id].join(" ").toLowerCase().includes(query));
-      const pages = Math.max(1, Math.ceil(jobs.length / 25));
-      this.globalSquadPage = keepPage ? Math.max(0, Math.min(this.globalSquadPage || 0, pages - 1)) : 0;
-      const list = el("global-squad-list"); list.replaceChildren();
-      if (!jobs.length) list.append(text("p", "暂无符合条件的小队任务。"));
-      jobs.slice(this.globalSquadPage * 25, (this.globalSquadPage + 1) * 25).forEach(job => {
-        const card = document.createElement("div"); card.className = "card card-body";
-        card.append(text("h4", job.title || job.id), text("p", `${job.squad?.name || "小队"} · ${states[job.status] || job.status} · 创建者：${job.owner || "未知"}`));
-        const dur = this.formatTaskDuration(job);
-        const durText = dur.text !== "-" ? ` · ⏱️ 耗时：${dur.text}` : "";
-        card.append(text("p", `创建时间：${job.created_at ? new Date(job.created_at).toLocaleString() : "未知"}${durText} · ${job.archive_id ? "归档：" + job.archive_id : "通用任务"} · ${job.id}`));
-        const actions = document.createElement("div"); actions.className = "ma-actions";
-        actions.append(button("查看看板与结果", () => this.openSquadWorkbench(job.id)));
-        if (job.can_manage && this.canManageSquadTask(job)) {
-          if (["in_progress", "blocked"].includes(job.status)) actions.append(button("停止任务", () => this.manageGlobalSquadTask(job, "stop")));
-          actions.append(button("删除任务", () => this.manageGlobalSquadTask(job, "delete")));
-        }
-        card.append(actions); list.append(card);
-      });
-      el("global-squad-page").textContent = `第 ${this.globalSquadPage + 1} / ${pages} 页 · 筛选后 ${jobs.length} 个任务`;
-      el("global-squad-prev").disabled = this.globalSquadPage === 0;
-      el("global-squad-next").disabled = this.globalSquadPage >= pages - 1;
-    },
-
-    changeGlobalSquadPage(delta) {
-      this.globalSquadPage = (this.globalSquadPage || 0) + delta;
-      this.renderGlobalSquadTasks(true);
-    },
-
-    async manageGlobalSquadTask(job, action) {
+    async manageSquadTask(job, action) {
       if (!this.canManageSquadTask(job)) return;
       const label = action === "delete" ? "删除" : "停止";
       if (!confirm(`确认${label}任务“${job.title || job.id}”？${action === "delete" ? "删除后无法恢复。" : ""}`)) return;
       try {
         await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : "/cancel"}`, action === "delete" ? "DELETE" : "POST");
-        await this.loadGlobalSquadTasks();
-      } catch (error) { el("global-squad-message").textContent = label + "失败：" + error.message; }
+        if (typeof this.showNotification === "function") {
+          this.showNotification(`任务已${label}`, "success");
+        }
+        await this.loadSquadTasks();
+      } catch (error) {
+        const msg = el("ma-squad-task-message");
+        if (msg) msg.textContent = label + "失败：" + error.message;
+        else if (typeof this.showNotification === "function") {
+          this.showNotification(label + "失败：" + error.message, "danger");
+        }
+      }
+    },
+
+    // 兼容层别名：保留对历史全局调用的兼容转发
+    async loadGlobalSquadTasks() {
+      return this.loadSquadTasks();
+    },
+
+    renderGlobalSquadTasks(keepPage = false) {
+      return this.filterSquadTasksTable(keepPage);
+    },
+
+    changeGlobalSquadPage(delta) {
+      return this.changeSquadTasksPage(delta);
+    },
+
+    manageGlobalSquadTask(job, action) {
+      return this.manageSquadTask(job, action);
     },
 
     renderSquadAcceptance(job) {
@@ -643,11 +617,15 @@
           this.squadTaskJob = job; this.renderSquadTask(job);
         }
         el("ma-squad-task-message").textContent = "";
-        if (jobs.some(job => job.status === "in_progress")) this.squadTaskTimer = setTimeout(() => this.loadSquadTasks(), 2000);
+        if (jobs.some(job => job.status === "in_progress")) {
+          this.squadTaskTimer = setTimeout(() => this.loadSquadTasks(), 2000);
+        } else if (isVisible()) {
+          this.squadTaskTimer = setTimeout(() => this.loadSquadTasks(), 5000);
+        }
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 
-    filterSquadTasksTable() {
+    filterSquadTasksTable(keepPage = false) {
       const searchEl = el("ma-squad-tasks-search");
       const statusEl = el("ma-squad-tasks-filter-status");
       const query = (searchEl?.value || "").trim().toLowerCase();
@@ -663,7 +641,39 @@
         return true;
       });
 
-      this.renderSquadTasksTable(filtered);
+      this._filteredSquadJobs = filtered;
+      const pageSize = this.squadTasksPageSize || 25;
+      const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
+      this.squadTasksPage = keepPage ? Math.max(0, Math.min(this.squadTasksPage || 0, totalPages - 1)) : 0;
+
+      const pageJobs = filtered.slice(this.squadTasksPage * pageSize, (this.squadTasksPage + 1) * pageSize);
+
+      const pageEl = el("ma-squad-tasks-page");
+      if (pageEl) {
+        pageEl.textContent = `第 ${this.squadTasksPage + 1} / ${totalPages} 页 · 筛选后 ${filtered.length} 个任务`;
+      }
+      const prevBtn = el("ma-squad-tasks-prev");
+      if (prevBtn) prevBtn.disabled = this.squadTasksPage === 0;
+      const nextBtn = el("ma-squad-tasks-next");
+      if (nextBtn) nextBtn.disabled = this.squadTasksPage >= totalPages - 1;
+
+      const paginationBar = el("ma-squad-tasks-pagination");
+      if (paginationBar) {
+        paginationBar.style.display = allJobs.length > 0 ? "flex" : "none";
+      }
+
+      this.renderSquadTasksTable(pageJobs);
+    },
+
+    changeSquadTasksPage(delta) {
+      this.squadTasksPage = (this.squadTasksPage || 0) + delta;
+      this.filterSquadTasksTable(true);
+    },
+
+    changeSquadTasksPageSize(size) {
+      this.squadTasksPageSize = parseInt(size, 10) || 25;
+      this.squadTasksPage = 0;
+      this.filterSquadTasksTable(false);
     },
 
     renderSquadTasksTable(jobs) {
@@ -709,7 +719,7 @@
         tdId.append(code);
         tr.append(tdId);
 
-        // 2. Title & description
+        // 2. Title & description & owner
         const tdTitle = document.createElement("td");
         tdTitle.style.padding = "8px 12px";
         tdTitle.style.verticalAlign = "middle";
@@ -721,19 +731,37 @@
         titleLink.textContent = job.title || job.symptom || job.id;
         titleLink.onclick = () => this.openSquadWorkbench(job.id);
         tdTitle.append(titleLink);
+
+        const metaRow = document.createElement("div");
+        metaRow.style.display = "flex";
+        metaRow.style.alignItems = "center";
+        metaRow.style.gap = "6px";
+        metaRow.style.marginTop = "2px";
+        metaRow.style.flexWrap = "wrap";
+
+        const ownerSpan = document.createElement("span");
+        ownerSpan.className = "badge";
+        ownerSpan.style.fontSize = "10.5px";
+        ownerSpan.style.padding = "1px 5px";
+        ownerSpan.style.background = "rgba(255, 255, 255, 0.05)";
+        ownerSpan.style.color = "var(--text-muted)";
+        ownerSpan.textContent = "👤 " + (job.owner || "未知");
+        ownerSpan.title = "创建者: " + (job.owner || "未知");
+        metaRow.append(ownerSpan);
+
         if (job.description) {
           const desc = document.createElement("div");
           desc.style.fontSize = "11px";
           desc.style.color = "var(--text-muted)";
-          desc.style.marginTop = "2px";
           desc.style.maxWidth = "280px";
           desc.style.whiteSpace = "nowrap";
           desc.style.overflow = "hidden";
           desc.style.textOverflow = "ellipsis";
           desc.title = job.description;
           desc.textContent = job.description;
-          tdTitle.append(desc);
+          metaRow.append(desc);
         }
+        tdTitle.append(metaRow);
         tr.append(tdTitle);
 
         // 3. Squad
@@ -784,6 +812,10 @@
           statusSpan.style.background = "rgba(14, 165, 233, 0.15)";
           statusSpan.style.color = "#0284c7";
           statusSpan.textContent = "⚪ 已交付";
+        } else if (job.status === "todo") {
+          statusSpan.style.background = "rgba(168, 85, 247, 0.15)";
+          statusSpan.style.color = "#c084fc";
+          statusSpan.textContent = "⏳ 待执行";
         } else if (job.status === "failed") {
           statusSpan.style.background = "rgba(239, 68, 68, 0.15)";
           statusSpan.style.color = "#ef4444";
@@ -792,6 +824,10 @@
           statusSpan.style.background = "rgba(245, 158, 11, 0.15)";
           statusSpan.style.color = "#f59e0b";
           statusSpan.textContent = "⚠️ 阻塞";
+        } else if (job.status === "cancelled") {
+          statusSpan.style.background = "rgba(107, 114, 128, 0.15)";
+          statusSpan.style.color = "#9ca3af";
+          statusSpan.textContent = "⏹️ 已停止";
         } else {
           statusSpan.style.background = "rgba(156, 163, 175, 0.15)";
           statusSpan.style.color = "#9ca3af";
@@ -843,7 +879,7 @@
         tdTime.textContent = job.created_at ? new Date(job.created_at).toLocaleString() : "未知";
         tr.append(tdTime);
 
-        // 7. Operations
+        // 8. Operations
         const tdOps = document.createElement("td");
         tdOps.style.padding = "8px 12px";
         tdOps.style.verticalAlign = "middle";
@@ -852,6 +888,7 @@
         opsWrap.style.display = "flex";
         opsWrap.style.gap = "6px";
         opsWrap.style.justifyContent = "center";
+        opsWrap.style.alignItems = "center";
 
         const btnWorkbench = button("看板与讨论", () => this.openSquadWorkbench(job.id));
         btnWorkbench.className = "btn btn-secondary btn-xs";
@@ -869,6 +906,59 @@
         btnSummary.style.padding = "2px 8px";
         btnSummary.style.fontSize = "11px";
         opsWrap.append(btnSummary);
+
+        // ⋮ 更多操作下拉菜单 (仅具备 can_manage 权限的用户可见)
+        if (job.can_manage && this.canManageSquadTask(job)) {
+          const dropdownWrap = document.createElement("div");
+          dropdownWrap.className = "squad-dropdown-container";
+
+          const btnMore = document.createElement("button");
+          btnMore.className = "btn btn-secondary btn-xs";
+          btnMore.style.padding = "2px 6px";
+          btnMore.style.fontSize = "11px";
+          btnMore.title = "更多管理操作";
+          btnMore.textContent = "⋮";
+
+          const dropdownMenu = document.createElement("div");
+          dropdownMenu.className = "squad-dropdown-menu";
+
+          if (["in_progress", "blocked"].includes(job.status)) {
+            const itemStop = document.createElement("button");
+            itemStop.className = "squad-dropdown-item";
+            itemStop.textContent = "停止任务";
+            itemStop.onclick = (e) => {
+              if (e && e.stopPropagation) e.stopPropagation();
+              dropdownMenu.classList.remove("show");
+              this.manageSquadTask(job, "stop");
+            };
+            dropdownMenu.append(itemStop);
+          }
+
+          const itemDelete = document.createElement("button");
+          itemDelete.className = "squad-dropdown-item danger";
+          itemDelete.textContent = "删除任务";
+          itemDelete.onclick = (e) => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            dropdownMenu.classList.remove("show");
+            this.manageSquadTask(job, "delete");
+          };
+          dropdownMenu.append(itemDelete);
+
+          btnMore.onclick = (e) => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            const wasShown = dropdownMenu.classList.contains("show");
+            if (typeof document !== "undefined" && document.querySelectorAll) {
+              document.querySelectorAll(".squad-dropdown-menu.show").forEach(m => m.classList.remove("show"));
+            }
+            if (!wasShown) {
+              dropdownMenu.classList.add("show");
+            }
+          };
+
+          dropdownWrap.append(btnMore);
+          dropdownWrap.append(dropdownMenu);
+          opsWrap.append(dropdownWrap);
+        }
 
         tdOps.append(opsWrap);
         tr.append(tdOps);

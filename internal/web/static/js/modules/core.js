@@ -991,6 +991,7 @@ const app = {
     }
 
     if (tabName !== "rules" && tabName !== "ai-center") this.closeMultiAgentCenter?.();
+    clearTimeout(this.squadTaskTimer);
     clearTimeout(this.globalSquadTimer);
     this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
     this.activeTab = tabName;
@@ -1048,7 +1049,7 @@ const app = {
       if (typeof this.populateSquadTaskArchives === "function") {
         this.populateSquadTaskArchives();
       }
-      return this.loadGlobalSquadTasks();
+      return;
     } else if (tabName === "ai-center") {
       return this.switchAICenterSubTab(this.activeAICenterSubTab || 'ai-knowledge');
     } else if (tabName === "audit") {

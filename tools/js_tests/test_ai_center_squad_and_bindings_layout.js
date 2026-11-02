@@ -37,11 +37,12 @@ async function run() {
   assert.ok(squadPane.includes('app.openCreateSquadTaskModal(\'\')'), 'squad pane must include new squad task action');
   assert.ok(squadPane.includes('id="ma-squad-task-detail"'), 'squad pane must include task detail card');
 
-  // Must preserve global tasks compatibility elements
-  assert.ok(squadPane.includes('id="global-squad-status"'), 'squad pane must retain global-squad-status');
-  assert.ok(squadPane.includes('id="global-squad-search"'), 'squad pane must retain global-squad-search');
-  assert.ok(squadPane.includes('id="global-squad-list"'), 'squad pane must retain global-squad-list');
-  assert.ok(squadPane.includes('id="global-squad-message"'), 'squad pane must retain global-squad-message');
+  // Unified task table pagination & removed deprecated details section
+  assert.ok(squadPane.includes('id="ma-squad-tasks-prev"'), 'squad pane must include task prev button');
+  assert.ok(squadPane.includes('id="ma-squad-tasks-next"'), 'squad pane must include task next button');
+  assert.ok(squadPane.includes('id="ma-squad-tasks-page"'), 'squad pane must include task page indicator');
+  assert.ok(squadPane.includes('id="ma-squad-tasks-page-size"'), 'squad pane must include task page size selector');
+  assert.ok(!squadPane.includes('id="global-squad-list"'), 'squad pane must remove deprecated global-squad-list details');
 
   // 3. Verify Agent 与协作 tabs: "小队与任务" removed from multi-agent-admin
   const multiAgentAdminMatch = html.match(/<div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin"[\s\S]*?id="rules-view-runtimes"/);

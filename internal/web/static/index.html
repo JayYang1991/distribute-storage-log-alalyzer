@@ -1656,13 +1656,15 @@
               <div class="card-body" style="padding: 12px 14px;">
                 <!-- 搜索与筛选工具栏 -->
                 <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
-                  <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 快速搜索任务标题、ID、小队..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
+                  <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 快速搜索任务标题、ID、小队、归档、创建者..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
                   <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 140px; font-size: 12px; padding: 5px 10px;">
                     <option value="all">全部执行状态</option>
                     <option value="in_progress">🟢 执行中</option>
                     <option value="done">⚪ 已完成</option>
+                    <option value="todo">⏳ 待执行</option>
+                    <option value="blocked">⚠️ 等待人工处理 (阻塞)</option>
                     <option value="failed">🔴 失败</option>
-                    <option value="blocked">⚠️ 阻塞</option>
+                    <option value="cancelled">⏹️ 已停止</option>
                   </select>
                 </div>
                 <!-- 表格容器 -->
@@ -1677,7 +1679,7 @@
                         <th style="padding: 8px 12px; width: 90px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态</th>
                         <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行耗时</th>
                         <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">创建时间</th>
-                        <th style="padding: 8px 12px; width: 190px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
+                        <th style="padding: 8px 12px; width: 200px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
                       </tr>
                     </thead>
                     <tbody id="ma-squad-tasks">
@@ -1688,6 +1690,23 @@
                     <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
                     <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
                     <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
+                  </div>
+                  <!-- 表格内置现代化分页工具栏 -->
+                  <div id="ma-squad-tasks-pagination" style="display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-color); background: var(--bg-secondary); font-size: 12px; flex-wrap: wrap; gap: 8px;">
+                    <div style="display: flex; align-items: center; gap: 8px;">
+                      <button id="ma-squad-tasks-prev" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(-1)">上一页</button>
+                      <span id="ma-squad-tasks-page" style="color: var(--text-muted); font-size: 11.5px;">第 1 / 1 页 · 共 0 条任务</span>
+                      <button id="ma-squad-tasks-next" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(1)">下一页</button>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <span style="color: var(--text-muted); font-size: 11.5px;">每页显示:</span>
+                      <select id="ma-squad-tasks-page-size" class="form-control" style="width: auto; padding: 2px 6px; font-size: 11.5px;" onchange="app.changeSquadTasksPageSize(this.value)">
+                        <option value="10">10 条</option>
+                        <option value="25" selected>25 条</option>
+                        <option value="50">50 条</option>
+                        <option value="100">100 条</option>
+                      </select>
+                    </div>
                   </div>
                 </div>
               </div>
@@ -1700,21 +1719,6 @@
               <div id="ma-squad-task-stages"></div>
               <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
             </div></div>
-
-            <!-- 全局小队任务列表与历史分页兼容区域 -->
-            <details style="margin-top: 14px; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px 14px; background: rgba(0, 0, 0, 0.08);">
-              <summary style="font-size: 12px; color: var(--text-muted); cursor: pointer; user-select: none;">🌐 全局任务原始查看与审计流水 (点击展开)</summary>
-              <div style="margin-top: 10px;">
-                <p style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px;">全局查看所有创建者的小队任务、执行进度与交付结果。仅管理员和任务创建者可以停止或删除任务。每 5 秒自动刷新。</p>
-                <div class="ma-actions" style="display: flex; gap: 10px; margin-bottom: 8px; flex-wrap: wrap;">
-                  <label style="font-size: 12px;">任务状态 <select id="global-squad-status" class="form-control" onchange="app.renderGlobalSquadTasks()"><option value="">全部状态</option><option value="in_progress">正在执行</option><option value="done">已完成</option><option value="todo">待执行</option><option value="blocked">等待人工处理</option><option value="failed">执行失败</option><option value="cancelled">已停止</option></select></label>
-                  <label style="font-size: 12px;">搜索任务 <input id="global-squad-search" class="form-control" placeholder="标题、小队、创建者或任务 ID" oninput="app.renderGlobalSquadTasks()"></label>
-                </div>
-                <p id="global-squad-message" role="status" style="font-size: 11.5px; color: var(--text-muted);"></p>
-                <div id="global-squad-list"></div>
-                <div class="ma-actions" style="display: flex; gap: 8px; align-items: center; margin-top: 8px;"><button id="global-squad-prev" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(-1)">上一页</button><span id="global-squad-page" style="font-size: 11.5px;"></span><button id="global-squad-next" class="btn btn-secondary btn-sm" onclick="app.changeGlobalSquadPage(1)">下一页</button></div>
-              </div>
-            </details>
           </section>
         </section>
 

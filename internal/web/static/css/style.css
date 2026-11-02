@@ -5982,6 +5982,64 @@ th.sortable-th.sorted-desc .sort-indicator {
   gap: 8px;
 }
 
+/* 小队任务操作列下拉菜单 */
+.squad-dropdown-container {
+  position: relative;
+  display: inline-block;
+}
+
+.squad-dropdown-menu {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  margin-top: 4px;
+  background: var(--bg-card, #1e293b);
+  border: 1px solid var(--border-color, #334155);
+  border-radius: var(--radius-sm, 6px);
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(255, 255, 255, 0.06);
+  z-index: 1050;
+  min-width: 110px;
+  padding: 4px 0;
+  display: none;
+  box-sizing: border-box;
+}
+
+.squad-dropdown-menu.show {
+  display: flex;
+  flex-direction: column;
+}
+
+.squad-dropdown-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  border: none;
+  background: transparent;
+  color: var(--text-main, #f1f5f9);
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+  white-space: nowrap;
+  box-sizing: border-box;
+}
+
+.squad-dropdown-item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--primary, #38bdf8);
+}
+
+.squad-dropdown-item.danger {
+  color: #f87171;
+}
+
+.squad-dropdown-item.danger:hover {
+  background: rgba(239, 68, 68, 0.15);
+  color: #ef4444;
+}
+
 
 
 
