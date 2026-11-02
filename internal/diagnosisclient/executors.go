@@ -547,12 +547,18 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	banner.WriteString(fmt.Sprintf("[WORKING DIR] %s\n", dir))
 	banner.WriteString(strings.Repeat("-", 80) + "\n")
 	banner.WriteString(fmt.Sprintf("[DISPATCHED PROMPT / 下发提示词与上下文] (生成时间: %s)\n", time.Now().UTC().Format("2006-01-02 15:04:05 UTC")))
-	if strings.TrimSpace(system) != "" {
+	if isResume {
+		banner.WriteString(fmt.Sprintf("--- [SESSION RESUME / 会话记忆续接模式] ---\n(已复用执行器会话记忆: SessionID=%s, 本次调用已省略系统提示词与专家角色设定，直接输入增量任务上下文)\n\n", sessID))
+	} else if strings.TrimSpace(system) != "" {
 		banner.WriteString("--- [SYSTEM PROMPT / 角色设定] ---\n")
 		banner.WriteString(strings.TrimSpace(system))
 		banner.WriteString("\n\n")
 	}
-	banner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+	if isResume {
+		banner.WriteString("--- [INCREMENTAL TASK PROMPT / 增量任务提示词] ---\n")
+	} else {
+		banner.WriteString("--- [TASK PROMPT / 任务提示词] ---\n")
+	}
 	banner.WriteString(strings.TrimSpace(prompt))
 	banner.WriteString("\n")
 	banner.WriteString(strings.Repeat("-", 80) + "\n")

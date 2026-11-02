@@ -422,6 +422,10 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	// Sanitize redundant large text fields already injected in System Prompt or User Guidance.
 	// Keep Agent.Instructions intact because command-based executors in resume mode (isResume=true)
 	// only receive the prompt and rely on modelTask.Agent.Instructions to receive dynamic corrections.
+	// However, clear Agent.Instructions and Skills inside the task payload when system prompt is present,
+	// except if system prompt is omitted or in resume mode without system prompt.
+	// Since system prompt always carries Agent.Instructions and Skills in this executor, we clear their duplicate
+	// content inside modelTask.Skills to save tokens while keeping metadata IDs intact.
 	modelTask.Agent.Knowledge = ""
 	if len(modelTask.Skills) > 0 {
 		skillsCopy := make([]model.DiagnosisSkill, len(modelTask.Skills))
@@ -430,6 +434,13 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			skillsCopy[n] = sk
 		}
 		modelTask.Skills = skillsCopy
+	}
+	// If instructions are already included in system prompt, clear them from modelTask if not incremental resume
+	// or if system prompt is provided. Notice: when isResume=true, CLI executors omit system and get prompt only.
+	// Therefore modelTask.Agent.Instructions must be preserved when incremental=true for CLI fallback,
+	// but can be pruned when incremental=false (stateless full API / initial bootstrap).
+	if !incremental {
+		modelTask.Agent.Instructions = ""
 	}
 	if modelTask.Workflow == modelTask.Symptom {
 		modelTask.Workflow = ""

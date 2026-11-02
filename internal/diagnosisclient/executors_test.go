@@ -545,6 +545,122 @@ func TestCommandSessionMode2NewAndResume(t *testing.T) {
 	}
 }
 
+func TestSquadMultiRoundNativeSessionPersistence(t *testing.T) {
+	recordFile := filepath.Join(t.TempDir(), "squad_session_calls.log")
+	t.Setenv("TEST_EXECUTOR_HELPER", "mode2-helper")
+	t.Setenv("MODE2_RECORD_FILE", recordFile)
+
+	exe, err := filepath.EvalSymlinks("/proc/self/exe")
+	if err != nil {
+		exe, _ = os.Executable()
+	}
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+	e := Executor{
+		ID:         "leader-agent",
+		Kind:       "command",
+		Command:    exe,
+		InputMode:  "prompt_stdin",
+		Model:      model.AIConfig{Model: "custom-model"},
+		Args:       []string{"run", "-m", "{model}", "--session-id", "{session_id}", "--resume-flag", "{is_resume}"},
+		ResumeArgs: []string{"resume", "-m", "{model}", "--session-id", "{session_id}", "--resume-flag", "{is_resume}"},
+	}
+
+	ws1 := &TaskWorkspace{
+		InstanceID:   "run-round-1",
+		RootDir:      filepath.Join(c.WorkDir, "run-round-1"),
+		WorkspaceDir: filepath.Join(c.WorkDir, "run-round-1", "work"),
+	}
+	if err := os.MkdirAll(ws1.WorkspaceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskRound1 := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-squad-1",
+		Issue: model.DiagnosisIssue{ID: "issue-stage-plan", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-round-1"},
+		Agent: model.DiagnosisAgent{ID: "leader-agent", ExecutorID: "leader-agent"},
+	}
+
+	s1, err := c.runSession(taskRound1, e, ws1)
+	if err != nil {
+		t.Fatalf("round 1 runSession failed: %v", err)
+	}
+	if s1.RanOnce {
+		t.Fatalf("round 1 session should not be ran_once initially")
+	}
+	ans1, err := s1.complete(context.Background(), "system-role-leader", "prompt-plan-stage")
+	if err != nil {
+		t.Fatalf("round 1 complete failed: %v", err)
+	}
+	if !strings.Contains(ans1, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer round 1: %s", ans1)
+	}
+
+	// Round 2 (Squad leader dispatches - new issue ID, but same squad_leader kind and job)
+	ws2 := &TaskWorkspace{
+		InstanceID:   "run-round-2",
+		RootDir:      filepath.Join(c.WorkDir, "run-round-2"),
+		WorkspaceDir: filepath.Join(c.WorkDir, "run-round-2", "work"),
+	}
+	if err := os.MkdirAll(ws2.WorkspaceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	taskRound2 := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-squad-1",
+		Issue: model.DiagnosisIssue{ID: "issue-stage-dispatch", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-round-2"},
+		Agent: model.DiagnosisAgent{ID: "leader-agent", ExecutorID: "leader-agent"},
+	}
+
+	s2, err := c.runSession(taskRound2, e, ws2)
+	if err != nil {
+		t.Fatalf("round 2 runSession failed: %v", err)
+	}
+	if !s2.RanOnce {
+		t.Fatalf("round 2 session must detect RanOnce=true across squad stages")
+	}
+	if s2.ID != s1.ID {
+		t.Fatalf("round 2 session ID (%s) should match round 1 session ID (%s)", s2.ID, s1.ID)
+	}
+	ans2, err := s2.complete(context.Background(), "system-role-leader", "prompt-dispatch-stage")
+	if err != nil {
+		t.Fatalf("round 2 complete failed: %v", err)
+	}
+	if !strings.Contains(ans2, `"verdict":"insufficient"`) {
+		t.Fatalf("unexpected answer round 2: %s", ans2)
+	}
+
+	// Verify logged commands and inputs
+	contentBytes, err := os.ReadFile(recordFile)
+	if err != nil {
+		t.Fatalf("failed to read record file: %v", err)
+	}
+	blocks := strings.Split(strings.TrimSpace(string(contentBytes)), "---")
+	if len(blocks) < 2 {
+		t.Fatalf("expected at least 2 execution blocks, got %d:\n%s", len(blocks), string(contentBytes))
+	}
+
+	round1 := blocks[0]
+	if !strings.Contains(round1, "--resume-flag false") {
+		t.Fatalf("round 1 should have resume-flag false: %s", round1)
+	}
+	if !strings.Contains(round1, "system-role-leader") || !strings.Contains(round1, "prompt-plan-stage") {
+		t.Fatalf("round 1 should contain both system and prompt: %s", round1)
+	}
+
+	round2 := blocks[1]
+	if !strings.Contains(round2, "--resume-flag true") {
+		t.Fatalf("round 2 should have resume-flag true: %s", round2)
+	}
+	if strings.Contains(round2, "system-role-leader") {
+		t.Fatalf("round 2 must omit system prompt when resuming: %s", round2)
+	}
+	if !strings.Contains(round2, "prompt-dispatch-stage") {
+		t.Fatalf("round 2 should contain prompt-dispatch-stage: %s", round2)
+	}
+}
+
 func TestCommandStreamingOutputViaHeartbeat(t *testing.T) {
 	t.Setenv("TEST_EXECUTOR_HELPER", "streaming-helper")
 	exe, _ := os.Executable()

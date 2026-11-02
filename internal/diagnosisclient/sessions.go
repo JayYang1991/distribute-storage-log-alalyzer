@@ -110,8 +110,19 @@ func (s *nativeSession) workDir() string {
 }
 
 func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*nativeSession, error) {
-	var err error
-	dir := ws.RootDir
+	config, _ := json.Marshal(e)
+	scopeKey := t.Issue.ID
+	if t.Kind == "squad" {
+		scopeKey = "squad-" + t.Issue.Kind
+	}
+	key := sessionHash(c.ManagerURL + "\x00" + c.Token + "\x00" + t.JobID + "\x00" + scopeKey + "\x00" + t.Agent.ID + "\x00" + string(config))
+	dir, err := filepath.Abs(filepath.Join(c.sessionRoot(), key))
+	if err != nil {
+		return nil, err
+	}
+	if err = os.MkdirAll(filepath.Join(dir, "work"), 0700); err != nil {
+		return nil, err
+	}
 	s := &nativeSession{
 		JobID:      t.JobID,
 		IssueID:    t.Issue.ID,
@@ -120,7 +131,7 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		InstanceID: ws.InstanceID,
 		ExecutorID: e.ID,
 		Kind:       e.Kind,
-		Project:    "diagnosis-" + ws.InstanceID,
+		Project:    "diagnosis-" + key,
 		dir:        dir,
 		ws:         ws,
 		c:          c,
@@ -132,8 +143,34 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 			return nil, err
 		}
 	}
+	data, err := os.ReadFile(filepath.Join(dir, "session.json"))
+	if err == nil {
+		var saved nativeSession
+		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Home != s.Home || saved.Project != s.Project {
+			return nil, fmt.Errorf("invalid local task session state")
+		}
+		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		s.RunID = t.Run.ID
+		s.Revision = t.Issue.MemoryRevision
+		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
+			if id != "" && !validSessionID(s.Kind, id) {
+				return nil, fmt.Errorf("invalid native session ID")
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
 	if e.Kind == "command" && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
+	}
+	if s.Broken {
+		if s.ID != "" {
+			s.Retired = append(s.Retired, s.ID)
+		}
+		s.ID, s.Broken, s.RanOnce = "", false, false
+		if e.Kind == "command" {
+			s.ID = issueSessionID(t.Issue.ID, s.Retired)
+		}
 	}
 	return s, s.save()
 }

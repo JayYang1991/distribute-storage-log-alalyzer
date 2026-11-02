@@ -974,9 +974,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		task.CurrentAction = "执行会话就绪，启动智能体推演循环"
 	})
 
+	var isTerminalComplete bool
 	// Guarantee workspace cleanup and host process termination on all exit branches
 	defer func() {
-		if session != nil {
+		if session != nil && (isTerminalComplete || !session.RanOnce || session.Broken) {
 			_ = session.cleanup(context.Background())
 		}
 		var activeCmd *exec.Cmd
@@ -1430,7 +1431,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, &completeResp)
 		mu.Unlock()
 		if err == nil {
-			c.logf("[AgentClient] run %s session_id %s completed successfully", t.Run.ID, sessionID)
+			isTerminalComplete = completeResp.Terminal
+			c.logf("[AgentClient] run %s session_id %s completed successfully (terminal=%t)", t.Run.ID, sessionID, completeResp.Terminal)
 			if completeResp.Terminal {
 				c.checkAndPurgeJobCache(t.JobID)
 			}
