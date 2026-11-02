@@ -4085,8 +4085,8 @@
         const environments = (agent.runtime_ids || []).map(id => this.multiAgentRuntimes.find(runtime => runtime.id === id)?.name || id);
         if (agent.runtime_group) environments.unshift(`[组: ${agent.runtime_group}]`);
         const executorText = isRemote
-          ? `${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}${isHostNative ? " (独立执行目录/结束清理)" : ""}${agent.max_concurrent_runs > 1 ? ` · 并发: ${agent.max_concurrent_runs}` : ""}`
-          : (agent.model_group ? `模型组：${agent.model_group} (动态负载均衡)` : "使用 Manager 模型配置");
+          ? `🖥️ ${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}${isHostNative ? " (独立执行目录/结束清理)" : ""}${agent.max_concurrent_runs > 1 ? ` · 并发: ${agent.max_concurrent_runs}` : ""}`
+          : (agent.model_group ? `🧠 模型组：${agent.model_group} (动态负载均衡)` : "🧠 使用 Manager 模型配置");
         const executor = text("td", executorText); executor.className = "ma-multiline"; row.append(executor);
         const assignments = cfg.bindings.filter(binding => binding.agent_id === agent.id || binding.fallback_agent_id === agent.id).map(binding => binding.component + (binding.fallback_agent_id === agent.id ? "（备用）" : ""));
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
@@ -4346,11 +4346,31 @@
       }
     },
 
-    toggleMultiAgentExecutor() {
+    toggleMultiAgentExecutor(cleanOther = false) {
       const isRemote = el("ma-agent-executor").value === "remote";
       el("ma-agent-remote-fields").hidden = !isRemote;
       const builtinFields = el("ma-agent-builtin-fields");
       if (builtinFields) builtinFields.hidden = isRemote;
+
+      if (cleanOther) {
+        if (isRemote) {
+          if (el("ma-agent-model-group")) el("ma-agent-model-group").value = "";
+        } else {
+          if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = "";
+          if (el("ma-agent-runtimes")) {
+            Array.from(el("ma-agent-runtimes").options || []).forEach(opt => { opt.selected = false; });
+          }
+          if (el("ma-agent-runtimes-checkboxes") && el("ma-agent-runtimes-checkboxes").querySelectorAll) {
+            el("ma-agent-runtimes-checkboxes").querySelectorAll("input[type='checkbox']").forEach(cb => { cb.checked = false; });
+          }
+          if (el("ma-agent-local-executor")) el("ma-agent-local-executor").value = "";
+          const customInput = el("ma-agent-custom-executor-input");
+          if (customInput) {
+            customInput.value = "";
+            customInput.style.display = "none";
+          }
+        }
+      }
     },
 
     renderMultiAgentRuntimeChoices(selectedIDs) {
@@ -4553,8 +4573,14 @@
         agent.runtime_group = el("ma-agent-runtime-group")?.value?.trim() || "";
         const maxConcurrent = parseInt(el("ma-agent-max-concurrent")?.value, 10);
         agent.max_concurrent_runs = (Number.isFinite(maxConcurrent) && maxConcurrent > 0) ? maxConcurrent : 1;
+        agent.model_group = "";
+        agent.model_ids = [];
       } else {
         agent.model_group = el("ma-agent-model-group")?.value?.trim() || "";
+        agent.runtime_ids = [];
+        agent.runtime_group = "";
+        agent.executor_id = "";
+        agent.max_concurrent_runs = 1;
       }
       const overrideSteps = parseInt(el("ma-agent-react-max-steps")?.value, 10) || 0;
       const overrideDeadline = parseInt(el("ma-agent-react-soft-deadline")?.value, 10) || 0;

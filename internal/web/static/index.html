@@ -6747,20 +6747,20 @@
             </div>
           </label>
           <label>显示名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-agent-name" class="form-control" maxlength="100" placeholder="例如 存储专家"></label>
-          <label>执行方式<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor()"><option value="builtin">Manager 内置模型</option><option value="remote">远程客户端（Codex / Claude Code / OpenCode / API）</option></select></label>
+          <label>执行方式（调度通道二选一）<select id="ma-agent-executor" class="form-control" onchange="app.toggleMultiAgentExecutor(true)"><option value="builtin">Manager 内置模型（走模型分组）</option><option value="remote">远程客户端（走执行环境分组）</option></select></label>
         </div>
         <div id="ma-agent-builtin-fields" class="ma-form-grid" style="margin-top: 10px;">
-          <label style="grid-column: 1 / -1;">绑定模型分组（Model Group，可选）
+          <label style="grid-column: 1 / -1;">🧠 绑定模型分组（Model Group，仅内置模型生效）
             <input id="ma-agent-model-group" class="form-control" list="ma-agent-model-group-list" placeholder="留空使用系统生效模型；填写分组名称（例如 deepseek-cluster）进行多模型并发负载均衡">
             <datalist id="ma-agent-model-group-list"></datalist>
-            <span class="ma-hint">配置模型分组后，系统将在组内所有健康模型间按 Least-InFlight 与权重智能路由，遇到超限/故障时自动同组 Failover。</span>
+            <span class="ma-hint">内置模型调度通道：配置模型分组后，系统将在组内所有健康模型间按 Least-InFlight 与权重智能路由，遇到超限/故障时自动同组 Failover（与远程客户端互斥）。</span>
           </label>
         </div>
         <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
-          <label style="grid-column: 1 / -1;">绑定执行客户端分组（Runtime Group，可选）
+          <label style="grid-column: 1 / -1;">🖥️ 绑定执行客户端分组（Runtime Group，仅远程客户端生效）
             <input id="ma-agent-runtime-group" class="form-control" list="ma-agent-runtime-group-list" placeholder="例如：gpu-workers、prod-nodes（配置后组内任意客户端均可拉取抢占）">
             <datalist id="ma-agent-runtime-group-list"></datalist>
-            <span class="ma-hint">配置客户端分组后，该组内任一可用客户端均可拉取任务实现动态负载均衡；亦可在下方单独勾选特定环境。</span>
+            <span class="ma-hint">远程客户端调度通道：配置客户端分组后，该组内任一可用客户端均可拉取任务实现动态负载均衡；亦可在下方单独勾选特定环境（与内置模型互斥）。</span>
           </label>
           <label style="grid-column: 1 / -1;">最大并发运行数
             <input id="ma-agent-max-concurrent" type="number" class="form-control" min="1" max="20" value="1" placeholder="默认 1">

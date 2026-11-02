@@ -242,6 +242,32 @@ async function run() {
   const savedBuiltin = maApp.multiAgentConfig.agents.find(a => a.id === 'agent-sre-cluster');
   assert.ok(savedBuiltin, 'Builtin Agent 应该被成功保存');
   assert.equal(savedBuiltin.model_group, 'deepseek-cluster', 'model_group 应该被保存');
+  assert.equal(savedBuiltin.runtime_group, '', 'Builtin Agent 的 runtime_group 必须强制被清空');
+  assert.equal(savedBuiltin.runtime_ids.length, 0, 'Builtin Agent 的 runtime_ids 必须强制被清空');
+
+  // 测试 5: 严格互斥保存验证 (从 remote 转 builtin 或反之)
+  // 当以 remote 保存时，即使 model_group 输入框有旧值，saved 对象中 model_group 也必须被彻底抹除
+  maElements['ma-agent-id'].value = 'agent-exclusive-test';
+  maElements['ma-agent-name'].value = '互斥测试专家';
+  maElements['ma-agent-instructions'].value = '测试互斥性';
+  maElements['ma-agent-executor'].value = 'remote';
+  maElements['ma-agent-runtime-group'].value = 'storage-cluster-1';
+  maElements['ma-agent-model-group'].value = 'lingering-model-group';
+  await maApp.saveMultiAgentExpert();
+  const savedExclusiveRemote = maApp.multiAgentConfig.agents.find(a => a.id === 'agent-exclusive-test');
+  assert.equal(savedExclusiveRemote.model_group, '', 'remote 模式保存时必须清除 model_group');
+  assert.equal(savedExclusiveRemote.runtime_group, 'storage-cluster-1');
+
+  // 测试 6: toggleMultiAgentExecutor(true) 切换清空旧值防呆验证
+  maElements['ma-agent-executor'].value = 'builtin';
+  maElements['ma-agent-runtime-group'].value = 'lingering-runtime-group';
+  maApp.toggleMultiAgentExecutor(true);
+  assert.equal(maElements['ma-agent-runtime-group'].value, '', '切换至 builtin 时应自动清空 runtime-group 输入框');
+
+  maElements['ma-agent-executor'].value = 'remote';
+  maElements['ma-agent-model-group'].value = 'lingering-model-group';
+  maApp.toggleMultiAgentExecutor(true);
+  assert.equal(maElements['ma-agent-model-group'].value, '', '切换至 remote 时应自动清空 model-group 输入框');
 
   console.log('✔ tools/js_tests/test_model_runtime_group.js: 所有模型与客户端分组负载均衡看护断言全部通过！');
 }
