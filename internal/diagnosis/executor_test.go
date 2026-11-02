@@ -562,3 +562,73 @@ func TestCheckIncompleteResult_TruncationGuard(t *testing.T) {
 		t.Fatalf("expected review check to reject truncated complete output, got: %s", reason)
 	}
 }
+
+func TestLocalInputsPromptRenderingAndGuidance(t *testing.T) {
+	task := Task{
+		JobID: "job-local-test",
+		Run:   model.DiagnosisRun{ID: "run-local-test"},
+		Issue: model.DiagnosisIssue{ID: "issue-local-test", Component: "storage"},
+		Agent: model.DiagnosisAgent{ID: "agent-local", Executor: "remote", Instructions: "analyze"},
+		LocalInputs: []model.MaterializationManifest{
+			{
+				MaterializationID:  "mat-001",
+				SourceRelativePath: "storage/osd.1.log",
+				LocalRelativePath:  "storage/osd.1.log",
+				ContentSize:        12582912, // 12 MiB
+				Selection:          model.MaterializationSelection{Kind: "full"},
+			},
+			{
+				MaterializationID:  "mat-002",
+				SourceRelativePath: "storage/osd.2.log",
+				LocalRelativePath:  "storage/osd.2.log",
+				ContentSize:        2048,
+				Selection:          model.MaterializationSelection{Kind: "time_window", StartTime: "2026-11-01 10:00:00", EndTime: "2026-11-01 10:05:00"},
+			},
+		},
+		UnmaterializedFiles: []string{
+			"storage/giant.log (超出 500 MiB 预下载预算)",
+		},
+	}
+
+	var capturedSystem, capturedPrompt string
+	_, err := Execute(context.Background(), task, func(ctx context.Context, system, prompt string) (string, error) {
+		capturedSystem = system
+		capturedPrompt = prompt
+		return `{"result":{"summary":"done","memory":"done"}}`, nil
+	}, nil, nil)
+	if err != nil {
+		t.Fatalf("execute failed: %v", err)
+	}
+
+	// 1. System instructions must contain Dual-Engine Local Analysis Guidance
+	if !strings.Contains(capturedSystem, "双引擎协同原则") {
+		t.Errorf("system prompt must contain dual-engine guidance, got: %s", capturedSystem)
+	}
+	if !strings.Contains(capturedSystem, "自由编码深度推演") {
+		t.Errorf("system prompt must explicitly empower Python/Shell deep analysis")
+	}
+
+	// 2. Prompt must list the materialized files with paths, materialization IDs, and size
+	if !strings.Contains(capturedPrompt, "## [本地已就绪物理日志清单 / LOCAL LOGS READY (HIGH PRIORITY)]") {
+		t.Errorf("prompt must contain local logs ready header, got: %s", capturedPrompt)
+	}
+	if !strings.Contains(capturedPrompt, "../inputs/storage/osd.1.log") || !strings.Contains(capturedPrompt, "mat-001") {
+		t.Errorf("prompt must detail local path and materialization id for osd.1.log")
+	}
+	if !strings.Contains(capturedPrompt, "12.00 MiB") {
+		t.Errorf("prompt should format human-readable MiB size")
+	}
+	if !strings.Contains(capturedPrompt, "mat-002") || !strings.Contains(capturedPrompt, "time_window") {
+		t.Errorf("prompt must detail selection kind for osd.2.log")
+	}
+
+	// 3. Prompt must advise against remote search_logs for downloaded files
+	if !strings.Contains(capturedPrompt, "禁止对上述已下载文件发起低效且受限的远程 search_logs 轮询") {
+		t.Errorf("prompt must advise prioritizing local files over remote search_logs")
+	}
+
+	// 4. Prompt must detail unmaterialized candidates
+	if !strings.Contains(capturedPrompt, "storage/giant.log (超出 500 MiB 预下载预算)") {
+		t.Errorf("prompt must list unmaterialized files")
+	}
+}

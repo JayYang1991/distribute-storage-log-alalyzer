@@ -179,4 +179,15 @@ func TestPreflightConsoleEcho(t *testing.T) {
 	if !strings.Contains(logs, "前置流程全部就绪，命令正式下达至 Agent") {
 		t.Fatalf("expected handover banner in console, got:\n%s", logs)
 	}
+
+	// 7. Verify prompt contains the injected local inputs manifest and dual-engine instructions
+	if !strings.Contains(logs, "## [本地已就绪物理日志清单 / LOCAL LOGS READY (HIGH PRIORITY)]") {
+		t.Fatalf("expected dispatched prompt to contain local logs ready inventory block, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "../inputs/storage/osd.log") || !strings.Contains(logs, "mat-123") {
+		t.Fatalf("expected dispatched prompt to list materialized file and id, got:\n%s", logs)
+	}
+	if !strings.Contains(logs, "【双引擎自由协同】") {
+		t.Fatalf("expected dispatched prompt to contain dual engine guidance, got:\n%s", logs)
+	}
 }

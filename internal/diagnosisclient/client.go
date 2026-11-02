@@ -945,10 +945,19 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 
 	echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
-	c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
+	skippedInputs := c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
 		echo(chunk)
 	})
 	echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+
+	// Inject downloaded local inputs and unmaterialized files into Task execution context
+	if localManifests, err := broker.ListLocalInputs(); err == nil && len(localManifests) > 0 {
+		t.LocalInputs = localManifests
+	}
+	t.UnmaterializedFiles = skippedInputs
+	if executor.Kind != "api" {
+		t.NativeLocalShell = true
+	}
 
 	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
@@ -1539,7 +1548,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 // Preflight expands authorized configured inputs and downloads at most 500 MiB.
 // Larger files and failures remain explicitly available through on-demand tools.
-func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) {
+func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis.Task, broker *TaskBroker, logFn ...func(string)) []string {
 	emit := func(message string) {
 		if len(logFn) > 0 && logFn[0] != nil {
 			logFn[0](message)
@@ -1547,7 +1556,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	}
 	if broker == nil {
 		emit("  • 未匹配到需要下载的日志 (本地执行环境尚未初始化挂载通道)。\n")
-		return
+		return nil
 	}
 	candidates := t.ConfiguredFiles
 	if len(candidates) == 0 && t.FileAccess != nil {
@@ -1600,7 +1609,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		if len(candidates) == 0 {
 			emit("[PRECHECK] 平台未发现与当前诊断组件匹配的授权日志文件。\n")
 			emit(fmt.Sprintf("  • 未匹配到需要下载的日志 (组件 %s 在平台中未检索到授权的日志文件)。\n", t.Issue.Component))
-			return
+			return nil
 		}
 		emit(fmt.Sprintf("[PRECHECK] 自动检索到 %d 个授权日志文件，准备预下载...\n", len(candidates)))
 	}
@@ -1611,7 +1620,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		} else {
 			emit(fmt.Sprintf("  • 未匹配到需要下载的日志 (组件 %s 未配置或未检索到授权日志)。\n", t.Issue.Component))
 		}
-		return
+		return nil
 	}
 
 	emit(fmt.Sprintf("[STEP 5/5 待下载清单] 匹配到 %d 项组件授权日志，准备执行预下载:\n", len(candidates)))
@@ -1693,6 +1702,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			emit(fmt.Sprintf("  ⚠ %s\n", s))
 		}
 	}
+	return skippedItems
 }
 
 func tailSnippet(current, chunk string, maxLen int) string {
