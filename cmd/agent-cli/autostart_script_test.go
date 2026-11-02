@@ -368,9 +368,14 @@ exit 0
 		t.Fatal(err)
 	}
 
-	// 2. 创建 Mock systemctl 工具 (强制失败，使 start.sh 走 crontab 降级逻辑)
+	// 2. 创建 Mock systemctl 与 sudo 工具 (强制失败，使 start.sh 走 crontab 降级逻辑)
 	mockSystemctl := filepath.Join(binDir, "systemctl")
 	if err := os.WriteFile(mockSystemctl, []byte("#!/usr/bin/env bash\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	mockSudo := filepath.Join(binDir, "sudo")
+	if err := os.WriteFile(mockSudo, []byte("#!/usr/bin/env bash\nexit 1\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 
@@ -402,6 +407,7 @@ exit 0
 
 	env := append(os.Environ(),
 		"PATH="+binDir+":"+os.Getenv("PATH"),
+		"AGENT_CLI_DISABLE_SYSTEMD=1",
 	)
 
 	runScript := func(scriptName string, args ...string) string {

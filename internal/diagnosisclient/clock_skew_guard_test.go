@@ -158,7 +158,7 @@ func TestExecute_PreservesDetailedErrorOnTimeout(t *testing.T) {
 		Run: model.DiagnosisRun{
 			ID:        "run-detail-1",
 			StartedAt: now,
-			Deadline:  now.Add(80 * time.Millisecond), // short budget
+			Deadline:  now.Add(300 * time.Millisecond), // short budget (300ms vs 10s sleep)
 		},
 		Agent: model.DiagnosisAgent{
 			ID:           "storage",

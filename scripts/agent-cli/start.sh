@@ -32,7 +32,7 @@ fi
 if [ "$ACTION" == "--disable-autostart" ] || [ "$ACTION" == "disable" ]; then
     log_message "[Agent-CLI] 正在清理开机自启动配置..."
     removed=0
-    if command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
+    if [ "${AGENT_CLI_DISABLE_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
         if [ -f "/etc/systemd/system/agent-cli.service" ]; then
             if [ "$(id -u)" -eq 0 ]; then
                 systemctl disable --now agent-cli.service 2>/dev/null || true
@@ -137,7 +137,7 @@ EOF
         log_message "[Agent-CLI] ✔ 开机自启动已就绪: macOS launchd ($PLIST_FILE)"
         autostart_configured=true
     fi
-elif command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
+elif [ "${AGENT_CLI_DISABLE_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
     CURRENT_USER="$(id -un)"
     CURRENT_GROUP="$(id -gn 2>/dev/null || echo "$CURRENT_USER")"
 
@@ -167,23 +167,35 @@ UMask=0077
 [Install]
 WantedBy=multi-user.target"
 
-        tmp_svc="$(mktemp)"
+        tmp_svc="$(mktemp 2>/dev/null || echo "/tmp/agent-cli-service.$$.tmp")"
         echo "$SERVICE_CONTENT" > "$tmp_svc"
+        systemd_installed=false
         if [ "$(id -u)" -eq 0 ]; then
-            mv "$tmp_svc" /etc/systemd/system/agent-cli.service
-            chmod 644 /etc/systemd/system/agent-cli.service
-            systemctl daemon-reload 2>/dev/null || true
-            systemctl enable agent-cli.service >/dev/null 2>&1 || true
-            systemctl restart agent-cli.service >/dev/null 2>&1 || true
+            if mv "$tmp_svc" /etc/systemd/system/agent-cli.service 2>/dev/null && \
+               chmod 644 /etc/systemd/system/agent-cli.service 2>/dev/null && \
+               systemctl daemon-reload 2>/dev/null && \
+               systemctl enable agent-cli.service >/dev/null 2>&1; then
+                systemctl restart agent-cli.service >/dev/null 2>&1 || true
+                systemd_installed=true
+            else
+                rm -f /etc/systemd/system/agent-cli.service 2>/dev/null || true
+            fi
         else
-            sudo mv "$tmp_svc" /etc/systemd/system/agent-cli.service
-            sudo chmod 644 /etc/systemd/system/agent-cli.service
-            sudo systemctl daemon-reload 2>/dev/null || true
-            sudo systemctl enable agent-cli.service >/dev/null 2>&1 || true
-            sudo systemctl restart agent-cli.service >/dev/null 2>&1 || true
+            if sudo mv "$tmp_svc" /etc/systemd/system/agent-cli.service 2>/dev/null && \
+               sudo chmod 644 /etc/systemd/system/agent-cli.service 2>/dev/null && \
+               sudo systemctl daemon-reload 2>/dev/null && \
+               sudo systemctl enable agent-cli.service >/dev/null 2>&1; then
+                sudo systemctl restart agent-cli.service >/dev/null 2>&1 || true
+                systemd_installed=true
+            else
+                sudo rm -f /etc/systemd/system/agent-cli.service 2>/dev/null || true
+            fi
         fi
-        log_message "[Agent-CLI] ✔ 开机自启动已就绪: systemd 系统服务 (/etc/systemd/system/agent-cli.service)"
-        autostart_configured=true
+        rm -f "$tmp_svc" 2>/dev/null || true
+        if [ "$systemd_installed" = true ]; then
+            log_message "[Agent-CLI] ✔ 开机自启动已就绪: systemd 系统服务 (/etc/systemd/system/agent-cli.service)"
+            autostart_configured=true
+        fi
     # B: 普通用户，尝试安装 systemd 用户级服务
     elif systemctl --user list-units >/dev/null 2>&1; then
         USER_SVC_DIR="$HOME/.config/systemd/user"
@@ -206,13 +218,16 @@ UMask=0077
 [Install]
 WantedBy=default.target
 EOF
-        systemctl --user daemon-reload 2>/dev/null || true
-        systemctl --user enable agent-cli.service >/dev/null 2>&1 || true
-        systemctl --user restart agent-cli.service >/dev/null 2>&1 || true
-        # 尝试开启驻留以支持开机未交互登录时拉起
-        loginctl enable-linger "$CURRENT_USER" >/dev/null 2>&1 || true
-        log_message "[Agent-CLI] ✔ 开机自启动已就绪: systemd 用户级服务 (~/.config/systemd/user/agent-cli.service)"
-        autostart_configured=true
+        if systemctl --user daemon-reload 2>/dev/null && \
+           systemctl --user enable agent-cli.service >/dev/null 2>&1; then
+            systemctl --user restart agent-cli.service >/dev/null 2>&1 || true
+            # 尝试开启驻留以支持开机未交互登录时拉起
+            loginctl enable-linger "$CURRENT_USER" >/dev/null 2>&1 || true
+            log_message "[Agent-CLI] ✔ 开机自启动已就绪: systemd 用户级服务 (~/.config/systemd/user/agent-cli.service)"
+            autostart_configured=true
+        else
+            rm -f "$USER_SVC_DIR/agent-cli.service" 2>/dev/null || true
+        fi
     fi
 fi
 

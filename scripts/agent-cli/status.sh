@@ -12,7 +12,7 @@ fi
 # 检查并输出开机自启配置状态
 echo ""
 autostart_found=0
-if command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
+if [ "${AGENT_CLI_DISABLE_SYSTEMD:-0}" != "1" ] && command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
     if systemctl is-enabled --quiet agent-cli.service 2>/dev/null; then
         echo "[Agent-CLI] 开机自启状态: ✔ 已启用 (systemd 系统服务: /etc/systemd/system/agent-cli.service)"
         autostart_found=1
