@@ -27,7 +27,7 @@ if [ "$(uname -s)" == "Darwin" ]; then
         autostart_found=1
     fi
 fi
-if crontab -l 2>/dev/null | grep -Fq "$SCRIPT_DIR/start.sh"; then
+if crontab -l 2>/dev/null | grep -F "$SCRIPT_DIR" | grep -Fq "start.sh"; then
     echo "[Agent-CLI] 开机自启状态: ✔ 已启用 (crontab: @reboot)"
     autostart_found=1
 fi

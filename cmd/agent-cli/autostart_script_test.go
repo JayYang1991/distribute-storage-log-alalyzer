@@ -326,3 +326,188 @@ func TestWindowsZipPackageIntegrityGuard(t *testing.T) {
 		}
 	}
 }
+
+// TestLinuxCrontabAutostartDeduplication 验证 Linux 客户端 start.sh 在 crontab 下的自启动配置、幂等去重与精准清理
+func TestLinuxCrontabAutostartDeduplication(t *testing.T) {
+	root := repoRoot(t)
+	tempDir := t.TempDir()
+
+	binDir := filepath.Join(tempDir, "bin")
+	clientDir := filepath.Join(tempDir, "agent-client")
+	if err := os.MkdirAll(binDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(clientDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	cronFile := filepath.Join(tempDir, "mock_crontab.txt")
+
+	// 1. 创建 Mock crontab 工具
+	mockCrontab := filepath.Join(binDir, "crontab")
+	mockCrontabContent := `#!/usr/bin/env bash
+CRON_FILE="` + cronFile + `"
+if [ "$1" == "-l" ]; then
+    if [ -f "$CRON_FILE" ]; then
+        cat "$CRON_FILE"
+        exit 0
+    else
+        echo "no crontab for user" >&2
+        exit 1
+    fi
+elif [ "$1" == "-" ]; then
+    cat > "$CRON_FILE"
+    exit 0
+elif [ "$1" == "-r" ]; then
+    rm -f "$CRON_FILE"
+    exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(mockCrontab, []byte(mockCrontabContent), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 创建 Mock systemctl 工具 (强制失败，使 start.sh 走 crontab 降级逻辑)
+	mockSystemctl := filepath.Join(binDir, "systemctl")
+	if err := os.WriteFile(mockSystemctl, []byte("#!/usr/bin/env bash\nexit 1\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3. 部署客户端脚本及 Mock agent-cli 二进制
+	for _, f := range []string{"start.sh", "status.sh", "stop.sh"} {
+		src := filepath.Join(root, "scripts", "agent-cli", f)
+		data, err := os.ReadFile(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		dst := filepath.Join(clientDir, f)
+		if err := os.WriteFile(dst, data, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(clientDir, "config.example.json"), []byte("{}"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	mockAgentCli := filepath.Join(clientDir, "agent-cli")
+	mockAgentCliContent := `#!/usr/bin/env bash
+if [ "$1" == "daemon" ]; then
+    exit 0
+fi
+exit 0
+`
+	if err := os.WriteFile(mockAgentCli, []byte(mockAgentCliContent), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	env := append(os.Environ(),
+		"PATH="+binDir+":"+os.Getenv("PATH"),
+	)
+
+	runScript := func(scriptName string, args ...string) string {
+		cmdArgs := append([]string{filepath.Join(clientDir, scriptName)}, args...)
+		cmd := exec.Command("bash", cmdArgs...)
+		cmd.Dir = clientDir
+		cmd.Env = env
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("run %s %v failed: %v\noutput: %s", scriptName, args, err, string(out))
+		}
+		return string(out)
+	}
+
+	// 场景 1: 初次运行 start.sh，验证添加恰好一条 crontab 任务
+	out1 := runScript("start.sh")
+	if !strings.Contains(out1, "开机自启动已就绪: crontab (@reboot)") {
+		t.Fatalf("first start.sh expected crontab autostart success, got: %s", out1)
+	}
+	rawCron, err := os.ReadFile(cronFile)
+	if err != nil {
+		t.Fatalf("reading cron file after first run: %v", err)
+	}
+	cronLines := strings.Split(strings.TrimSpace(string(rawCron)), "\n")
+	if len(cronLines) != 1 {
+		t.Fatalf("expected exactly 1 cron line after initial run, got %d:\n%s", len(cronLines), string(rawCron))
+	}
+	expectedCmd := `@reboot cd "` + clientDir + `" && ./start.sh >/dev/null 2>&1`
+	if cronLines[0] != expectedCmd {
+		t.Fatalf("expected cron command %q, got %q", expectedCmd, cronLines[0])
+	}
+
+	// 场景 2: 反复执行 5 次 start.sh，验证完全幂等、绝不无脑叠加追加
+	for i := 1; i <= 5; i++ {
+		runScript("start.sh")
+	}
+	rawCronAfterRepeat, err := os.ReadFile(cronFile)
+	if err != nil {
+		t.Fatalf("reading cron file after repeated runs: %v", err)
+	}
+	cronLinesRepeat := strings.Split(strings.TrimSpace(string(rawCronAfterRepeat)), "\n")
+	if len(cronLinesRepeat) != 1 {
+		t.Fatalf("expected still exactly 1 cron line after repeated runs, got %d:\n%s", len(cronLinesRepeat), string(rawCronAfterRepeat))
+	}
+
+	// 场景 3: 运行 status.sh，验证开机自启动状态被精准识别
+	statusOut := runScript("status.sh")
+	if !strings.Contains(statusOut, "开机自启状态: ✔ 已启用 (crontab: @reboot)") {
+		t.Fatalf("status.sh failed to detect crontab autostart: %s", statusOut)
+	}
+
+	// 场景 4: 模拟历史残留垃圾数据（3 条重复旧项 + 2 条用户无关任务），验证主动去重合并
+	simulatedCron := `# User cron job 1
+0 3 * * * /usr/bin/certbot renew
+` + expectedCmd + `
+` + expectedCmd + `
+` + expectedCmd + `
+# User cron job 2
+15 2 * * * /backup/db_backup.sh
+`
+	if err := os.WriteFile(cronFile, []byte(simulatedCron), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 运行 start.sh 触发主动清洗与去重
+	cleanOut := runScript("start.sh")
+	if !strings.Contains(cleanOut, "已清理 3 条重复 crontab 任务") {
+		t.Fatalf("start.sh expected to report cleanup of 3 duplicate tasks, got: %s", cleanOut)
+	}
+	rawCleaned, err := os.ReadFile(cronFile)
+	if err != nil {
+		t.Fatalf("reading cron file after cleanup: %v", err)
+	}
+	cleanedStr := string(rawCleaned)
+	if !strings.Contains(cleanedStr, "/usr/bin/certbot renew") {
+		t.Fatalf("unrelated cron job 1 was unexpectedly modified or dropped:\n%s", cleanedStr)
+	}
+	if !strings.Contains(cleanedStr, "/backup/db_backup.sh") {
+		t.Fatalf("unrelated cron job 2 was unexpectedly modified or dropped:\n%s", cleanedStr)
+	}
+	// 验证 agent-cli 任务只剩恰好一条
+	matches := strings.Count(cleanedStr, clientDir)
+	if matches != 1 {
+		t.Fatalf("expected exactly 1 instance of client directory in crontab after deduplication, got %d:\n%s", matches, cleanedStr)
+	}
+
+	// 场景 5: 执行 start.sh --disable-autostart，验证当前自启动项被完全清除，且无关任务依然完好
+	disableOut := runScript("start.sh", "--disable-autostart")
+	if !strings.Contains(disableOut, "已移除 crontab @reboot 自启动项") {
+		t.Fatalf("disable autostart failed to report removal: %s", disableOut)
+	}
+	rawAfterDisable, err := os.ReadFile(cronFile)
+	if err != nil {
+		t.Fatalf("reading cron file after disable: %v", err)
+	}
+	afterDisableStr := string(rawAfterDisable)
+	if strings.Contains(afterDisableStr, clientDir) {
+		t.Fatalf("client autostart was not removed:\n%s", afterDisableStr)
+	}
+	if !strings.Contains(afterDisableStr, "/usr/bin/certbot renew") || !strings.Contains(afterDisableStr, "/backup/db_backup.sh") {
+		t.Fatalf("unrelated cron jobs were corrupted after disable:\n%s", afterDisableStr)
+	}
+
+	// 场景 6: 此时运行 status.sh，应显示为未配置
+	statusAfterDisable := runScript("status.sh")
+	if !strings.Contains(statusAfterDisable, "开机自启状态: ❌ 未配置") {
+		t.Fatalf("status.sh unexpected after disable: %s", statusAfterDisable)
+	}
+}

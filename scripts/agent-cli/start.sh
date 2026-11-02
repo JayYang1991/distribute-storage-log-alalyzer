@@ -63,8 +63,13 @@ if [ "$ACTION" == "--disable-autostart" ] || [ "$ACTION" == "disable" ]; then
             removed=1
         fi
     fi
-    if crontab -l 2>/dev/null | grep -Fq "$SCRIPT_DIR/start.sh"; then
-        (crontab -l 2>/dev/null | grep -Fv "$SCRIPT_DIR/start.sh") | crontab - 2>/dev/null || true
+    if crontab -l 2>/dev/null | grep -F "$SCRIPT_DIR" | grep -Fq "start.sh"; then
+        filtered_cron=$(crontab -l 2>/dev/null | awk -v dir="$SCRIPT_DIR" 'index($0, dir) && index($0, "start.sh") { next } { print }' | sed -e '/^[[:space:]]*$/d')
+        if [ -n "$filtered_cron" ]; then
+            printf '%s\n' "$filtered_cron" | crontab - 2>/dev/null || true
+        else
+            crontab -r 2>/dev/null || true
+        fi
         log_message "[Agent-CLI] ✔ 已移除 crontab @reboot 自启动项"
         removed=1
     fi
@@ -214,9 +219,25 @@ fi
 # C: 若 systemd / launchd 均未配置成功，使用 crontab @reboot 保底
 if [ "$autostart_configured" = false ] && command -v crontab >/dev/null 2>&1; then
     cron_cmd="@reboot cd \"$SCRIPT_DIR\" && ./start.sh >/dev/null 2>&1"
-    if ! crontab -l 2>/dev/null | grep -Fq "$SCRIPT_DIR/start.sh"; then
-        (crontab -l 2>/dev/null || true; echo "$cron_cmd") | crontab - 2>/dev/null || true
+    cron_matches=$(crontab -l 2>/dev/null | grep -F "$SCRIPT_DIR" | grep -c "start.sh" || true)
+
+    if [ "$cron_matches" -eq 1 ] && crontab -l 2>/dev/null | grep -Fxq "$cron_cmd"; then
         log_message "[Agent-CLI] ✔ 开机自启动已就绪: crontab (@reboot)"
+        autostart_configured=true
+    else
+        existing_cron=$(crontab -l 2>/dev/null || true)
+        filtered_cron=$(printf '%s\n' "$existing_cron" | awk -v dir="$SCRIPT_DIR" 'index($0, dir) && index($0, "start.sh") { next } { print }' | sed -e '/^[[:space:]]*$/d')
+        if [ -n "$filtered_cron" ]; then
+            new_cron=$(printf '%s\n%s\n' "$filtered_cron" "$cron_cmd")
+        else
+            new_cron=$(printf '%s\n' "$cron_cmd")
+        fi
+        printf '%s\n' "$new_cron" | crontab - 2>/dev/null || true
+        if [ "$cron_matches" -gt 1 ]; then
+            log_message "[Agent-CLI] ✔ 已清理 $cron_matches 条重复 crontab 任务，并重新配置单条自启项: crontab (@reboot)"
+        else
+            log_message "[Agent-CLI] ✔ 开机自启动已就绪: crontab (@reboot)"
+        fi
         autostart_configured=true
     fi
 fi
