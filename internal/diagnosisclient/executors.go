@@ -752,7 +752,7 @@ func ValidateExecutors(items []Executor) error {
 		switch e.Kind {
 		case "api":
 			if !e.ForwardOnly && (e.Model.BaseURL == "" || e.Model.Model == "") {
-				return fmt.Errorf("API executor requires base_url and model")
+				return fmt.Errorf("API executor requires base_url and model (or set \"forward_only\": true for proxy forwarding)")
 			}
 		case "command":
 			if e.Command == "" {

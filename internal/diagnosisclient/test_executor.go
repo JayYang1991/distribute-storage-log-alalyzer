@@ -118,9 +118,9 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 
 	if e.Kind == "api" {
 		if e.Model.BaseURL == "" || e.Model.Model == "" {
-			result.Error = "API executor requires base_url and model"
+			result.Error = "API executor requires base_url and model (or set \"forward_only\": true for proxy forwarding)"
 			result.DurationMs = time.Since(startTime).Milliseconds()
-			result.Hints = append(result.Hints, "Check model configuration in config.json under 'model.base_url' and 'model.model'.")
+			result.Hints = append(result.Hints, "Check model configuration in config.json under 'model.base_url' and 'model.model', or set '\"forward_only\": true' if using as an API proxy forwarding agent.")
 			return result, fmt.Errorf("%s", result.Error)
 		}
 		llm := ai.NewClient(e.Model)
