@@ -244,15 +244,38 @@
       } catch (error) { this.showNotification(error.message, "danger"); }
     },
 
+    async loadSquadTasksTab() {
+      if (typeof this.renderAgentSquads === "function") {
+        this.renderAgentSquads();
+      }
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+        this.ensureMultiAgentConfig().then(() => {
+          if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
+        }).catch(() => {});
+      }
+      if (typeof this.loadSquadTasks === "function") {
+        this.loadSquadTasks();
+      }
+      if (typeof this.populateSquadTaskArchives === "function") {
+        this.populateSquadTaskArchives();
+      }
+    },
+
     renderAgentSquads() {
       const cfg = this.multiAgentConfig;
       const list = el("ma-squad-list");
       if (list) list.replaceChildren();
-      const squads = cfg.squads || [];
-      const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id;
+      const squads = cfg?.squads || [];
+      const agentName = id => (cfg?.agents || []).find(agent => agent.id === id)?.name || id;
 
       if (el("ma-kpi-squads-count")) el("ma-kpi-squads-count").textContent = String(squads.length);
       if (el("ma-squad-count-badge")) el("ma-squad-count-badge").textContent = `${squads.length} 支小队`;
+
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+        this.ensureMultiAgentConfig().then(() => {
+          this.renderAgentSquads();
+        }).catch(() => {});
+      }
 
       if (!squads.length && list) {
         const empty = document.createElement("div");
@@ -380,7 +403,13 @@
       }
     },
 
-    openCreateSquadTaskModal(squadId = "") {
+    async openCreateSquadTaskModal(squadId = "") {
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+        try {
+          await this.ensureMultiAgentConfig();
+          this.renderAgentSquads();
+        } catch (_) {}
+      }
       this.populateSquadTaskArchives();
       const select = el("ma-squad-task-squad");
       if (select && squadId) {
@@ -399,8 +428,15 @@
       this.closeModal("modal-create-squad-task");
     },
 
-    editAgentSquad(id) {
-      const cfg = this.multiAgentConfig;
+    async editAgentSquad(id) {
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+        try {
+          await this.ensureMultiAgentConfig();
+        } catch (_) {}
+      }
+      const cfg = this.multiAgentConfig || { squads: [], agents: [] };
+      cfg.squads ||= [];
+      cfg.agents ||= [];
       const squad = (cfg.squads || []).find(item => item.id === id);
       this.squadEditingID = squad?.id || null;
       this.openModal("modal-squad-editor");
@@ -408,27 +444,29 @@
       if (editor) editor.hidden = false;
       const titleEl = el("ma-squad-editor-title");
       if (titleEl) titleEl.textContent = squad ? `编辑专家小队：${squad.name}` : "创建专家小队";
-      el("ma-squad-name").value = squad?.name || "";
-      el("ma-squad-description").value = squad?.description || "";
+      if (el("ma-squad-name")) el("ma-squad-name").value = squad?.name || "";
+      if (el("ma-squad-description")) el("ma-squad-description").value = squad?.description || "";
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
-      el("ma-squad-instructions").value = squad?.instructions || "";
-      el("ma-squad-editor-message").textContent = "";
+      if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
+      if (el("ma-squad-editor-message")) el("ma-squad-editor-message").textContent = "";
 
       const leader = el("ma-squad-leader");
-      leader.replaceChildren();
-      cfg.agents.forEach(agent => {
-        const label = `${agent.name || agent.id} (${agent.id})`;
-        const option = text("option", label);
-        option.value = agent.id;
-        leader.append(option);
-      });
-      if (squad && squad.leader_agent_id) {
-        leader.value = squad.leader_agent_id;
-      } else if (cfg.agents.length > 0) {
-        leader.value = cfg.agents[0].id;
+      if (leader) {
+        leader.replaceChildren();
+        const agents = cfg.agents || [];
+        agents.forEach(agent => {
+          const label = `${agent.name || agent.id} (${agent.id})`;
+          const option = text("option", label);
+          option.value = agent.id;
+          leader.append(option);
+        });
+        if (squad && squad.leader_agent_id) {
+          leader.value = squad.leader_agent_id;
+        } else if (agents.length > 0) {
+          leader.value = agents[0].id;
+        }
+        this.renderSquadMemberCheckboxes(squad?.member_ids || [], leader.value);
       }
-
-      this.renderSquadMemberCheckboxes(squad?.member_ids || [], leader.value);
       setTimeout(() => {
         const nameInput = el("ma-squad-name");
         if (nameInput) nameInput.focus();
@@ -512,9 +550,17 @@
     },
 
     async saveAgentSquad() {
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+        try {
+          await this.ensureMultiAgentConfig();
+        } catch (_) {}
+      }
       const cfg = this.multiAgentConfig;
-      const leader = el("ma-squad-leader").value;
-      const name = el("ma-squad-name").value.trim();
+      if (!cfg) return;
+      cfg.squads ||= [];
+      cfg.agents ||= [];
+      const leader = el("ma-squad-leader")?.value;
+      const name = el("ma-squad-name")?.value?.trim() || "";
       const workflowType = el("ma-squad-workflow-type")?.value || "generic";
       if (!name || !leader) { el("ma-squad-editor-message").textContent = "请填写小队名称，并选择默认接收任务的智能体。"; return; }
       const ids = Array.from(el("ma-squad-member-picker").selectedOptions).map(option => option.value);

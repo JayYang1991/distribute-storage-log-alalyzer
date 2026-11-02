@@ -725,9 +725,9 @@
     async populateSquadDispatchOptions() {
       const select = el("ma-dispatch-target");
       if (!select) return;
-      if (!this.multiAgentConfig) {
+      if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
         try {
-          this.multiAgentConfig = await this.multiAgentRequest("config");
+          await this.ensureMultiAgentConfig();
         } catch (_) {}
       }
       const currentVal = select.value;
@@ -3524,18 +3524,53 @@
       return this.navigateMultiAgentTab("multi-agent-admin");
     },
 
+    async ensureMultiAgentConfig(force = false) {
+      if (!this.currentUser) return null;
+      const owner = this.currentUser.username;
+      if (!force && this.multiAgentConfig && (!this.multiAgentConfigDirty || this.multiAgentConfigOwner === owner)) {
+        return this.multiAgentConfig;
+      }
+      if (this._ensureConfigPromise && !force) {
+        return this._ensureConfigPromise;
+      }
+      this._ensureConfigPromise = (async () => {
+        try {
+          const config = await this.multiAgentRequest("config");
+          if (!this.currentUser || this.currentUser.username !== owner) return null;
+          if (!this.multiAgentConfigDirty || force || this.multiAgentConfigOwner !== owner) {
+            this.multiAgentConfig = config;
+            this.multiAgentConfigDirty = false;
+            this.multiAgentConfigOwner = owner;
+          }
+          if (this.multiAgentConfig) {
+            this.multiAgentConfig.squads ||= [];
+            this.multiAgentConfig.skills ||= [];
+            this.multiAgentConfig.agents ||= [];
+            this.multiAgentConfig.bindings ||= [];
+          }
+          return this.multiAgentConfig;
+        } catch (error) {
+          if (!this.multiAgentConfig) {
+            this.multiAgentConfig = { squads: [], skills: [], agents: [], bindings: [] };
+            this.multiAgentConfigOwner = owner;
+          }
+          return this.multiAgentConfig;
+        } finally {
+          this._ensureConfigPromise = null;
+        }
+      })();
+      return this._ensureConfigPromise;
+    },
+
     async loadMultiAgentAdmin() {
       try {
-        const owner = this.currentUser.username;
+        const owner = this.currentUser ? this.currentUser.username : "";
         if (!this.multiAgentConfigDirty || this.multiAgentConfigOwner !== owner) {
-          const config = await this.multiAgentRequest("config");
-          if (!this.currentUser || this.currentUser.username !== owner) return;
-          this.multiAgentConfig = config;
-          this.multiAgentConfigDirty = false;
+          await this.ensureMultiAgentConfig(true);
+        } else {
+          await this.ensureMultiAgentConfig(false);
         }
         if (!this.currentUser || this.currentUser.username !== owner) return;
-        this.multiAgentConfigOwner = owner;
-        this.multiAgentConfig.squads ||= []; this.multiAgentConfig.skills ||= []; this.multiAgentConfig.agents ||= []; this.multiAgentConfig.bindings ||= [];
         el("ma-admin-message").textContent = "";
         this.renderMultiAgentConfig();
         this.applyConfigurationPermissions?.();
@@ -3574,9 +3609,17 @@
 
     captureMultiAgentPolicy() {
       const cfg = this.multiAgentConfig;
-      cfg.sre_agent_id = el("ma-sre-agent").value;
-      cfg.general_agent_id = el("ma-general-agent").value;
-      cfg.queue_timeout_sec = Number(el("ma-queue-timeout").value);
+      if (!cfg) return;
+      const sreEl = el("ma-sre-agent");
+      if (sreEl && (sreEl.options ? sreEl.options.length > 0 : (sreEl.children && sreEl.children.length > 0) || sreEl.value)) {
+        cfg.sre_agent_id = sreEl.value;
+      }
+      const genEl = el("ma-general-agent");
+      if (genEl && (genEl.options ? genEl.options.length > 0 : (genEl.children && genEl.children.length > 0) || genEl.value)) {
+        cfg.general_agent_id = genEl.value;
+      }
+      const queueEl = el("ma-queue-timeout");
+      if (queueEl && queueEl.value) cfg.queue_timeout_sec = Number(queueEl.value);
       if (el("ma-budget-calls")) cfg.inference_budget = {
         max_calls: Number(el("ma-budget-calls").value || 512),
         max_input_tokens: Number(el("ma-budget-input").value || 16000000),

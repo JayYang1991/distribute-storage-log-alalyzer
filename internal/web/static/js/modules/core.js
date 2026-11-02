@@ -1040,14 +1040,23 @@ const app = {
       this.loadTools();
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "squad-tasks") {
-      if (this.multiAgentConfig && typeof this.renderAgentSquads === "function") {
-        this.renderAgentSquads();
-      }
-      if (typeof this.loadSquadTasks === "function") {
-        this.loadSquadTasks();
-      }
-      if (typeof this.populateSquadTaskArchives === "function") {
-        this.populateSquadTaskArchives();
+      if (typeof this.loadSquadTasksTab === "function") {
+        this.loadSquadTasksTab();
+      } else {
+        if (typeof this.renderAgentSquads === "function") {
+          this.renderAgentSquads();
+        }
+        if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
+          this.ensureMultiAgentConfig().then(() => {
+            if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
+          }).catch(() => {});
+        }
+        if (typeof this.loadSquadTasks === "function") {
+          this.loadSquadTasks();
+        }
+        if (typeof this.populateSquadTaskArchives === "function") {
+          this.populateSquadTaskArchives();
+        }
       }
       return;
     } else if (tabName === "ai-center") {
