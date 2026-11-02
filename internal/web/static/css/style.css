@@ -6074,10 +6074,11 @@ th.sortable-th.sorted-desc .sort-indicator {
    ======================================================== */
 .ma-checkbox-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(240px, 100%), 1fr));
   gap: 8px;
-  max-height: 190px;
+  max-height: 200px;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 8px;
   background: rgba(0, 0, 0, 0.2);
   border: 1px solid var(--border-color);
@@ -6086,9 +6087,9 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ma-checkbox-card {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 7px 10px;
   background: rgba(255, 255, 255, 0.03);
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: var(--radius-sm);
@@ -6096,12 +6097,17 @@ th.sortable-th.sorted-desc .sort-indicator {
   user-select: none;
   transition: all 0.15s ease;
   font-size: 12.5px;
-  line-height: 1.3;
+  line-height: 1.35;
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+  overflow: hidden;
+  position: relative;
 }
 
 .ma-checkbox-card:hover {
   background: rgba(255, 255, 255, 0.06);
-  border-color: rgba(99, 102, 241, 0.3);
+  border-color: rgba(99, 102, 241, 0.4);
 }
 
 .ma-checkbox-card.checked {
@@ -6113,26 +6119,76 @@ th.sortable-th.sorted-desc .sort-indicator {
 .ma-checkbox-card input[type="checkbox"] {
   cursor: pointer;
   accent-color: #6366f1;
-  margin: 0;
+  margin: 2px 0 0 0;
   width: 14px;
   height: 14px;
   flex-shrink: 0;
 }
 
 .ma-checkbox-card .ma-cb-label {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  overflow: hidden;
+  min-width: 0;
+  flex: 1;
+}
+
+.ma-checkbox-card .ma-cb-name,
+.ma-checkbox-card .ma-cb-title {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
+  font-weight: 500;
+  color: var(--text-primary);
+  min-width: 0;
+  display: block;
+}
+
+.ma-checkbox-card .ma-cb-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
 }
 
 .ma-checkbox-card .ma-cb-badge {
   font-size: 10px;
-  padding: 1px 5px;
+  padding: 2px 6px;
   border-radius: 3px;
   background: rgba(99, 102, 241, 0.2);
   color: #818cf8;
   flex-shrink: 0;
+  white-space: nowrap;
+  align-self: flex-start;
+  margin-top: 1px;
+}
+
+.ma-checkbox-card .ma-cb-group-badge {
+  background: rgba(99, 102, 241, 0.15);
+  color: #818cf8;
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 3px;
+  max-width: 110px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
+}
+
+.ma-checkbox-card .ma-cb-tag-badge {
+  background: rgba(16, 185, 129, 0.12);
+  color: #10b981;
+  font-size: 9px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  max-width: 80px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  display: inline-block;
 }
 
 /* ========================================================

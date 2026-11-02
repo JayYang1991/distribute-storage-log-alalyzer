@@ -291,3 +291,17 @@ func TestJavaScript_AgentModalMentalModel(t *testing.T) {
 	}
 	t.Logf("✔ Agent 弹窗心智模型前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_RuntimeCardOverflowProtection 看护 Agent 执行环境卡片弹性收缩与防超长溢出遮挡
+func TestJavaScript_RuntimeCardOverflowProtection(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_runtime_card_overflow_protection.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Agent 执行环境卡片布局防溢出遮挡看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Agent 执行环境卡片布局防溢出遮挡看护测试 100%% 通过:\n%s", string(output))
+}

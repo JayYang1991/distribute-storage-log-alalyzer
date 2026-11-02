@@ -4837,29 +4837,48 @@
           card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
           card.htmlFor = `ma-cb-runtime-${id}`;
 
+          const groupDesc = allGroups.length > 0 ? ` · 分组: ${allGroups.join(", ")}` : "";
+          const tagDesc = (Array.isArray(runtime?.tags) && runtime.tags.length > 0) ? ` · 标签: ${runtime.tags.join(", ")}` : "";
+          card.title = `${rtName} (${id}) · ${isApproved ? "已批准" : "未批准"}${groupDesc}${tagDesc}`;
+
           const cb = document.createElement("input");
           cb.type = "checkbox";
           cb.id = `ma-cb-runtime-${id}`;
           cb.value = id;
           cb.checked = isSelected;
 
-          const labelSpan = text("span", rtName);
+          const labelSpan = document.createElement("span");
           labelSpan.className = "ma-cb-label";
-          allGroups.forEach(g => {
-            const grp = document.createElement("span");
-            grp.className = "badge";
-            grp.style.cssText = "background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 10px; margin-left: 6px; padding: 1px 5px;";
-            grp.textContent = `📁 ${g}`;
-            labelSpan.appendChild(grp);
-          });
-          if (Array.isArray(runtime?.tags)) {
-            runtime.tags.forEach(t => {
-              const tagEl = document.createElement("span");
-              tagEl.className = "badge";
-              tagEl.style.cssText = "background: rgba(16, 185, 129, 0.12); color: #10b981; font-size: 9px; margin-left: 3px; padding: 0 4px;";
-              tagEl.textContent = `🏷️ ${t}`;
-              labelSpan.appendChild(tagEl);
+
+          const nameSpan = text("span", rtName);
+          nameSpan.className = "ma-cb-name";
+          nameSpan.title = rtName;
+          labelSpan.append(nameSpan);
+
+          const hasMeta = allGroups.length > 0 || (Array.isArray(runtime?.tags) && runtime.tags.length > 0);
+          if (hasMeta) {
+            const metaSpan = document.createElement("span");
+            metaSpan.className = "ma-cb-meta";
+
+            allGroups.forEach(g => {
+              const grp = document.createElement("span");
+              grp.className = "badge ma-cb-group-badge";
+              grp.title = `分组: ${g}`;
+              grp.textContent = `📁 ${g}`;
+              metaSpan.append(grp);
             });
+
+            if (Array.isArray(runtime?.tags)) {
+              runtime.tags.forEach(t => {
+                const tagEl = document.createElement("span");
+                tagEl.className = "badge ma-cb-tag-badge";
+                tagEl.title = `标签: ${t}`;
+                tagEl.textContent = `🏷️ ${t}`;
+                metaSpan.append(tagEl);
+              });
+            }
+
+            labelSpan.append(metaSpan);
           }
 
           const badgeSpan = text("span", isApproved ? "已批准" : "未批准");
@@ -4876,6 +4895,7 @@
               const opt = Array.from(select.options).find(o => o.value === id);
               if (opt) opt.selected = cb.checked;
             }
+            this.updateMultiAgentTopologyPreview();
           };
 
           card.append(cb, labelSpan, badgeSpan);
