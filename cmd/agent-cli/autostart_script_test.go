@@ -250,6 +250,21 @@ func TestShellScriptsSyntaxGuard(t *testing.T) {
 	}
 }
 
+func TestStartScriptContainerGuard(t *testing.T) {
+	root := repoRoot(t)
+	scripts := []string{"start.sh", "stop.sh", "status.sh"}
+	for _, sh := range scripts {
+		content, err := os.ReadFile(filepath.Join(root, "scripts", "agent-cli", sh))
+		if err != nil {
+			t.Fatalf("reading %s: %v", sh, err)
+		}
+		str := string(content)
+		if !strings.Contains(str, `[ -d "/run/systemd/system" ]`) {
+			t.Errorf("%s missing container guard [ -d \"/run/systemd/system\" ] when checking systemctl", sh)
+		}
+	}
+}
+
 func TestWindowsZipPackageIntegrityGuard(t *testing.T) {
 	root := repoRoot(t)
 	zipPaths := []string{

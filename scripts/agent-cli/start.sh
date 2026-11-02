@@ -32,7 +32,7 @@ fi
 if [ "$ACTION" == "--disable-autostart" ] || [ "$ACTION" == "disable" ]; then
     log_message "[Agent-CLI] 正在清理开机自启动配置..."
     removed=0
-    if command -v systemctl >/dev/null 2>&1; then
+    if command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
         if [ -f "/etc/systemd/system/agent-cli.service" ]; then
             if [ "$(id -u)" -eq 0 ]; then
                 systemctl disable --now agent-cli.service 2>/dev/null || true
@@ -132,7 +132,7 @@ EOF
         log_message "[Agent-CLI] ✔ 开机自启动已就绪: macOS launchd ($PLIST_FILE)"
         autostart_configured=true
     fi
-elif command -v systemctl >/dev/null 2>&1; then
+elif command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
     CURRENT_USER="$(id -un)"
     CURRENT_GROUP="$(id -gn 2>/dev/null || echo "$CURRENT_USER")"
 
@@ -167,13 +167,13 @@ WantedBy=multi-user.target"
         if [ "$(id -u)" -eq 0 ]; then
             mv "$tmp_svc" /etc/systemd/system/agent-cli.service
             chmod 644 /etc/systemd/system/agent-cli.service
-            systemctl daemon-reload
+            systemctl daemon-reload 2>/dev/null || true
             systemctl enable agent-cli.service >/dev/null 2>&1 || true
             systemctl restart agent-cli.service >/dev/null 2>&1 || true
         else
             sudo mv "$tmp_svc" /etc/systemd/system/agent-cli.service
             sudo chmod 644 /etc/systemd/system/agent-cli.service
-            sudo systemctl daemon-reload
+            sudo systemctl daemon-reload 2>/dev/null || true
             sudo systemctl enable agent-cli.service >/dev/null 2>&1 || true
             sudo systemctl restart agent-cli.service >/dev/null 2>&1 || true
         fi

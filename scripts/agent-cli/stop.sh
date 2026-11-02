@@ -14,7 +14,7 @@ cd "$SCRIPT_DIR"
 log_message "[Agent-CLI] Stopping agent daemon..."
 
 # 1. 尝试停止 systemd 服务（如果已安装并运行）
-if command -v systemctl >/dev/null 2>&1; then
+if command -v systemctl >/dev/null 2>&1 && [ -d "/run/systemd/system" ]; then
     if systemctl is-active --quiet agent-cli.service 2>/dev/null; then
         if [ "$(id -u)" -eq 0 ]; then
             systemctl stop agent-cli.service 2>/dev/null || true
