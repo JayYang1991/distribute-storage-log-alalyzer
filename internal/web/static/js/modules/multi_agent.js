@@ -4369,6 +4369,7 @@
             customInput.value = "";
             customInput.style.display = "none";
           }
+          this.updateMultiAgentExecutorHint();
         }
       }
     },
@@ -4458,33 +4459,73 @@
       select.append(defaultOpt);
 
       let foundSelected = !selectedExecutorID;
+      const currentGroup = el("ma-agent-runtime-group")?.value?.trim() || "";
 
-      this.multiAgentRuntimes.forEach(runtime => {
-        const rtLabel = `${runtime.name || runtime.id} (${runtime.approved ? "已批准" : "未批准"})`;
+      // 聚合所有已注册客户端的 capabilities，按 cap.id 去重聚合
+      const capMap = new Map();
+      (this.multiAgentRuntimes || []).forEach(runtime => {
         const caps = runtime.agents || [];
-        if (caps.length > 0) {
-          caps.forEach(cap => {
-            const opt = document.createElement("option");
-            opt.value = cap.id;
-            opt.dataset.runtimeId = runtime.id;
-            opt.textContent = `[${rtLabel}] ${cap.name || cap.id} · ${cap.id}${cap.available ? "" : " (不可用)"}`;
-            if (cap.id === selectedExecutorID) {
-              opt.selected = true;
-              foundSelected = true;
-            }
-            select.append(opt);
-          });
-        } else {
-          const opt = document.createElement("option");
-          opt.value = runtime.id;
-          opt.dataset.runtimeId = runtime.id;
-          opt.textContent = `[${rtLabel}] 客户端默认执行器`;
-          if (runtime.id === selectedExecutorID) {
-            opt.selected = true;
-            foundSelected = true;
+        caps.forEach(cap => {
+          if (!cap || !cap.id) return;
+          const capId = cap.id;
+          if (!capMap.has(capId)) {
+            capMap.set(capId, {
+              id: capId,
+              name: cap.name || capId,
+              kind: cap.kind || "",
+              providers: [],
+            });
           }
-          select.append(opt);
+          const entry = capMap.get(capId);
+          if ((!entry.name || entry.name === capId) && cap.name) {
+            entry.name = cap.name;
+          }
+          if (!entry.kind && cap.kind) {
+            entry.kind = cap.kind;
+          }
+          entry.providers.push({
+            runtimeId: runtime.id,
+            runtimeName: runtime.name || runtime.id,
+            group: (runtime.group || "").trim(),
+            approved: Boolean(runtime.approved),
+            available: Boolean(cap.available),
+          });
+        });
+      });
+
+      capMap.forEach(entry => {
+        const opt = document.createElement("option");
+        opt.value = entry.id;
+
+        const readyProviders = entry.providers.filter(p => p.approved && p.available);
+
+        let scopeLabel = "";
+        if (currentGroup) {
+          const groupProviders = entry.providers.filter(p => p.group === currentGroup);
+          const groupReady = groupProviders.filter(p => p.approved && p.available);
+          if (groupProviders.length > 0) {
+            scopeLabel = `[组 ${currentGroup}: ${groupReady.length}/${groupProviders.length} 节点就绪]`;
+          } else {
+            scopeLabel = `(组 ${currentGroup} 未包含，其他环境 ${readyProviders.length} 节点就绪)`;
+          }
+        } else {
+          if (readyProviders.length > 1) {
+            scopeLabel = `[${readyProviders.length} 个节点就绪负载均衡]`;
+          } else if (readyProviders.length === 1) {
+            scopeLabel = `[节点 ${readyProviders[0].runtimeName} 就绪]`;
+          } else {
+            scopeLabel = "(暂无就绪节点)";
+          }
         }
+
+        const displayName = entry.name && entry.name !== entry.id ? `${entry.name} · ${entry.id}` : entry.id;
+        opt.textContent = `${displayName} ${scopeLabel}`;
+
+        if (entry.id === selectedExecutorID) {
+          opt.selected = true;
+          foundSelected = true;
+        }
+        select.append(opt);
       });
 
       const customInput = el("ma-agent-custom-executor-input");
@@ -4505,25 +4546,69 @@
       if (customBtn) {
         customBtn.textContent = "✏️ 手动输入";
       }
+
+      this.updateMultiAgentExecutorHint();
+    },
+
+    updateMultiAgentExecutorHint() {
+      const hint = el("ma-agent-executor-hint");
+      if (!hint) return;
+      const customInput = el("ma-agent-custom-executor-input");
+      const isCustom = customInput && customInput.style.display !== "none";
+      const val = isCustom ? customInput.value.trim() : (el("ma-agent-local-executor")?.value?.trim() || "");
+      const currentGroup = el("ma-agent-runtime-group")?.value?.trim() || "";
+
+      if (!val) {
+        if (currentGroup) {
+          hint.textContent = `留空使用客户端默认执行器；任务将由「${currentGroup}」分组内的可用节点抢占式负载均衡执行。`;
+        } else {
+          hint.textContent = "留空使用客户端默认执行器；同一能力在客户端组内多个可用节点间自动负载均衡执行。";
+        }
+        return;
+      }
+
+      const matchingProviders = [];
+      (this.multiAgentRuntimes || []).forEach(runtime => {
+        const found = (runtime.agents || []).some(a => a.id === val);
+        if (found) {
+          matchingProviders.push({
+            name: runtime.name || runtime.id,
+            group: (runtime.group || "").trim(),
+            ready: Boolean(runtime.approved),
+          });
+        }
+      });
+
+      if (matchingProviders.length === 0) {
+        hint.textContent = `当前执行器「${val}」为自定义或离线能力；调度时需目标执行节点上报同名能力。`;
+        return;
+      }
+
+      const readyProviders = matchingProviders.filter(p => p.ready);
+      const names = readyProviders.map(p => p.name).join("、") || matchingProviders.map(p => p.name).join("、");
+      if (currentGroup) {
+        const groupMatch = matchingProviders.filter(p => p.group === currentGroup && p.ready);
+        if (groupMatch.length > 0) {
+          hint.textContent = `💡 工具「${val}」在「${currentGroup}」组内 ${groupMatch.length} 个就绪节点支持，全自动抢占式负载均衡。`;
+        } else {
+          hint.textContent = `⚠️ 工具「${val}」仅在其他节点（${names}）提供，当前「${currentGroup}」组内暂无可用节点。`;
+        }
+      } else {
+        if (readyProviders.length > 1) {
+          hint.textContent = `💡 工具「${val}」在 ${readyProviders.length} 个节点（${names}）就绪，建议配置客户端分组以实现组内自动负载均衡。`;
+        } else {
+          hint.textContent = `💡 工具「${val}」由节点 ${names} 就绪提供。`;
+        }
+      }
     },
 
     onMultiAgentExecutorChoiceChange() {
-      const select = el("ma-agent-local-executor");
-      if (!select) return;
-      const selectedOption = select.selectedOptions ? select.selectedOptions[0] : (select.children ? select.children.find(o => o.selected) : null);
-      const runtimeId = selectedOption?.dataset?.runtimeId;
-      if (runtimeId) {
-        const runtimesSelect = el("ma-agent-runtimes");
-        if (runtimesSelect) {
-          const options = runtimesSelect.options || runtimesSelect.children || [];
-          for (const opt of options) {
-            if (opt.value === runtimeId) {
-              opt.selected = true;
-            }
-          }
-          this.renderMultiAgentRuntimeChoices();
-        }
-      }
+      this.updateMultiAgentExecutorHint();
+    },
+
+    onMultiAgentRuntimeGroupChange() {
+      const currentVal = el("ma-agent-local-executor")?.value || "";
+      this.renderMultiAgentExecutorChoices(currentVal);
     },
 
     toggleMultiAgentCustomExecutorInput() {
@@ -4546,6 +4631,7 @@
         customInput.focus();
         if (customBtn) customBtn.textContent = "📋 下拉选择";
       }
+      this.updateMultiAgentExecutorHint();
     },
 
     async saveMultiAgentExpert() {

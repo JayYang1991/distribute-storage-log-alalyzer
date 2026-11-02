@@ -167,6 +167,20 @@ func TestJavaScript_ModelRuntimeGroupLoadBalancing(t *testing.T) {
 	}
 }
 
+// TestJavaScript_ExecutorLoadBalancing 看护宿主机执行工具去重聚合与组负载均衡解耦
+func TestJavaScript_ExecutorLoadBalancing(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_executor_load_balancing.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("executor load balancing frontend test failed: %v\n%s", err, output)
+	}
+	t.Logf("✔ 宿主机执行工具去重聚合与组负载均衡看护用例 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_ReActPolicyUI 看护前端 ReAct 策略全局回填、预设模板切换与 Agent 角色专属覆盖
 func TestJavaScript_ReActPolicyUI(t *testing.T) {
 	node, err := exec.LookPath("node")

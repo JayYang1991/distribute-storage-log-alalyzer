@@ -6758,7 +6758,7 @@
         </div>
         <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
           <label style="grid-column: 1 / -1;">🖥️ 绑定执行客户端分组（Runtime Group，仅远程客户端生效）
-            <input id="ma-agent-runtime-group" class="form-control" list="ma-agent-runtime-group-list" placeholder="例如：gpu-workers、prod-nodes（配置后组内任意客户端均可拉取抢占）">
+            <input id="ma-agent-runtime-group" class="form-control" list="ma-agent-runtime-group-list" placeholder="例如：gpu-workers、prod-nodes（配置后组内任意客户端均可拉取抢占）" oninput="app.onMultiAgentRuntimeGroupChange()">
             <datalist id="ma-agent-runtime-group-list"></datalist>
             <span class="ma-hint">远程客户端调度通道：配置客户端分组后，该组内任一可用客户端均可拉取任务实现动态负载均衡；亦可在下方单独勾选特定环境（与内置模型互斥）。</span>
           </label>
@@ -6779,7 +6779,8 @@
               </select>
               <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-custom-executor-btn" onclick="app.toggleMultiAgentCustomExecutorInput()" title="切换手动输入自定义执行器 ID" style="white-space: nowrap; padding: 4px 8px;">✏️ 手动输入</button>
             </div>
-            <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）">
+            <input id="ma-agent-custom-executor-input" class="form-control" style="display: none; margin-top: 4px;" placeholder="输入自定义执行器 ID（例如 codex、opencode）" oninput="app.updateMultiAgentExecutorHint()">
+            <span class="ma-hint" id="ma-agent-executor-hint">选择宿主机/沙箱上报的工具能力；同一能力在客户端组内多个可用节点间自动负载均衡执行。</span>
           </label>
         </div>
         <div class="card" style="margin-top: 14px; border: 1px solid rgba(99, 102, 241, 0.3);">
