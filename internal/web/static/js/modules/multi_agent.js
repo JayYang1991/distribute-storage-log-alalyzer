@@ -4135,6 +4135,14 @@
       if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
       if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = agent?.runtime_group || "";
       if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
+      const hasGroup = Boolean(agent?.runtime_group);
+      const hasRuntimes = Boolean(agent?.runtime_ids && agent.runtime_ids.length > 0);
+      const targetMode = (!hasGroup && hasRuntimes) ? "individual" : "group";
+      const groupRadio = el("ma-remote-mode-group");
+      const individualRadio = el("ma-remote-mode-individual");
+      if (groupRadio) groupRadio.checked = (targetMode === "group");
+      if (individualRadio) individualRadio.checked = (targetMode === "individual");
+      this.onMultiAgentRemoteTargetModeChange(false);
       const agentPol = agent?.react_policy || {};
       if (el("ma-agent-react-max-steps")) el("ma-agent-react-max-steps").value = agentPol.max_steps_per_slice || "";
       if (el("ma-agent-react-soft-deadline")) el("ma-agent-react-soft-deadline").value = agentPol.soft_deadline_warn_steps || "";
@@ -4368,6 +4376,10 @@
       const builtinFields = el("ma-agent-builtin-fields");
       if (builtinFields) builtinFields.hidden = isRemote;
 
+      if (isRemote) {
+        this.onMultiAgentRemoteTargetModeChange(false);
+      }
+
       if (cleanOther) {
         if (isRemote) {
           if (el("ma-agent-model-group")) el("ma-agent-model-group").value = "";
@@ -4379,6 +4391,9 @@
           if (el("ma-agent-runtimes-checkboxes") && el("ma-agent-runtimes-checkboxes").querySelectorAll) {
             el("ma-agent-runtimes-checkboxes").querySelectorAll("input[type='checkbox']").forEach(cb => { cb.checked = false; });
           }
+          const groupRadio = el("ma-remote-mode-group");
+          if (groupRadio) groupRadio.checked = true;
+          this.onMultiAgentRemoteTargetModeChange(false);
           if (el("ma-agent-local-executor")) el("ma-agent-local-executor").value = "";
           const customInput = el("ma-agent-custom-executor-input");
           if (customInput) {
@@ -4387,6 +4402,34 @@
           }
           this.updateMultiAgentExecutorHint();
         }
+      }
+    },
+
+    onMultiAgentRemoteTargetModeChange(cleanOther = false) {
+      const mode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-remote-target-mode']:checked")?.value) || (el("ma-remote-mode-individual")?.checked ? "individual" : "group");
+      const groupPanel = el("ma-remote-group-panel");
+      const individualPanel = el("ma-remote-individual-panel");
+      if (groupPanel) groupPanel.hidden = (mode !== "group");
+      if (individualPanel) individualPanel.hidden = (mode !== "individual");
+
+      if (cleanOther) {
+        if (mode === "group") {
+          if (el("ma-agent-runtimes")) {
+            Array.from(el("ma-agent-runtimes").options || []).forEach(opt => { opt.selected = false; });
+          }
+          if (el("ma-agent-runtimes-checkboxes") && el("ma-agent-runtimes-checkboxes").querySelectorAll) {
+            el("ma-agent-runtimes-checkboxes").querySelectorAll("input[type='checkbox']").forEach(cb => {
+              cb.checked = false;
+              cb.closest?.(".ma-checkbox-card")?.classList?.remove("checked");
+            });
+          }
+        } else {
+          if (el("ma-agent-runtime-group")) {
+            el("ma-agent-runtime-group").value = "";
+          }
+        }
+        this.updateMultiAgentExecutorHint();
+        this.renderMultiAgentExecutorChoices(el("ma-agent-local-executor")?.value || "");
       }
     },
 
@@ -4672,8 +4715,26 @@
       agent.skill_ids = Array.from(el("ma-agent-skills").selectedOptions).map(option => option.value);
       agent.executor_id = executorId;
       if (agent.executor === "remote") {
-        agent.runtime_ids = Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value);
-        agent.runtime_group = el("ma-agent-runtime-group")?.value?.trim() || "";
+        const groupVal = el("ma-agent-runtime-group")?.value?.trim() || "";
+        const selectedRuntimes = el("ma-agent-runtimes")?.selectedOptions ? Array.from(el("ma-agent-runtimes").selectedOptions).map(option => option.value) : [];
+        let mode = (typeof document !== "undefined" && typeof document.querySelector === "function" && document.querySelector("input[name='ma-remote-target-mode']:checked")?.value) || "";
+        if (!mode) {
+          mode = el("ma-remote-mode-individual")?.checked ? "individual" : (el("ma-remote-mode-group")?.checked ? "group" : "");
+        }
+        if (!mode) {
+          mode = groupVal ? "group" : (selectedRuntimes.length > 0 ? "individual" : "group");
+        }
+        if (mode === "group" && !groupVal && selectedRuntimes.length > 0) {
+          mode = "individual";
+        }
+
+        if (mode === "group") {
+          agent.runtime_group = groupVal;
+          agent.runtime_ids = [];
+        } else {
+          agent.runtime_ids = selectedRuntimes;
+          agent.runtime_group = "";
+        }
         const maxConcurrent = parseInt(el("ma-agent-max-concurrent")?.value, 10);
         agent.max_concurrent_runs = (Number.isFinite(maxConcurrent) && maxConcurrent > 0) ? maxConcurrent : 1;
         agent.model_group = "";
@@ -4702,9 +4763,23 @@
         if (overrideZero > 0) agent.react_policy.loop_guard_max_zero_hits = overrideZero;
         if (overrideRetries >= 0) agent.react_policy.in_loop_validation_retries = overrideRetries;
       }
-      const hasRemoteTarget = agent.executor !== "remote" || agent.runtime_ids.length > 0 || !!agent.runtime_group;
-      const error = !agent.id || !agent.instructions ? "请填写 Agent ID 和角色职责。" : !this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id) ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。" : !hasRemoteTarget ? "请选择至少一个远程执行环境或填写客户端分组。" : "";
+      let remoteTargetErr = "";
+      if (agent.executor === "remote") {
+        if (!agent.runtime_group && agent.runtime_ids.length === 0) {
+          const modeRadio = typeof document !== "undefined" && typeof document.querySelector === "function" ? document.querySelector("input[name='ma-remote-target-mode']:checked") : null;
+          const currentMode = modeRadio ? modeRadio.value : (el("ma-remote-mode-individual")?.checked ? "individual" : "group");
+          remoteTargetErr = currentMode === "individual"
+            ? "请勾选至少一个允许调度的执行环境（或切换为按分组调度）。"
+            : "请选择至少一个允许调度的执行环境，或填写客户端分组名称。";
+        }
+      }
+      const error = !agent.id || !agent.instructions
+        ? "请填写 Agent ID 和角色职责。"
+        : (!this.multiAgentEditingID && cfg.agents.some(item => item.id === agent.id))
+          ? "该 Agent ID 已存在，请使用不同 ID；修改已有 Agent 请点击列表中的编辑。"
+          : remoteTargetErr;
       if (error) { el("ma-agent-editor-message").textContent = error; return; }
+      el("ma-agent-editor-message").textContent = "";
       const index = cfg.agents.findIndex(item => item.id === this.multiAgentEditingID);
       if (index >= 0) cfg.agents[index] = agent; else cfg.agents.push(agent);
       if (!cfg.sre_agent_id) cfg.sre_agent_id = agent.id;

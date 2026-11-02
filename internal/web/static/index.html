@@ -6757,20 +6757,40 @@
           </label>
         </div>
         <div id="ma-agent-remote-fields" class="ma-form-grid" hidden>
-          <label style="grid-column: 1 / -1;">🖥️ 绑定执行客户端分组（Runtime Group，仅远程客户端生效）
-            <input id="ma-agent-runtime-group" class="form-control" list="ma-agent-runtime-group-list" placeholder="例如：gpu-workers、prod-nodes（配置后组内任意客户端均可拉取抢占）" oninput="app.onMultiAgentRuntimeGroupChange()">
-            <datalist id="ma-agent-runtime-group-list"></datalist>
-            <span class="ma-hint">远程客户端调度通道：配置客户端分组后，该组内任一可用客户端均可拉取任务实现动态负载均衡；亦可在下方单独勾选特定环境（与内置模型互斥）。</span>
-          </label>
+          <div style="grid-column: 1 / -1; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px; padding: 10px 14px;">
+            <div style="font-weight: 600; font-size: 13px; color: #e0e7ff; margin-bottom: 8px;">远程客户端调度目标（二选一）：</div>
+            <div style="display: flex; gap: 20px; flex-wrap: wrap;">
+              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 13px;">
+                <input type="radio" name="ma-remote-target-mode" id="ma-remote-mode-group" value="group" checked onchange="app.onMultiAgentRemoteTargetModeChange(true)">
+                <span style="color: #c7d2fe; font-weight: 500;">🖥️ 按客户端分组调度（推荐：弹性扩缩、负载均衡）</span>
+              </label>
+              <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 13px;">
+                <input type="radio" name="ma-remote-target-mode" id="ma-remote-mode-individual" value="individual" onchange="app.onMultiAgentRemoteTargetModeChange(true)">
+                <span style="color: #cbd5e1; font-weight: 500;">🎯 指定特定执行环境（固定节点白名单）</span>
+              </label>
+            </div>
+          </div>
+
+          <div id="ma-remote-group-panel" style="grid-column: 1 / -1;">
+            <label style="margin: 0;">绑定执行客户端分组（Runtime Group）
+              <input id="ma-agent-runtime-group" class="form-control" list="ma-agent-runtime-group-list" placeholder="例如：gpu-workers、prod-nodes（配置后组内任意客户端均可拉取抢占）" oninput="app.onMultiAgentRuntimeGroupChange()">
+              <datalist id="ma-agent-runtime-group-list"></datalist>
+              <span class="ma-hint">配置客户端分组后，组内任一可用客户端均可拉取任务实现动态负载均衡，无需绑定单台固定节点。</span>
+            </label>
+          </div>
+
+          <div id="ma-remote-individual-panel" style="grid-column: 1 / -1;" hidden>
+            <label style="margin: 0;">允许的执行环境（勾选配置）
+              <div id="ma-agent-runtimes-checkboxes" class="ma-checkbox-grid"></div>
+              <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
+              <select id="ma-agent-runtimes" multiple size="3" style="display: none;" aria-describedby="ma-runtime-help"></select>
+              <span class="ma-hint" id="ma-runtime-help">勾选允许调度的宿主机/沙箱执行环境；先在“执行环境”注册并批准客户端。</span>
+            </label>
+          </div>
+
           <label style="grid-column: 1 / -1;">最大并发运行数
             <input id="ma-agent-max-concurrent" type="number" class="form-control" min="1" max="20" value="1" placeholder="默认 1">
             <span class="ma-hint">该 Agent 在同一任务内允许并发执行的最大实例数（1~20，默认 1）。</span>
-          </label>
-          <label style="grid-column: 1 / -1;">允许的执行环境（勾选配置）
-            <div id="ma-agent-runtimes-checkboxes" class="ma-checkbox-grid"></div>
-            <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
-            <select id="ma-agent-runtimes" multiple size="3" style="display: none;" aria-describedby="ma-runtime-help"></select>
-            <span class="ma-hint" id="ma-runtime-help">勾选允许调度的宿主机/沙箱执行环境；先在“执行环境”注册并批准客户端。</span>
           </label>
           <label style="grid-column: 1 / -1;">客户端执行器 ID
             <div style="display: flex; gap: 6px; align-items: center;">
