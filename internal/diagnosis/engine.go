@@ -566,6 +566,9 @@ func SanitizeInsufficientFinding(f *model.DiagnosisFinding) {
 }
 
 func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	if j != nil && j.Kind == "squad" {
+		return ValidateSquadFinding(j, issue, f)
+	}
 	if f.Verdict == "insufficient" {
 		SanitizeInsufficientFinding(&f)
 	}

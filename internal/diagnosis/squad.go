@@ -469,6 +469,16 @@ func normalizeWorkflowAction(action string) string {
 	}
 }
 
+// ValidateSquadFinding validates a deliverable finding produced by a squad task.
+func ValidateSquadFinding(j *model.DiagnosisJob, i *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	sanitizeFindingArrays(&f)
+	for n := range f.AcceptanceChecks {
+		f.AcceptanceChecks[n].EvidenceHashes = nil
+	}
+	f.WorkflowAction = normalizeWorkflowAction(f.WorkflowAction)
+	return validateSquadResult(j, i, &f)
+}
+
 func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *model.DiagnosisFinding) error {
 	if f.BlockingReason != "" {
 		switch f.BlockingReason {

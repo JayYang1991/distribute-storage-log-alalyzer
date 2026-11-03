@@ -391,3 +391,76 @@ func TestSquadValidationRetryDynamicCriteriaAndNoAccumulation(t *testing.T) {
 		t.Errorf("turn 3 should reset to base instructions, not accumulate turn 2's evidence gate guide")
 	}
 }
+
+func TestSquadAcceptanceCheckCorrectionGuidance(t *testing.T) {
+	var submissions, modelCalls atomic.Int32
+	var capturedBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			call := submissions.Add(1)
+			if call == 1 {
+				http.Error(w, `验收结论引用的标准 ID "INVALID_C" 无效，必须引用已固化的标准 ID（已固化标准: C1, C2）`, http.StatusBadRequest)
+			} else {
+				fmt.Fprint(w, `{"ok":true}`)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, string(body))
+			callIdx := modelCalls.Add(1)
+			var answer string
+			if callIdx == 1 {
+				answer = `{"result":{"summary":"复核","workflow_action":"complete","memory":"ok","acceptance_checks":[{"criterion_id":"INVALID_C","status":"passed","reason":"ok"}]}}`
+			} else {
+				answer = `{"result":{"summary":"复核","workflow_action":"complete","memory":"ok","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"ok"},{"criterion_id":"C2","status":"passed","reason":"ok"}]}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-crit-guidance",
+		Issue: model.DiagnosisIssue{ID: "issue-lead-crit", Kind: "squad_leader"},
+		Run:   model.DiagnosisRun{ID: "run-lead-crit", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "leader", Executor: "remote", ExecutorID: "api"},
+		Squad: &diagnosis.SquadContext{
+			Acceptance: &model.SquadAcceptance{
+				Criteria: []model.SquadAcceptanceCriterion{
+					{ID: "C1", Description: "标准1"},
+					{ID: "C2", Description: "标准2"},
+				},
+			},
+		},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+
+	if submissions.Load() != 2 || modelCalls.Load() != 2 {
+		t.Fatalf("expected 2 submissions and model calls, got sub=%d models=%d", submissions.Load(), modelCalls.Load())
+	}
+
+	turn2Body := capturedBodies[1]
+	if !strings.Contains(turn2Body, "【验收核对格式与依据整改引导】") {
+		t.Errorf("turn 2 should contain acceptance checks correction guide, got: %s", turn2Body)
+	}
+	if !strings.Contains(turn2Body, "C1, C2") {
+		t.Errorf("turn 2 should contain solid criteria C1, C2, got: %s", turn2Body)
+	}
+	if strings.Contains(turn2Body, "不得在验收项未全通过时提交 complete") {
+		t.Errorf("turn 2 must not inject false complete blocker guidance, got: %s", turn2Body)
+	}
+}

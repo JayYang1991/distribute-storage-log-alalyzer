@@ -511,7 +511,7 @@ func (c *JSONEnvelopeCodec) FormatIncompleteCorrection(reason string, isPlanning
 			correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
 				`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
 		} else {
-			correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
+			correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象（在 acceptance_checks 中逐项核对任务上下文中已固化的标准 ID），若报告较长请注意控制篇幅避免截断。参考示例:\n" +
 				`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`
 		}
 	}

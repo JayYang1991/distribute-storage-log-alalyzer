@@ -874,3 +874,139 @@ func TestSquadDiagnosticPromptIncludesGatesAndCausalContract(t *testing.T) {
 		t.Errorf("leader instructions must describe depends_on DAG constraints")
 	}
 }
+
+func TestSquadValidateFinding_SquadJobRoutesCorrectlyWithoutVerdictError(t *testing.T) {
+	j := acceptanceJob(t)
+	r := squadClaim(t, j)
+	leadIssue := Issue(j, r.IssueID)
+
+	// Step 1: Initial plan
+	planFinding := squadResult("plan")
+	planFinding.AcceptanceCriteria = []model.SquadAcceptanceCriterion{
+		{ID: "CRIT_ALPHA", Description: "Verify alpha component", Verification: "Check alpha logs"},
+		{ID: "CRIT_BETA", Description: "Verify beta component", Verification: "Check beta logs"},
+	}
+	// ValidateFinding on squad job in plan phase (with empty Verdict)
+	if err := ValidateFinding(j, leadIssue, planFinding); err != nil {
+		t.Fatalf("ValidateFinding rejected valid squad plan: %v", err)
+	}
+	finishSquad(t, j, r, planFinding)
+
+	// Step 2: Next turn (lead review/complete)
+	revRun := squadClaim(t, j)
+	revIssue := Issue(j, revRun.IssueID)
+
+	completeFinding := squadResult("complete")
+	completeFinding.Report = "All checks passed successfully."
+	completeFinding.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "CRIT_ALPHA", Status: "passed", Reason: "Alpha verified ok", EvidenceIssueIDs: []string{revIssue.ID}},
+		{CriterionID: "CRIT_BETA", Status: "passed", Reason: "Beta verified ok", EvidenceIssueIDs: []string{revIssue.ID}},
+	}
+	// Verdict is deliberately empty (squad results do NOT use Verdict)
+	if completeFinding.Verdict != "" {
+		t.Fatalf("expected empty verdict for squad finding")
+	}
+
+	// ValidateFinding MUST route to ValidateSquadFinding and succeed without 'invalid verdict'
+	if err := ValidateFinding(j, revIssue, completeFinding); err != nil {
+		t.Fatalf("ValidateFinding should accept valid squad complete finding without verdict error, got: %v", err)
+	}
+
+	// ValidateSquadFinding directly must also succeed
+	if err := ValidateSquadFinding(j, revIssue, completeFinding); err != nil {
+		t.Fatalf("ValidateSquadFinding should accept valid squad complete finding, got: %v", err)
+	}
+}
+
+func TestSquadAcceptance_DetailedErrorMessages(t *testing.T) {
+	j := acceptanceJob(t)
+	r := squadClaim(t, j)
+
+	// Plan with SPEC_1 and SPEC_2
+	planFinding := squadResult("plan")
+	planFinding.AcceptanceCriteria = []model.SquadAcceptanceCriterion{
+		{ID: "SPEC_1", Description: "Target 1", Verification: "Method 1"},
+		{ID: "SPEC_2", Description: "Target 2", Verification: "Method 2"},
+	}
+	finishSquad(t, j, r, planFinding)
+
+	revRun := squadClaim(t, j)
+	revIssue := Issue(j, revRun.IssueID)
+
+	// Case 1: Unknown Criterion ID
+	fUnknown := squadResult("complete")
+	fUnknown.Report = "Done"
+	fUnknown.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "INVALID_ID", Status: "passed", Reason: "ok", EvidenceIssueIDs: []string{revIssue.ID}},
+	}
+	err1 := validateSquadAcceptance(j, revIssue, &fUnknown)
+	if err1 == nil || !strings.Contains(err1.Error(), "INVALID_ID") || !strings.Contains(err1.Error(), "SPEC_1, SPEC_2") {
+		t.Fatalf("expected error mentioning INVALID_ID and valid IDs SPEC_1, SPEC_2, got: %v", err1)
+	}
+
+	// Case 2: Duplicate Criterion ID
+	fDup := squadResult("complete")
+	fDup.Report = "Done"
+	fDup.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "SPEC_1", Status: "passed", Reason: "ok", EvidenceIssueIDs: []string{revIssue.ID}},
+		{CriterionID: "SPEC_1", Status: "passed", Reason: "ok again", EvidenceIssueIDs: []string{revIssue.ID}},
+	}
+	err2 := validateSquadAcceptance(j, revIssue, &fDup)
+	if err2 == nil || !strings.Contains(err2.Error(), "重复") || !strings.Contains(err2.Error(), "SPEC_1") {
+		t.Fatalf("expected duplicate error for SPEC_1, got: %v", err2)
+	}
+
+	// Case 3: Empty Reason
+	fEmptyReason := squadResult("complete")
+	fEmptyReason.Report = "Done"
+	fEmptyReason.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "SPEC_1", Status: "passed", Reason: "   ", EvidenceIssueIDs: []string{revIssue.ID}},
+	}
+	err3 := validateSquadAcceptance(j, revIssue, &fEmptyReason)
+	if err3 == nil || !strings.Contains(err3.Error(), "缺少核验理由") || !strings.Contains(err3.Error(), "SPEC_1") {
+		t.Fatalf("expected empty reason error for SPEC_1, got: %v", err3)
+	}
+
+	// Case 4: Missing Evidence Issue IDs on passed check
+	fNoEv := squadResult("complete")
+	fNoEv.Report = "Done"
+	fNoEv.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "SPEC_1", Status: "passed", Reason: "looks good", EvidenceIssueIDs: nil},
+	}
+	err4 := validateSquadAcceptance(j, revIssue, &fNoEv)
+	if err4 == nil || !strings.Contains(err4.Error(), "必须提供阶段交付依据") || !strings.Contains(err4.Error(), "SPEC_1") {
+		t.Fatalf("expected missing evidence issue error for SPEC_1, got: %v", err4)
+	}
+
+	// Case 5: Missing one of the criteria on complete
+	fMissing := squadResult("complete")
+	fMissing.Report = "Done"
+	fMissing.AcceptanceChecks = []model.SquadAcceptanceCheck{
+		{CriterionID: "SPEC_1", Status: "passed", Reason: "ok", EvidenceIssueIDs: []string{revIssue.ID}},
+	}
+	err5 := validateSquadAcceptance(j, revIssue, &fMissing)
+	if err5 == nil || !strings.Contains(err5.Error(), "缺少: SPEC_2") {
+		t.Fatalf("expected error indicating missing SPEC_2, got: %v", err5)
+	}
+}
+
+func TestSquadDynamicPromptCriteria_ReviewHint(t *testing.T) {
+	task := Task{
+		Kind: "squad",
+		Squad: &SquadContext{
+			Acceptance: &model.SquadAcceptance{
+				Criteria: []model.SquadAcceptanceCriterion{
+					{ID: "PERF_01", Description: "Latency check"},
+					{ID: "MEM_02", Description: "Memory check"},
+				},
+			},
+		},
+	}
+	hint := squadReviewFormatHint(task)
+	if !strings.Contains(hint, "PERF_01, MEM_02") {
+		t.Errorf("expected criteria list in review hint, got: %s", hint)
+	}
+	if !strings.Contains(hint, `"criterion_id":"PERF_01"`) {
+		t.Errorf("expected sample criterion PERF_01 in review hint, got: %s", hint)
+	}
+}

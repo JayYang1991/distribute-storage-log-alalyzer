@@ -835,11 +835,29 @@ func (c *squadJSONCodec) FormatInvalidCorrection(err error, kind string) string 
 			correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
 				`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
 		} else {
-			correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
-				`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`
+			correction += squadReviewFormatHint(t)
 		}
 	}
 	return correction
+}
+
+func squadReviewFormatHint(t Task) string {
+	cSample := "C1"
+	cDesc := ""
+	if t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) > 0 {
+		var cIDs []string
+		for _, cr := range t.Squad.Acceptance.Criteria {
+			if cr.ID != "" {
+				cIDs = append(cIDs, cr.ID)
+			}
+		}
+		if len(cIDs) > 0 {
+			cSample = cIDs[0]
+			cDesc = fmt.Sprintf("已固化验收标准清单: [%s]，complete 必须逐项覆盖全部标准。 ", strings.Join(cIDs, ", "))
+		}
+	}
+	return "\n【小队复核阶段格式提示】" + cDesc + "请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
+		fmt.Sprintf(`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":%q,"status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`, cSample)
 }
 
 func (c *squadJSONCodec) FormatIncompleteCorrection(reason string, isPlanning bool) string {
@@ -857,8 +875,7 @@ func (c *squadJSONCodec) FormatIncompleteCorrection(reason string, isPlanning bo
 			correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
 				`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
 		} else {
-			correction += "\n【小队复核阶段格式提示】请直接返回包含 'result' 外层的合法 JSON 对象，若报告较长请注意控制篇幅避免截断。参考示例:\n" +
-				`{"result":{"summary":"复核总结","memory":"完成复核","workflow_action":"complete","acceptance_checks":[{"criterion_id":"C1","status":"passed","reason":"验证通过","evidence_issue_ids":["<stage_id>"]}],"report":"交付与复核详情"}}`
+			correction += squadReviewFormatHint(t)
 		}
 	}
 	return correction

@@ -58,8 +58,10 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 		return errors.New("验收标准已经固化，不能修改或降低；目标变化请新建任务")
 	}
 	known := map[string]bool{}
+	var knownIDs []string
 	for _, c := range j.Acceptance.Criteria {
 		known[c.ID] = true
+		knownIDs = append(knownIDs, c.ID)
 	}
 	isDiagnostic := j.EffectiveWorkflowType() == "diagnostic"
 	diagCfg := j.EffectiveDiagnosticConfig()
@@ -70,15 +72,27 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 	seen := map[string]bool{}
 	for idx := range f.AcceptanceChecks {
 		c := &f.AcceptanceChecks[idx]
-		if !known[c.CriterionID] || seen[c.CriterionID] || strings.TrimSpace(c.Reason) == "" || len(c.Reason) > 4000 || len(c.EvidenceIssueIDs) > 16 {
-			return errors.New("验收结论必须引用有效且不重复的标准 ID、提供理由并符合长度限制")
+		if !known[c.CriterionID] {
+			return fmt.Errorf("验收结论引用的标准 ID %q 无效，必须引用已固化的标准 ID（已固化标准: %s）", c.CriterionID, strings.Join(knownIDs, ", "))
+		}
+		if seen[c.CriterionID] {
+			return fmt.Errorf("验收结论引用的标准 ID %q 重复，每个标准只能提交一次核验结论", c.CriterionID)
+		}
+		if strings.TrimSpace(c.Reason) == "" {
+			return fmt.Errorf("验收项 %s 缺少核验理由（reason 不能为空）", c.CriterionID)
+		}
+		if len(c.Reason) > 4000 {
+			return fmt.Errorf("验收项 %s 的理由长度超过限制（最大 4000 字符）", c.CriterionID)
+		}
+		if len(c.EvidenceIssueIDs) > 16 {
+			return fmt.Errorf("验收项 %s 的阶段依据数量超限（最多 16 个）", c.CriterionID)
 		}
 		seen[c.CriterionID] = true
 		if c.Status != "passed" && c.Status != "failed" && c.Status != "unknown" {
 			return errors.New("验收状态只能为 passed、failed 或 unknown")
 		}
 		if c.Status == "passed" && len(c.EvidenceIssueIDs) == 0 {
-			return errors.New("通过的验收项必须提供阶段交付依据")
+			return fmt.Errorf("验收项 %s 判定为 passed，必须提供阶段交付依据（evidence_issue_ids 不能为空）", c.CriterionID)
 		}
 		if isDiagnostic && diagCfg.EnableEvidenceGate && c.Status == "passed" {
 
@@ -145,19 +159,19 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 		refs := map[string]bool{}
 		for _, id := range c.EvidenceIssueIDs {
 			if refs[id] {
-				return errors.New("验收依据不能重复")
+				return fmt.Errorf("验收项 %s 的阶段依据 %s 重复引用", c.CriterionID, id)
 			}
 			refs[id] = true
 			source := Issue(j, id)
 			if source == nil || (source.Kind != "squad_member" && source.Kind != "squad_leader") {
-				return errors.New("验收依据必须来自本任务的有效执行阶段")
+				return fmt.Errorf("验收项 %s 引用的阶段依据 %s 不存在或不是本任务的有效执行阶段", c.CriterionID, id)
 			}
 			if id == i.ID {
 				if strings.TrimSpace(f.Report) == "" {
 					return errors.New("引用当前阶段时必须提供完整 report 作为交付和验证依据")
 				}
 			} else if source.Result == nil || strings.TrimSpace(source.Result.Report) == "" || (c.Status == "passed" && source.Status != "done") || (c.Status != "passed" && !squadTerminal(source.Status)) {
-				return errors.New("验收依据必须来自已完成且具有交付报告的阶段")
+				return fmt.Errorf("验收项 %s 引用的阶段依据 %s 必须来自已完成且具有交付报告的阶段", c.CriterionID, id)
 			}
 		}
 	}
@@ -166,7 +180,13 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 			return errors.New("最终交付必须提供 report")
 		}
 		if len(seen) != len(known) {
-			return errors.New("最终交付必须逐项提交全部固化验收标准的结论")
+			var missing []string
+			for _, cid := range knownIDs {
+				if !seen[cid] {
+					missing = append(missing, cid)
+				}
+			}
+			return fmt.Errorf("最终交付必须逐项提交全部固化验收标准的结论，缺少: %s", strings.Join(missing, ", "))
 		}
 		for _, c := range f.AcceptanceChecks {
 			if c.Status != "passed" {

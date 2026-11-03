@@ -1493,6 +1493,22 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【输出完整性要求】：小队结果必须同时提供有效的 summary 与 memory 字段，并符合内容长度限制。若输出被截断，请精简冗余内容并确保关键字段完整输出。"
 				_ = checkpoint("", "小队输出校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 小队结果必须包含完整的 summary 与 memory。请补充完整后重新提交。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "验收结论") || strings.Contains(validation.detail, "固化验收标准") || strings.Contains(validation.detail, "固化标准") || strings.Contains(validation.detail, "验收依据") || strings.Contains(validation.detail, "验收项") || strings.Contains(validation.detail, "验收状态") {
+				targetCriteriaDesc := "全部已固化验收标准"
+				if t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) > 0 {
+					var cIDs []string
+					for _, c := range t.Squad.Acceptance.Criteria {
+						if c.ID != "" {
+							cIDs = append(cIDs, c.ID)
+						}
+					}
+					if len(cIDs) > 0 {
+						targetCriteriaDesc = fmt.Sprintf("已固化的验收标准（%s）", strings.Join(cIDs, ", "))
+					}
+				}
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					fmt.Sprintf("\n【验收核对格式与依据整改引导】：最终交付时必须在 acceptance_checks 中完整、逐项提交%s的核对结论。每个核对项必须引用真实的 criterion_id（不得编造未定义的标准 ID）、说明判断理由 reason，并通过 evidence_issue_ids 引用本任务已完成且有交付报告的阶段 ID。若确实已完成请修正验收项结论后重新提交 complete；若确实需要整改或补充测试，请使用 workflow_action='dispatch' 分派任务。", targetCriteriaDesc)
+				_ = checkpoint("", "小队验收核对驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 请核对%s并修正 acceptance_checks 字段。\n", validation.detail, targetCriteriaDesc))
 			} else {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n如果验收标准尚未全部通过或需要整改，请使用 workflow_action='dispatch' 分派整改/复核阶段任务（assignments），或使用 workflow_action='blocked' 等待人工介入。不得在验收项未全通过时提交 complete。"
