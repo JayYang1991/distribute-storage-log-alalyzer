@@ -555,6 +555,54 @@ type DiagnosisRuntime struct {
 	ClientVersion       string                   `json:"client_version,omitempty"`
 	Agents              []DiagnosisCapability    `json:"agents,omitempty"`
 	HostCapability      *HostExecutionCapability `json:"host_capability,omitempty"`
+	Storage             *DiagnosisRuntimeStorage `json:"storage,omitempty"`
+	CleanRequest        *RuntimeCleanRequest     `json:"clean_request,omitempty"`
+	CleanResult         *RuntimeCleanResult      `json:"clean_result,omitempty"`
+}
+
+// DiagnosisRuntimeStorage reports the host filesystem capacity and client task disk usage.
+type DiagnosisRuntimeStorage struct {
+	DiskTotalBytes  int64                `json:"disk_total_bytes"`
+	DiskUsedBytes   int64                `json:"disk_used_bytes"`
+	DiskFreeBytes   int64                `json:"disk_free_bytes"`
+	DiskUsedPercent float64              `json:"disk_used_percent"`
+	DiskMountPoint  string               `json:"disk_mount_point,omitempty"`
+	TaskBytes       int64                `json:"task_bytes"`
+	TaskCount       int                  `json:"task_count"`
+	TaskFiles       int                  `json:"task_files"`
+	Tasks           []TaskStorageSummary `json:"tasks,omitempty"`
+	UpdatedAt       time.Time            `json:"updated_at"`
+}
+
+// TaskStorageSummary describes storage consumption of an individual task workspace instance.
+type TaskStorageSummary struct {
+	JobKey     string    `json:"job_key"`
+	IssueKey   string    `json:"issue_key"`
+	InstanceID string    `json:"instance_id"`
+	SizeBytes  int64     `json:"size_bytes"`
+	FileCount  int       `json:"file_count"`
+	ModTime    time.Time `json:"mod_time"`
+	IsActive   bool      `json:"is_active"`
+}
+
+// RuntimeCleanRequest encapsulates an admin request to clean task workspaces on a runtime node.
+type RuntimeCleanRequest struct {
+	RequestID string    `json:"request_id"`
+	JobKey    string    `json:"job_key,omitempty"`
+	OlderThan string    `json:"older_than,omitempty"`
+	DryRun    bool      `json:"dry_run,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+// RuntimeCleanResult reports the outcome of a completed clean request.
+type RuntimeCleanResult struct {
+	RequestID          string                  `json:"request_id"`
+	RemovedCount       int                     `json:"removed_count"`
+	BytesFreed         int64                   `json:"bytes_freed"`
+	SkippedActiveCount int                     `json:"skipped_active_count"`
+	DryRun             bool                    `json:"dry_run,omitempty"`
+	CleanedAt          time.Time               `json:"cleaned_at"`
+	Storage            *DiagnosisRuntimeStorage `json:"storage,omitempty"`
 }
 
 // HasGroup 检查当前执行环境是否属于指定分组（不区分大小写与首尾空格）

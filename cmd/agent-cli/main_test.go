@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -413,5 +414,79 @@ func TestCLIRelayRoutesAndCheck(t *testing.T) {
 
 	// Stop daemon
 	_ = agentcli.Stop(pathRelay)
+}
+
+func TestCLI_StorageCommand_HumanAndJSON(t *testing.T) {
+	tempDir := t.TempDir()
+	configPath := filepath.Join(tempDir, "config.json")
+	stateDir := filepath.Join(tempDir, "state")
+	cfg := agentcli.Config{
+		ManagerURL: "http://127.0.0.1:8080",
+		StateDir:   stateDir,
+	}
+	if err := agentcli.SaveConfig(configPath, cfg); err != nil {
+		t.Fatal(err)
+	}
+
+	// Create a dummy task directory
+	taskDir := filepath.Join(stateDir, "tasks", "rt1", "job-101", "issue-202", "inst-303")
+	if err := os.MkdirAll(filepath.Join(taskDir, "inputs"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(taskDir, "inputs", "log.txt"), []byte("sample log text"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx := context.Background()
+	var out bytes.Buffer
+
+	// 1. Test storage command human-readable output
+	if err := run(ctx, []string{"storage", "--config", configPath}, &out); err != nil {
+		t.Fatalf("storage command failed: %v", err)
+	}
+	outStr := out.String()
+	if !strings.Contains(outStr, "宿主机系统磁盘状态") || !strings.Contains(outStr, "客户端任务空间占用") {
+		t.Fatalf("unexpected storage output: %s", outStr)
+	}
+	if !strings.Contains(outStr, "job-101") || !strings.Contains(outStr, "inst-303") {
+		t.Fatalf("task details missing in storage output: %s", outStr)
+	}
+
+	// 2. Test storage command with --json
+	out.Reset()
+	if err := run(ctx, []string{"storage", "--config", configPath, "--json"}, &out); err != nil {
+		t.Fatalf("storage --json failed: %v", err)
+	}
+	var rep diagnosisclient.ClientStorageReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("unmarshal storage json failed: %v", err)
+	}
+	if rep.TotalTaskCount != 1 || rep.TotalTaskFiles != 1 || len(rep.Tasks) != 1 {
+		t.Fatalf("unexpected report json: %+v", rep)
+	}
+
+	// 3. Test clean with --dry-run
+	out.Reset()
+	if err := run(ctx, []string{"clean", "--config", configPath, "--dry-run"}, &out); err != nil {
+		t.Fatalf("clean --dry-run failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "DRY-RUN") {
+		t.Fatalf("expected dry-run marker in output: %s", out.String())
+	}
+	if _, err := os.Stat(taskDir); err != nil {
+		t.Fatalf("dry-run deleted taskDir unexpectedly: %v", err)
+	}
+
+	// 4. Test actual clean with --force
+	out.Reset()
+	if err := run(ctx, []string{"clean", "--config", configPath, "--force"}, &out); err != nil {
+		t.Fatalf("clean --force failed: %v", err)
+	}
+	if !strings.Contains(out.String(), "清理完成") {
+		t.Fatalf("unexpected clean output: %s", out.String())
+	}
+	if _, err := os.Stat(taskDir); !os.IsNotExist(err) {
+		t.Fatalf("taskDir was not removed by clean: %v", err)
+	}
 }
 

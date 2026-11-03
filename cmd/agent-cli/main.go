@@ -55,6 +55,9 @@ Commands:
   run --config FILE                        Run continuously in foreground (for systemd)
   tasks [--config FILE] [--json]           Show currently running diagnosis tasks, agent actions and steps
   routes [--config FILE] [--json]          Show downstream clients routing through this relay node
+  storage [--config FILE] [--json]         Inspect task workspace disk usage and system free space
+  clean [--config FILE] [--older-than DURATION] [--job ID] [--dry-run] [--force] [--json]
+                                          Clean completed/stale task workspace directories
   daemon start|stop|restart|status --config FILE
   service run --config FILE                Windows Service Control Manager entry point
   analyze-log --input FILE --output-dir DIR [--query TEXT] [--level LEVEL]
@@ -116,6 +119,11 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	probeTimeout := fs.Duration("timeout", 90*time.Second, "executor probe deadline, e.g. 90s")
 	promptFile := fs.String("prompt-file", "", "read test probe prompt from file")
 	asJSON := fs.Bool("json", false, "output test result in JSON format")
+	olderThan := fs.Duration("older-than", 0, "filter task directories older than duration, e.g. 24h")
+	jobFilter := fs.String("job", "", "filter task directories by job ID")
+	dryRun := fs.Bool("dry-run", false, "simulate cleanup without deleting files")
+	force := fs.Bool("force", false, "skip confirmation prompt when deleting")
+	fs.BoolVar(force, "f", false, "alias for --force")
 	var extra repeatedArgs
 	fs.Var(&extra, "arg", "argument for command protocol (repeatable)")
 	if err := fs.Parse(rest); err != nil {
@@ -203,6 +211,33 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			return json.NewEncoder(rawOut).Encode(routes)
 		}
 		printForwardRoutes(out, st, routes)
+		return nil
+	}
+	if command == "storage" || command == "disk" {
+		rep, err := agentcli.QueryStorage(path)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(rawOut).Encode(rep)
+		}
+		printStorageReport(out, rep)
+		return nil
+	}
+	if command == "clean" || (command == "storage" && action == "clean") {
+		opts := diagnosisclient.CleanOptions{
+			JobKey:    *jobFilter,
+			OlderThan: *olderThan,
+			DryRun:    *dryRun,
+		}
+		res, err := agentcli.CleanStorage(path, opts)
+		if err != nil {
+			return err
+		}
+		if *asJSON {
+			return json.NewEncoder(rawOut).Encode(res)
+		}
+		printCleanResult(out, res)
 		return nil
 	}
 	if command == "run-worker" {
@@ -473,4 +508,60 @@ func formatByteSize(b int64) string {
 		exp++
 	}
 	return fmt.Sprintf("%.1f %cB", float64(b)/float64(div), "KMGTPE"[exp])
+}
+
+func printStorageReport(out io.Writer, rep *diagnosisclient.ClientStorageReport) {
+	fmt.Fprintln(out, "==================== 宿主机系统磁盘状态 ====================")
+	fmt.Fprintf(out, "挂载路径/盘符:  %s\n", rep.Disk.Path)
+	fmt.Fprintf(out, "文件系统总容量:  %s\n", formatByteSize(rep.Disk.TotalBytes))
+	fmt.Fprintf(out, "文件系统已用:    %s (%.1f%%)\n", formatByteSize(rep.Disk.UsedBytes), rep.Disk.UsedPercent)
+	fmt.Fprintf(out, "文件系统剩余:    %s\n", formatByteSize(rep.Disk.FreeBytes))
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "==================== 客户端任务空间占用 ====================")
+	fmt.Fprintf(out, "任务状态根路径:  %s\n", rep.TasksRoot)
+	fmt.Fprintf(out, "当前任务总占用:  %s (包含 %d 个任务实例, %d 个文件)\n", formatByteSize(rep.TotalTaskBytes), rep.TotalTaskCount, rep.TotalTaskFiles)
+	if rep.OtherStateBytes > 0 {
+		fmt.Fprintf(out, "其他状态缓存:    %s\n", formatByteSize(rep.OtherStateBytes))
+	}
+	if len(rep.Tasks) == 0 {
+		fmt.Fprintln(out, "当前无历史或活跃任务目录。")
+		return
+	}
+	fmt.Fprintln(out)
+	fmt.Fprintln(out, "任务目录明细 (按时间倒序):")
+	fmt.Fprintln(out, strings.Repeat("-", 80))
+	for i, t := range rep.Tasks {
+		statusStr := "○ 已完成 (历史任务，可清理)"
+		if t.IsActive {
+			statusStr = "● 运行中 (活跃任务，保护中)"
+		}
+		modTimeStr := t.ModTime.Local().Format("2006-01-02 15:04:05")
+		fmt.Fprintf(out, "[%d] Job: %s | Issue: %s\n", i+1, t.JobKey, t.IssueKey)
+		fmt.Fprintf(out, "  • 实例 ID:    %s\n", t.InstanceID)
+		fmt.Fprintf(out, "  • 占用空间:   %s (%d 个文件)\n", formatByteSize(t.SizeBytes), t.FileCount)
+		fmt.Fprintf(out, "  • 修改时间:   %s\n", modTimeStr)
+		fmt.Fprintf(out, "  • 运行状态:   %s\n", statusStr)
+		if i < len(rep.Tasks)-1 {
+			fmt.Fprintln(out, strings.Repeat("-", 80))
+		}
+	}
+	fmt.Fprintln(out, strings.Repeat("-", 80))
+}
+
+func printCleanResult(out io.Writer, res *diagnosisclient.CleanResult) {
+	prefix := ""
+	if res.DryRun {
+		prefix = "[DRY-RUN 试运行] "
+	}
+	fmt.Fprintf(out, "%s清理完成：已释放空间 %s，清理任务目录 %d 个", prefix, formatByteSize(res.BytesFreed), res.RemovedCount)
+	if res.SkippedActiveCount > 0 {
+		fmt.Fprintf(out, " (跳过运行中的活跃任务 %d 个)", res.SkippedActiveCount)
+	}
+	fmt.Fprintln(out)
+	if len(res.RemovedPaths) > 0 {
+		fmt.Fprintln(out, "已清除的目录清单:")
+		for _, p := range res.RemovedPaths {
+			fmt.Fprintf(out, "  - %s\n", p)
+		}
+	}
 }

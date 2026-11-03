@@ -121,6 +121,47 @@ func QueryRoutes(path string) ([]ClientRoute, Status, error) {
 	return st.ForwardRoutes, st, nil
 }
 
+// QueryStorage returns disk capacity and task workspace consumption for the client.
+func QueryStorage(path string) (*diagnosisclient.ClientStorageReport, error) {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	stateDir := cfg.StatePath(path)
+	var activeMap map[string]bool
+	if tasks, _, err := QueryTasks(path); err == nil && len(tasks) > 0 {
+		activeMap = make(map[string]bool)
+		for _, t := range tasks {
+			if t.SessionID != "" {
+				activeMap[t.SessionID] = true
+			}
+			activeMap[t.RunID] = true
+		}
+	}
+	return diagnosisclient.InspectStorage(stateDir, activeMap)
+}
+
+// CleanStorage cleans task workspaces subject to active task protection.
+func CleanStorage(path string, opts diagnosisclient.CleanOptions) (*diagnosisclient.CleanResult, error) {
+	cfg, err := LoadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	stateDir := cfg.StatePath(path)
+	if opts.ActiveInstanceIDs == nil {
+		opts.ActiveInstanceIDs = make(map[string]bool)
+	}
+	if tasks, _, err := QueryTasks(path); err == nil && len(tasks) > 0 {
+		for _, t := range tasks {
+			if t.SessionID != "" {
+				opts.ActiveInstanceIDs[t.SessionID] = true
+			}
+			opts.ActiveInstanceIDs[t.RunID] = true
+		}
+	}
+	return diagnosisclient.CleanTaskWorkspaces(stateDir, opts)
+}
+
 func Start(path string) error {
 	if _, err := Control(path, "status"); err == nil {
 		return fmt.Errorf("daemon already running")
@@ -298,6 +339,44 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		if subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+address.Token)) != 1 {
 			w.WriteHeader(401)
+			return
+		}
+		if r.URL.Path == "/storage" && r.Method == "GET" {
+			activeMap := make(map[string]bool)
+			for _, t := range client.GetActiveTasks() {
+				if t.SessionID != "" {
+					activeMap[t.SessionID] = true
+				}
+				activeMap[t.RunID] = true
+			}
+			report, repErr := diagnosisclient.InspectStorage(cfg.StatePath(path), activeMap)
+			if repErr != nil {
+				http.Error(w, repErr.Error(), 500)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(report)
+			return
+		}
+		if (r.URL.Path == "/storage/clean" || r.URL.Path == "/clean") && r.Method == "POST" {
+			var opts diagnosisclient.CleanOptions
+			_ = json.NewDecoder(io.LimitReader(r.Body, 16000)).Decode(&opts)
+			if opts.ActiveInstanceIDs == nil {
+				opts.ActiveInstanceIDs = make(map[string]bool)
+			}
+			for _, t := range client.GetActiveTasks() {
+				if t.SessionID != "" {
+					opts.ActiveInstanceIDs[t.SessionID] = true
+				}
+				opts.ActiveInstanceIDs[t.RunID] = true
+			}
+			res, cleanErr := diagnosisclient.CleanTaskWorkspaces(cfg.StatePath(path), opts)
+			if cleanErr != nil {
+				http.Error(w, cleanErr.Error(), 500)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
 		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" && r.URL.Path != "/routes" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {

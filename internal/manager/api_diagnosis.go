@@ -109,7 +109,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		if parts[0] == "runtimes" {
 			permission = model.PermRuntimeManage
 		}
-		readOnly := len(parts) == 1 && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		storageGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "storage" && r.Method == http.MethodGet
+		readOnly := (len(parts) == 1 || storageGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
 		upgrade := parts[0] == "runtimes" && len(parts) > 1 && parts[1] == "upgrade"
 		if (!readOnly && !u.HasPermission(permission)) || (upgrade && u.Role != "admin") {
 			http.Error(w, "无此配置的变更权限", http.StatusForbidden)
@@ -485,6 +486,14 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		s.handleClientUpgradeDispatch(w, r, u)
 		return
 	}
+	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "storage" && r.Method == http.MethodGet {
+		s.handleRuntimeStorageGet(w, r, parts[1], u)
+		return
+	}
+	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "clean" && r.Method == http.MethodPost {
+		s.handleRuntimeStorageClean(w, r, parts[1], u)
+		return
+	}
 
 	if parts[0] == "config" && len(parts) == 2 && parts[1] == "skill-design" {
 		s.handleSkillDesign(w, r, u)
@@ -722,6 +731,109 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 	w.WriteHeader(405)
 }
 
+func (s *Server) handleRuntimeStorageGet(w http.ResponseWriter, r *http.Request, runtimeID string, u *model.User) {
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	rt.Online = !rt.LastSeen.IsZero() && now.Sub(rt.LastSeen) <= 90*time.Second
+
+	res := map[string]interface{}{
+		"id":            rt.ID,
+		"name":          rt.Name,
+		"online":        rt.Online,
+		"storage":       rt.Storage,
+		"clean_request": rt.CleanRequest,
+		"clean_result":  rt.CleanResult,
+	}
+	diagnosisJSON(w, 200, res)
+}
+
+func (s *Server) handleRuntimeStorageClean(w http.ResponseWriter, r *http.Request, runtimeID string, u *model.User) {
+	var req struct {
+		OlderThan string `json:"older_than"`
+		JobKey    string `json:"job_key"`
+		DryRun    bool   `json:"dry_run"`
+	}
+	if err := diagnosisDecode(w, r, &req); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	req.OlderThan = strings.TrimSpace(req.OlderThan)
+	if req.OlderThan != "" {
+		if _, err := time.ParseDuration(req.OlderThan); err != nil {
+			http.Error(w, "无效的时间格式（如 24h, 72h, 168h）: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	rt.Online = !rt.LastSeen.IsZero() && now.Sub(rt.LastSeen) <= 90*time.Second
+	if !rt.Online {
+		http.Error(w, "运行环境离线，无法下发清理指令", http.StatusBadRequest)
+		return
+	}
+
+	cleanReq := model.RuntimeCleanRequest{
+		RequestID: diagnosis.ID("clean-"),
+		CreatedAt: now,
+		OlderThan: req.OlderThan,
+		JobKey:    strings.TrimSpace(req.JobKey),
+		DryRun:    req.DryRun,
+	}
+	rt.CleanRequest = &cleanReq
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	s.RecordAuditLog(r, u, "diagnosis", "clean_storage", rt.ID, "运行环境任务存储", fmt.Sprintf("下发清理指令: runtime=%s, dry_run=%v, older_than=%s, job=%s", rt.Name, req.DryRun, req.OlderThan, req.JobKey), "success", "", 0)
+
+	diagnosisJSON(w, 200, map[string]interface{}{
+		"status":        "queued",
+		"request_id":    cleanReq.RequestID,
+		"clean_request": cleanReq,
+	})
+}
+
+func (s *Server) handleCleanReport(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	var report model.RuntimeCleanResult
+	if err := diagnosisDecode(w, r, &report); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	latest, err := s.store.GetDiagnosisRuntime(rt.ID)
+	if err != nil {
+		latest = rt
+	}
+	latest.CleanResult = &report
+	latest.CleanRequest = nil
+	if report.Storage != nil {
+		latest.Storage = report.Storage
+	}
+	latest.LastSeen = time.Now().UTC()
+	if err := s.store.SaveDiagnosisRuntime(latest); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	diagnosisJSON(w, 200, map[string]interface{}{"status": "ok"})
+}
+
 func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisRuntime, error) {
 	if r.URL.RawQuery != "" {
 		return model.DiagnosisRuntime{}, errors.New("runtime query parameters prohibited")
@@ -763,6 +875,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		Version         string                         `json:"client_version"`
 		Agents          []model.DiagnosisCapability    `json:"agents"`
 		HostCapability  *model.HostExecutionCapability `json:"host_capability,omitempty"`
+		Storage         *model.DiagnosisRuntimeStorage `json:"storage,omitempty"`
 	}
 	if parts[0] == "register" && r.Method == http.MethodPost {
 		if e := diagnosisDecode(w, r, &registration); e != nil {
@@ -805,6 +918,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			applyClientUpgradeReport(&rt, registration.UpgradeReport)
 			if registration.HostCapability != nil {
 				rt.HostCapability = registration.HostCapability
+			}
+			if registration.Storage != nil {
+				rt.Storage = registration.Storage
 			}
 			rt.LastSeen = time.Now().UTC()
 			err = s.store.SaveDiagnosisRuntime(rt)
@@ -864,6 +980,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				ClientVersion:       registration.Version,
 				Agents:              registration.Agents,
 				HostCapability:      registration.HostCapability,
+				Storage:             registration.Storage,
 				LastSeen:            time.Now().UTC(),
 			}
 			if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
@@ -910,6 +1027,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		applyClientUpgradeReport(existing, registration.UpgradeReport)
 		if registration.HostCapability != nil {
 			existing.HostCapability = registration.HostCapability
+		}
+		if registration.Storage != nil {
+			existing.Storage = registration.Storage
 		}
 		existing.LastSeen = time.Now().UTC()
 
@@ -1052,8 +1172,15 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.handleCleanupStatus(w, r, rt)
 		return
 	}
+	if parts[0] == "clean-report" && r.Method == http.MethodPost {
+		s.handleCleanReport(w, r, rt)
+		return
+	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
+		if rt.CleanRequest != nil {
+			w.Header().Set("X-Has-Clean-Request", "true")
+		}
 		waitMs := 0
 		if v := r.Header.Get("X-Wait-MS"); v != "" {
 			if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {

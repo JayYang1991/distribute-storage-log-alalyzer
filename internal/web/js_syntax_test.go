@@ -305,3 +305,17 @@ func TestJavaScript_RuntimeCardOverflowProtection(t *testing.T) {
 	}
 	t.Logf("✔ Agent 执行环境卡片布局防溢出遮挡看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_RuntimeStorageUI 看护 Agent 执行环境任务存储与磁盘容量前端界面与交互
+func TestJavaScript_RuntimeStorageUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_runtime_storage_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Agent 执行环境任务存储与磁盘容量前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Agent 执行环境任务存储与磁盘容量前端看护测试 100%% 通过:\n%s", string(output))
+}

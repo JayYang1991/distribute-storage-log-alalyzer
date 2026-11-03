@@ -298,6 +298,31 @@ func (s *Store) DeleteDiagnosisRuntime(id string) error {
 	})
 }
 
+// GetDiagnosisRuntime returns a single runtime by ID.
+func (s *Store) GetDiagnosisRuntime(id string) (model.DiagnosisRuntime, error) {
+	var rt model.DiagnosisRuntime
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisSettingsBucket)
+		if b == nil {
+			return errors.New("bucket not found")
+		}
+		v := b.Get([]byte("runtime:" + id))
+		if v == nil {
+			return errors.New("runtime not found")
+		}
+		var entry storedDiagnosisRuntime
+		if err := json.Unmarshal(v, &entry); err != nil {
+			return err
+		}
+		entry.Runtime.TokenHash = entry.Hash
+		entry.Runtime.ApprovedToken = entry.ApprovedToken
+		entry.Runtime.RegistrationKeyHash = entry.RegistrationKeyHash
+		rt = entry.Runtime
+		return nil
+	})
+	return rt, err
+}
+
 func (s *Store) ListDiagnosisRuntimes() ([]model.DiagnosisRuntime, error) {
 	items := []model.DiagnosisRuntime{}
 	err := s.view(func(tx *bolt.Tx) error {

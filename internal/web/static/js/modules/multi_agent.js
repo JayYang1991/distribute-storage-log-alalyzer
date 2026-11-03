@@ -5840,8 +5840,42 @@
         const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册");
         capabilities.className = "ma-multiline";
 
+        // 存储与任务空间列
+        const storageCell = document.createElement("td");
+        storageCell.style.cssText = "font-size: 11px; max-width: 200px;";
+        const st = runtime.storage;
+        if (st && st.disk_total_bytes > 0) {
+          const usedPct = Math.round(st.disk_used_percent || 0);
+          const diskWrap = document.createElement("div");
+          diskWrap.style.cssText = "display: flex; flex-direction: column; gap: 3px;";
+
+          const diskText = document.createElement("div");
+          diskText.textContent = `盘: 剩 ${this.formatBytes(st.disk_free_bytes)} (${usedPct}%)`;
+          if (usedPct >= 90) diskText.style.color = "var(--danger, #ef4444)";
+          else if (usedPct >= 80) diskText.style.color = "var(--warning, #f59e0b)";
+          diskWrap.appendChild(diskText);
+
+          const taskText = document.createElement("div");
+          taskText.style.cssText = "color: var(--text-dim); font-size: 10px;";
+          taskText.textContent = `任务: ${this.formatBytes(st.task_bytes)} (${st.task_count || 0}项)`;
+          diskWrap.appendChild(taskText);
+
+          storageCell.appendChild(diskWrap);
+        } else {
+          const unrep = document.createElement("span");
+          unrep.style.cssText = "color: var(--text-dim); font-size: 11px;";
+          unrep.textContent = "未上报";
+          storageCell.appendChild(unrep);
+        }
+
         const actions = document.createElement("td");
         const isAdmin = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("runtime:manage"));
+
+        const storageBtn = button("💾 存储", () => this.openRuntimeStorageModal(runtime.id));
+        storageBtn.className = "btn btn-secondary btn-xs";
+        storageBtn.style.cssText = "font-size: 11px; padding: 2px 6px; margin-right: 4px;";
+        storageBtn.title = "查看客户端磁盘容量与任务空间占用，并支持在线清理";
+        actions.append(storageBtn);
 
         if (isAdmin) {
           const tagBtn = button("🏷️ 分组/标签", () => this.openRuntimeGroupModal(runtime.id));
@@ -5890,14 +5924,14 @@
           }));
         }
 
-        row.append(selection, identity, groupTagsCell, statusCell, version, capabilities, actions);
+        row.append(selection, identity, groupTagsCell, statusCell, version, capabilities, storageCell, actions);
         container.append(row);
       });
 
       if (!filtered.length) {
         const row = document.createElement("tr");
         const cell = text("td", runtimes.length === 0 ? "暂无远程执行环境。内置 Agent 可直接配置；远程 Agent 请启动客户端连接 Manager，自动注册后在此批准。" : "没有符合当前筛选条件的执行环境。");
-        cell.colSpan = 7;
+        cell.colSpan = 8;
         cell.className = "ma-empty";
         row.append(cell);
         container.append(row);
@@ -5912,6 +5946,222 @@
       const s = el("ma-runtime-filter-search");
       if (s) s.value = "";
       this.filterMultiAgentRuntimes();
+    },
+
+    openRuntimeStorageModal(runtimeID) {
+      this._currentStorageRuntimeID = runtimeID;
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+      const badge = el("runtime-storage-node-badge");
+      if (badge) {
+        badge.textContent = runtime ? (runtime.name || runtime.id) : runtimeID;
+        badge.className = runtime?.online ? "badge badge-success" : "badge badge-secondary";
+      }
+      const statusEl = el("runtime-clean-status");
+      if (statusEl) {
+        statusEl.textContent = "";
+        statusEl.className = "";
+      }
+      this.openModal("modal-runtime-storage");
+      this.refreshRuntimeStorageModal();
+    },
+
+    async refreshRuntimeStorageModal() {
+      if (!this._currentStorageRuntimeID) return;
+      try {
+        const data = await this.multiAgentRequest("runtimes/" + this._currentStorageRuntimeID + "/storage", "GET");
+        this.renderRuntimeStorageData(data);
+      } catch (err) {
+        const statusEl = el("runtime-clean-status");
+        if (statusEl) {
+          statusEl.textContent = "获取存储信息失败: " + err.message;
+          statusEl.style.color = "var(--danger, #ef4444)";
+        }
+      }
+    },
+
+    renderRuntimeStorageData(data) {
+      if (!data) return;
+      const st = data.storage;
+      const mountEl = el("runtime-storage-mount");
+      const usedEl = el("runtime-storage-used");
+      const totalEl = el("runtime-storage-total");
+      const freeEl = el("runtime-storage-free");
+      const barEl = el("runtime-storage-bar");
+      const pctEl = el("runtime-storage-percent");
+      const taskBytesEl = el("runtime-storage-task-bytes");
+      const taskCountEl = el("runtime-storage-task-count");
+      const taskFilesEl = el("runtime-storage-task-files");
+      const updatedEl = el("runtime-storage-updated");
+
+      if (st && st.disk_total_bytes > 0) {
+        if (mountEl) mountEl.textContent = st.disk_mount_point || "/";
+        if (usedEl) usedEl.textContent = this.formatBytes(st.disk_used_bytes);
+        if (totalEl) totalEl.textContent = this.formatBytes(st.disk_total_bytes);
+        if (freeEl) freeEl.textContent = this.formatBytes(st.disk_free_bytes);
+        const pct = Math.round(st.disk_used_percent || 0);
+        if (pctEl) pctEl.textContent = `${pct}%`;
+        if (barEl) {
+          barEl.style.width = `${Math.min(100, Math.max(0, pct))}%`;
+          if (pct >= 90) barEl.style.background = "#ef4444";
+          else if (pct >= 80) barEl.style.background = "#f59e0b";
+          else barEl.style.background = "#3b82f6";
+        }
+        if (taskBytesEl) taskBytesEl.textContent = this.formatBytes(st.task_bytes);
+        if (taskCountEl) taskCountEl.textContent = String(st.task_count || 0);
+        if (taskFilesEl) taskFilesEl.textContent = String(st.task_files || 0);
+        if (updatedEl && st.updated_at) {
+          updatedEl.textContent = `采集于: ${new Date(st.updated_at).toLocaleTimeString()}`;
+        }
+      } else {
+        if (mountEl) mountEl.textContent = "--";
+        if (usedEl) usedEl.textContent = "--";
+        if (totalEl) totalEl.textContent = "--";
+        if (freeEl) freeEl.textContent = "--";
+        if (pctEl) pctEl.textContent = "--%";
+        if (barEl) { barEl.style.width = "0%"; barEl.style.background = "#6b7280"; }
+        if (taskBytesEl) taskBytesEl.textContent = "未上报";
+        if (taskCountEl) taskCountEl.textContent = "0";
+        if (taskFilesEl) taskFilesEl.textContent = "0";
+        if (updatedEl) updatedEl.textContent = "客户端尚未上报存储数据，请确保客户端在线并运行";
+      }
+
+      // 渲染任务列表
+      const tbody = el("runtime-storage-tasks-tbody");
+      if (tbody) {
+        tbody.replaceChildren();
+        const tasks = st?.tasks || [];
+        if (tasks.length === 0) {
+          const row = document.createElement("tr");
+          const td = document.createElement("td");
+          td.colSpan = 5;
+          td.style.cssText = "text-align: center; color: var(--text-muted); padding: 12px;";
+          td.textContent = st ? "客户端当前无任务工作空间目录" : "暂无任务目录记录";
+          row.appendChild(td);
+          tbody.appendChild(row);
+        } else {
+          tasks.forEach(task => {
+            const row = document.createElement("tr");
+
+            const pathTd = document.createElement("td");
+            const keyDiv = document.createElement("div");
+            keyDiv.style.fontWeight = "600";
+            keyDiv.textContent = task.job_key || task.instance_id || "--";
+            pathTd.appendChild(keyDiv);
+            if (task.issue_id || task.instance_id) {
+              const subDiv = document.createElement("div");
+              subDiv.style.cssText = "font-size: 11px; color: var(--text-dim);";
+              subDiv.textContent = [task.issue_id, task.instance_id].filter(Boolean).join(" / ");
+              pathTd.appendChild(subDiv);
+            }
+            row.appendChild(pathTd);
+
+            const sizeTd = document.createElement("td");
+            sizeTd.textContent = this.formatBytes(task.bytes);
+            row.appendChild(sizeTd);
+
+            const filesTd = document.createElement("td");
+            filesTd.textContent = String(task.file_count || 0);
+            row.appendChild(filesTd);
+
+            const statusTd = document.createElement("td");
+            const badge = document.createElement("span");
+            if (task.is_active) {
+              badge.className = "badge badge-warning";
+              badge.style.cssText = "font-size: 10px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;";
+              badge.textContent = "🟢 执行中 (受保护)";
+            } else {
+              badge.className = "badge badge-secondary";
+              badge.style.cssText = "font-size: 10px; background: rgba(107, 114, 128, 0.15); color: #9ca3af;";
+              badge.textContent = "已就绪/历史";
+            }
+            statusTd.appendChild(badge);
+            row.appendChild(statusTd);
+
+            const timeTd = document.createElement("td");
+            timeTd.style.cssText = "font-size: 11px; color: var(--text-dim);";
+            timeTd.textContent = task.mod_time ? new Date(task.mod_time).toLocaleString() : "--";
+            row.appendChild(timeTd);
+
+            tbody.appendChild(row);
+          });
+        }
+      }
+
+      // 如果正在清理或者有最新的清理结果
+      const cleanStatusEl = el("runtime-clean-status");
+      if (cleanStatusEl) {
+        if (data.clean_request) {
+          cleanStatusEl.style.color = "var(--warning, #f59e0b)";
+          cleanStatusEl.textContent = `⏳ 清理任务已下发 (ID: ${data.clean_request.request_id})，等待客户端执行...`;
+        } else if (data.clean_result && this._lastCleanRequestID === data.clean_result.request_id) {
+          const res = data.clean_result;
+          cleanStatusEl.style.color = "var(--success-color, #10b981)";
+          cleanStatusEl.textContent = `✔ 清理完成！${res.dry_run ? "【试运行】" : "已"}清理 ${res.removed_count} 个任务目录，释放空间: ${this.formatBytes(res.bytes_freed)}${res.skipped_active_count > 0 ? ` (已安全跳过 ${res.skipped_active_count} 个活跃任务)` : ""}`;
+        }
+      }
+    },
+
+    async submitRuntimeStorageClean() {
+      if (!this._currentStorageRuntimeID) return;
+      const olderThan = el("runtime-clean-older-than")?.value || "";
+      const jobKey = el("runtime-clean-job-key")?.value?.trim() || "";
+      const dryRun = Boolean(el("runtime-clean-dry-run")?.checked);
+      const btn = el("btn-runtime-trigger-clean");
+      const statusEl = el("runtime-clean-status");
+
+      if (!dryRun) {
+        const confirmMsg = `确定要清理执行环境的离线任务空间吗？\n保留范围: ${olderThan || "全部历史任务"}\n指定Job: ${jobKey || "所有Job"}\n此操作不可恢复（正在执行的活跃任务会被系统自动跳过）。`;
+        if (!confirm(confirmMsg)) return;
+      }
+
+      if (btn) btn.disabled = true;
+      if (statusEl) {
+        statusEl.style.color = "var(--info, #3b82f6)";
+        statusEl.textContent = "正在下发清理指令...";
+      }
+
+      try {
+        const res = await this.multiAgentRequest("runtimes/" + this._currentStorageRuntimeID + "/clean", "POST", {
+          older_than: olderThan,
+          job_key: jobKey,
+          dry_run: dryRun,
+        });
+        const reqID = res?.request_id;
+        this._lastCleanRequestID = reqID;
+        if (statusEl) {
+          statusEl.style.color = "var(--warning, #f59e0b)";
+          statusEl.textContent = `清理指令已排队 (ID: ${reqID})，正在等待客户端执行并上报最新磁盘状态...`;
+        }
+
+        // 轮询等待客户端完成 (每 1.5s 轮询一次，最多 12s)
+        let attempts = 0;
+        const maxAttempts = 8;
+        const poll = async () => {
+          if (!this._currentStorageRuntimeID) return;
+          attempts++;
+          try {
+            const data = await this.multiAgentRequest("runtimes/" + this._currentStorageRuntimeID + "/storage", "GET");
+            this.renderRuntimeStorageData(data);
+            if (!data.clean_request || data.clean_result?.request_id === reqID || attempts >= maxAttempts) {
+              if (btn) btn.disabled = false;
+              await this.loadMultiAgentRuntimes();
+              return;
+            }
+          } catch (_) {}
+          if (attempts < maxAttempts) {
+            setTimeout(poll, 1500);
+          } else {
+            if (btn) btn.disabled = false;
+          }
+        };
+        setTimeout(poll, 1500);
+      } catch (err) {
+        if (statusEl) {
+          statusEl.style.color = "var(--danger, #ef4444)";
+          statusEl.textContent = "下发清理指令失败: " + err.message;
+        }
+        if (btn) btn.disabled = false;
+      }
     },
 
     openRuntimeGroupModal(runtimeID) {

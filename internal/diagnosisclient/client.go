@@ -21,6 +21,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -79,6 +80,9 @@ type Client struct {
 	relayEndpoints   []string
 	activeRelayIndex int
 	relayMu          sync.Mutex
+
+	cleanRequested atomic.Bool
+	isCleaning     atomic.Bool
 }
 
 type completionValidationError struct{ detail string }
@@ -244,6 +248,9 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		defer resp.Body.Close()
 		if (resp.StatusCode == http.StatusBadGateway || resp.StatusCode == http.StatusServiceUnavailable || resp.StatusCode == http.StatusGatewayTimeout) && c.switchNextRelay() && attempt < maxAttempts-1 {
 			continue
+		}
+		if resp.Header.Get("X-Has-Clean-Request") == "true" {
+			c.cleanRequested.Store(true)
 		}
 		if resp.StatusCode != 200 {
 			// Completion validation errors explain how an expert's finding violated
@@ -459,6 +466,13 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if c.UpgradeReport != nil {
 		payload["upgrade_report"] = c.UpgradeReport()
 	}
+	workDir := c.WorkDir
+	if workDir == "" {
+		workDir = "state"
+	}
+	if stReport, stErr := InspectStorage(workDir, c.activeInstanceIDs()); stErr == nil && stReport != nil {
+		payload["storage"] = stReport.ToRuntimeStorage()
+	}
 	if c.Token == "" {
 		clientID, regKey, idErr := c.getOrGenerateRegistrationIdentity()
 		if idErr != nil {
@@ -558,6 +572,9 @@ func (c *Client) Run(ctx context.Context) error {
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
+		if c.cleanRequested.Swap(false) {
+			lastRegistration = time.Time{}
+		}
 		regInterval := 30 * time.Second
 		if c.UpgradeReport != nil {
 			if report := c.UpgradeReport(); report != nil && (report.Status == "verifying" || report.Status != acknowledgedUpgradeStatus) {
@@ -620,6 +637,14 @@ func (c *Client) Run(ctx context.Context) error {
 			if c.Token != "" {
 				c.reapSessions(ctx)
 				cleaner.ProcessPendingCleanups(ctx)
+				if rt.CleanRequest != nil && rt.CleanRequest.RequestID != "" {
+					if c.isCleaning.CompareAndSwap(false, true) {
+						go func(req *model.RuntimeCleanRequest) {
+							defer c.isCleaning.Store(false)
+							c.processCleanRequest(ctx, req)
+						}(rt.CleanRequest)
+					}
+				}
 			}
 		}
 
@@ -1760,4 +1785,52 @@ func isSessionCollisionError(err error) bool {
 	msg := strings.ToLower(err.Error())
 	return (strings.Contains(msg, "session") || strings.Contains(msg, "session id") || strings.Contains(msg, "thread")) &&
 		(strings.Contains(msg, "already in use") || strings.Contains(msg, "already exists") || strings.Contains(msg, "conflict"))
+}
+
+func (c *Client) processCleanRequest(ctx context.Context, req *model.RuntimeCleanRequest) {
+	if req == nil || req.RequestID == "" {
+		return
+	}
+	workDir := c.WorkDir
+	if workDir == "" {
+		workDir = "state"
+	}
+	var olderThan time.Duration
+	if req.OlderThan != "" {
+		if d, err := time.ParseDuration(req.OlderThan); err == nil {
+			olderThan = d
+		}
+	}
+	activeIDs := c.activeInstanceIDs()
+	c.logf("[AgentClient] 收到任务空间清理指令 %s: older_than=%v, job=%s, dry_run=%v", req.RequestID, olderThan, req.JobKey, req.DryRun)
+	opts := CleanOptions{
+		OlderThan:         olderThan,
+		JobKey:            req.JobKey,
+		DryRun:            req.DryRun,
+		ActiveInstanceIDs: activeIDs,
+	}
+	res, err := CleanTaskWorkspaces(workDir, opts)
+	if err != nil {
+		c.logf("[AgentClient] 清理任务空间失败: %v", err)
+		return
+	}
+	c.logf("[AgentClient] 任务空间清理完成: 已删除/模拟 %d 个目录, 释放空间 %d 字节, 跳过活跃任务 %d 个", res.RemovedCount, res.BytesFreed, res.SkippedActiveCount)
+
+	var latestStorage *model.DiagnosisRuntimeStorage
+	if stReport, stErr := InspectStorage(workDir, activeIDs); stErr == nil && stReport != nil {
+		latestStorage = stReport.ToRuntimeStorage()
+	}
+
+	report := model.RuntimeCleanResult{
+		RequestID:          req.RequestID,
+		CleanedAt:          time.Now().UTC(),
+		DryRun:             res.DryRun,
+		RemovedCount:       res.RemovedCount,
+		BytesFreed:         res.BytesFreed,
+		SkippedActiveCount: res.SkippedActiveCount,
+		Storage:            latestStorage,
+	}
+	if err := c.call(ctx, "clean-report", report, nil); err != nil {
+		c.logf("[AgentClient] 上报清理结果失败: %v", err)
+	}
 }
