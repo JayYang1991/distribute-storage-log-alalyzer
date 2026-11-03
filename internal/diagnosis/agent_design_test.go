@@ -195,4 +195,82 @@ func TestCleanDraftInstructions(t *testing.T) {
 	if !strings.Contains(cleaned, "职责要求：核对日志。输出完整证据。") && !strings.Contains(cleaned, "职责要求") {
 		t.Errorf("unexpected content lost, got: %s", cleaned)
 	}
+
+	extended := "职责定义。previous 非空时，必须根据审核意见逐项重写，保留原始需求和已满足的要求，不得通过删除目标、降低标准或虚构能力来规避问题。若审核指出条款重复或语病长句，允许且必须直接删除/合并冗余条款、补充清晰标点；若指出状态定义或报告结构不全，在对应步骤中补齐状态判定标准与输出格式规范。最终要求。"
+	cleanedExt := cleanDraftInstructions(extended)
+	if strings.Contains(cleanedExt, "previous 非空时") || strings.Contains(cleanedExt, "若审核指出") {
+		t.Errorf("expected extended meta directives removed, got: %s", cleanedExt)
+	}
+	if !strings.Contains(cleanedExt, "职责定义。最终要求。") {
+		t.Errorf("expected content preserved, got: %s", cleanedExt)
+	}
+}
+
+func TestAgentDesignAssistantsPlatformBoundaries(t *testing.T) {
+	assistants := AgentDesignAssistants()
+	if len(assistants) != 2 {
+		t.Fatalf("expected 2 assistants, got %d", len(assistants))
+	}
+	designer := assistants[0]
+	reviewer := assistants[1]
+
+	// Designer must focus on log diagnosis, not collection/commands/permissions
+	for _, term := range []string{"日志采集", "smartctl", "运行权限", "只读日志检索工具"} {
+		if !strings.Contains(designer.Instructions, term) {
+			t.Errorf("designer instructions missing boundary term: %s", term)
+		}
+	}
+
+	// Reviewer must guard against requiring pseudo-dependencies or handshake mechanisms
+	for _, term := range []string{"日志采集", "接收方确认机制", "skill_ids", "missing 为空完全合规"} {
+		if !strings.Contains(reviewer.Instructions, term) {
+			t.Errorf("reviewer instructions missing convergence rule: %s", term)
+		}
+	}
+}
+
+func TestBuildDesignerPromptChecklist(t *testing.T) {
+	designInput := []byte(`{"request":"some_request"}`)
+
+	// No history
+	p0 := buildDesignerPrompt(designInput, nil)
+	if p0 != string(designInput) {
+		t.Fatalf("expected raw input when no history, got: %s", p0)
+	}
+
+	// With history issues
+	history := []AgentDesignRound{
+		{
+			Round: 1,
+			Review: AgentDesignReview{
+				Approved: false,
+				Summary:  "有缺陷",
+				Issues:   []string{"去重条款13与19", "补充交接信息清单"},
+			},
+		},
+	}
+	p1 := buildDesignerPrompt(designInput, history)
+	if !strings.Contains(p1, "待解决的审核修改意见清单") {
+		t.Fatal("expected checklist header in multi-round prompt")
+	}
+	if !strings.Contains(p1, "1. 去重条款13与19") || !strings.Contains(p1, "2. 补充交接信息清单") {
+		t.Fatal("expected numbered checklist items in multi-round prompt")
+	}
+	if !strings.Contains(p1, string(designInput)) {
+		t.Fatal("expected original designInput preserved in prompt")
+	}
+}
+
+func TestSummarizePeerInstructions(t *testing.T) {
+	short := "这是简短的专家描述"
+	if got := summarizePeerInstructions(short, 50); got != short {
+		t.Fatalf("expected short text unmodified, got: %s", got)
+	}
+
+	long := strings.Repeat("长长长长", 100)
+	got := summarizePeerInstructions(long, 50)
+	runes := []rune(got)
+	if len(runes) > 53 || !strings.HasSuffix(got, "...") {
+		t.Fatalf("expected truncated text with ellipsis, got len=%d: %s", len(runes), got)
+	}
 }
