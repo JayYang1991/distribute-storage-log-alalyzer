@@ -1010,3 +1010,40 @@ func TestSquadDynamicPromptCriteria_ReviewHint(t *testing.T) {
 		t.Errorf("expected sample criterion PERF_01 in review hint, got: %s", hint)
 	}
 }
+
+func TestSquadMemberTaskView_AcceptanceIsolation(t *testing.T) {
+	j := acceptanceJob(t)
+	planRun := squadClaim(t, j)
+	finishSquad(t, j, planRun, acceptancePlan())
+
+	// Leader dispatches to worker
+	dispatchRun := squadClaim(t, j)
+	dispatchFinding := squadResult("dispatch")
+	dispatchFinding.Assignments = []model.SquadAssignment{
+		{
+			RequestID:    "worker-stage-1",
+			AgentID:      "worker",
+			Title:        "Inspect worker logs",
+			Instructions: "Inspect disk timeout in worker logs",
+		},
+	}
+	finishSquad(t, j, dispatchRun, dispatchFinding)
+
+	// Worker claims the stage
+	memberRun := squadClaim(t, j)
+	memberTask := MakeTask(j, *memberRun)
+
+	// Member must NOT see the squad acceptance contract structure
+	if memberTask.Squad == nil {
+		t.Fatal("expected squad context to be populated")
+	}
+	if memberTask.Squad.Acceptance != nil {
+		t.Fatalf("expected member task squad acceptance to be nil for isolation, got: %+v", memberTask.Squad.Acceptance)
+	}
+
+	// Verify leader task still has acceptance contract
+	leaderTask := MakeTask(j, *dispatchRun)
+	if leaderTask.Squad == nil || leaderTask.Squad.Acceptance == nil {
+		t.Fatal("expected leader task to retain squad acceptance contract")
+	}
+}

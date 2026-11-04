@@ -632,3 +632,57 @@ func TestLocalInputsPromptRenderingAndGuidance(t *testing.T) {
 		t.Errorf("prompt must list unmaterialized files")
 	}
 }
+
+func TestSquadMemberFormatIncompleteCorrection_NeverInjectsLeaderHint(t *testing.T) {
+	codec := &squadJSONCodec{
+		task: Task{
+			Kind: "squad",
+			Issue: model.DiagnosisIssue{
+				ID:   "issue-member-1",
+				Kind: "squad_member",
+			},
+			Squad: &SquadContext{
+				Acceptance: &model.SquadAcceptance{
+					Criteria: []model.SquadAcceptanceCriterion{
+						{ID: "OS-A1", Description: "系统日志检索", Verification: "vmstat"},
+					},
+				},
+			},
+		},
+	}
+
+	hint := codec.FormatIncompleteCorrection("缺少 summary", false)
+	if strings.Contains(hint, "小队复核阶段格式提示") || strings.Contains(hint, `"acceptance_checks":`) {
+		t.Fatalf("队员补全提示词严禁包含小队长复核与 acceptance_checks 示例，实际输出: %s", hint)
+	}
+	if !strings.Contains(hint, "【队员格式提示】") || !strings.Contains(hint, "workflow_action\":\"complete\"") {
+		t.Fatalf("队员补全提示词未包含正确的队员引导，实际输出: %s", hint)
+	}
+	if !strings.Contains(hint, "严禁包含 acceptance_checks") {
+		t.Fatalf("队员补全提示词应明确负向约束，实际输出: %s", hint)
+	}
+}
+
+func TestSquadLeaderFormatIncompleteCorrection_InjectsLeaderHint(t *testing.T) {
+	codec := &squadJSONCodec{
+		task: Task{
+			Kind: "squad",
+			Issue: model.DiagnosisIssue{
+				ID:   "issue-leader-1",
+				Kind: "squad_leader",
+			},
+			Squad: &SquadContext{
+				Acceptance: &model.SquadAcceptance{
+					Criteria: []model.SquadAcceptanceCriterion{
+						{ID: "OS-A1", Description: "系统日志检索", Verification: "vmstat"},
+					},
+				},
+			},
+		},
+	}
+
+	hint := codec.FormatIncompleteCorrection("缺少 summary", false)
+	if !strings.Contains(hint, "【小队复核阶段格式提示】") || !strings.Contains(hint, "acceptance_checks") {
+		t.Fatalf("小队长复核阶段补全提示词应包含复核指导，实际输出: %s", hint)
+	}
+}

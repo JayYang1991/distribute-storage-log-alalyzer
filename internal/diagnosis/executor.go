@@ -864,18 +864,22 @@ func (c *squadJSONCodec) FormatIncompleteCorrection(reason string, isPlanning bo
 	correction := fmt.Sprintf("【输出被截断或缺少必要字段 / INCOMPLETE OR TRUNCATED RESPONSE】\n检测到模型输出不完整: %s。\n请重新输出完整合法的单个 JSON 对象，确保包含完整的 summary、memory、workflow_action 以及当前阶段所需字段，严禁在输出中途中断或遗漏字段。", reason)
 	t := c.task
 	if t.Kind == "squad" {
-		isPlanPhase := false
-		if c.lastFinding != nil {
-			act := normalizeWorkflowAction(c.lastFinding.WorkflowAction)
-			isPlanPhase = t.Issue.Kind == "squad_leader" && ((t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) || (t.Squad == nil && act == "plan") || len(c.lastFinding.AcceptanceCriteria) > 0)
-		} else if t.Issue.Kind == "squad_leader" && (t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0) {
-			isPlanPhase = true
-		}
-		if isPlanPhase {
-			correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
-				`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
+		if t.Issue.Kind != "squad_leader" {
+			correction += "\n【队员格式提示】请直接返回合法 JSON 对象: {\"result\":{\"summary\":\"阶段总结\",\"memory\":\"备忘\",\"report\":\"详细交付报告\",\"workflow_action\":\"complete\"}}。你是小队队员，严禁包含 acceptance_checks、acceptance_criteria 或 assignments。"
 		} else {
-			correction += squadReviewFormatHint(t)
+			isPlanPhase := false
+			if c.lastFinding != nil {
+				act := normalizeWorkflowAction(c.lastFinding.WorkflowAction)
+				isPlanPhase = (t.Squad != nil && t.Squad.Acceptance != nil && len(t.Squad.Acceptance.Criteria) == 0) || (t.Squad == nil && act == "plan") || len(c.lastFinding.AcceptanceCriteria) > 0
+			} else if t.Squad == nil || t.Squad.Acceptance == nil || len(t.Squad.Acceptance.Criteria) == 0 {
+				isPlanPhase = true
+			}
+			if isPlanPhase {
+				correction += "\n【首轮 plan 格式提示】首轮必须制定 1..12 条具体可观测的验收标准（包含 id、description、verification），并完整提供 summary 与 memory（建议在 JSON 中将 summary 与 memory 置于 acceptance_criteria 之前，以防条目过长截断尾部字段）。\n" +
+					`参考示例: {"result":{"summary":"制定验收标准","memory":"规划中","workflow_action":"plan","acceptance_criteria":[{"id":"C1","description":"具体目标","verification":"验证方法"}]}}`
+			} else {
+				correction += squadReviewFormatHint(t)
+			}
 		}
 	}
 	return correction

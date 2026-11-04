@@ -245,7 +245,11 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		t.HumanGuidance = append([]model.DiagnosisHumanGuidance{firstTurnGuidance}, t.HumanGuidance...)
 	}
-	sc := &SquadContext{Acceptance: j.Acceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
+	var squadAcceptance *model.SquadAcceptance
+	if i.Kind == "squad_leader" {
+		squadAcceptance = j.Acceptance
+	}
+	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
 	if i.Kind == "squad_leader" {
 		for _, stage := range j.Issues {
 			sc.PendingOperations += stage.UnverifiedOperations
@@ -381,7 +385,7 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 - 分派后当前轮次即结束；Manager 会按图调度各阶段执行，并在所有子阶段到达终止态后重新拉起队长新一轮会话。你随后检查子阶段结果（包含失败节点），决定下一阶段分派、安排整改或以 workflow_action="complete" 最终交付。严禁刚完成分派就声称父任务已交付。
 - 小队限制：最多 16 轮队长会话，每阶段最多 16 个分派，总工作流节点上限 96 个。无需激活全部成员。通用小队禁止输出 followups。
 - 现场参数与通用规则分离：分派任务时，请将时间范围、节点 ID、错误码、文件路径等现场实例值集中在任务说明的独立参数区块，不要混入成员通用角色定义。
-- 授权越界处置：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 reason 中注明 EVIDENCE_OUT_OF_SCOPE 并说明依赖，缺少授权证据时返回 blocked 请求人工补充，严禁将 unknown 或权限外缺失标记为 passed。
+- 授权越界处置：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 report 中客观说明已分析范围及外部依赖，缺少关键前置输入时返回 blocked 请求人工补充。分派说明中严禁要求队员提交验收结论或填写 checks，验收标准的判定全权由队长在复核阶段完成。
 
 【报告阅读与结构化记忆】
 - task.squad.report_groups 是平台分层报告导航摘要，由 report_roots 逐层调用 read_squad_report_group，再根据叶节点 ID 在 read_squad_tasks 中分页读取原始交付；索引保留状态、来源哈希与 unknown_count。验收必须引用原始阶段 ID，不能引用 report-group ID。
@@ -409,7 +413,7 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
 
 【成员执行红线约束】：
 - 你是小队成员，不是队长。
-- 严禁生成 acceptance_criteria 或 acceptance_checks（这些专属于队长）。
+- 严禁生成 acceptance_criteria 或 acceptance_checks（这些专属于队长，仅队长有权裁定）。即使队长任务说明中提到了验收目标，你也必须将所有的分析过程、事实证据与自检结论完整写在 report Markdown 正文中，严禁在顶层 JSON 中输出 acceptance_checks 字段，否则将被系统安全门禁直接拦截。
 - 严禁输出 workflow_action="plan" 或 "dispatch"，严禁输出 assignments 或 followups 数组（分派权限归队长所有）。
 - 完成任务后请输出 workflow_action="complete"，平台会自动将你的报告提交给队长复核。
 - task.tools 中公布的工具具有权威性。仅当 task.archive_id 存在且列在 task.tools 中时归档日志工具才可用；各成员严格受限于自身配置的组件。
