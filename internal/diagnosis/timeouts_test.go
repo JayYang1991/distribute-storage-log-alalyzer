@@ -232,3 +232,40 @@ func TestMaintainQueues_RuntimeBusyInJobDoesNotTimeout(t *testing.T) {
 		t.Fatalf("expected queue_timeout after agent became free and QueueTimeout elapsed")
 	}
 }
+
+func TestMaintainSquadQueues_ZeroCreatedAtSafe(t *testing.T) {
+	j := newSquadFixture(t)
+	j.CreatedAt = time.Time{} // zero time
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+
+	MaintainQueues(j, now, func(model.DiagnosisAgent) string { return "" })
+
+	if j.Issues[0].Status == "failed" {
+		t.Fatalf("expected squad job with zero CreatedAt NOT to fail on MaintainQueues, got status=%s, error=%s", j.Issues[0].Status, j.Issues[0].Error)
+	}
+	if !j.CreatedAt.Equal(now) {
+		t.Fatalf("expected zero CreatedAt to be initialized to %v, got %v", now, j.CreatedAt)
+	}
+}
+
+func TestMaintainSquadQueues_TimeoutErrorFormatted(t *testing.T) {
+	j := newSquadFixture(t)
+	j.Config.JobTimeoutHours = 8
+	now := time.Date(2026, 11, 4, 12, 0, 0, 0, time.UTC)
+	j.CreatedAt = now
+
+	// Advance past 8h
+	timeoutTime := now.Add(8*time.Hour + 2*time.Second)
+	changed := MaintainQueues(j, timeoutTime, func(model.DiagnosisAgent) string { return "" })
+
+	if !changed {
+		t.Fatal("expected MaintainQueues to return true on timeout")
+	}
+	if j.Issues[0].Status != "failed" {
+		t.Fatalf("expected root status failed, got %s", j.Issues[0].Status)
+	}
+	expectedPrefix := "小队任务超过总时限 (8h0m0s，实际已耗时 8h0m2s)"
+	if j.Issues[0].Error != expectedPrefix {
+		t.Fatalf("expected formatted timeout error %q, got %q", expectedPrefix, j.Issues[0].Error)
+	}
+}

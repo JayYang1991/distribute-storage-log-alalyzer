@@ -740,9 +740,7 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
 		return errors.New("小队流程已达轮次或节点上限，请新建任务")
 	}
-	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
-		j.CreatedAt = now
-	}
+	j.CreatedAt = now
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "resumed"
 	j.Issues[0].Error = ""
@@ -788,9 +786,7 @@ func RetrySquadStage(j *model.DiagnosisJob, stageID string, now time.Time) error
 		j.Issues[0].Phase = "squad_workflow"
 		j.Issues[0].Error = ""
 	}
-	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
-		j.CreatedAt = now
-	}
+	j.CreatedAt = now
 
 	Event(j, target.ID, "squad.stage_retried", "用户请求重试阶段: "+target.Title)
 	Event(j, j.Issues[0].ID, "squad.resumed", "小队阶段已重新入队执行: "+target.Title)
@@ -812,9 +808,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 		author = authors[0]
 	}
 
-	if !j.CreatedAt.IsZero() && now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
-		j.CreatedAt = now
-	}
+	j.CreatedAt = now
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "squad_workflow"
 	j.Issues[0].Error = ""
@@ -901,10 +895,14 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 		return false
 	}
-	if now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+	if j.CreatedAt.IsZero() {
+		j.CreatedAt = now
+	} else if now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
 		_ = Cancel(j)
 		j.Issues[0].Status = "failed"
-		j.Issues[0].Error = "小队任务超过总时限"
+		timeout := j.Config.GetJobTimeout()
+		elapsed := now.Sub(j.CreatedAt).Round(time.Second)
+		j.Issues[0].Error = fmt.Sprintf("小队任务超过总时限 (%v，实际已耗时 %v)", timeout, elapsed)
 		Event(j, j.Issues[0].ID, "squad.timeout", j.Issues[0].Error)
 		return true
 	}

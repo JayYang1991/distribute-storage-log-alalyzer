@@ -69,6 +69,19 @@ async function run() {
   app.currentUser = viewer;
   release(jobs[0]); await pending;
   assert.equal(nodes.get('btn-ma-delete-job').hidden, true, 'a stale request cannot restore another session permissions');
+
+  // Regression test: polling active job must NOT flash ma-cancel display to 'none'
+  app.currentUser = creator;
+  app.updateMultiAgentJobControls(jobs[0]);
+  assert.equal(nodes.get('ma-cancel').style.display, 'inline-block');
+  let pollRelease;
+  app.multiAgentRequest = () => new Promise(resolve => {pollRelease = resolve;});
+  const pollPending = app.selectMultiAgentJob(jobs[0].id, true);
+  assert.equal(nodes.get('ma-cancel').style.display, 'inline-block', 'polling active job must not hide stop button during in-flight request');
+  pollRelease(jobs[0]);
+  await pollPending;
+  assert.equal(nodes.get('ma-cancel').style.display, 'inline-block', 'stop button remains visible after poll completes');
+
   console.log('archive diagnosis current/history task permissions passed');
 }
 run().catch(error => {console.error(error); process.exitCode = 1;});

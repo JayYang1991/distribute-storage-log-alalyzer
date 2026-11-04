@@ -1248,7 +1248,9 @@
         }
 
         if (select) select.value = targetJobID;
-        this.updateMultiAgentJobControls(null);
+        if (!targetJobID) {
+          this.updateMultiAgentJobControls(null);
+        }
         if (showNewForm) {
           this.toggleNewDiagnosisForm(true);
         } else {
@@ -1569,12 +1571,14 @@
       } catch (error) { el("ma-message").textContent = error.message; }
     },
 
-    async selectMultiAgentJob(id) {
+    async selectMultiAgentJob(id, isPoll = false) {
       clearTimeout(this.multiAgentTimer);
       const user = this.currentUser;
       const select = el("ma-job-select");
       if (select) select.value = id || "";
-      this.updateMultiAgentJobControls(null);
+      if (!isPoll) {
+        this.updateMultiAgentJobControls(null);
+      }
       if (!id) {
         this.multiAgentJob = null;
         this.renderMultiAgentJob();
@@ -1620,7 +1624,7 @@
         if (isRunning && this.isMultiAgentCenterVisible()) {
           const hasRunning = currRuns.some(run => run.status === "running");
           const interval = hasRunning ? 1500 : 3000;
-          this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id), interval);
+          this.multiAgentTimer = setTimeout(() => this.selectMultiAgentJob(id, true), interval);
         }
       } catch (error) {
         this.setMultiAgentMessage("加载诊断任务失败: " + error.message, true);

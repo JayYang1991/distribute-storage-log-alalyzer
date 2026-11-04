@@ -159,3 +159,83 @@ func TestSquadResumeAllowsFailedAndEmptyGuidance(t *testing.T) {
 		t.Fatalf("expected default guidance continuation, got %+v", lastIssue)
 	}
 }
+
+func TestSquadRetryBeforeTimeoutRefreshesClock(t *testing.T) {
+	j := newSquadFixture(t)
+	j.Config.JobTimeoutHours = 8
+	baseTime := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
+	j.CreatedAt = baseTime
+
+	// 1. Leader claims initial planning stage
+	lead := squadClaim(t, j)
+	failTime := baseTime.Add(2 * time.Hour)
+
+	// 2. Leader encounters failure at T+2h
+	if err := Fail(j, lead.ID, lead.RuntimeID, "gateway timeout", failTime); err != nil {
+		t.Fatalf("Fail failed: %v", err)
+	}
+	MaintainQueues(j, failTime, func(model.DiagnosisAgent) string { return "" })
+	if j.Issues[0].Status != "blocked" {
+		t.Fatalf("expected root job status blocked, got %s", j.Issues[0].Status)
+	}
+
+	// 3. User retries at T+6h (BEFORE 8h timeout has expired!)
+	retryTime := baseTime.Add(6 * time.Hour)
+	if err := RetrySquadJob(j, "Retry after investigation", retryTime); err != nil {
+		t.Fatalf("RetrySquadJob failed: %v", err)
+	}
+
+	// CreatedAt MUST be refreshed to retryTime, NOT stuck at baseTime!
+	if !j.CreatedAt.Equal(retryTime) {
+		t.Fatalf("expected CreatedAt refreshed to retryTime %v, got %v", retryTime, j.CreatedAt)
+	}
+
+	// Leader claims the retried stage
+	leadRetry, err := Claim(j, "builtin", retryTime)
+	if err != nil || leadRetry == nil {
+		t.Fatalf("expected retried leader stage claimed: %v", err)
+	}
+
+	// 4. Run queue maintenance at T+7h (which would be 7h from baseTime, but only 1h from retryTime)
+	checkTime := baseTime.Add(7 * time.Hour)
+	changed := MaintainQueues(j, checkTime, func(model.DiagnosisAgent) string { return "" })
+	if j.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected job to remain in_progress at checkTime, but got status=%s, error=%q (changed=%v)", j.Issues[0].Status, j.Issues[0].Error, changed)
+	}
+}
+
+func TestSquadResumeRefreshesClock(t *testing.T) {
+	j := newSquadFixture(t)
+	j.Config.JobTimeoutHours = 8
+	baseTime := time.Date(2026, 11, 4, 10, 0, 0, 0, time.UTC)
+	j.CreatedAt = baseTime
+
+	// Simulate initial planning stage failed or blocked
+	j.Issues[1].Status = "failed"
+	j.Issues[0].Status = "blocked"
+	j.Issues[0].Phase = "human_input_required"
+
+	// User provides guidance at T+7h (after 5h wait, before 8h timeout)
+	resumeTime := baseTime.Add(7 * time.Hour)
+	if err := ResumeSquad(j, "continue with new config", resumeTime); err != nil {
+		t.Fatalf("ResumeSquad failed: %v", err)
+	}
+
+	// CreatedAt must be refreshed to resumeTime
+	if !j.CreatedAt.Equal(resumeTime) {
+		t.Fatalf("expected CreatedAt refreshed to resumeTime %v, got %v", resumeTime, j.CreatedAt)
+	}
+
+	// Claim resumed leader stage
+	resumedRun, err := Claim(j, "builtin", resumeTime)
+	if err != nil || resumedRun == nil {
+		t.Fatalf("expected resumed leader stage claimed: %v", err)
+	}
+
+	// At T+8.5h (1.5h after resume, but 8.5h from original baseTime), it must NOT time out!
+	checkTime := baseTime.Add(8*time.Hour + 30*time.Minute)
+	MaintainQueues(j, checkTime, func(model.DiagnosisAgent) string { return "" })
+	if j.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected job to remain in_progress after resume, got %s: %s", j.Issues[0].Status, j.Issues[0].Error)
+	}
+}
