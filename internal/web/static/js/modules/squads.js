@@ -215,10 +215,18 @@
       if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad.name}`;
     },
 
-    async openSquadWorkbench(id) {
+    async openSquadWorkbench(id, preferredMode) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
       this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null;
       this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
+      this.multiAgentPreferredView = preferredMode || null;
+      if (preferredMode === 'report') {
+        this.multiAgentWorkbenchView = 'report';
+      } else if (preferredMode === 'board') {
+        this.multiAgentWorkbenchView = 'board';
+      } else if (preferredMode === 'console') {
+        this.multiAgentWorkbenchView = 'console';
+      }
       const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
       el("ma-view").value = "board";
       this.setMultiAgentWorkbenchMode(true);
@@ -1002,7 +1010,18 @@
         opsWrap.style.justifyContent = "center";
         opsWrap.style.alignItems = "center";
 
-        const btnWorkbench = button("看板与讨论", () => this.openSquadWorkbench(job.id));
+        const isJobDone = job.status === "done";
+        if (isJobDone) {
+          const btnReport = button("📑 查看报告", () => this.openSquadWorkbench(job.id, "report"));
+          btnReport.className = "btn btn-primary btn-xs";
+          btnReport.style.padding = "2px 8px";
+          btnReport.style.fontSize = "11px";
+          btnReport.style.fontWeight = "600";
+          btnReport.title = "直接全屏查阅小队最终交付报告";
+          opsWrap.append(btnReport);
+        }
+
+        const btnWorkbench = button("看板与讨论", () => this.openSquadWorkbench(job.id, "board"));
         btnWorkbench.className = "btn btn-secondary btn-xs";
         btnWorkbench.style.padding = "2px 8px";
         btnWorkbench.style.fontSize = "11px";

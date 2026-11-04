@@ -155,7 +155,7 @@ function scanUndefinedThisMethods(filePath, definedMethods) {
     '_confirmResolver', '_batchReqCountResolver',
     'closest', 'getAttribute', 'setAttribute', 'removeAttribute', 'hasAttribute',
     'querySelector', 'querySelectorAll', 'addEventListener', 'removeEventListener',
-    'focus', 'blur', 'click', 'remove', 'contains', 'matches'
+    'focus', 'blur', 'click', 'remove', 'contains', 'matches', 'append', 'prepend', 'replaceChildren'
   ]);
 
   lines.forEach((lineText, lineIdx) => {

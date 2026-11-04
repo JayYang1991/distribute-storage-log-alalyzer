@@ -108,11 +108,11 @@ async function run() {
 
   assert.deepEqual(buttonLabels(opsWrap0), ['看板与讨论', '阶段摘要', '⋮', '停止任务', '删除任务'], 'owner can see workbench, summary, stop and delete');
 
-  // Verify Row 1 operations: non-owner viewer cannot see management dropdown
+  // Verify Row 1 operations: non-owner viewer cannot see management dropdown (done task includes report action)
   const row1 = tbody.children[1];
   const opsCell1 = row1.children[row1.children.length - 1];
   const opsWrap1 = opsCell1.children[0];
-  assert.deepEqual(buttonLabels(opsWrap1), ['看板与讨论', '阶段摘要'], 'non-owner viewer must only see read-only actions');
+  assert.deepEqual(buttonLabels(opsWrap1), ['📑 查看报告', '看板与讨论', '阶段摘要'], 'non-owner viewer must only see read-only actions');
 
   // Verify Pagination: change to last page (page 5, delta 4)
   app.changeSquadTasksPage(4);

@@ -6271,3 +6271,179 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-weight: bold;
   font-size: 12px;
 }
+
+/* ========================================================
+   AI 诊断与小队工作台：三态主视图与多轮控制台历程样式
+   ======================================================== */
+
+/* 工作台顶部分段控制按钮组 */
+.ma-workbench-view-switcher {
+  display: inline-flex;
+  align-items: center;
+  background: rgba(0, 0, 0, 0.25);
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 2px;
+  gap: 2px;
+}
+
+.ma-workbench-view-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  padding: 4px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+.ma-workbench-view-btn:hover {
+  color: var(--text-primary);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.ma-workbench-view-btn.active {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  color: #ffffff;
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+}
+
+/* 业务阶段推进时间线 (Tier 1: Workflow Stepper) */
+.ma-round-stepper {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  background: rgba(15, 23, 42, 0.65);
+  border: 1px solid rgba(99, 102, 241, 0.25);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+}
+
+.ma-round-step {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: var(--text-muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.15s ease;
+}
+
+.ma-round-step:hover {
+  border-color: rgba(99, 102, 241, 0.5);
+  color: var(--text-primary);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.ma-round-step.active {
+  border-color: #6366f1;
+  background: rgba(99, 102, 241, 0.22);
+  color: #a5b4fc;
+  font-weight: 600;
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.35);
+}
+
+.ma-round-connector {
+  color: var(--text-dim);
+  font-size: 11px;
+  user-select: none;
+  opacity: 0.6;
+}
+
+/* 执行尝试与错误重试药丸条 (Tier 2: Execution Attempts Bar) */
+.ma-attempt-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  background: rgba(14, 165, 233, 0.05);
+  border: 1px solid rgba(14, 165, 233, 0.2);
+  border-radius: 6px;
+  margin-bottom: 8px;
+  flex-wrap: wrap;
+  font-size: 11.5px;
+}
+
+.ma-attempt-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 9px;
+  border-radius: 4px;
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11px;
+  transition: all 0.15s ease;
+  user-select: none;
+}
+
+.ma-attempt-pill.failed {
+  background: rgba(239, 68, 68, 0.12);
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.3);
+}
+
+.ma-attempt-pill.success {
+  background: rgba(16, 185, 129, 0.12);
+  color: #34d399;
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
+.ma-attempt-pill.running {
+  background: rgba(14, 165, 233, 0.15);
+  color: #38bdf8;
+  border-color: rgba(14, 165, 233, 0.4);
+}
+
+.ma-attempt-pill.active {
+  box-shadow: 0 0 0 1.5px currentColor;
+  font-weight: 700;
+}
+
+/* 控制台全屏沉浸模式 */
+.ma-terminal-block.fullscreen {
+  position: fixed !important;
+  top: 12px !important;
+  left: 12px !important;
+  right: 12px !important;
+  bottom: 12px !important;
+  z-index: 10050 !important;
+  background: #090d16 !important;
+  border: 1px solid rgba(99, 102, 241, 0.5) !important;
+  border-radius: 8px !important;
+  box-shadow: 0 12px 48px rgba(0, 0, 0, 0.85) !important;
+  display: flex !important;
+  flex-direction: column !important;
+  padding: 12px !important;
+  margin: 0 !important;
+}
+
+.ma-terminal-block.fullscreen .ma-agent-terminal {
+  flex: 1 !important;
+  max-height: none !important;
+  height: 100% !important;
+}
+
+/* 沉浸式诊断交付报告容器 */
+.ma-final-report-immersive {
+  background: var(--bg-card);
+  border: 1px solid rgba(14, 165, 233, 0.35);
+  border-radius: 8px;
+  padding: 20px;
+  margin-bottom: 16px;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+}

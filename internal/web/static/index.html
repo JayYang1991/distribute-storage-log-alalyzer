@@ -3348,6 +3348,11 @@
                 <select id="ma-job-select" style="display: none;"><option value=""></option></select>
               </div>
               <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
+                <div class="ma-workbench-view-switcher" id="ma-workbench-view-switcher" role="group" aria-label="工作台主视图模式">
+                  <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-report" onclick="app.switchMultiAgentWorkbenchView('report')" title="直接全屏查阅最终交付报告">📑 诊断报告</button>
+                  <button type="button" class="ma-workbench-view-btn active" id="btn-ma-view-board" onclick="app.switchMultiAgentWorkbenchView('board')" title="查看因果拓扑与协同看板">🧭 协同看板</button>
+                  <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-console" onclick="app.switchMultiAgentWorkbenchView('console')" title="全屏查看推演控制台与多轮历程">🖥️ 控制台</button>
+                </div>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
@@ -3440,6 +3445,7 @@
                   <span id="ma-final-verdict-badge" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-report-mode" onclick="app.toggleReportViewFull()" style="padding: 2px 8px; font-size: 11px;" title="在沉浸报告与协同看板之间切换">📑 全屏报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-share-final-diagnosis" onclick="app.shareCurrentMultiAgentJob()" style="padding: 2px 8px; font-size: 11px;" title="一键分享此诊断结论与直达链接">🔗 一键分享</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-final-report" onclick="app.copyFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;">📋 复制交付报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-locate-final-issue" onclick="app.locateFinalDiagnosisIssue()" style="padding: 2px 8px; font-size: 11px;">🔍 查看责任节点</button>

@@ -333,3 +333,17 @@ func TestJavaScript_SquadDiagnosisUISRERedesign(t *testing.T) {
 	}
 	t.Logf("✔ AI 小队诊断界面 SRE 重构前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadReportViewAndConsoleJourney 看护 AI 诊断交付报告三态直达视图、队长多轮业务推进历程与执行尝试/重试解耦
+func TestJavaScript_SquadReportViewAndConsoleJourney(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_report_view_and_console_journey.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 诊断交付报告直达与多轮控制台历程看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 诊断交付报告直达与多轮控制台历程看护测试 100%% 通过:\n%s", string(output))
+}

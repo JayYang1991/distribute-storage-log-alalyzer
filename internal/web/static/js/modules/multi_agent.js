@@ -122,6 +122,185 @@
     multiAgentFilterAgentID: null,
     multiAgentEvidenceFilter: "all",
     multiAgentSelectedRunID: null,
+    multiAgentWorkbenchView: "board",
+    multiAgentPreferredView: null,
+    multiAgentTerminalFullscreen: false,
+    multiAgentTerminalFilter: "",
+
+    applyWorkbenchViewMode() {
+      const mode = this.multiAgentWorkbenchView || "board";
+      const btnReport = el("btn-ma-view-report");
+      const btnBoard = el("btn-ma-view-board");
+      const btnConsole = el("btn-ma-view-console");
+      if (btnReport) btnReport.classList.toggle("active", mode === "report");
+      if (btnBoard) btnBoard.classList.toggle("active", mode === "board");
+      if (btnConsole) btnConsole.classList.toggle("active", mode === "console");
+
+      const btnToggleReport = el("btn-toggle-report-mode");
+      if (btnToggleReport) {
+        btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+      }
+
+      const panelReport = el("ma-final-diagnosis-panel");
+      const dagRibbon = el("ma-dag-ribbon");
+      const canvasGrid = document.querySelector(".ma-canvas-grid");
+      const blackboardCard = el("ma-blackboard-card");
+      const acceptanceCard = el("ma-acceptance-card");
+      const issuesPanel = el("ma-issues-panel");
+      const inspectorPanel = el("ma-inspector-panel");
+
+      if (mode === "report") {
+        if (panelReport) {
+          panelReport.style.display = "block";
+          panelReport.classList.add("ma-final-report-immersive");
+        }
+        if (dagRibbon) dagRibbon.style.display = "none";
+        if (canvasGrid) canvasGrid.style.display = "none";
+        if (blackboardCard) blackboardCard.style.display = "none";
+        if (acceptanceCard) acceptanceCard.style.display = "none";
+      } else if (mode === "console") {
+        if (panelReport) {
+          panelReport.style.display = "none";
+          panelReport.classList.remove("ma-final-report-immersive");
+        }
+        if (dagRibbon) dagRibbon.style.display = "none";
+        if (canvasGrid) {
+          canvasGrid.style.display = "";
+          canvasGrid.style.gridTemplateColumns = "1fr";
+        }
+        if (issuesPanel) issuesPanel.style.display = "none";
+        if (inspectorPanel) {
+          inspectorPanel.style.display = "flex";
+          inspectorPanel.style.width = "100%";
+        }
+        if (blackboardCard) blackboardCard.style.display = "none";
+        if (acceptanceCard) acceptanceCard.style.display = "none";
+        if (this.multiAgentInspectorTab !== "terminal") {
+          this.switchMultiAgentInspectorTab("terminal", true);
+        }
+      } else { // "board"
+        if (panelReport) {
+          panelReport.classList.remove("ma-final-report-immersive");
+          if (!this.currentFinalDiagnosisIssueID) {
+            panelReport.style.display = "none";
+          }
+        }
+        if (dagRibbon && this.multiAgentJob?.issues?.length) dagRibbon.style.display = "";
+        if (canvasGrid) {
+          canvasGrid.style.display = "";
+          canvasGrid.style.gridTemplateColumns = "";
+        }
+        if (issuesPanel) issuesPanel.style.display = "";
+        if (inspectorPanel) inspectorPanel.style.display = "";
+        if (blackboardCard) blackboardCard.style.display = "";
+        if (acceptanceCard && this.multiAgentJob?.kind === "squad") acceptanceCard.style.display = "";
+      }
+    },
+
+    switchMultiAgentWorkbenchView(mode) {
+      this.multiAgentWorkbenchView = mode;
+      this.applyWorkbenchViewMode();
+      if (mode === "report" && this.multiAgentJob) {
+        this.renderMultiAgentFinalDiagnosis(this.multiAgentJob);
+      } else if (mode === "console") {
+        this.renderMultiAgentDetail(true);
+      }
+    },
+
+    toggleReportViewFull() {
+      const target = this.multiAgentWorkbenchView === "report" ? "board" : "report";
+      this.switchMultiAgentWorkbenchView(target);
+    },
+
+    toggleTerminalFullscreen(container, btn) {
+      this.multiAgentTerminalFullscreen = !this.multiAgentTerminalFullscreen;
+      const termBlock = container || document.querySelector(".ma-terminal-block");
+      const toggleBtn = btn || el("btn-toggle-terminal-fullscreen");
+      if (termBlock) {
+        termBlock.classList.toggle("fullscreen", this.multiAgentTerminalFullscreen);
+      }
+      if (toggleBtn) {
+        toggleBtn.textContent = this.multiAgentTerminalFullscreen ? "⛶ 还原" : "⛶ 最大化";
+      }
+    },
+
+    applyTerminalFilter(preEl, fullText) {
+      if (!preEl) return;
+      const filter = this.multiAgentTerminalFilter;
+      if (!filter) {
+        preEl.textContent = fullText;
+        return;
+      }
+      const lines = String(fullText || "").split("\n");
+      const filtered = lines.filter(line => line.toLowerCase().includes(filter));
+      preEl.textContent = filtered.length > 0
+        ? `[🔍 已筛选匹配行 (共 ${filtered.length} / ${lines.length} 行，关键词: "${filter}")]:\n\n` + filtered.join("\n")
+        : `[🔍 未找到匹配关键词 "${filter}" 的日志行，共检索 ${lines.length} 行]`;
+    },
+
+    getMultiRoundJourney(job, issue) {
+      if (!job || !issue) return [];
+      // 1. 小队队长角色 (squad_leader): 聚合所有队长阶段按时序排列为多轮
+      if (issue.kind === "squad_leader") {
+        const leaderIssues = (job.issues || []).filter(i => i.kind === "squad_leader");
+        return leaderIssues.map((li, idx) => {
+          const runs = (job.runs || []).filter(r => r.issue_id === li.id);
+          let actionTag = "plan";
+          let stageLabel = `R${idx + 1}: 验收规划 (Plan)`;
+          if (idx === 0) {
+            actionTag = "plan";
+            stageLabel = "R1: 验收规划 (Plan)";
+          } else if (idx === leaderIssues.length - 1 && (job.status === "done" || (li.dependencies && li.dependencies.length > 0))) {
+            actionTag = "complete";
+            stageLabel = `R${idx + 1}: 验收交付 (Complete)`;
+          } else {
+            actionTag = "dispatch";
+            stageLabel = `R${idx + 1}: 任务分派 (Dispatch)`;
+          }
+          return {
+            round: idx + 1,
+            issueId: li.id,
+            issue: li,
+            title: li.title,
+            actionTag: actionTag,
+            stageLabel: stageLabel,
+            status: li.status,
+            runs: runs
+          };
+        });
+      }
+      // 2. 小队根任务 (root): 展示小队主要工作流阶段
+      if (job.kind === "squad" && issue.kind === "root") {
+        const mainStages = (job.issues || []).filter(i => i.kind !== "root");
+        return mainStages.map((si, idx) => {
+          const runs = (job.runs || []).filter(r => r.issue_id === si.id);
+          const role = si.kind === "squad_leader" ? "队长" : "队员";
+          const agentName = (job.config?.agents?.find(a => a.id === si.agent_id)?.name || si.agent_id);
+          return {
+            round: idx + 1,
+            issueId: si.id,
+            issue: si,
+            title: si.title,
+            actionTag: si.kind === "squad_leader" ? "leader" : "member",
+            stageLabel: `R${idx + 1}: [${role}·${agentName}] ${si.title}`,
+            status: si.status,
+            runs: runs
+          };
+        });
+      }
+      // 3. 普通专家任务: 单阶段
+      const runs = (job.runs || []).filter(r => r.issue_id === issue.id);
+      return [{
+        round: 1,
+        issueId: issue.id,
+        issue: issue,
+        title: issue.title,
+        actionTag: "task",
+        stageLabel: `R1: ${issue.title}`,
+        status: issue.status,
+        runs: runs
+      }];
+    },
 
     switchMultiAgentInspectorTab(tab, userInitiated = true) {
       if (userInitiated) {
@@ -1594,6 +1773,17 @@
         this.multiAgentJob = job;
         this.updateMultiAgentJobControls(job);
 
+        if (!isPoll) {
+          if (this.multiAgentPreferredView) {
+            this.multiAgentWorkbenchView = this.multiAgentPreferredView;
+            this.multiAgentPreferredView = null;
+          } else if (job.status === "done") {
+            this.multiAgentWorkbenchView = "report";
+          } else if (!this.multiAgentWorkbenchView) {
+            this.multiAgentWorkbenchView = "board";
+          }
+        }
+
         const prevIssues = (prevJob && prevJob.issues) || [];
         const currIssues = (job && job.issues) || [];
         const prevRuns = (prevJob && prevJob.runs) || [];
@@ -1897,7 +2087,28 @@
 
       const isCompleted = job.status === "done" || (finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis"));
 
+      const btnToggleReport = el("btn-toggle-report-mode");
+      if (btnToggleReport) {
+        btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+      }
+
       if (!finalIssue || !finalIssue.result || !isCompleted) {
+        if (this.multiAgentWorkbenchView === "report") {
+          panel.style.display = "block";
+          panel.classList.add("ma-final-report-immersive");
+          body.innerHTML = `
+            <div style="text-align: center; padding: 48px 20px;">
+              <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
+              <h4 style="margin: 0 0 8px 0; font-size: 15px; color: var(--text-primary); font-weight: 600;">诊断任务正在协同推演中</h4>
+              <p style="color: var(--text-muted); font-size: 13px; max-width: 500px; margin: 0 auto 16px; line-height: 1.6;">当前专家小队正在进行方案规划、任务分派或现场排查，最终交付报告将在队长完成综合验收后呈现。您可以切换到看板或控制台实时查看最新进展。</p>
+              <div style="display: flex; gap: 10px; justify-content: center; align-items: center;">
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchMultiAgentWorkbenchView('board')">🧭 查看协同看板</button>
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchMultiAgentWorkbenchView('console')">🖥️ 查看执行控制台</button>
+              </div>
+            </div>
+          `;
+          return;
+        }
         panel.style.display = "none";
         body.replaceChildren();
         return;
@@ -1967,7 +2178,8 @@
       if (reportText) {
         const reportWrap = document.createElement("div");
         reportWrap.className = "ma-final-report-markdown";
-        reportWrap.style.cssText = "font-size: 13px; line-height: 1.65; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 12px; margin-bottom: 14px; max-height: 560px; overflow-y: auto;";
+        const isImmersive = this.multiAgentWorkbenchView === "report";
+        reportWrap.style.cssText = `font-size: 13.5px; line-height: 1.7; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 14px; margin-bottom: 16px; ${isImmersive ? "" : "max-height: 560px; overflow-y: auto;"}`;
         reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
         body.append(reportWrap);
       }
@@ -2015,6 +2227,34 @@
         });
         checksCard.append(checkList);
         body.append(checksCard);
+      }
+
+      // 6. 权威证据清单 (Cited Evidence)
+      if (Array.isArray(job.evidence) && job.evidence.length > 0) {
+        const evDetails = document.createElement("details");
+        evDetails.style.cssText = "margin-top: 8px; margin-bottom: 4px; padding: 10px 14px; background: rgba(14, 165, 233, 0.05); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: 6px;";
+        evDetails.innerHTML = `
+          <summary style="font-size: 12.5px; font-weight: 600; color: #0284c7; cursor: pointer; user-select: none;">
+            🔍 查看关联权威日志证据 (${job.evidence.length} 条物理证据已固化)
+          </summary>
+        `;
+        const evList = document.createElement("div");
+        evList.style.cssText = "display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(14, 165, 233, 0.2);";
+        job.evidence.forEach(ev => {
+          const pill = document.createElement("button");
+          pill.type = "button";
+          pill.className = "btn btn-secondary btn-xs";
+          pill.style.cssText = "padding: 3px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; border-color: rgba(14, 165, 233, 0.4);";
+          pill.innerHTML = `<span>🔍</span> <span>${this.escape(ev.id)}</span> <span style="color: var(--text-dim); font-size: 10px;">(${this.escape(ev.file || "")})</span>`;
+          pill.onclick = () => {
+            if (typeof this.peekDiagnosisEvidence === "function") {
+              this.peekDiagnosisEvidence(ev.id);
+            }
+          };
+          evList.append(pill);
+        });
+        evDetails.append(evList);
+        body.append(evDetails);
       }
     },
 
@@ -2182,6 +2422,7 @@
 
     locateFinalDiagnosisIssue() {
       if (!this.currentFinalDiagnosisIssueID) return;
+      this.switchMultiAgentWorkbenchView("board");
       this.multiAgentDetailID = this.currentFinalDiagnosisIssueID;
       this.multiAgentSelectedRunID = null;
       this.multiAgentUserTabSelected = false;
@@ -2230,6 +2471,7 @@
 
       // 0. 置顶呈现：最终诊断结论与交付报告 (诊断完成时自动展开)
       this.renderMultiAgentFinalDiagnosis(job);
+      this.applyWorkbenchViewMode();
 
       // 1. Squad Cockpit Ribbon & Pipeline Metrics
       this.renderMultiAgentSquadRibbon(job);
@@ -3187,14 +3429,55 @@
           termContainer.style.margin = "0";
 
           // If this issue has multiple attempts/runs, render the round history bar
-          if (runs.length > 1) {
+          const journey = this.getMultiRoundJourney(job, issue);
+
+          // Tier 1: 业务推进轮次时间线 (Workflow Rounds Stepper)
+          // 针对小队长角色等多轮推进阶段呈现
+          if (issue.kind === "squad_leader" && journey.length > 1) {
+            const stepper = document.createElement("div");
+            stepper.className = "ma-round-stepper";
+
+            const stepLabel = document.createElement("span");
+            stepLabel.style.cssText = "font-size: 11.5px; font-weight: 700; color: var(--text-primary); margin-right: 4px; white-space: nowrap;";
+            stepLabel.textContent = "👑 队长业务推进轮次:";
+            stepper.append(stepLabel);
+
+            journey.forEach((step, sIdx) => {
+              if (sIdx > 0) {
+                const conn = document.createElement("span");
+                conn.className = "ma-round-connector";
+                conn.textContent = "──>";
+                stepper.append(conn);
+              }
+
+              const isCurrent = step.issueId === issue.id;
+              const stepBtn = document.createElement("button");
+              stepBtn.type = "button";
+              stepBtn.className = `ma-round-step ${isCurrent ? "active" : ""}`;
+
+              const stepStatus = step.status === "done" ? "🟢" : (step.status === "in_progress" ? "🔵" : (step.status === "failed" ? "🔴" : "⏳"));
+              const retryBadge = step.runs.length > 1 ? `<span style="font-size: 10px; background: rgba(245, 158, 11, 0.2); color: #f59e0b; padding: 1px 4px; border-radius: 3px; margin-left: 4px;">(${step.runs.length}次尝试)</span>` : "";
+
+              stepBtn.innerHTML = `<span>${stepStatus}</span> <span>${this.escape(step.stageLabel)}</span>${retryBadge}`;
+              stepBtn.title = `阶段: ${step.title} | 状态: ${step.status} | 运行次数: ${step.runs.length}`;
+              stepBtn.onclick = () => {
+                this.multiAgentDetailID = step.issueId;
+                this.multiAgentSelectedRunID = null;
+                this.renderMultiAgentDetail(true);
+              };
+              stepper.append(stepBtn);
+            });
+            termContainer.append(stepper);
+          }
+
+          if (isSquadRoot && runs.length > 1) {
             const switcher = document.createElement("div");
             switcher.className = "ma-terminal-round-switcher";
             switcher.style.cssText = "display: flex; gap: 6px; align-items: center; margin-bottom: 10px; flex-wrap: wrap; padding: 6px 10px; background: rgba(99, 102, 241, 0.06); border: 1px solid rgba(99, 102, 241, 0.18); border-radius: 6px;";
 
             const label = document.createElement("span");
             label.style.cssText = "font-size: 11.5px; font-weight: 700; color: var(--text-primary); margin-right: 4px;";
-            label.textContent = isSquadRoot ? "⏱️ 小队各阶段执行历史:" : "⏱️ 执行轮次历史:";
+            label.textContent = "⏱️ 小队各阶段执行历史:";
             switcher.append(label);
 
             runs.forEach((r, idx) => {
@@ -3205,7 +3488,7 @@
               rBtn.style.cssText = `padding: 2px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; ${isSelected ? "font-weight: 700;" : ""}`;
               const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : "⚪");
               const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "已结束");
-              const stageIssue = isSquadRoot ? job.issues.find(i => i.id === r.issue_id) : null;
+              const stageIssue = job.issues.find(i => i.id === r.issue_id);
               const stageAgent = stageIssue ? (job.config?.agents?.find(a => a.id === stageIssue.agent_id)?.name || stageIssue.agent_id) : "";
               const stageRole = stageIssue ? (stageIssue.kind === "squad_leader" ? "队长" : "队员") : "";
               const stageLabel = stageIssue ? ` [${stageRole} · ${stageAgent}]` : "";
@@ -3218,6 +3501,38 @@
               switcher.append(rBtn);
             });
             termContainer.append(switcher);
+          } else if (!isSquadRoot && runs.length > 1) {
+            // Tier 2: 单阶段执行尝试与错误重试 (Execution Attempts & Retries)
+            const attemptBar = document.createElement("div");
+            attemptBar.className = "ma-attempt-bar";
+
+            const barLabel = document.createElement("span");
+            barLabel.style.cssText = "font-weight: 600; color: var(--text-primary); margin-right: 6px; white-space: nowrap;";
+            barLabel.textContent = `🔁 单阶段执行尝试与错误重试 (共 ${runs.length} 次):`;
+            attemptBar.append(barLabel);
+
+            runs.forEach((r, idx) => {
+              const isSelected = r.id === activeRun.id;
+              const pill = document.createElement("button");
+              pill.type = "button";
+              const isRetry = idx > 0;
+              const statusClass = r.status === "failed" ? "failed" : (r.status === "running" ? "running" : "success");
+              pill.className = `ma-attempt-pill ${statusClass} ${isSelected ? "active" : ""}`;
+
+              const icon = r.status === "running" ? "🔵" : (r.status === "failed" ? "🔴" : "🟢");
+              const attemptName = isRetry ? `重试 Attempt #${idx + 1}` : `首次 Attempt #1`;
+              const statusDesc = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "成功");
+              const timeStr = r.started_at ? new Date(r.started_at).toLocaleTimeString() : "";
+
+              pill.innerHTML = `<span>${icon}</span> <span>${attemptName} (${statusDesc}${timeStr ? ` · ${timeStr}` : ""})</span>`;
+              pill.title = `Run ID: ${r.id} | 状态: ${r.status} | 开始时间: ${r.started_at || "未知"}${isRetry ? " [系统因前次异常自动重试]" : " [首次启动]"}`;
+              pill.onclick = () => {
+                this.multiAgentSelectedRunID = r.id;
+                this.renderMultiAgentDetail(true);
+              };
+              attemptBar.append(pill);
+            });
+            termContainer.append(attemptBar);
           }
 
           if (isSquadRoot && activeRun) {
@@ -3260,14 +3575,16 @@
           const isRunning = activeRun.status === "running";
           const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
           const runIdx = runs.findIndex(r => r.id === activeRun.id);
-          const roundText = runIdx >= 0 ? `第 ${runIdx + 1} 轮 (Attempt #${runIdx + 1}) · ` : "";
+          const isRetry = runIdx > 0;
+          const attemptText = runs.length > 1 ? (isSquadRoot ? `第 ${runIdx + 1} 阶段 · ` : (isRetry ? `重试 Attempt #${runIdx + 1} · ` : `首次 Attempt #1 · `)) : "";
           const summaryText = document.createElement("span");
           summaryText.className = "ma-terminal-summary-text";
-          summaryText.textContent = `${statusIcon} · ${roundText}${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
+          summaryText.textContent = `${statusIcon} · ${attemptText}${activeRun.id} · 环境: ${activeRun.runtime_id || "本地"}`;
 
           const actions = document.createElement("div");
           actions.style.display = "flex";
           actions.style.gap = "6px";
+          actions.style.alignItems = "center";
 
           // 提取控制台中下发的提示词块
           const extractedPrompt = this.extractDispatchedPrompt(activeRun.output, issue, job);
@@ -3296,6 +3613,32 @@
             }
           };
           actions.append(copyBtn);
+
+          // 实时搜索过滤框
+          const filterInput = document.createElement("input");
+          filterInput.type = "text";
+          filterInput.placeholder = "🔍 实时过滤关键行...";
+          filterInput.className = "form-control";
+          filterInput.style.cssText = "width: 140px; font-size: 11px; padding: 2px 6px; height: 24px; border-radius: 4px; display: inline-block;";
+          filterInput.value = this.multiAgentTerminalFilter || "";
+          filterInput.oninput = (e) => {
+            this.multiAgentTerminalFilter = e.target.value.trim().toLowerCase();
+            const rawOutput = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+            this.applyTerminalFilter(pre, rawOutput);
+          };
+          actions.append(filterInput);
+
+          // 最大化/全屏切换按钮
+          const fullBtn = document.createElement("button");
+          fullBtn.type = "button";
+          fullBtn.className = "btn btn-secondary btn-xs";
+          fullBtn.style.padding = "2px 8px";
+          fullBtn.style.fontSize = "11px";
+          fullBtn.id = "btn-toggle-terminal-fullscreen";
+          fullBtn.textContent = this.multiAgentTerminalFullscreen ? "⛶ 还原" : "⛶ 最大化";
+          fullBtn.onclick = () => this.toggleTerminalFullscreen(termContainer, fullBtn);
+          actions.append(fullBtn);
+
           termBar.append(summaryText, actions);
 
           if (extractedPrompt) {
@@ -3316,7 +3659,12 @@
           const pre = document.createElement("pre");
           pre.className = "ma-agent-terminal";
           pre.style.maxHeight = "460px";
-          pre.textContent = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+          const rawTerminalText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
+          this.applyTerminalFilter(pre, rawTerminalText);
+
+          if (this.multiAgentTerminalFullscreen) {
+            termContainer.classList.add("fullscreen");
+          }
 
           // Bottom audit badge
           const auditFooter = document.createElement("div");
