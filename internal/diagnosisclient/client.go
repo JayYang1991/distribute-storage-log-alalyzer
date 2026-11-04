@@ -1181,6 +1181,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return ans, nil
 			}
 			lastErr = err
+			if session != nil && (isSessionNotFoundError(err) || (session.RanOnce && isSessionCollisionError(err))) {
+				c.logf("[AgentClient] detected broken or unrecoverable session (%s): %v, rotating to fresh session", session.ID, err)
+				session.rotateMissingSession()
+			}
 			if ai.IsContextExceeded(err) {
 				if session != nil && nativeRecoveries < 1 {
 					mu.Lock()
@@ -1237,7 +1241,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				if session != nil {
 					if !session.RanOnce && isSessionCollisionError(err) {
 						session.rotateCollidingID()
-					} else {
+					} else if !isSessionNotFoundError(err) {
 						session.resetAfterFailure()
 					}
 				}
@@ -1776,6 +1780,31 @@ func formatToolBrief(req diagnosis.ToolRequest) string {
 		parts = append(parts, fmt.Sprintf("line=%d", req.StartLine))
 	}
 	return strings.Join(parts, ", ")
+}
+
+func isSessionNotFoundError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "no conversation found") ||
+		strings.Contains(msg, "session not found") ||
+		strings.Contains(msg, "conversation not found") ||
+		strings.Contains(msg, "no session found") ||
+		strings.Contains(msg, "session does not exist") ||
+		strings.Contains(msg, "session expired") ||
+		strings.Contains(msg, "unknown session") ||
+		strings.Contains(msg, "invalid session") ||
+		strings.Contains(msg, "could not resume session") ||
+		strings.Contains(msg, "unable to resume session") ||
+		strings.Contains(msg, "failed to resume") {
+		return true
+	}
+	if (strings.Contains(msg, "session") || strings.Contains(msg, "conversation")) &&
+		(strings.Contains(msg, "not found") || strings.Contains(msg, "missing") || strings.Contains(msg, "does not exist")) {
+		return true
+	}
+	return false
 }
 
 func isSessionCollisionError(err error) bool {

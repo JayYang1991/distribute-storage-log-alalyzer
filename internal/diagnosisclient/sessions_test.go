@@ -338,3 +338,112 @@ func TestRemoteClientUsesNativeSessionLoop(t *testing.T) {
 		})
 	}
 }
+
+func TestSquadMemberSessionIsolation(t *testing.T) {
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+	exe, _ := os.Executable()
+	e := Executor{
+		ID:        "domain-expert",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "prompt_stdin",
+		Args:      []string{"run", "-m", "{model}", "--session-id", "{session_id}"},
+	}
+
+	ws1 := &TaskWorkspace{
+		InstanceID:   "run-member-1",
+		RootDir:      filepath.Join(c.WorkDir, "run-member-1"),
+		WorkspaceDir: filepath.Join(c.WorkDir, "run-member-1", "work"),
+	}
+	_ = os.MkdirAll(ws1.WorkspaceDir, 0700)
+
+	// Round 1: Member stage 1 dispatched by leader
+	task1 := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-squad-member-isolation",
+		Issue: model.DiagnosisIssue{ID: "issue-member-stage-1", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-member-1"},
+		Agent: model.DiagnosisAgent{ID: "storage-expert", ExecutorID: "domain-expert"},
+	}
+
+	s1, err := c.runSession(task1, e, ws1)
+	if err != nil {
+		t.Fatalf("runSession 1 failed: %v", err)
+	}
+	s1.RanOnce = true
+	_ = s1.save()
+
+	// Round 2: Leader reviews and rejects stage 1, dispatches a rectification task (new issue ID)
+	ws2 := &TaskWorkspace{
+		InstanceID:   "run-member-2",
+		RootDir:      filepath.Join(c.WorkDir, "run-member-2"),
+		WorkspaceDir: filepath.Join(c.WorkDir, "run-member-2", "work"),
+	}
+	_ = os.MkdirAll(ws2.WorkspaceDir, 0700)
+
+	task2 := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-squad-member-isolation",
+		Issue: model.DiagnosisIssue{ID: "issue-member-rectify-2", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-member-2"},
+		Agent: model.DiagnosisAgent{ID: "storage-expert", ExecutorID: "domain-expert"},
+	}
+
+	s2, err := c.runSession(task2, e, ws2)
+	if err != nil {
+		t.Fatalf("runSession 2 failed: %v", err)
+	}
+
+	// Must be an isolated fresh session, NOT inheriting stage 1's dead session state
+	if s2.RanOnce {
+		t.Fatalf("rectified squad_member session must not inherit RanOnce=true from prior stage")
+	}
+	if s2.ID == s1.ID {
+		t.Fatalf("rectified squad_member session ID (%s) must be distinct from prior stage (%s)", s2.ID, s1.ID)
+	}
+	if s2.dir == s1.dir {
+		t.Fatalf("rectified squad_member session dir must be distinct, got same dir: %s", s2.dir)
+	}
+}
+
+func TestCommandSessionCleanupRemovesDirectory(t *testing.T) {
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+	exe, _ := os.Executable()
+	e := Executor{
+		ID:        "command-agent",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "prompt_stdin",
+		Args:      []string{"run", "--session-id", "{session_id}"},
+	}
+
+	task := diagnosis.Task{
+		JobID: "job-cleanup-test",
+		Issue: model.DiagnosisIssue{ID: "issue-cleanup-target"},
+		Run:   model.DiagnosisRun{ID: "run-cleanup-target"},
+		Agent: model.DiagnosisAgent{ID: "command-agent", ExecutorID: "command-agent"},
+	}
+
+	s, err := c.issueSession(task, e)
+	if err != nil {
+		t.Fatalf("issueSession failed: %v", err)
+	}
+	if _, err := os.Stat(s.dir); err != nil {
+		t.Fatalf("expected session dir to exist: %v", err)
+	}
+
+	// Invoke cleanup
+	if err := s.cleanup(context.Background()); err != nil {
+		t.Fatalf("cleanup failed: %v", err)
+	}
+
+	if s.ID != "" {
+		t.Fatalf("expected session ID to be cleared, got: %s", s.ID)
+	}
+	if len(s.Retired) != 0 {
+		t.Fatalf("expected retired sessions to be cleared, got: %v", s.Retired)
+	}
+	if _, err := os.Stat(s.dir); !os.IsNotExist(err) {
+		t.Fatalf("expected session dir %s to be deleted after cleanup, stat err: %v", s.dir, err)
+	}
+}

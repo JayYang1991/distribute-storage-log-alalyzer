@@ -112,7 +112,7 @@ func (s *nativeSession) workDir() string {
 func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*nativeSession, error) {
 	config, _ := json.Marshal(e)
 	scopeKey := t.Issue.ID
-	if t.Kind == "squad" {
+	if t.Kind == "squad" && t.Issue.Kind == "squad_leader" {
 		scopeKey = "squad-" + t.Issue.Kind
 	}
 	key := sessionHash(c.ManagerURL + "\x00" + c.Token + "\x00" + t.JobID + "\x00" + scopeKey + "\x00" + t.Agent.ID + "\x00" + string(config))
@@ -334,6 +334,23 @@ func (s *nativeSession) resetAfterFailure() {
 	_ = s.save()
 }
 
+func (s *nativeSession) rotateMissingSession() {
+	if s == nil {
+		return
+	}
+	if s.ID != "" {
+		s.Retired = append(s.Retired, s.ID)
+	}
+	if s.Kind == "command" {
+		s.ID = issueSessionID(s.IssueID, s.Retired)
+	} else {
+		s.ID = ""
+	}
+	s.RanOnce = false
+	s.Broken = false
+	_ = s.save()
+}
+
 func (s *nativeSession) rotateCollidingID() {
 	if s == nil || s.RanOnce {
 		return
@@ -374,7 +391,6 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		switch s.Kind {
 		case "command":
 			// Local files in s.dir are cleaned when directory is purged
-			return nil
 		case "opencode":
 			command := s.e.Command
 			if command == "" {
@@ -425,7 +441,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		}
 	}
 	if s.ws != nil {
-		return s.ws.Cleanup()
+		_ = s.ws.Cleanup()
 	}
 	return os.RemoveAll(s.dir)
 }

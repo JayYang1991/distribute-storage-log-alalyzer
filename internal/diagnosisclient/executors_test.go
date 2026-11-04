@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && !strings.Contains(string(input), "test-role") {
+		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "codeagent-not-found-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -55,6 +55,19 @@ func TestMain(m *testing.M) {
 		case "streaming-helper":
 			fmt.Println("[STEP 1] Starting codeagent reasoning...")
 			fmt.Println("[STEP 2] Inspecting cluster storage status...")
+			fmt.Println(answer)
+		case "codeagent-not-found-helper":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			recordFile := os.Getenv("NOT_FOUND_RECORD_FILE")
+			if recordFile != "" {
+				f, _ := os.OpenFile(recordFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+				fmt.Fprintf(f, "ARGS:%s\nSTDIN:%s\n---\n", argsJoined, string(input))
+				f.Close()
+			}
+			if strings.Contains(argsJoined, "resume") && strings.Contains(argsJoined, "6b404b6d-5693-86ea-e565-831875e13111") {
+				fmt.Fprintf(os.Stderr, "No conversation found with session ID: 6b404b6d-5693-86ea-e565-831875e13111\n")
+				os.Exit(1)
+			}
 			fmt.Println(answer)
 		case "mode2-helper":
 			argsJoined := strings.Join(os.Args[1:], " ")
@@ -775,5 +788,106 @@ func TestContainerSandboxAutoInjection(t *testing.T) {
 		if !strings.Contains(res2, "insufficient") {
 			t.Fatalf("expected valid response, got: %q", res2)
 		}
+	}
+}
+
+func TestCommandResumeSessionNotFoundAutoRecovery(t *testing.T) {
+	recordFile := filepath.Join(t.TempDir(), "not_found_calls.log")
+	t.Setenv("TEST_EXECUTOR_HELPER", "codeagent-not-found-helper")
+	t.Setenv("NOT_FOUND_RECORD_FILE", recordFile)
+
+	exe, err := filepath.EvalSymlinks("/proc/self/exe")
+	if err != nil {
+		exe, _ = os.Executable()
+	}
+
+	var completed atomic.Bool
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch filepath.Base(r.URL.Path) {
+		case "heartbeat":
+			fmt.Fprint(w, `{}`)
+		case "complete":
+			completed.Store(true)
+			fmt.Fprint(w, `{"ok":true,"terminal":false}`)
+		case "session-status":
+			fmt.Fprint(w, `{"terminal":false}`)
+		case "cleanup-status":
+			fmt.Fprint(w, `{"status":"recorded"}`)
+		default:
+			w.WriteHeader(400)
+		}
+	}))
+	defer manager.Close()
+
+	workDir := t.TempDir()
+	e := Executor{
+		ID:         "codeagent",
+		Kind:       "command",
+		Command:    exe,
+		InputMode:  "prompt_stdin",
+		Model:      model.AIConfig{Model: "custom-model"},
+		Args:       []string{"run", "-m", "{model}", "--session-id", "{session_id}"},
+		ResumeArgs: []string{"resume", "-m", "{model}", "--session-id", "{session_id}"},
+	}
+
+	c := Client{
+		ManagerURL: manager.URL,
+		Token:      "runtime-tok",
+		HTTP:       manager.Client(),
+		WorkDir:    workDir,
+		Executors:  []Executor{e},
+	}
+
+	deadSessionID := "6b404b6d-5693-86ea-e565-831875e13111"
+	task := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-squad-test",
+		Issue: model.DiagnosisIssue{ID: "issue-member-retry-stage", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-rectify-1", Deadline: time.Now().Add(20 * time.Second)},
+		Agent: model.DiagnosisAgent{ID: "codeagent", ExecutorID: "codeagent", Instructions: "test-role"},
+	}
+
+	ws := &TaskWorkspace{
+		InstanceID:   "run-rectify-1",
+		RootDir:      filepath.Join(workDir, "run-rectify-1"),
+		WorkspaceDir: filepath.Join(workDir, "run-rectify-1", "work"),
+	}
+	_ = os.MkdirAll(ws.WorkspaceDir, 0700)
+	s, err := c.runSession(task, e, ws)
+	if err != nil {
+		t.Fatalf("runSession failed: %v", err)
+	}
+	s.ID = deadSessionID
+	s.RanOnce = true
+	if err := s.save(); err != nil {
+		t.Fatalf("save stale session failed: %v", err)
+	}
+
+	c.execute(context.Background(), task)
+
+	if !completed.Load() {
+		t.Fatal("expected task to successfully recover and complete")
+	}
+
+	contentBytes, err := os.ReadFile(recordFile)
+	if err != nil {
+		t.Fatalf("failed to read record file: %v", err)
+	}
+	blocks := strings.Split(strings.TrimSpace(string(contentBytes)), "---")
+	if len(blocks) < 2 {
+		t.Fatalf("expected at least 2 execution blocks, got %d:\n%s", len(blocks), string(contentBytes))
+	}
+
+	block1 := blocks[0]
+	if !strings.Contains(block1, "ARGS:resume") || !strings.Contains(block1, deadSessionID) {
+		t.Fatalf("first attempt should be resume with dead session ID: %s", block1)
+	}
+
+	block2 := blocks[1]
+	if !strings.Contains(block2, "ARGS:run") {
+		t.Fatalf("second attempt should be run (fallback fresh session): %s", block2)
+	}
+	if strings.Contains(block2, deadSessionID) {
+		t.Fatalf("second attempt must not use dead session ID %s: %s", deadSessionID, block2)
 	}
 }
