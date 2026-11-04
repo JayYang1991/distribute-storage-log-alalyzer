@@ -619,7 +619,13 @@
         node.onclick = () => {
           this.multiAgentDetailID = issue.id;
           this.multiAgentSelectedRunID = null;
-          this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
+          // 若为已结束/已出交付结果的阶段，直达阶段诊断报告 Tab；否则重置自适应聚集
+          if (issue.status === "done" || (issue.result && (issue.result.report || issue.result.summary))) {
+            this.multiAgentInspectorTab = "findings";
+            this.multiAgentUserTabSelected = true;
+          } else {
+            this.multiAgentUserTabSelected = false;
+          }
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === issue.id));
           this.updateMultiAgentDAGRibbonActive();
           this.renderMultiAgentDetail(true);
@@ -1952,7 +1958,17 @@
       `;
       body.append(summaryBox);
 
-      // 3. 建议处置动作 (Suggested Actions)
+      // 3. 完整交付报告 (Markdown Content) - 核心优先展示
+      const reportText = res.report || res.summary || "";
+      if (reportText) {
+        const reportWrap = document.createElement("div");
+        reportWrap.className = "ma-final-report-markdown";
+        reportWrap.style.cssText = "font-size: 13px; line-height: 1.65; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 12px; margin-bottom: 14px; max-height: 560px; overflow-y: auto;";
+        reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
+        body.append(reportWrap);
+      }
+
+      // 4. 建议处置动作 (Suggested Actions)
       if (Array.isArray(res.suggested_actions) && res.suggested_actions.length > 0) {
         const actionsCard = document.createElement("div");
         actionsCard.style.cssText = "margin-bottom: 12px; padding: 10px 14px; background: rgba(16, 185, 129, 0.05); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 6px;";
@@ -1972,13 +1988,19 @@
         body.append(actionsCard);
       }
 
-      // 4. 小队验收标准核对结果 (Acceptance Checks)
+      // 5. 小队验收标准核对结果 (Acceptance Checks) - 折叠附录模式
       if (Array.isArray(res.acceptance_checks) && res.acceptance_checks.length > 0) {
-        const checksCard = document.createElement("div");
-        checksCard.style.cssText = "margin-bottom: 12px; padding: 10px 14px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px;";
-        checksCard.innerHTML = `<h5 style="margin: 0 0 8px 0; font-size: 12.5px; font-weight: 600; color: #6366f1; display: flex; align-items: center; gap: 6px;"><span>📋 验收准则核对结论 (Acceptance Checks):</span></h5>`;
+        const passedCount = res.acceptance_checks.filter(c => c.status === "passed").length;
+        const totalCount = res.acceptance_checks.length;
+        const checksCard = document.createElement("details");
+        checksCard.style.cssText = "margin-top: 8px; margin-bottom: 4px; padding: 10px 14px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px;";
+        checksCard.innerHTML = `
+          <summary style="font-size: 12.5px; font-weight: 600; color: #6366f1; cursor: pointer; user-select: none;">
+            📋 查看验收准则核验记录 (${passedCount}/${totalCount} 项通过)
+          </summary>
+        `;
         const checkList = document.createElement("div");
-        checkList.style.cssText = "display: flex; flex-direction: column; gap: 6px;";
+        checkList.style.cssText = "display: flex; flex-direction: column; gap: 6px; margin-top: 10px; padding-top: 8px; border-top: 1px dashed rgba(99, 102, 241, 0.2);";
         res.acceptance_checks.forEach(chk => {
           const chkRow = document.createElement("div");
           chkRow.style.cssText = "font-size: 12px; display: flex; align-items: flex-start; gap: 8px;";
@@ -1989,16 +2011,6 @@
         });
         checksCard.append(checkList);
         body.append(checksCard);
-      }
-
-      // 5. 完整交付报告 (Markdown Content)
-      const reportText = res.report || res.summary || "";
-      if (reportText) {
-        const reportWrap = document.createElement("div");
-        reportWrap.className = "ma-final-report-markdown";
-        reportWrap.style.cssText = "font-size: 13px; line-height: 1.65; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 12px; max-height: 520px; overflow-y: auto;";
-        reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
-        body.append(reportWrap);
       }
     },
 
@@ -2409,7 +2421,13 @@
         card.onclick = () => {
           this.multiAgentDetailID = issue.id;
           this.multiAgentSelectedRunID = null;
-          this.multiAgentUserTabSelected = false; // Reset to allow adaptive focus for newly chosen issue
+          // 若为已结束/已出交付结果的阶段，直达阶段诊断报告 Tab；否则重置自适应聚集
+          if (issue.status === "done" || (issue.result && (issue.result.report || issue.result.summary))) {
+            this.multiAgentInspectorTab = "findings";
+            this.multiAgentUserTabSelected = true;
+          } else {
+            this.multiAgentUserTabSelected = false;
+          }
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.remove("selected"));
           card.classList.add("selected");
           this.updateMultiAgentDAGRibbonActive();
@@ -3393,7 +3411,7 @@
           detail.append(grid);
         }
       } else if (activeTab === "findings") {
-        // === Tab 4: 🧠 诊断结论与记忆 ===
+        // === Tab 4: 📋 阶段诊断报告与记忆 ===
         const findingsWrap = document.createElement("div");
         findingsWrap.style.display = "flex";
         findingsWrap.style.flexDirection = "column";
@@ -3401,12 +3419,80 @@
 
         // Summary Report
         if (issue.result) {
+          const res = issue.result;
+          const agent = job.config?.agents?.find(a => a.id === issue.agent_id);
+          const agentName = agent?.name || issue.agent_id || "阶段执行专家";
+          const isLeader = issue.kind === "squad_leader";
+
           const repCard = document.createElement("div");
           repCard.className = "card";
-          const header = document.createElement("div"); header.className = "card-header";
-          header.append(text("h5", job.kind === "squad" ? "📋 阶段交付结果" : `📋 分析结论报告 (${issue.result.verdict || "结果"})`));
-          const body = text("div", issue.result.report || issue.result.summary || "未提供详细报告"); body.className = "card-body"; body.style.whiteSpace = "pre-wrap";
-          repCard.append(header, body);
+          repCard.style.cssText = "box-shadow: 0 1px 3px rgba(0,0,0,0.06);";
+
+          const header = document.createElement("div");
+          header.className = "card-header";
+          header.style.cssText = "display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; padding: 10px 14px;";
+
+          const leftTitle = document.createElement("div");
+          leftTitle.style.cssText = "display: flex; align-items: center; gap: 8px;";
+          const h5 = text("h5", job.kind === "squad" ? `📋 ${isLeader ? "小队交付报告" : "阶段诊断详细报告"}` : `📋 分析结论报告 (${res.verdict || "结果"})`);
+          h5.style.margin = "0";
+          leftTitle.append(h5);
+
+          if (res.root_cause_component) {
+            const rcBadge = document.createElement("span");
+            rcBadge.style.cssText = "background: rgba(239, 68, 68, 0.12); color: #dc2626; padding: 2px 8px; border-radius: 4px; font-weight: 600; font-size: 11px;";
+            rcBadge.textContent = `🎯 根因组件: ${res.root_cause_component}`;
+            leftTitle.append(rcBadge);
+          }
+          header.append(leftTitle);
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn btn-secondary btn-xs";
+          copyBtn.style.cssText = "padding: 2px 8px; font-size: 11px;";
+          copyBtn.textContent = "📋 复制阶段报告";
+          copyBtn.onclick = async () => {
+            const textToCopy = res.report || res.summary || "";
+            const ok = await this.copyToClipboard(textToCopy);
+            if (ok) {
+              this.showNotification("阶段诊断报告已复制到剪贴板", "success");
+            }
+          };
+          header.append(copyBtn);
+          repCard.append(header);
+
+          const body = document.createElement("div");
+          body.className = "card-body";
+          body.style.cssText = "padding: 14px;";
+
+          // Executive Summary Callout
+          const execSummary = res.summary || "";
+          if (execSummary) {
+            const summaryBox = document.createElement("div");
+            summaryBox.style.cssText = "padding: 10px 12px; background: rgba(14, 165, 233, 0.06); border-left: 4px solid #0ea5e9; border-radius: 4px; margin-bottom: 14px;";
+            summaryBox.innerHTML = `
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
+                <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">
+                  执笔者: <strong>${this.escape(agentName)}</strong> · 角色: <strong>${isLeader ? "👑 队长" : "队员"}</strong>
+                </div>
+                <span style="font-size: 11px; color: var(--text-dim);">完成: ${issue.completed_at ? new Date(issue.completed_at).toLocaleString() : "-"}</span>
+              </div>
+              <div style="font-size: 13px; font-weight: 600; color: var(--text-primary); line-height: 1.5;">${this.escape(execSummary)}</div>
+            `;
+            body.append(summaryBox);
+          }
+
+          // Full Markdown Report Content
+          const reportText = res.report || (execSummary ? "" : "未提供详细阶段报告");
+          if (reportText) {
+            const reportWrap = document.createElement("div");
+            reportWrap.className = "ma-stage-report-markdown";
+            reportWrap.style.cssText = "font-size: 13px; line-height: 1.65; color: var(--text-primary);";
+            reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
+            body.append(reportWrap);
+          }
+
+          repCard.append(body);
           findingsWrap.append(repCard);
         }
 

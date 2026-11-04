@@ -319,3 +319,17 @@ func TestJavaScript_RuntimeStorageUI(t *testing.T) {
 	}
 	t.Logf("✔ Agent 执行环境任务存储与磁盘容量前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadDiagnosisUISRERedesign 看护 AI 小队诊断界面 SRE 专家工作台重构：终审交付报告置顶、验收准则折叠后置、阶段 Issue 直达详细报告
+func TestJavaScript_SquadDiagnosisUISRERedesign(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_diagnosis_ui_sre_redesign.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 小队诊断界面 SRE 重构前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 小队诊断界面 SRE 重构前端看护测试 100%% 通过:\n%s", string(output))
+}

@@ -103,24 +103,90 @@
 
     renderSquadAcceptance(job) {
       const contract = job?.kind === "squad" ? job.acceptance : null;
-      el("ma-acceptance-card").hidden = !contract;
+      const card = el("ma-acceptance-card");
+      if (card) card.hidden = !contract;
       if (!contract) return;
+
+      const total = (contract.criteria || []).length;
+      const passed = (contract.checks || []).filter(item => item.status === "passed").length;
+      const failed = (contract.checks || []).filter(item => item.status === "failed").length;
+
       const labels = { planning: "正在生成标准", pending: "待验收", failed: "存在未通过项", passed: "验收通过" };
-      el("ma-acceptance-status").textContent = labels[contract.status] || contract.status;
-      const list = el("ma-acceptance-items"); list.replaceChildren();
-      if (!(contract.criteria || []).length) list.append(text("p", "队长首次执行将自动生成验收清单，无需额外配置。"));
-      (contract.criteria || []).forEach(criterion => {
-        const check = (contract.checks || []).find(item => item.criterion_id === criterion.id);
-        const status = check?.status === "passed" ? "✅ 通过" : check?.status === "failed" ? "❌ 未通过" : "⏳ 待确认";
-        const card = document.createElement("div"); card.className = "card card-body";
-        card.append(text("strong", `${criterion.id} · ${criterion.description} · ${status}`), text("p", "验证方法：" + criterion.verification));
-        if (check) card.append(text("p", "验收结论：" + check.reason));
-        (check?.evidence_issue_ids || []).forEach(id => card.append(button("查看验收依据", () => {
-          this.multiAgentDetailID = id; this.multiAgentUserTabSelected = true; this.switchMultiAgentInspectorTab("findings", true);
-          el("ma-inspector-panel").scrollIntoView({ block: "start", behavior: "smooth" });
-        })));
-        list.append(card);
-      });
+      const statusEl = el("ma-acceptance-status");
+      if (statusEl) {
+        statusEl.textContent = labels[contract.status] || contract.status;
+        if (contract.status === "passed") {
+          statusEl.style.background = "rgba(16, 185, 129, 0.15)";
+          statusEl.style.color = "#059669";
+        } else if (contract.status === "failed") {
+          statusEl.style.background = "rgba(239, 68, 68, 0.15)";
+          statusEl.style.color = "#dc2626";
+        } else {
+          statusEl.style.background = "rgba(245, 158, 11, 0.15)";
+          statusEl.style.color = "#d97706";
+        }
+      }
+
+      const statsEl = el("ma-acceptance-summary-stats");
+      if (statsEl) {
+        if (total > 0) {
+          statsEl.textContent = `${passed}/${total} 项准则通过${failed > 0 ? ` (${failed} 项未通过)` : ""}`;
+        } else {
+          statsEl.textContent = "待队长生成准则";
+        }
+      }
+
+      const isExpanded = Boolean(this.squadAcceptanceExpanded);
+      const body = el("ma-acceptance-body");
+      if (body) body.style.display = isExpanded ? "block" : "none";
+      const icon = el("ma-acceptance-toggle-icon");
+      if (icon) icon.textContent = isExpanded ? "▾" : "▸";
+      const toggleBtn = el("btn-toggle-acceptance");
+      if (toggleBtn) toggleBtn.textContent = isExpanded ? "收起" : "展开详情";
+
+      const list = el("ma-acceptance-items");
+      if (list) {
+        list.replaceChildren();
+        if (!total) {
+          list.append(text("p", "队长首次执行将自动生成验收清单，无需额外配置。"));
+        } else {
+          (contract.criteria || []).forEach(criterion => {
+            const check = (contract.checks || []).find(item => item.criterion_id === criterion.id);
+            const status = check?.status === "passed" ? "✅ 通过" : check?.status === "failed" ? "❌ 未通过" : "⏳ 待确认";
+            const itemCard = document.createElement("div");
+            itemCard.className = "card card-body";
+            itemCard.style.cssText = "margin-bottom: 8px; padding: 10px 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 6px;";
+            itemCard.append(
+              text("strong", `${criterion.id} · ${criterion.description} · ${status}`),
+              text("p", "验证方法：" + criterion.verification)
+            );
+            if (check) itemCard.append(text("p", "验收结论：" + check.reason));
+            (check?.evidence_issue_ids || []).forEach(id => itemCard.append(button("查看验收依据", () => {
+              this.multiAgentDetailID = id;
+              this.multiAgentUserTabSelected = true;
+              this.switchMultiAgentInspectorTab("findings", true);
+              const ins = el("ma-inspector-panel");
+              if (ins) ins.scrollIntoView({ block: "start", behavior: "smooth" });
+            })));
+            list.append(itemCard);
+          });
+        }
+      }
+    },
+
+    toggleSquadAcceptanceCard(force) {
+      if (typeof force === "boolean") {
+        this.squadAcceptanceExpanded = force;
+      } else {
+        this.squadAcceptanceExpanded = !this.squadAcceptanceExpanded;
+      }
+      const isExpanded = this.squadAcceptanceExpanded;
+      const body = el("ma-acceptance-body");
+      if (body) body.style.display = isExpanded ? "block" : "none";
+      const icon = el("ma-acceptance-toggle-icon");
+      if (icon) icon.textContent = isExpanded ? "▾" : "▸";
+      const toggleBtn = el("btn-toggle-acceptance");
+      if (toggleBtn) toggleBtn.textContent = isExpanded ? "收起" : "展开详情";
     },
 
     setMultiAgentWorkbenchMode(isSquad) {
@@ -145,14 +211,14 @@
       const evBtn = document.querySelector('.ma-inspector-tab-btn[data-tab="evidence"]');
       if (evBtn) evBtn.hidden = Boolean(isSquad);
       const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]');
-      if (findings) findings.textContent = isSquad ? "📋 交付结果与记忆" : "🧠 结论与推演";
+      if (findings) findings.textContent = isSquad ? "📋 阶段诊断报告与记忆" : "🧠 结论与推演";
       if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad.name}`;
     },
 
     async openSquadWorkbench(id) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
       this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null;
-      this.multiAgentInspectorTab = "thread"; this.multiAgentUserTabSelected = false;
+      this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
       const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
       el("ma-view").value = "board";
       this.setMultiAgentWorkbenchMode(true);

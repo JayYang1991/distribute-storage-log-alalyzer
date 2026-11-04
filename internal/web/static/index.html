@@ -3450,7 +3450,6 @@
               </div>
             </section>
 
-            <section class="card" id="ma-acceptance-card" style="flex-shrink:0;" hidden><div class="card-header"><h4 class="card-title">自动验收标准</h4><span id="ma-acceptance-status" role="status"></span></div><div class="card-body"><p class="ma-hint">队长从任务目标自动生成标准并固化；最终交付需逐项提交结论与阶段依据。平台校验完整性，验证结论由队长负责。</p><div id="ma-acceptance-items"></div></div></section>
             <div id="ma-progress" style="display: none;"></div>
 
             <!-- SRE 动态因果依赖拓扑走廊 (DAG Pipeline Flow Ribbon) -->
@@ -3517,6 +3516,25 @@
               <div class="ma-panel-body" id="ma-detail" style="flex: 1; padding: 14px; min-height: 280px;"></div>
             </section>
           </div>
+
+          <!-- 底部审计附录：小队自动验收标准 (默认折叠) -->
+          <section class="card" id="ma-acceptance-card" style="margin-top: 14px; flex-shrink: 0;" hidden>
+            <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; padding: 10px 14px;" onclick="app.toggleSquadAcceptanceCard()">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span id="ma-acceptance-toggle-icon" style="font-size: 13px; color: var(--text-muted); transition: transform 0.2s;">▸</span>
+                <h4 class="card-title" style="margin: 0; font-size: 13px; font-weight: 600;">📋 小队自动验收标准与核验依据 (Acceptance Contract & Audit)</h4>
+                <span id="ma-acceptance-status" role="status" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 10px;">
+                <span id="ma-acceptance-summary-stats" class="ma-hint" style="margin: 0; font-size: 12px; color: var(--text-dim);"></span>
+                <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-acceptance" onclick="event.stopPropagation(); app.toggleSquadAcceptanceCard()" style="padding: 2px 8px; font-size: 11px;">展开详情</button>
+              </div>
+            </div>
+            <div class="card-body" id="ma-acceptance-body" style="display: none; padding: 12px 14px;">
+              <p class="ma-hint" style="margin-top: 0; margin-bottom: 10px;">队长从任务目标自动生成标准并固化；最终交付需逐项提交结论与阶段依据。平台校验完整性，验证结论由队长负责。</p>
+              <div id="ma-acceptance-items"></div>
+            </div>
+          </section>
 
           <!-- 底部：黑板态势与专家在线协同指导 -->
           <!-- 底部：黑板态势与专家在线协同指导 -->
