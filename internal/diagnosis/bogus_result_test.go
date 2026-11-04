@@ -54,6 +54,17 @@ func TestIsBogusToolMissingResult(t *testing.T) {
 	if isBogusToolMissingResult(missingLogFinding) {
 		t.Fatal("expected missing log finding NOT to be identified as bogus tool missing result")
 	}
+
+	// Case 5: Squad member reporting ToolSearch / ExecuteTool missing in Report
+	squadMemberReportFinding := &model.DiagnosisFinding{
+		Summary:        "阶段分析完成",
+		Memory:         "已尝试检索工具",
+		Report:         "本运行时中 read_log_context / register_local_evidence 平台工具实际不可用（ToolSearch 无匹配项，ExecuteTool 返回 null），因此未能登记 ev-... 形式的平台证据 ID。",
+		WorkflowAction: "complete",
+	}
+	if !isBogusToolMissingResult(squadMemberReportFinding) {
+		t.Fatal("expected squadMemberReportFinding with Report error to be identified as bogus tool missing result")
+	}
 }
 
 func TestBogusToolMissingSelfHealingInExecute(t *testing.T) {
@@ -118,5 +129,111 @@ func TestBogusToolMissingSelfHealingInExecute(t *testing.T) {
 
 	if !strings.Contains(finding.Summary, "操作系统日志分析完成") {
 		t.Fatalf("unexpected summary: %s", finding.Summary)
+	}
+}
+
+func TestSquadBogusToolMissingSelfHealingInExecute(t *testing.T) {
+	task := Task{
+		Kind:      "squad",
+		ArchiveID: "arc-1",
+		JobID:     "job-squad-bogus",
+		Issue:     model.DiagnosisIssue{ID: "issue-member-1", Kind: "squad_member"},
+		Run:       model.DiagnosisRun{ID: "run-m1", IssueID: "issue-member-1", Deadline: time.Now().Add(time.Minute)},
+		Agent:     model.DiagnosisAgent{ID: "worker", Instructions: "analyze logs"},
+		Tools:     ToolCatalog(),
+	}
+
+	turn := 0
+	var receivedPrompts []string
+
+	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		turn++
+		receivedPrompts = append(receivedPrompts, prompt)
+
+		if turn == 1 {
+			// Turn 1: Squad member bails out prematurely claiming ToolSearch/ExecuteTool returned null
+			return `{"result":{"summary":"阶段分析完成","memory":"尝试检索工具","report":"本运行时中 read_log_context / register_local_evidence 平台工具实际不可用（ToolSearch 无匹配项，ExecuteTool 返回 null），因此未能登记 ev-... 形式的平台证据 ID。","workflow_action":"complete"}}`, nil
+		}
+
+		if turn == 2 {
+			// Turn 2: Verify that protocol correction prompt was injected
+			if !strings.Contains(prompt, "PROTOCOL CORRECTION") && !strings.Contains(prompt, "协议纠正") {
+				t.Fatalf("expected Turn 2 prompt to contain PROTOCOL CORRECTION, got:\n%s", prompt)
+			}
+			if !strings.Contains(prompt, "register_local_evidence") && !strings.Contains(prompt, "read_log_context") {
+				t.Fatalf("expected Turn 2 prompt to provide platform tool guidance, got:\n%s", prompt)
+			}
+			// Turn 2: Squad member uses proper JSON tool envelope
+			return `{"tool":{"name":"read_log_context","file":"storage.log","start_line":10},"memory":"读取存储日志第 10 行上下文"}`, nil
+		}
+
+		// Turn 3: Squad member completes with valid deliverable
+		return `{"result":{"summary":"存储专家已核验物理日志","memory":"完成核验","report":"经核查 storage.log 第 10-15 行，确认存在 I/O 阻塞超时。","workflow_action":"complete"}}`, nil
+	}
+
+	toolCalled := false
+	tool := func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
+		if req.Name == "read_log_context" {
+			toolCalled = true
+			return json.RawMessage(`{"file":"storage.log","start_line":10,"lines":["2026-11-04 10:00:00 [ERROR] disk timeout"]}`), nil
+		}
+		return json.RawMessage(`{}`), nil
+	}
+
+	checkpoint := func(memory, phase string, logChunk ...string) error {
+		return nil
+	}
+
+	finding, err := Execute(context.Background(), task, complete, tool, checkpoint)
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+
+	if !toolCalled {
+		t.Fatal("expected tool read_log_context to be called in Turn 2 after self-healing in squad mode")
+	}
+
+	if finding.WorkflowAction != "complete" {
+		t.Fatalf("expected workflow_action 'complete', got %s", finding.WorkflowAction)
+	}
+
+	if !strings.Contains(finding.Summary, "存储专家已核验物理日志") {
+		t.Fatalf("unexpected summary: %s", finding.Summary)
+	}
+}
+
+func TestGenericSquadBogusToolNotIntercepted(t *testing.T) {
+	// Generic squad with no archive attached should not be intercepted for lacking log tools
+	task := Task{
+		Kind:      "squad",
+		ArchiveID: "", // No archive
+		JobID:     "job-squad-generic",
+		Issue:     model.DiagnosisIssue{ID: "issue-member-gen", Kind: "squad_member"},
+		Run:       model.DiagnosisRun{ID: "run-gen", IssueID: "issue-member-gen", Deadline: time.Now().Add(time.Minute)},
+		Agent:     model.DiagnosisAgent{ID: "writer", Instructions: "write release notes"},
+		Tools:     SquadToolCatalog(),
+	}
+
+	turns := 0
+	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		turns++
+		return `{"result":{"summary":"发布清单完成","memory":"核对清单","report":"本任务无归档日志，已根据文档结构完成上线发布清单核对。","workflow_action":"complete"}}`, nil
+	}
+	tool := func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
+		return json.RawMessage(`{}`), nil
+	}
+	checkpoint := func(memory, phase string, logChunk ...string) error {
+		return nil
+	}
+
+	finding, err := Execute(context.Background(), task, complete, tool, checkpoint)
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if turns != 1 {
+		t.Fatalf("expected generic squad to complete in 1 turn without bogus tool interception, got %d turns", turns)
+	}
+	if finding.WorkflowAction != "complete" {
+		t.Fatalf("expected complete, got %s", finding.WorkflowAction)
 	}
 }

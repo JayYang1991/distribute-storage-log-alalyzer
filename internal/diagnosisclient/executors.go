@@ -322,7 +322,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"\n" +
 		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +
-		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n"
+		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n" +
+		"NOTE: Platform tools (register_local_evidence, read_log_context, etc.) are handled by the platform runner protocol, NOT as local binaries or MCP tools. Do NOT search for them via local ToolSearch or ExecuteTool; emit the JSON envelope to invoke them.\n"
 	if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 		readmeContent = "This is an isolated text-completion workspace. Follow system.txt and prompt.txt and return the requested model response. No diagnostic platform tools, archive inputs, or diagnosis session are available.\n"
 	}

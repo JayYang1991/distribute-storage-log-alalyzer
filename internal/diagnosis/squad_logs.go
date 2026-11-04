@@ -15,7 +15,40 @@ func SquadArchiveBindings(j *model.DiagnosisJob, issue *model.DiagnosisIssue) []
 			result = append(result, binding)
 		}
 	}
-	return result
+	if len(result) > 0 {
+		return result
+	}
+	// Fallback when no explicit bindings matched this issue in an archive squad:
+	// If the entire job configuration has no component bindings, provide default full-archive access.
+	if len(j.Config.Bindings) == 0 {
+		return []model.DiagnosisBinding{{
+			Component: "General",
+			AgentID:   issue.AgentID,
+			FileAccess: &model.ComponentFileAccess{
+				Mode:    "custom",
+				Include: []string{"**"},
+			},
+		}}
+	}
+	// If there are bindings for other squad members, inherit the union of the squad's authorized bindings.
+	var squadBindings []model.DiagnosisBinding
+	for _, binding := range j.Config.Bindings {
+		if containsString(j.Squad.MemberIDs, binding.AgentID) {
+			squadBindings = append(squadBindings, binding)
+		}
+	}
+	if len(squadBindings) > 0 {
+		return squadBindings
+	}
+	// If no squad members have bindings in j.Config.Bindings, fallback to general full-archive access.
+	return []model.DiagnosisBinding{{
+		Component: "General",
+		AgentID:   issue.AgentID,
+		FileAccess: &model.ComponentFileAccess{
+			Mode:    "custom",
+			Include: []string{"**"},
+		},
+	}}
 }
 
 func IsSquadArchiveTool(name string) bool {

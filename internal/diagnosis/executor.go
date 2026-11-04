@@ -305,7 +305,7 @@ func isBogusToolMissingResult(f *model.DiagnosisFinding) bool {
 	if f == nil {
 		return false
 	}
-	text := f.Summary + " " + f.Memory + " " + strings.Join(f.Unknowns, " ")
+	text := f.Summary + " " + f.Memory + " " + f.Report + " " + strings.Join(f.Unknowns, " ")
 	lower := strings.ToLower(text)
 	keywords := []string{
 		"no such tool",
@@ -321,6 +321,12 @@ func isBogusToolMissingResult(f *model.DiagnosisFinding) bool {
 		"无法访问远程归档，平台日志工具",
 		"平台日志工具在工具目录中不存在",
 		"诊断平台工具在当前运行环境中不存在",
+		"平台工具实际不可用",
+		"平台工具不可用",
+		"未能登记 ev-",
+		"未能登记平台证据",
+		"未能登记",
+		"返回 null",
 	}
 	for _, kw := range keywords {
 		if strings.Contains(lower, kw) {
@@ -694,7 +700,12 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 
 	bogusChecker := func(step *react.ParsedStep) bool {
-		if t.Kind != "squad" && step.ResultFinding != nil {
+		if step.ResultFinding != nil {
+			// Generic squad tasks without an archive (t.Kind == "squad" && t.ArchiveID == "")
+			// do not possess log diagnostic tools by definition; do not flag them.
+			if t.Kind == "squad" && t.ArchiveID == "" {
+				return false
+			}
 			return isBogusToolMissingResult(step.ResultFinding)
 		}
 		return false

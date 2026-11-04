@@ -403,7 +403,11 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
 
 【小队成员执行职责】：
 1. 专注执行 task.issue.question 中分派给你的具体任务目标与指导要求。
-2. 使用 task.tools 中公布的工具与可用技能排查日志、收集证据并开展分析。若在专业日志诊断任务中，请通过平台日志工具（如 read_log_context、search_logs、register_local_evidence）核实并登记平台证据 ID（ev-...），以便队长验收引用。
+2. 双引擎自主探索与证据登记：
+   • 宿主本地能力完全自由：可自由使用宿主 Shell、Python 脚本或 rg 分析已下载在 ../inputs/ 中的日志文件；
+   • 平台工具调用协议：平台工具（如 read_log_context、search_logs、register_local_evidence 等）运行在日志分析服务端，不在你本地沙箱环境。切勿在本地环境使用 ToolSearch、ExecuteTool 或搜索 MCP 寻找这些平台工具；
+   • 证据登记协议：分析定位到物理日志异常行号后，如需登记平台权威证据获取 ev-... 证据 ID，直接在输出中返回标准 JSON 工具信封：{"tool":{"name":"register_local_evidence","materialization_id":"...","start_line":10,"end_line":12},"memory":"登记异常"} 或 {"tool":{"name":"read_log_context","file":"...","start_line":1},"memory":"核对日志"}，平台服务端执行后会在下一轮返回权威数据；
+   • 严禁以“本地无工具/ToolSearch无匹配/ExecuteTool返回null”为由放弃取证或拒绝登记证据。
 3. 将你的分析成果、物理日志证据、行号与推论完整记录在 report 字段中。本地临时工作区在运行结束后会自动清理且不与其他阶段共享；report 是你提交给队长与平台的唯一永久交付物。
 4. 执行完成后，仅返回单个标准 JSON 对象：
    {"result":{"summary":"成果简述","memory":"上下文记录","report":"详细分析报告与证据","workflow_action":"complete"}}
