@@ -81,8 +81,9 @@ type Client struct {
 	activeRelayIndex int
 	relayMu          sync.Mutex
 
-	cleanRequested atomic.Bool
-	isCleaning     atomic.Bool
+	cleanRequested          atomic.Bool
+	isCleaning              atomic.Bool
+	storageRefreshRequested atomic.Bool
 }
 
 type completionValidationError struct{ detail string }
@@ -124,16 +125,24 @@ func (c *Client) trackTaskUpdate(runID string, updateFn func(t *ActiveTask)) {
 	}
 }
 
+// RequestStorageRefresh schedules an immediate storage inspection and registration synchronization.
+func (c *Client) RequestStorageRefresh() {
+	if c == nil {
+		return
+	}
+	c.storageRefreshRequested.Store(true)
+}
+
 func (c *Client) trackTaskEnd(runID string) {
 	if runID == "" {
 		return
 	}
 	c.tasksMu.Lock()
-	defer c.tasksMu.Unlock()
-	if c.activeTasks == nil {
-		return
+	if c.activeTasks != nil {
+		delete(c.activeTasks, runID)
 	}
-	delete(c.activeTasks, runID)
+	c.tasksMu.Unlock()
+	c.RequestStorageRefresh()
 }
 
 // GetActiveTasks returns a snapshot copy of all tasks currently executing on this client node.
@@ -572,7 +581,7 @@ func (c *Client) Run(ctx context.Context) error {
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
-		if c.cleanRequested.Swap(false) {
+		if c.cleanRequested.Swap(false) || c.storageRefreshRequested.Swap(false) {
 			lastRegistration = time.Time{}
 		}
 		regInterval := 30 * time.Second
@@ -1019,6 +1028,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			activeCmd = session.activeCmd
 		}
 		_ = cleaner.CleanupInstance(context.Background(), ws, procRuntime, activeCmd)
+		c.RequestStorageRefresh()
 	}()
 
 	llm := ai.NewClient(executor.Model)

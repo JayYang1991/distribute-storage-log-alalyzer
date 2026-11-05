@@ -570,6 +570,7 @@ type DiagnosisRuntimeStorage struct {
 	TaskBytes       int64                `json:"task_bytes"`
 	TaskCount       int                  `json:"task_count"`
 	TaskFiles       int                  `json:"task_files"`
+	OtherStateBytes int64                `json:"other_state_bytes,omitempty"`
 	Tasks           []TaskStorageSummary `json:"tasks,omitempty"`
 	UpdatedAt       time.Time            `json:"updated_at"`
 }
@@ -579,10 +580,13 @@ type TaskStorageSummary struct {
 	JobKey     string    `json:"job_key"`
 	IssueKey   string    `json:"issue_key"`
 	InstanceID string    `json:"instance_id"`
+	Path       string    `json:"path,omitempty"`
 	SizeBytes  int64     `json:"size_bytes"`
+	Bytes      int64     `json:"bytes,omitempty"`
 	FileCount  int       `json:"file_count"`
 	ModTime    time.Time `json:"mod_time"`
 	IsActive   bool      `json:"is_active"`
+	Residual   bool      `json:"residual,omitempty"`
 }
 
 // RuntimeCleanRequest encapsulates an admin request to clean task workspaces on a runtime node.

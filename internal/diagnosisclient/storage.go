@@ -14,15 +14,17 @@ import (
 
 // TaskStorageInfo describes the storage footprint and status of an individual task workspace instance.
 type TaskStorageInfo struct {
-	RuntimeKey string    `json:"runtime_key"`
-	JobKey     string    `json:"job_key"`
-	IssueKey   string    `json:"issue_key"`
-	InstanceID string    `json:"instance_id"`
-	Path       string    `json:"path"`
-	SizeBytes  int64     `json:"size_bytes"`
-	FileCount  int       `json:"file_count"`
-	ModTime    time.Time `json:"mod_time"`
-	IsActive   bool      `json:"is_active"`
+	RuntimeKey   string    `json:"runtime_key"`
+	JobKey       string    `json:"job_key"`
+	IssueKey     string    `json:"issue_key"`
+	InstanceID   string    `json:"instance_id"`
+	Path         string    `json:"path"`
+	RelativePath string    `json:"relative_path,omitempty"`
+	SizeBytes    int64     `json:"size_bytes"`
+	FileCount    int       `json:"file_count"`
+	ModTime      time.Time `json:"mod_time"`
+	IsActive     bool      `json:"is_active"`
+	Residual     bool      `json:"residual,omitempty"`
 }
 
 // ClientStorageReport contains host filesystem capacity and detailed task workspace usage.
@@ -36,6 +38,61 @@ type ClientStorageReport struct {
 	OtherStateBytes int64                 `json:"other_state_bytes"`
 }
 
+var taskSubdirMarkers = map[string]bool{
+	"workspace": true,
+	"manifests": true,
+	"inputs":    true,
+	"outputs":   true,
+	"tmp":       true,
+}
+
+func hasTaskMarkers(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() && taskSubdirMarkers[e.Name()] {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSubDirs(dir string) bool {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false
+	}
+	for _, e := range entries {
+		if e.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+func parseTaskKeys(rel string, isStandardDepth4 bool) (rtKey, jobKey, issueKey, instanceID string, isResidual bool) {
+	cleanRel := filepath.ToSlash(filepath.Clean(rel))
+	parts := strings.Split(cleanRel, "/")
+	if isStandardDepth4 && len(parts) == 4 {
+		return parts[0], parts[1], parts[2], parts[3], false
+	}
+	isResidual = true
+	switch len(parts) {
+	case 1:
+		return "local", parts[0], "residual", parts[0], true
+	case 2:
+		return parts[0], parts[0], "residual", parts[1], true
+	case 3:
+		return parts[0], parts[1], parts[2], parts[2], true
+	case 4:
+		return parts[0], parts[1], parts[2], parts[3], true
+	default:
+		return parts[0], parts[1], parts[2], parts[len(parts)-1], true
+	}
+}
+
 // ToRuntimeStorage converts report into model.DiagnosisRuntimeStorage for Manager synchronization.
 func (r *ClientStorageReport) ToRuntimeStorage() *model.DiagnosisRuntimeStorage {
 	if r == nil {
@@ -43,14 +100,25 @@ func (r *ClientStorageReport) ToRuntimeStorage() *model.DiagnosisRuntimeStorage 
 	}
 	var taskSummaries []model.TaskStorageSummary
 	for _, t := range r.Tasks {
+		relPath := t.RelativePath
+		if relPath == "" {
+			if rel, err := filepath.Rel(r.TasksRoot, t.Path); err == nil && rel != "." && !strings.HasPrefix(rel, "..") {
+				relPath = filepath.ToSlash(rel)
+			} else {
+				relPath = filepath.ToSlash(t.Path)
+			}
+		}
 		taskSummaries = append(taskSummaries, model.TaskStorageSummary{
 			JobKey:     t.JobKey,
 			IssueKey:   t.IssueKey,
 			InstanceID: t.InstanceID,
+			Path:       relPath,
 			SizeBytes:  t.SizeBytes,
+			Bytes:      t.SizeBytes,
 			FileCount:  t.FileCount,
 			ModTime:    t.ModTime,
 			IsActive:   t.IsActive,
+			Residual:   t.Residual,
 		})
 	}
 	return &model.DiagnosisRuntimeStorage{
@@ -62,6 +130,7 @@ func (r *ClientStorageReport) ToRuntimeStorage() *model.DiagnosisRuntimeStorage 
 		TaskBytes:       r.TotalTaskBytes,
 		TaskCount:       r.TotalTaskCount,
 		TaskFiles:       r.TotalTaskFiles,
+		OtherStateBytes: r.OtherStateBytes,
 		Tasks:           taskSummaries,
 		UpdatedAt:       time.Now().UTC(),
 	}
@@ -128,31 +197,59 @@ func InspectStorage(baseDir string, activeInstanceIDs map[string]bool) (*ClientS
 	}
 
 	if info, err := os.Stat(tasksRoot); err == nil && info.IsDir() {
-		// Tasks are organized at depth 4: tasks/<runtime>/<job>/<issue>/<instance>/
+		// Discover standard depth-4 workspaces, irregular marker workspaces, and orphaned residual directories
 		_ = filepath.Walk(tasksRoot, func(p string, d os.FileInfo, err error) error {
-			if err != nil || !d.IsDir() {
-				return nil
-			}
-			rel, err := filepath.Rel(tasksRoot, p)
 			if err != nil {
 				return nil
 			}
-			parts := strings.Split(filepath.ToSlash(rel), "/")
+			if p == tasksRoot {
+				return nil
+			}
+			if !d.IsDir() {
+				// Count files lying outside any identified task instance
+				report.TotalTaskBytes += d.Size()
+				report.TotalTaskFiles++
+				return nil
+			}
+			rel, err := filepath.Rel(tasksRoot, p)
+			if err != nil || rel == "." {
+				return nil
+			}
+			cleanRel := filepath.ToSlash(rel)
+			parts := strings.Split(cleanRel, "/")
+			isInstance := false
+			isStandard := false
+
 			if len(parts) == 4 {
-				instanceID := parts[3]
+				isInstance = true
+				isStandard = true
+			} else if len(parts) < 4 {
+				if hasTaskMarkers(p) || !hasSubDirs(p) {
+					isInstance = true
+				}
+			} else {
+				if !hasSubDirs(p) {
+					isInstance = true
+				}
+			}
+
+			if isInstance {
+				rtKey, jobKey, issueKey, instanceID, residual := parseTaskKeys(rel, isStandard)
 				sizeBytes, fileCount := CalculateDirSize(p)
-				isActive := activeInstanceIDs != nil && activeInstanceIDs[instanceID]
+				isActive := activeInstanceIDs != nil && (activeInstanceIDs[instanceID] || activeInstanceIDs[cleanRel])
 
 				item := TaskStorageInfo{
-					RuntimeKey: parts[0],
-					JobKey:     parts[1],
-					IssueKey:   parts[2],
-					InstanceID: instanceID,
-					Path:       p,
-					SizeBytes:  sizeBytes,
-					FileCount:  fileCount,
-					ModTime:    d.ModTime(),
-					IsActive:   isActive,
+					RuntimeKey:   rtKey,
+					JobKey:       jobKey,
+					IssueKey:     issueKey,
+					InstanceID:   instanceID,
+					Path:         p,
+					RelativePath: cleanRel,
+					SizeBytes:    sizeBytes,
+					FileCount:    fileCount,
+					ModTime:      d.ModTime(),
+					IsActive:     isActive,
+					Residual:     residual,
 				}
 				report.Tasks = append(report.Tasks, item)
 				report.TotalTaskBytes += sizeBytes
@@ -207,24 +304,41 @@ func CleanTaskWorkspaces(baseDir string, opts CleanOptions) (*CleanResult, error
 	now := time.Now()
 	var targets []TaskStorageInfo
 
-	// Walk up to depth 4: tasks/<rt>/<job>/<issue>/<instance>/
+	// Walk tasksRoot discovering both standard and residual task workspace targets
 	err = filepath.Walk(tasksRoot, func(p string, d os.FileInfo, err error) error {
-		if err != nil || !d.IsDir() {
+		if err != nil || p == tasksRoot {
+			return nil
+		}
+		if !d.IsDir() {
 			return nil
 		}
 		rel, err := filepath.Rel(tasksRoot, p)
-		if err != nil {
+		if err != nil || rel == "." {
 			return nil
 		}
-		parts := strings.Split(filepath.ToSlash(rel), "/")
+		cleanRel := filepath.ToSlash(rel)
+		parts := strings.Split(cleanRel, "/")
+		isInstance := false
+		isStandard := false
+
 		if len(parts) == 4 {
-			rtKey := parts[0]
-			jobKey := parts[1]
-			issueKey := parts[2]
-			instanceID := parts[3]
+			isInstance = true
+			isStandard = true
+		} else if len(parts) < 4 {
+			if hasTaskMarkers(p) || !hasSubDirs(p) {
+				isInstance = true
+			}
+		} else {
+			if !hasSubDirs(p) {
+				isInstance = true
+			}
+		}
+
+		if isInstance {
+			rtKey, jobKey, issueKey, instanceID, residual := parseTaskKeys(rel, isStandard)
 
 			// 1. Never clean currently executing active tasks
-			if opts.ActiveInstanceIDs != nil && opts.ActiveInstanceIDs[instanceID] {
+			if opts.ActiveInstanceIDs != nil && (opts.ActiveInstanceIDs[instanceID] || opts.ActiveInstanceIDs[cleanRel]) {
 				result.SkippedActiveCount++
 				return filepath.SkipDir
 			}
@@ -241,14 +355,16 @@ func CleanTaskWorkspaces(baseDir string, opts CleanOptions) (*CleanResult, error
 
 			sizeBytes, fileCount := CalculateDirSize(p)
 			targets = append(targets, TaskStorageInfo{
-				RuntimeKey: rtKey,
-				JobKey:     jobKey,
-				IssueKey:   issueKey,
-				InstanceID: instanceID,
-				Path:       p,
-				SizeBytes:  sizeBytes,
-				FileCount:  fileCount,
-				ModTime:    d.ModTime(),
+				RuntimeKey:   rtKey,
+				JobKey:       jobKey,
+				IssueKey:     issueKey,
+				InstanceID:   instanceID,
+				Path:         p,
+				RelativePath: cleanRel,
+				SizeBytes:    sizeBytes,
+				FileCount:    fileCount,
+				ModTime:      d.ModTime(),
+				Residual:     residual,
 			})
 			return filepath.SkipDir
 		}

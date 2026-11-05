@@ -180,3 +180,165 @@ func TestCleanTaskWorkspaces_FiltersAndPruneEmptyParents(t *testing.T) {
 		t.Errorf("empty parent directory was not pruned: %s", targetParent)
 	}
 }
+
+func TestInspectStorage_ResidualAndOrphanDirs(t *testing.T) {
+	tempBase, err := os.MkdirTemp("", "inspect-storage-residual-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempBase)
+
+	// 1. Standard depth-4 task: tasks/rt1/job1/issue1/inst1
+	stdDir := filepath.Join(tempBase, "tasks", "rt1", "job1", "issue1", "inst1", "inputs")
+	if err := os.MkdirAll(stdDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(stdDir, "log.txt"), bytesRepeat("a", 100), 0600)
+
+	// 2. Irregular depth-2 task with workspace: tasks/custom-job/run-222/workspace
+	markerDir := filepath.Join(tempBase, "tasks", "custom-job", "run-222", "workspace")
+	if err := os.MkdirAll(markerDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(markerDir, "data.log"), bytesRepeat("b", 200), 0600)
+
+	// 3. Orphaned leaf directory at depth 1: tasks/orphan-leftover
+	orphanDir := filepath.Join(tempBase, "tasks", "orphan-leftover")
+	if err := os.MkdirAll(orphanDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(orphanDir, "leftover.log"), bytesRepeat("c", 300), 0600)
+
+	// 4. Aborted task leaf directory at depth 3: tasks/rt1/job3/aborted-issue
+	abortedDir := filepath.Join(tempBase, "tasks", "rt1", "job3", "aborted-issue")
+	if err := os.MkdirAll(abortedDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(abortedDir, "crash.log"), bytesRepeat("d", 400), 0600)
+
+	report, err := InspectStorage(tempBase, nil)
+	if err != nil {
+		t.Fatalf("InspectStorage failed: %v", err)
+	}
+
+	if report.TotalTaskCount != 4 {
+		t.Errorf("expected 4 tasks/residual directories, got %d", report.TotalTaskCount)
+	}
+	if report.TotalTaskFiles != 4 {
+		t.Errorf("expected 4 files, got %d", report.TotalTaskFiles)
+	}
+	if report.TotalTaskBytes != 1000 {
+		t.Errorf("expected 1000 total bytes, got %d", report.TotalTaskBytes)
+	}
+
+	foundStd := false
+	foundMarker := false
+	foundOrphan := false
+	foundAborted := false
+
+	for _, task := range report.Tasks {
+		if task.InstanceID == "inst1" {
+			foundStd = true
+			if task.Residual {
+				t.Errorf("expected standard task inst1 to not be residual")
+			}
+			if task.SizeBytes != 100 {
+				t.Errorf("expected inst1 size 100, got %d", task.SizeBytes)
+			}
+		}
+		if task.InstanceID == "run-222" {
+			foundMarker = true
+			if !task.Residual {
+				t.Errorf("expected run-222 to be residual")
+			}
+			if task.SizeBytes != 200 {
+				t.Errorf("expected run-222 size 200, got %d", task.SizeBytes)
+			}
+		}
+		if task.InstanceID == "orphan-leftover" {
+			foundOrphan = true
+			if !task.Residual {
+				t.Errorf("expected orphan-leftover to be residual")
+			}
+			if task.SizeBytes != 300 {
+				t.Errorf("expected orphan-leftover size 300, got %d", task.SizeBytes)
+			}
+		}
+		if task.InstanceID == "aborted-issue" {
+			foundAborted = true
+			if !task.Residual {
+				t.Errorf("expected aborted-issue to be residual")
+			}
+			if task.SizeBytes != 400 {
+				t.Errorf("expected aborted-issue size 400, got %d", task.SizeBytes)
+			}
+		}
+	}
+
+	if !foundStd || !foundMarker || !foundOrphan || !foundAborted {
+		t.Fatalf("not all tasks were discovered: std=%v marker=%v orphan=%v aborted=%v", foundStd, foundMarker, foundOrphan, foundAborted)
+	}
+
+	// Verify ToRuntimeStorage populates Path, SizeBytes, Bytes, and Residual
+	rtStorage := report.ToRuntimeStorage()
+	if rtStorage == nil || len(rtStorage.Tasks) != 4 {
+		t.Fatalf("unexpected runtime storage conversion: %+v", rtStorage)
+	}
+	for _, st := range rtStorage.Tasks {
+		if st.Path == "" {
+			t.Errorf("expected task path to be populated for %s", st.InstanceID)
+		}
+		if st.SizeBytes <= 0 || st.Bytes != st.SizeBytes {
+			t.Errorf("expected SizeBytes == Bytes > 0 for %s: size=%d, bytes=%d", st.InstanceID, st.SizeBytes, st.Bytes)
+		}
+	}
+}
+
+func TestCleanTaskWorkspaces_ResidualDirs(t *testing.T) {
+	tempBase, err := os.MkdirTemp("", "clean-storage-residual-*")
+	if err != nil {
+		t.Fatalf("failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tempBase)
+
+	// 1. Standard depth-4 task
+	stdDir := filepath.Join(tempBase, "tasks", "rt1", "job1", "issue1", "inst1")
+	_ = os.MkdirAll(stdDir, 0700)
+	_ = os.WriteFile(filepath.Join(stdDir, "log.txt"), bytesRepeat("a", 100), 0600)
+
+	// 2. Irregular depth-2 task with workspace
+	markerDir := filepath.Join(tempBase, "tasks", "custom-job", "run-222", "workspace")
+	_ = os.MkdirAll(markerDir, 0700)
+	_ = os.WriteFile(filepath.Join(markerDir, "data.log"), bytesRepeat("b", 200), 0600)
+
+	// 3. Orphaned leaf directory at depth 1
+	orphanDir := filepath.Join(tempBase, "tasks", "orphan-leftover")
+	_ = os.MkdirAll(orphanDir, 0700)
+	_ = os.WriteFile(filepath.Join(orphanDir, "leftover.log"), bytesRepeat("c", 300), 0600)
+
+	res, err := CleanTaskWorkspaces(tempBase, CleanOptions{})
+	if err != nil {
+		t.Fatalf("CleanTaskWorkspaces failed: %v", err)
+	}
+
+	if res.RemovedCount != 3 {
+		t.Errorf("expected 3 directories cleaned, got %d", res.RemovedCount)
+	}
+	if res.BytesFreed != 600 {
+		t.Errorf("expected 600 bytes freed, got %d", res.BytesFreed)
+	}
+
+	for _, d := range []string{stdDir, filepath.Join(tempBase, "tasks", "custom-job", "run-222"), orphanDir} {
+		if _, err := os.Stat(d); !os.IsNotExist(err) {
+			t.Errorf("expected directory %s to be removed", d)
+		}
+	}
+}
+
+func bytesRepeat(s string, count int) []byte {
+	var b []byte
+	for i := 0; i < count; i++ {
+		b = append(b, []byte(s)...)
+	}
+	return b
+}

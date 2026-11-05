@@ -6655,7 +6655,11 @@
         if (taskCountEl) taskCountEl.textContent = String(st.task_count || 0);
         if (taskFilesEl) taskFilesEl.textContent = String(st.task_files || 0);
         if (updatedEl && st.updated_at) {
-          updatedEl.textContent = `采集于: ${new Date(st.updated_at).toLocaleTimeString()}`;
+          let updatedMsg = `采集于: ${new Date(st.updated_at).toLocaleTimeString()}`;
+          if (st.other_state_bytes > 0) {
+            updatedMsg += ` · 其他状态缓存: ${this.formatBytes(st.other_state_bytes)}`;
+          }
+          updatedEl.textContent = updatedMsg;
         }
       } else {
         if (mountEl) mountEl.textContent = "--";
@@ -6692,16 +6696,29 @@
             keyDiv.style.fontWeight = "600";
             keyDiv.textContent = task.job_key || task.instance_id || "--";
             pathTd.appendChild(keyDiv);
-            if (task.issue_id || task.instance_id) {
+
+            const issueKey = task.issue_key || task.issue_id || "";
+            const instanceID = task.instance_id || "";
+            if (issueKey || instanceID) {
               const subDiv = document.createElement("div");
-              subDiv.style.cssText = "font-size: 11px; color: var(--text-dim);";
-              subDiv.textContent = [task.issue_id, task.instance_id].filter(Boolean).join(" / ");
+              subDiv.style.cssText = "font-size: 11px; color: var(--text-dim); margin-top: 2px;";
+              subDiv.textContent = [issueKey, instanceID].filter(Boolean).join(" / ");
               pathTd.appendChild(subDiv);
+            }
+            if (task.path) {
+              const dirDiv = document.createElement("div");
+              dirDiv.style.cssText = "font-size: 10px; font-family: var(--font-mono, monospace); color: var(--text-muted); margin-top: 2px; word-break: break-all;";
+              dirDiv.textContent = `📁 ${task.path}`;
+              pathTd.appendChild(dirDiv);
             }
             row.appendChild(pathTd);
 
             const sizeTd = document.createElement("td");
-            sizeTd.textContent = this.formatBytes(task.bytes);
+            const bytes = Number(task.size_bytes != null ? task.size_bytes : (task.bytes != null ? task.bytes : 0));
+            sizeTd.textContent = this.formatBytes(bytes);
+            if (bytes > 0) {
+              sizeTd.title = `${bytes.toLocaleString()} 字节`;
+            }
             row.appendChild(sizeTd);
 
             const filesTd = document.createElement("td");
@@ -6714,6 +6731,10 @@
               badge.className = "badge badge-warning";
               badge.style.cssText = "font-size: 10px; background: rgba(245, 158, 11, 0.15); color: #f59e0b;";
               badge.textContent = "🟢 执行中 (受保护)";
+            } else if (task.residual) {
+              badge.className = "badge badge-warning";
+              badge.style.cssText = "font-size: 10px; background: rgba(239, 68, 68, 0.15); color: #ef4444;";
+              badge.textContent = "⚠ 残留目录 (可清理)";
             } else {
               badge.className = "badge badge-secondary";
               badge.style.cssText = "font-size: 10px; background: rgba(107, 114, 128, 0.15); color: #9ca3af;";

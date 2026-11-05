@@ -57,7 +57,20 @@ func TestRuntimeStorage_APIs(t *testing.T) {
 			TaskCount:       10,
 			TaskFiles:       50,
 			DiskMountPoint:  "/var/data",
-			UpdatedAt:       time.Now().UTC(),
+			Tasks: []model.TaskStorageSummary{
+				{
+					JobKey:     "job-101",
+					IssueKey:   "issue-202",
+					InstanceID: "inst-303",
+					Path:       "rt-storage-test-1/job-101/issue-202/inst-303",
+					SizeBytes:  1048576,
+					Bytes:      1048576,
+					FileCount:  5,
+					IsActive:   false,
+					Residual:   true,
+				},
+			},
+			UpdatedAt: time.Now().UTC(),
 		},
 	}
 	if err := st.SaveDiagnosisRuntime(rt); err != nil {
@@ -90,6 +103,9 @@ func TestRuntimeStorage_APIs(t *testing.T) {
 		}
 		if resp.Storage == nil || resp.Storage.TaskBytes != 5000000000 {
 			t.Fatalf("storage 数据不匹配: %+v", resp.Storage)
+		}
+		if len(resp.Storage.Tasks) != 1 || resp.Storage.Tasks[0].Path != "rt-storage-test-1/job-101/issue-202/inst-303" || resp.Storage.Tasks[0].SizeBytes != 1048576 || resp.Storage.Tasks[0].Bytes != 1048576 || !resp.Storage.Tasks[0].Residual {
+			t.Fatalf("storage tasks 字段不匹配: %+v", resp.Storage.Tasks)
 		}
 	}
 

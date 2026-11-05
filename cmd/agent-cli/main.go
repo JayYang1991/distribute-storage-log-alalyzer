@@ -534,10 +534,15 @@ func printStorageReport(out io.Writer, rep *diagnosisclient.ClientStorageReport)
 		statusStr := "○ 已完成 (历史任务，可清理)"
 		if t.IsActive {
 			statusStr = "● 运行中 (活跃任务，保护中)"
+		} else if t.Residual {
+			statusStr = "⚠ 残留 (孤儿/异常残留目录，可清理)"
 		}
 		modTimeStr := t.ModTime.Local().Format("2006-01-02 15:04:05")
 		fmt.Fprintf(out, "[%d] Job: %s | Issue: %s\n", i+1, t.JobKey, t.IssueKey)
 		fmt.Fprintf(out, "  • 实例 ID:    %s\n", t.InstanceID)
+		if t.Path != "" {
+			fmt.Fprintf(out, "  • 物理路径:   %s\n", t.Path)
+		}
 		fmt.Fprintf(out, "  • 占用空间:   %s (%d 个文件)\n", formatByteSize(t.SizeBytes), t.FileCount)
 		fmt.Fprintf(out, "  • 修改时间:   %s\n", modTimeStr)
 		fmt.Fprintf(out, "  • 运行状态:   %s\n", statusStr)
