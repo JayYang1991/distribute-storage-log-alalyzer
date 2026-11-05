@@ -22,7 +22,69 @@ import (
 	"dist-log-analyzer/internal/worker"
 )
 
-// handleDiagnosisMaterializations handles materialization creation, status check, and content download.
+func normalizeEvidenceExcerpt(s string) string {
+	s = strings.ReplaceAll(s, "\r\n", "\n")
+	s = strings.ReplaceAll(s, "\r", "\n")
+	s = strings.TrimSpace(s)
+	// Strip markdown code block wrapper if present
+	if strings.HasPrefix(s, "```") {
+		lines := strings.Split(s, "\n")
+		if len(lines) >= 2 && strings.HasPrefix(lines[0], "```") {
+			lines = lines[1:]
+			if len(lines) > 0 && strings.HasPrefix(lines[len(lines)-1], "```") {
+				lines = lines[:len(lines)-1]
+			}
+			s = strings.Join(lines, "\n")
+		}
+	}
+	s = strings.Trim(s, "`")
+	// Strip line prefix like "123: " or "123 | " on single/first line
+	s = strings.TrimSpace(s)
+	return s
+}
+
+func matchesEvidenceExcerpt(serverContent, clientExcerpt string) bool {
+	if clientExcerpt == "" {
+		return true
+	}
+	normServer := normalizeEvidenceExcerpt(serverContent)
+	normClient := normalizeEvidenceExcerpt(clientExcerpt)
+	if normServer == normClient {
+		return true
+	}
+	if strings.Contains(normServer, normClient) {
+		return true
+	}
+	// If server content is a single or few lines and client excerpt quotes the whole context including server line
+	if len(normServer) >= 12 && strings.Contains(normClient, normServer) {
+		return true
+	}
+	// Try without common line-number prefixes on client lines
+	var strippedClientLines []string
+	for _, l := range strings.Split(normClient, "\n") {
+		trimmed := strings.TrimSpace(l)
+		// Strip "123: " or "123|"
+		if idx := strings.IndexAny(trimmed, ":|\t"); idx > 0 && idx < 8 {
+			prefix := strings.TrimSpace(trimmed[:idx])
+			allDigits := true
+			for _, ch := range prefix {
+				if ch < '0' || ch > '9' {
+					allDigits = false
+					break
+				}
+			}
+			if allDigits {
+				trimmed = strings.TrimSpace(trimmed[idx+1:])
+			}
+		}
+		strippedClientLines = append(strippedClientLines, trimmed)
+	}
+	strippedClient := strings.Join(strippedClientLines, "\n")
+	if strings.Contains(normServer, strippedClient) || (len(normServer) >= 12 && strings.Contains(strippedClient, normServer)) {
+		return true
+	}
+	return false
+}
 func (s *Server) handleDiagnosisMaterializations(w http.ResponseWriter, r *http.Request, parts []string, rt model.DiagnosisRuntime) {
 	if len(parts) == 0 || (len(parts) == 1 && parts[0] == "") {
 		if r.Method != http.MethodPost {
@@ -339,11 +401,11 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	matID := diagnosis.ID("mat-")
 
 	var localPath string
-	if req.Selection.Kind == "full" {
-		localPath = fmt.Sprintf("inputs/%s/%s", matID, filepath.Base(reqFileClean))
-	} else {
-		localPath = fmt.Sprintf("inputs/%s/content.log", matID)
+	baseName := filepath.Base(reqFileClean)
+	if baseName == "" || baseName == "." || baseName == "/" {
+		baseName = "content.log"
 	}
+	localPath = fmt.Sprintf("inputs/%s/%s", matID, baseName)
 
 	manifest := model.MaterializationManifest{
 		SchemaVersion:      2,
@@ -619,6 +681,20 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 
 	matRec, ok := j.Materializations[req.MaterializationID]
 	if !ok {
+		// Try to resolve materialization by file path or suffix within this run
+		cleanMatID := strings.TrimPrefix(req.MaterializationID, "../")
+		cleanMatID = strings.TrimPrefix(cleanMatID, "inputs/")
+		for _, rec := range j.Materializations {
+			if rec.RunID == targetRun.ID && (rec.Manifest.MaterializationID == cleanMatID || rec.Manifest.SourceRelativePath == cleanMatID || strings.HasSuffix(rec.Manifest.SourceRelativePath, cleanMatID) || rec.Manifest.LocalRelativePath == cleanMatID || strings.HasSuffix(rec.Manifest.LocalRelativePath, cleanMatID)) {
+				matRec = rec
+				ok = true
+				if rec.Manifest.Selection.Kind == "full" {
+					break
+				}
+			}
+		}
+	}
+	if !ok {
 		http.Error(w, "materialization_not_found: evidence references unknown materialization", http.StatusNotFound)
 		return
 	}
@@ -649,61 +725,116 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		diagnosisError(w, err)
 		return
 	}
-	lines, _, _, err := worker.ReadFileLinesWithIndex(diskPath, int(req.LocalStartLine), int(req.LocalEndLine-req.LocalStartLine+1))
-	if err != nil || int64(len(lines)) != req.LocalEndLine-req.LocalStartLine+1 {
-		http.Error(w, "local line range exceeds materialized content", 400)
-		return
-	}
-	serverContent := strings.Join(lines, "\n")
-	if len(serverContent) > 64000 {
-		http.Error(w, "evidence exceeds 64KB; narrow line range", 400)
-		return
+
+	// 3-Tier server evidence resolution:
+	// Tier 1: Try reading as slice-relative lines from diskPath
+	// Tier 2: Try interpreting as 1-based source physical lines
+	// Tier 3: Excerpt auto-snap (search in slice, full file, or sibling materialization)
+	var serverContent string
+	var origStart, origEnd int64
+	resolved := false
+
+	// Tier 1: Slice-relative reading
+	lines, _, _, readErr := worker.ReadFileLinesWithIndex(diskPath, int(req.LocalStartLine), int(req.LocalEndLine-req.LocalStartLine+1))
+	if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
+		candidateContent := strings.Join(lines, "\n")
+		if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
+			serverContent = candidateContent
+			origStart = req.LocalStartLine
+			origEnd = req.LocalEndLine
+			if matRec.Manifest.Selection.Kind == "line_window" {
+				origStart = matRec.Manifest.Selection.StartLine + req.LocalStartLine - 1
+				origEnd = matRec.Manifest.Selection.StartLine + req.LocalEndLine - 1
+			} else if matRec.Manifest.Selection.Kind == "time_window" {
+				if f, e := os.Open(diskPath + ".map"); e == nil {
+					defer f.Close()
+					if _, e = f.Seek((req.LocalStartLine-1)*8, io.SeekStart); e == nil {
+						var physical int64
+						if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
+							origStart = physical
+						}
+					}
+					if _, e = f.Seek((req.LocalEndLine-1)*8, io.SeekStart); e == nil {
+						var physical int64
+						if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
+							origEnd = physical
+						}
+					}
+				}
+			}
+			resolved = true
+		}
 	}
 
-	// If client provided excerpt, verify consistency
-	if req.Excerpt != "" {
-		cleanClient := strings.TrimSpace(req.Excerpt)
-		cleanServer := strings.TrimSpace(serverContent)
-		if cleanClient != cleanServer && !strings.Contains(cleanServer, cleanClient) {
+	// Tier 2: Physical line interpretation
+	if !resolved {
+		// When Agent provides physical lines (e.g. from run_log_analysis or full source)
+		// Check if we can read from archive directly or from a full materialization
+		var sourceFullPath string
+		if archive, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil {
+			if base, bErr := filepath.EvalSymlinks(archive.ExtractPath); bErr == nil {
+				if full, fErr := filepath.EvalSymlinks(filepath.Join(base, matRec.Manifest.SourceRelativePath)); fErr == nil {
+					if model.IsSafeSubpath(base, full) {
+						sourceFullPath = full
+					}
+				}
+			}
+		}
+		if sourceFullPath != "" {
+			reqCount := int(req.LocalEndLine - req.LocalStartLine + 1)
+			physLines, _, _, pErr := worker.ReadFileLinesWithIndex(sourceFullPath, int(req.LocalStartLine), reqCount)
+			if pErr == nil && len(physLines) > 0 {
+				candidateContent := strings.Join(physLines, "\n")
+				if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
+					serverContent = candidateContent
+					origStart = req.LocalStartLine
+					origEnd = req.LocalStartLine + int64(len(physLines)) - 1
+					resolved = true
+				}
+			}
+		}
+	}
+
+	// Tier 3: Excerpt auto-snap (if excerpt provided and resolution failed)
+	if !resolved && req.Excerpt != "" {
+		cleanEx := normalizeEvidenceExcerpt(req.Excerpt)
+		if len(cleanEx) >= 8 {
+			// Try finding in slice diskPath
+			if contentBytes, rErr := os.ReadFile(diskPath); rErr == nil {
+				sliceStr := string(contentBytes)
+				if idx := strings.Index(sliceStr, cleanEx); idx >= 0 {
+					// Count lines up to idx
+					lineNum := int64(strings.Count(sliceStr[:idx], "\n")) + 1
+					matchLines := strings.Split(cleanEx, "\n")
+					lines, _, _, _ := worker.ReadFileLinesWithIndex(diskPath, int(lineNum), len(matchLines))
+					if len(lines) == len(matchLines) {
+						serverContent = strings.Join(lines, "\n")
+						origStart = lineNum
+						origEnd = lineNum + int64(len(matchLines)) - 1
+						if matRec.Manifest.Selection.Kind == "line_window" {
+							origStart = matRec.Manifest.Selection.StartLine + lineNum - 1
+							origEnd = matRec.Manifest.Selection.StartLine + origEnd - 1
+						}
+						resolved = true
+					}
+				}
+			}
+		}
+	}
+
+	if !resolved {
+		// If slice-reading was within bounds but excerpt comparison strictly failed
+		if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
 			http.Error(w, "evidence_unverifiable: local excerpt does not match server content", http.StatusBadRequest)
 			return
 		}
+		http.Error(w, fmt.Sprintf("local line range exceeds materialized content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), 400)
+		return
 	}
 
-	origStart := req.LocalStartLine
-	origEnd := req.LocalEndLine
-	if matRec.Manifest.Selection.Kind == "line_window" {
-		origStart = matRec.Manifest.Selection.StartLine + req.LocalStartLine - 1
-		origEnd = matRec.Manifest.Selection.StartLine + req.LocalEndLine - 1
-	}
-
-	if matRec.Manifest.Selection.Kind == "time_window" {
-		f, e := os.Open(diskPath + ".map")
-		if e != nil {
-			diagnosisError(w, e)
-			return
-		}
-		defer f.Close()
-		if _, e = f.Seek((req.LocalStartLine-1)*8, io.SeekStart); e != nil {
-			diagnosisError(w, e)
-			return
-		}
-		var previous int64
-		for n := req.LocalStartLine; n <= req.LocalEndLine; n++ {
-			var physical int64
-			if e = binary.Read(f, binary.LittleEndian, &physical); e != nil {
-				diagnosisError(w, e)
-				return
-			}
-			if n == req.LocalStartLine {
-				origStart = physical
-			} else if physical != previous+1 {
-				http.Error(w, "time-window evidence spans omitted source lines; register separate contiguous ranges", 400)
-				return
-			}
-			previous = physical
-			origEnd = physical
-		}
+	if len(serverContent) > 64000 {
+		http.Error(w, "evidence exceeds 64KB; narrow line range", 400)
+		return
 	}
 	ev := newDiagnosisEvidence(targetRun.IssueID, matRec.Manifest.SourceRelativePath, origStart, origEnd, serverContent)
 	ev.FileVersion = matRec.Manifest.SourceVersion

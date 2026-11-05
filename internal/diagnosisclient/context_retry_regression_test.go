@@ -107,3 +107,69 @@ func TestJournalReplayDoesNotExecuteLocalToolAgain(t *testing.T) {
 		t.Fatalf("cached operation was replayed: grants=%d models=%d writes=%d completed=%d", grants.Load(), modelCalls.Load(), resultWrites.Load(), completed.Load())
 	}
 }
+
+func TestDeterministicLocalToolRejectionUnwindsAndAllowsLLMSelfHealing(t *testing.T) {
+	var modelCalls, grants, unwinds, completed atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/begin-operation"):
+			grants.Add(1)
+			fmt.Fprint(w, `{"key":"op-123","state":"executing"}`)
+		case strings.HasSuffix(r.URL.Path, "/evidence/register-local"):
+			// First call fails deterministically with HTTP 400
+			w.WriteHeader(http.StatusBadRequest)
+			fmt.Fprint(w, `local line range exceeds materialized content`)
+		case strings.HasSuffix(r.URL.Path, "/context-result"):
+			var body struct {
+				NotExecuted bool   `json:"not_executed"`
+				Error       string `json:"error"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.NotExecuted {
+				unwinds.Add(1)
+			}
+			fmt.Fprint(w, `{"result_ref":"unwound"}`)
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			completed.Add(1)
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			// Turn 1: Emit invalid tool call
+			answer := `{"tool":{"name":"register_local_evidence","materialization_id":"mat-fail","start_line":50000,"end_line":50000},"memory":"trying line 50000"}`
+			if modelCalls.Add(1) > 1 {
+				// Turn 2: LLM received tool_help error and self-healed to complete the task!
+				answer = `{"result":{"summary":"self healed after tool error feedback","memory":"completed","verdict":"insufficient","unknowns":["synthetic"]}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(), MaxRetries: 1, Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Provider: "openai", BaseURL: srv.URL, Model: "mock", ContextWindow: 65536}}}}
+	task := diagnosis.Task{
+		JobID:                 "job",
+		Issue:                 model.DiagnosisIssue{ID: "stage", Kind: "component"},
+		Run:                   model.DiagnosisRun{ID: "run", Deadline: time.Now().Add(time.Minute)},
+		Agent:                 model.DiagnosisAgent{ID: "agent", Executor: "remote", ExecutorID: "api"},
+		ExecutionCapabilities: diagnosis.TaskExecutionCapabilities{ContextProtocolVersion: diagnosis.OperationJournalVersion},
+		Tools:                 []diagnosis.ToolDefinition{{Name: "register_local_evidence", Description: "Register evidence"}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+
+	if grants.Load() != 1 {
+		t.Fatalf("expected 1 grant, got %d", grants.Load())
+	}
+	if unwinds.Load() != 1 {
+		t.Fatalf("expected 1 unwind to rollback UnverifiedOperations, got %d", unwinds.Load())
+	}
+	if modelCalls.Load() != 2 {
+		t.Fatalf("expected 2 model calls (self-healing after tool error feedback), got %d", modelCalls.Load())
+	}
+	if completed.Load() != 1 {
+		t.Fatalf("expected stage to complete successfully via self-healing, got %d", completed.Load())
+	}
+}

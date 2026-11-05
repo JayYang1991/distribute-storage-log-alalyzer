@@ -780,6 +780,7 @@ func RetrySquadStage(j *model.DiagnosisJob, stageID string, now time.Time) error
 	target.Error = ""
 	target.Attempts = 0
 	target.QueuedAt = now
+	target.UnverifiedOperations = 0
 
 	invalidateSquadConsumers(j, target.ID, now)
 	RefreshSquadReportHierarchy(j)
@@ -836,6 +837,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 		lastLeader.Error = ""
 		lastLeader.Attempts = 0
 		lastLeader.QueuedAt = now
+		lastLeader.UnverifiedOperations = 0
 		invalidateSquadConsumers(j, lastLeader.ID, now)
 		RefreshSquadReportHierarchy(j)
 		Event(j, lastLeader.ID, "squad.stage_retried", "重新执行队长阶段: "+lastLeader.Title)
@@ -853,6 +855,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 			k.Error = ""
 			k.Attempts = 0
 			k.QueuedAt = now
+			k.UnverifiedOperations = 0
 			invalidateSquadConsumers(j, k.ID, now)
 			hasFailedMember = true
 			Event(j, k.ID, "squad.stage_retried", "重新执行队员阶段: "+k.Title)

@@ -521,7 +521,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				if selKind == "" {
 					selKind = "full"
 				}
-				localLines = append(localLines, fmt.Sprintf("  %d. ../inputs/%s (MaterializationID: %s, 大小: %s, 范围: %s)", idx+1, relPath, item.MaterializationID, sizeInfo, selKind))
+				localLines = append(localLines, fmt.Sprintf("  %d. ../inputs/%s [Source: %s] (MaterializationID: %s, 大小: %s, 范围: %s)", idx+1, relPath, item.SourceRelativePath, item.MaterializationID, sizeInfo, selKind))
 			}
 			p += "\n\n---\n## [本地已就绪物理日志清单 / LOCAL LOGS READY (HIGH PRIORITY)]\n" +
 				"平台已将授权日志预先下载并校验到本地只读沙箱目录：\n" +
@@ -532,7 +532,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				"2. 【双引擎自由协同】：\n" +
 				"   • 引擎 A (初筛/索引): 使用 $TASK_LOG_ANALYZER analyze-log 或 rg/grep 快速定位关键词与错误聚集点；\n" +
 				"   • 引擎 B (通用编码推演): 复杂跨文件时序 Join、时延分位数统计或状态机回放，请自由编写 Python/Shell 脚本（保存在 ../outputs/）；\n" +
-				"3. 【直接登记证据】：根据分析发现的原始日志 1-based 物理行号，直接传入上述对应的 MaterializationID 调用 register_local_evidence 登记，无需先调用 list_local_inputs！\n"
+				"3. 【直接登记证据】：支持传入上述对应的 MaterializationID（或 file 源文件相对路径）调用 register_local_evidence 登记平台证据。支持切片行号或原始日志物理行号，无需先调用 list_local_inputs！\n"
 		}
 		if len(t.UnmaterializedFiles) > 0 {
 			p += "\n\n---\n## [未预下载候选日志 / UNMATERIALIZED LOGS (PLATFORM TOOLS NEEDED)]\n" +

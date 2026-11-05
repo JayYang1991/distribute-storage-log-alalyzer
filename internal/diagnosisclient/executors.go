@@ -318,7 +318,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"   Do NOT emit remote search_logs or duplicate request_log_materialization calls for files already in ../inputs.\n" +
 		"2. Engine A (Fast Triage & Line Indexing): Use $TASK_LOG_ANALYZER analyze-log or rg/grep to rapidly find error patterns and get 1-based line numbers.\n" +
 		"3. Engine B (Deep Custom Reasoning): Write and run custom Python or Shell scripts in ../outputs for complex cross-file time correlation (joins), latency distribution percentiles (P95/P99), or state-machine validation.\n" +
-		"4. Fast Evidence Registration: Once relevant error lines are identified, directly invoke register_local_evidence using the MaterializationID and 1-based physical line numbers to mint platform evidence IDs.\n" +
+		"4. Fast Evidence Registration: Once relevant error lines are identified, directly invoke register_local_evidence using the MaterializationID (or file path) and 1-based line numbers to mint platform evidence IDs.\n" +
 		"\n" +
 		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +

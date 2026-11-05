@@ -1249,6 +1249,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		LogChunk     string                      `json:"log_chunk,omitempty"`
 		Tool         diagnosis.ToolRequest       `json:"tool"`
 		ToolOutput   json.RawMessage             `json:"tool_output,omitempty"`
+		NotExecuted  bool                        `json:"not_executed,omitempty"`
 		Inference    *model.InferenceReservation `json:"inference,omitempty"`
 		BudgetAction string                      `json:"budget_action,omitempty"`
 		ModelID      string                      `json:"model_id,omitempty"`
@@ -1344,7 +1345,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	if parts[0] == "context-result" {
-		ref, e := s.persistClientToolResult(body.JobID, body.RunID, rt.ID, body.Tool, body.ToolOutput, body.OperationKey)
+		ref, e := s.persistClientToolResult(body.JobID, body.RunID, rt.ID, body.Tool, body.ToolOutput, body.NotExecuted, body.Error, body.OperationKey)
 		if e != nil {
 			diagnosisError(w, e)
 			return

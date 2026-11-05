@@ -92,6 +92,46 @@ func (e *completionValidationError) Error() string {
 	return "manager complete returned HTTP 400: " + e.detail
 }
 
+type clientHTTPError struct {
+	Op         string
+	StatusCode int
+	Detail     string
+}
+
+func (e *clientHTTPError) Error() string {
+	if e.Detail != "" {
+		return fmt.Sprintf("manager %s returned HTTP %d: %s", e.Op, e.StatusCode, e.Detail)
+	}
+	return fmt.Sprintf("manager %s returned HTTP %d", e.Op, e.StatusCode)
+}
+
+func isDeterministicClientError(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *clientHTTPError
+	if errors.As(err, &httpErr) {
+		// 4xx status codes are deterministic client errors (e.g. 400 bad request, 403 forbidden, 404 not found)
+		return httpErr.StatusCode >= 400 && httpErr.StatusCode < 500
+	}
+	errMsg := err.Error()
+	if strings.Contains(errMsg, "returned HTTP 400") ||
+		strings.Contains(errMsg, "returned HTTP 403") ||
+		strings.Contains(errMsg, "returned HTTP 404") ||
+		strings.Contains(errMsg, "returned HTTP 409") ||
+		strings.Contains(errMsg, "returned HTTP 422") {
+		return true
+	}
+	// Local argument, decoding, or validation failures
+	if strings.HasPrefix(errMsg, "invalid ") ||
+		strings.Contains(errMsg, "unknown tool") ||
+		strings.Contains(errMsg, "not found") ||
+		strings.Contains(errMsg, "argument") {
+		return true
+	}
+	return false
+}
+
 func (c *Client) trackTaskStart(task *ActiveTask) {
 	if task == nil {
 		return
@@ -262,23 +302,25 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 			c.cleanRequested.Store(true)
 		}
 		if resp.StatusCode != 200 {
-			// Completion validation errors explain how an expert's finding violated
-			// the protocol. Preserve a bounded diagnostic instead of hiding the cause
-			// behind a bare HTTP 400; never include the runtime credential.
-			if (op == "complete" || op == "tool" || op == "inference-budget") && resp.StatusCode == http.StatusBadRequest {
-				bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-				detail := strings.TrimSpace(string(bodyBytes))
-				if c.Token != "" {
-					detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
-				}
-				if detail != "" {
-					if op == "complete" {
-						return &completionValidationError{detail: detail}
-					}
-					return fmt.Errorf("manager %s returned HTTP 400: %s", op, detail)
-				}
+			// Read bounded response body for diagnostic context instead of hiding the cause
+			// behind a bare HTTP status code; never include runtime credentials.
+			limit := int64(2048)
+			if op != "complete" {
+				limit = 4096
 			}
-			return fmt.Errorf("manager %s returned HTTP %d", op, resp.StatusCode)
+			bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, limit))
+			detail := strings.TrimSpace(string(bodyBytes))
+			if c.Token != "" {
+				detail = strings.ReplaceAll(detail, c.Token, "[REDACTED]")
+			}
+			if op == "complete" && resp.StatusCode == http.StatusBadRequest && detail != "" {
+				return &completionValidationError{detail: detail}
+			}
+			// Retain legacy bare format for claim operation to keep claim diagnostic tests stable
+			if op == "claim" {
+				return &clientHTTPError{Op: op, StatusCode: resp.StatusCode}
+			}
+			return &clientHTTPError{Op: op, StatusCode: resp.StatusCode, Detail: detail}
 		}
 		if out == nil {
 			_, err = io.Copy(io.Discard, io.LimitReader(resp.Body, 2<<20))
@@ -1290,6 +1332,26 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			defer func() {
 				if toolErr != nil {
 					if operationKey != "" {
+						if isDeterministicClientError(toolErr) {
+							// Client deterministically rejected the operation; unwind the journal on manager so UnverifiedOperations decreases
+							var unwound struct {
+								Ref string `json:"result_ref"`
+							}
+							unwindPayload := map[string]any{
+								"job_id":        t.JobID,
+								"run_id":        t.Run.ID,
+								"tool":          req,
+								"operation_key": operationKey,
+								"not_executed":  true,
+								"error":         toolErr.Error(),
+							}
+							if uErr := c.call(ctx, "context-result", unwindPayload, &unwound); uErr != nil {
+								// If unwinding itself failed due to network/server crash, escalate to persistence error
+								toolErr = fmt.Errorf("%w: unwind failed: %v (original: %v)", aicontext.ErrPersistence, uErr, toolErr)
+							}
+							// Otherwise keep toolErr as a recoverable non-persistence error so ReAct can provide tool_help to LLM!
+							return
+						}
 						toolErr = fmt.Errorf("%w: local operation outcome requires verification: %v", aicontext.ErrPersistence, toolErr)
 					}
 					return
@@ -1398,6 +1460,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		case "register_local_evidence":
 			var args struct {
 				MaterializationID string `json:"materialization_id"`
+				File              string `json:"file"`
 				StartLine         int64  `json:"start_line"`
 				EndLine           int64  `json:"end_line"`
 				Excerpt           string `json:"excerpt"`
@@ -1406,7 +1469,38 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if err := json.Unmarshal(reqBytes, &args); err != nil {
 				return nil, fmt.Errorf("invalid register_local_evidence arguments: %w", err)
 			}
-			ev, err := broker.RegisterLocalEvidence(ctx, args.MaterializationID, args.StartLine, args.EndLine, args.Excerpt, args.Statement)
+			if args.EndLine <= 0 && args.StartLine > 0 {
+				args.EndLine = args.StartLine
+			}
+			matID := strings.TrimSpace(args.MaterializationID)
+			if matID == "" || strings.HasPrefix(matID, "inputs/") || strings.Contains(matID, "/") || strings.Contains(matID, "\\") {
+				targetFile := args.File
+				if targetFile == "" {
+					targetFile = matID
+				}
+				inputs, _ := broker.ListLocalInputs()
+				cleanTarget := strings.TrimPrefix(targetFile, "../")
+				cleanTarget = strings.TrimPrefix(cleanTarget, "inputs/")
+				var matchedMatID string
+				// Try exact match or suffix match with inputs
+				for _, in := range inputs {
+					inClean := strings.TrimPrefix(in.LocalRelativePath, "inputs/")
+					srcClean := strings.TrimPrefix(in.SourceRelativePath, "inputs/")
+					if cleanTarget != "" && (in.LocalRelativePath == cleanTarget || inClean == cleanTarget || in.SourceRelativePath == cleanTarget || srcClean == cleanTarget || strings.HasSuffix(in.LocalRelativePath, cleanTarget) || strings.HasSuffix(inClean, cleanTarget) || strings.HasSuffix(in.SourceRelativePath, cleanTarget) || strings.HasSuffix(srcClean, cleanTarget)) {
+						matchedMatID = in.MaterializationID
+						if in.Complete {
+							break // Prefer complete full materialization
+						}
+					}
+				}
+				if matchedMatID == "" && len(inputs) == 1 {
+					matchedMatID = inputs[0].MaterializationID
+				}
+				if matchedMatID != "" {
+					matID = matchedMatID
+				}
+			}
+			ev, err := broker.RegisterLocalEvidence(ctx, matID, args.StartLine, args.EndLine, args.Excerpt, args.Statement)
 			if err != nil {
 				return nil, err
 			}

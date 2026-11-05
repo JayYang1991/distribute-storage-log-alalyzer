@@ -10,15 +10,7 @@ import (
 )
 
 // Client results are runtime observations, never automatically registered evidence.
-func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagnosis.ToolRequest, output json.RawMessage, operationKeys ...string) (string, error) {
-	switch req.Name {
-	case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
-	default:
-		return "", errors.New("unsupported local tool result")
-	}
-	if !json.Valid(output) {
-		return "", errors.New("invalid local tool JSON result")
-	}
+func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagnosis.ToolRequest, output json.RawMessage, notExecuted bool, opErr string, operationKeys ...string) (string, error) {
 	j, err := s.store.GetDiagnosis(jobID)
 	if err != nil {
 		return "", err
@@ -26,6 +18,21 @@ func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagn
 	run, err := diagnosis.ActiveRun(j, runID, runtime, time.Now())
 	if err != nil {
 		return "", err
+	}
+	if notExecuted {
+		// Client deterministically rejected the operation; unwind journal without saving result receipt
+		if len(operationKeys) > 0 && operationKeys[0] != "" {
+			err = s.store.FinishContextOperation(jobID, operationKeys[0], runID, "", opErr, true, s.operationValidator(runID, runtime, run.IssueID))
+		}
+		return "", err
+	}
+	switch req.Name {
+	case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
+	default:
+		return "", errors.New("unsupported local tool result")
+	}
+	if !json.Valid(output) {
+		return "", errors.New("invalid local tool JSON result")
 	}
 	request, _ := json.Marshal(req)
 	ref := ""

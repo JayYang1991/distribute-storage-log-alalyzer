@@ -416,6 +416,41 @@ func TestLineWindowMaterializationAndLineMapping(t *testing.T) {
 	if evResp.Evidence.LineStart != 2 || evResp.Evidence.LineEnd != 3 {
 		t.Fatalf("expected remapped physical lines 2..3, got %d..%d", evResp.Evidence.LineStart, evResp.Evidence.LineEnd)
 	}
+
+	// Register evidence using physical line numbers (2..3) directly on partial slice
+	physEvReq := model.LocalEvidenceRegisterRequest{
+		JobID:             jobID,
+		RunID:             task.Run.ID,
+		MaterializationID: manifest.MaterializationID,
+		LocalStartLine:    2,
+		LocalEndLine:      3,
+		Excerpt:           "line 2: first error\nline 3: second warning",
+	}
+	w = diagnosisRequest(s, "POST", "client/evidence/register-local", created.Token, physEvReq)
+	if w.Code != 200 {
+		t.Fatalf("register local evidence using physical lines on slice failed: %d %s", w.Code, w.Body)
+	}
+	var physEvResp struct {
+		Evidence model.DiagnosisEvidence `json:"evidence"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &physEvResp)
+	if physEvResp.Evidence.LineStart != 2 || physEvResp.Evidence.LineEnd != 3 {
+		t.Fatalf("expected physical lines 2..3, got %d..%d", physEvResp.Evidence.LineStart, physEvResp.Evidence.LineEnd)
+	}
+
+	// Register evidence by file path instead of MaterializationID
+	fileEvReq := model.LocalEvidenceRegisterRequest{
+		JobID:             jobID,
+		RunID:             task.Run.ID,
+		MaterializationID: "storage.log",
+		LocalStartLine:    1,
+		LocalEndLine:      2,
+		Excerpt:           "line 2: first error\nline 3: second warning",
+	}
+	w = diagnosisRequest(s, "POST", "client/evidence/register-local", created.Token, fileEvReq)
+	if w.Code != 200 {
+		t.Fatalf("register local evidence using file path failed: %d %s", w.Code, w.Body)
+	}
 }
 
 func TestReviewHostNativeAuthorization(t *testing.T) {

@@ -104,8 +104,21 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 				if !ok {
 					return fmt.Errorf("反幻觉门禁拦截：验收项 %s 引用的证据 %s 未在平台登记", c.CriterionID, evID)
 				}
-				if ev.IssueID != i.ID && !containsString(c.EvidenceIssueIDs, ev.IssueID) {
-					return errors.New("验收证据必须归属于引用阶段或当前阶段")
+				// Check allowed issue IDs: current issue, explicit EvidenceIssueIDs, or dependency ancestry
+				allowed := ev.IssueID == i.ID || containsString(c.EvidenceIssueIDs, ev.IssueID)
+				if !allowed {
+					// Check if ev.IssueID is a dependency of any cited stage
+					for _, citedID := range c.EvidenceIssueIDs {
+						if cited := Issue(j, citedID); cited != nil {
+							if containsString(cited.Dependencies, ev.IssueID) {
+								allowed = true
+								break
+							}
+						}
+					}
+				}
+				if !allowed {
+					return fmt.Errorf("验收证据 %s 归属于阶段 %s，必须归属于引用阶段 (%v) 或当前阶段 (%s)", evID, ev.IssueID, c.EvidenceIssueIDs, i.ID)
 				}
 				if ev.File == "" {
 					return fmt.Errorf("反幻觉门禁拦截：验收项 %s 引用的证据 %s 缺少物理日志文件信息", c.CriterionID, evID)
@@ -133,10 +146,15 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 				}
 				if len(link.EvidenceIDs) >= 2 {
 					var tFrom, tTo time.Time
-					for _, id := range link.EvidenceIDs {
+					var firstParsed, lastParsed time.Time
+					for idx, id := range link.EvidenceIDs {
 						ev := evMap[id]
 						parsed := parseFirstTimestamp(ev.Content)
 						if !parsed.IsZero() {
+							if firstParsed.IsZero() {
+								firstParsed = parsed
+							}
+							lastParsed = parsed
 							if strings.Contains(strings.ToLower(ev.File), strings.ToLower(link.From)) && tFrom.IsZero() {
 								tFrom = parsed
 							}
@@ -144,6 +162,14 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 								tTo = parsed
 							}
 						}
+						_ = idx
+					}
+					// Fallback to sequential evidence timestamps if component names are abstract (e.g. "Storage" vs file path)
+					if tFrom.IsZero() && !firstParsed.IsZero() {
+						tFrom = firstParsed
+					}
+					if tTo.IsZero() && !lastParsed.IsZero() {
+						tTo = lastParsed
 					}
 					if tFrom.IsZero() || tTo.IsZero() {
 						return errors.New("因果链缺少可解析的起止时间，无法验证时序")

@@ -95,3 +95,51 @@ func TestClientOperationProtocolCommitsAndReplaysResult(t *testing.T) {
 		t.Fatal("committed result still blocks completion")
 	}
 }
+
+func TestClientOperationProtocolDeterministicRejectionUnwindsJournal(t *testing.T) {
+	s, cfg := squadServer(t)
+	j, err := diagnosis.NewSquadJob("admin", "client journal unwind", "synthetic", "delivery", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	j.Kind = "diagnosis"
+	stage := &j.Issues[1]
+	stage.Status = "in_progress"
+	now := time.Now()
+	j.Runs = []model.DiagnosisRun{{ID: "unwind-run", IssueID: stage.ID, RuntimeID: "squad-runtime", Status: "running", StartedAt: now, LeaseUntil: now.Add(time.Minute), Deadline: now.Add(time.Hour)}}
+	if err := s.store.CreateDiagnosis(j); err != nil {
+		t.Fatal(err)
+	}
+	tool := diagnosis.ToolRequest{Name: "register_local_evidence", MaterializationID: "mat-invalid"}
+	request := map[string]any{"job_id": j.ID, "run_id": "unwind-run", "tool": tool}
+	begin := diagnosisRequest(s, "POST", "client/begin-operation", "squad-runtime-token", request)
+	var operation struct {
+		Key   string `json:"key"`
+		State string `json:"state"`
+	}
+	if begin.Code != 200 || json.Unmarshal(begin.Body.Bytes(), &operation) != nil || operation.State != "executing" {
+		t.Fatal(begin.Code, begin.Body)
+	}
+	jobBefore, _ := s.store.GetDiagnosis(j.ID)
+	if diagnosis.Issue(jobBefore, stage.ID).UnverifiedOperations != 1 {
+		t.Fatalf("expected 1 unverified operation, got %d", diagnosis.Issue(jobBefore, stage.ID).UnverifiedOperations)
+	}
+
+	// Client sends deterministic unwind (not_executed=true)
+	unwind := diagnosisRequest(s, "POST", "client/context-result", "squad-runtime-token", map[string]any{
+		"job_id":        j.ID,
+		"run_id":        "unwind-run",
+		"tool":          tool,
+		"operation_key": operation.Key,
+		"not_executed":  true,
+		"error":         "manager evidence/register-local returned HTTP 400: local line range exceeds materialized content",
+	})
+	if unwind.Code != 200 {
+		t.Fatalf("unwind returned %d: %s", unwind.Code, unwind.Body.String())
+	}
+
+	jobAfter, _ := s.store.GetDiagnosis(j.ID)
+	if diagnosis.Issue(jobAfter, stage.ID).UnverifiedOperations != 0 {
+		t.Fatalf("expected UnverifiedOperations to unwind to 0, got %d", diagnosis.Issue(jobAfter, stage.ID).UnverifiedOperations)
+	}
+}
