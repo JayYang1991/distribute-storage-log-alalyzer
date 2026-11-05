@@ -426,6 +426,7 @@ type DiagnosisIssue struct {
 	MemoryRevision       int                    `json:"memory_revision"`
 	Memory               string                 `json:"memory,omitempty"`
 	Result               *DiagnosisFinding      `json:"result,omitempty"`
+	StartedAt            time.Time              `json:"started_at,omitempty"`
 	QueuedAt             time.Time              `json:"queued_at,omitempty"`
 	RoutingTried         []string               `json:"routing_tried,omitempty"`
 	Unverified           bool                   `json:"unverified,omitempty"`

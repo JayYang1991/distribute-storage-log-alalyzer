@@ -248,6 +248,13 @@ func TestClaimWithConcurrencyMultipleIssuesInSameJob(t *testing.T) {
 	if err != nil || r1 == nil {
 		t.Fatalf("expected r1 claimed, got err: %v", err)
 	}
+	claimed1 := Issue(j1, r1.IssueID)
+	if claimed1 == nil || claimed1.StartedAt.IsZero() {
+		t.Fatalf("expected claimed1.StartedAt to be recorded, got: %v", claimed1)
+	}
+	if !claimed1.StartedAt.Equal(now) {
+		t.Fatalf("expected claimed1.StartedAt to equal %v, got %v", now, claimed1.StartedAt)
+	}
 	r2, err := ClaimWithConcurrency(j1, "rt-1", now, 1)
 	if r2 != nil || err != ErrConflict {
 		t.Fatalf("expected ErrConflict for second claim under concurrency=1, got r2: %v, err: %v", r2, err)

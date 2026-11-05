@@ -212,7 +212,7 @@
       if (evBtn) evBtn.hidden = Boolean(isSquad);
       const findings = document.querySelector('.ma-inspector-tab-btn[data-tab="findings"]');
       if (findings) findings.textContent = isSquad ? "📋 阶段诊断报告与记忆" : "🧠 结论与推演";
-      if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad.name}`;
+      if (isSquad && this.multiAgentJob?.kind === "squad") el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad?.name || "专家小队"}`;
     },
 
     async openSquadWorkbench(id, preferredMode) {

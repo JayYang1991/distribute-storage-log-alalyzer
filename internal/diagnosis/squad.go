@@ -132,7 +132,7 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
 	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ArchiveID: archiveID, Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
-	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow"}
+	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow", StartedAt: now}
 	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
 	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")

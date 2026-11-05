@@ -197,6 +197,7 @@ func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig,
 		AgentID:      cfg.SREAgentID,
 		Status:       "in_progress",
 		Phase:        "triage",
+		StartedAt:    now,
 		Memory:       triage.Analysis,
 		Question:     triage.Analysis,
 		TriageOutput: rootOutput.String(),
@@ -447,6 +448,9 @@ func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtim
 			issue.Error = ""
 		}
 		issue.QueuedAt = time.Time{}
+		if issue.StartedAt.IsZero() {
+			issue.StartedAt = now
+		}
 		issue.Attempts++
 		agentTimeout := j.Config.GetAgentTimeout()
 		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout)}

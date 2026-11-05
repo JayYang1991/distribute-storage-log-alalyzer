@@ -1004,6 +1004,46 @@ async function run() {
     assert.equal(app.multiAgentConfig.tool_budget_collaboration_max, 25);
     assert.equal(app.multiAgentConfig.max_evidence_per_job, 3000);
   }
+
+  // Issue start time & Plan A two-macro-mode mental model tests
+  {
+    const instance = browser();
+    const app = instance.app;
+    const get = instance.get;
+
+    // 1. Verify index.html top switcher contains report and workbench, with console hidden for Plan A
+    const indexHtml = fs.readFileSync(path.join(__dirname, "../../internal/web/static/index.html"), "utf8");
+    assert(indexHtml.includes('id="btn-ma-view-report"'), "must include report view button");
+    assert(indexHtml.includes('id="btn-ma-view-board"'), "must include collaborative workbench button");
+    assert(indexHtml.includes('🧭 协同工作台'), "board button must be titled 🧭 协同工作台");
+    assert(indexHtml.includes('id="btn-ma-view-console"'), "must include console button for backward compatibility");
+    assert(indexHtml.includes('id="btn-ma-view-console"') && indexHtml.includes('display: none;'), "console button must be visually hidden in Plan A");
+
+    // 2. Test Issue Card renders start time when issue has started
+    const jobWithTimes = {
+      id: "job-times-test",
+      kind: "squad",
+      squad: { id: "squad-storage", name: "存储排障专家小队" },
+      status: "in_progress",
+      config: { agents: [{ id: "storage-agent", name: "存储专家" }, { id: "squad-leader", name: "小队长" }] },
+      issues: [
+        { id: "stage-1", kind: "component", agent_id: "storage-agent", title: "分析存储节点坏道", status: "in_progress", started_at: "2026-11-05T10:15:30Z" },
+        { id: "stage-2", kind: "squad_leader", agent_id: "squad-leader", title: "复核并汇总交付成果", status: "todo", dependencies: ["stage-1"] }
+      ],
+      runs: [
+        { id: "run-s1", issue_id: "stage-1", status: "running", started_at: "2026-11-05T10:15:30Z" }
+      ]
+    };
+    app.multiAgentJob = jobWithTimes;
+    app.renderMultiAgentJob();
+
+    const issuesContainer = get("ma-issues");
+    assert(issuesContainer.children.length >= 2, "Issues container must render issue cards");
+    const card1 = issuesContainer.children[0];
+    const card2 = issuesContainer.children[1];
+    assert(card1.textContent.includes("始于"), "Active stage card must display start time prefix '始于'");
+    assert(card2.textContent.includes("待开始"), "Todo stage card must display '待开始'");
+  }
   console.log("Multi-agent admin: experts, skills, reviewed draft application, sharing preservation, mental model layout, DAG stage title, squad UI refactor, and modal/checkbox tests passed");
 }
 run().catch(error => { console.error(error); process.exitCode = 1; });

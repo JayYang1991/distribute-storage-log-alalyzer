@@ -3358,8 +3358,8 @@
               <div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;">
                 <div class="ma-workbench-view-switcher" id="ma-workbench-view-switcher" role="group" aria-label="工作台主视图模式">
                   <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-report" onclick="app.switchMultiAgentWorkbenchView('report')" title="直接全屏查阅最终交付报告">📑 诊断报告</button>
-                  <button type="button" class="ma-workbench-view-btn active" id="btn-ma-view-board" onclick="app.switchMultiAgentWorkbenchView('board')" title="查看因果拓扑与协同看板">🧭 协同看板</button>
-                  <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-console" onclick="app.switchMultiAgentWorkbenchView('console')" title="全屏查看推演控制台与多轮历程">🖥️ 控制台</button>
+                  <button type="button" class="ma-workbench-view-btn active" id="btn-ma-view-board" onclick="app.switchMultiAgentWorkbenchView('board')" title="查看 SRE 因果拓扑、任务看板与实时工作区">🧭 协同工作台</button>
+                  <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-console" onclick="app.switchMultiAgentWorkbenchView('console')" title="全屏查看推演控制台与多轮历程" style="display: none;">🖥️ 控制台</button>
                 </div>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>

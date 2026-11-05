@@ -419,6 +419,7 @@
       }
       if (toggleBtn) {
         toggleBtn.textContent = this.multiAgentTerminalFullscreen ? "⛶ 还原" : "⛶ 最大化";
+        toggleBtn.title = this.multiAgentTerminalFullscreen ? "还原协同工作台分栏布局" : "铺满工作区查看实时控制台与推演日志";
       }
     },
 
@@ -2824,14 +2825,32 @@
         agentSpan.textContent = `${this.getAgentAvatar(issue.agent_id, agent?.name)} ${agent?.name || issue.agent_id}`;
         sub.append(agentSpan);
 
+        // 阶段/任务开始时间
+        const issueRuns = (job.runs || []).filter(item => item.issue_id === issue.id);
+        const firstRun = issueRuns[0];
+        const startedAt = issue.started_at || firstRun?.started_at;
+        if (startedAt) {
+          const startSpan = document.createElement("span");
+          startSpan.className = "ma-issue-start-time";
+          const startTimeStr = new Date(startedAt).toLocaleTimeString();
+          startSpan.textContent = `· 始于 ${startTimeStr}`;
+          startSpan.title = `阶段开始时间: ${new Date(startedAt).toLocaleString()}`;
+          sub.append(startSpan);
+        } else if (issue.status === "todo" || issue.status === "blocked") {
+          const pendingSpan = document.createElement("span");
+          pendingSpan.className = "ma-issue-start-time text-muted";
+          pendingSpan.textContent = `· ⏳ 待开始`;
+          sub.append(pendingSpan);
+        }
+
         if (issue.attempts > 0) {
           const attSpan = document.createElement("span");
           attSpan.textContent = `· 尝试 ${issue.attempts} 次`;
           sub.append(attSpan);
         }
 
-        const run = (job.runs || []).filter(item => item.issue_id === issue.id).slice(-1)[0];
-        if (run) {
+        const run = issueRuns.slice(-1)[0];
+        if (run && run.started_at) {
           const runSpan = document.createElement("span");
           const sec = Math.max(0, Math.floor(((run.status === "running" ? Date.now() : new Date(run.completed_at).getTime()) - new Date(run.started_at).getTime()) / 1000));
           runSpan.textContent = `· 耗时 ${sec}s`;
@@ -3841,6 +3860,7 @@
           fullBtn.style.fontSize = "11px";
           fullBtn.id = "btn-toggle-terminal-fullscreen";
           fullBtn.textContent = this.multiAgentTerminalFullscreen ? "⛶ 还原" : "⛶ 最大化";
+          fullBtn.title = this.multiAgentTerminalFullscreen ? "还原协同工作台分栏布局" : "铺满工作区查看实时控制台与推演日志";
           fullBtn.onclick = () => this.toggleTerminalFullscreen(termContainer, fullBtn);
           actions.append(fullBtn);
 
