@@ -389,3 +389,17 @@ func TestJavaScript_LaptopTableAdaptive(t *testing.T) {
 	}
 	t.Logf("✔ 笔记本自适应与全保真表格渲染前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ProgressiveDisclosureTables 看护渐进式呈现与多维自适应抽屉表格架构（骨干列精简、视口优先级隐藏与行内展开抽屉深读）
+func TestJavaScript_ProgressiveDisclosureTables(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_progressive_disclosure_tables.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 渐进式呈现与多维自适应抽屉表格看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 渐进式呈现与多维自适应抽屉表格看护测试 100%% 通过:\n%s", string(output))
+}

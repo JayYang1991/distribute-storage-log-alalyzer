@@ -535,10 +535,18 @@
     const pagedList = list.slice(start, start + this.rulesPageSize);
 
     if (pagedList.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="11" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
+      tbody.innerHTML = `<tr><td colspan="6" style="text-align: center; color: var(--text-dim); padding: 30px;">未找到匹配条件的故障规则</td></tr>`;
     } else {
       pagedList.forEach(r => {
         const tr = document.createElement("tr");
+        tr.className = "expandable-row";
+        tr.id = `rule-row-${r.id}`;
+        tr.title = "点击整行可展开/收起专家处置建议与详细机理";
+        tr.onclick = (e) => {
+          if (e.target.closest("button, a, input, select, .dropdown-menu, .badge[onclick]")) return;
+          this.toggleRuleDrawer(r.id);
+        };
+
         const sevClass = (r.severity || "info").toLowerCase();
         const pathScope = r.file_path_pattern 
           ? `<code style="font-size: 11px; color: #38bdf8; background: rgba(56, 189, 248, 0.1); padding: 2px 6px; border-radius: 4px;">${this.escape(r.file_path_pattern)}</code>`
@@ -556,19 +564,13 @@
             }
             return `[全局] ${k} ➔ ${r.value_mapping[k]}`;
           }).join("\n");
-          mappingBadge = `<div style="margin-top: 4px;"><span class="badge badge-info" style="font-size: 10px; cursor: help;" title="${this.escape(mapSummary)}">🔀 含 ${mapKeys.length} 组映射转换</span></div>`;
+          mappingBadge = `<span class="badge badge-info" style="font-size: 10.5px; cursor: help;" title="${this.escape(mapSummary)}">🔀 含 ${mapKeys.length} 组动态映射</span>`;
         }
-
-        const descText = r.description ? `<div style="font-size: 12px; color: var(--text-primary); margin-bottom: 2px;">${this.escape(r.description)}</div>` : `<span style="color: var(--text-dim); font-size: 11px;">无描述模板</span>`;
 
         const layerInfo = this.getRuleLayerBadge(r.layer);
         const roleInfo = r.role === "symptom"
           ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;">🔗 伴生表象</span>`
           : `<span class="badge" style="background: rgba(239, 68, 68, 0.15); color: #f87171; border: 1px solid rgba(239, 68, 68, 0.35); font-size: 10px;">🎯 诱发根因</span>`;
-        let layerRoleCell = `<div style="display: flex; flex-direction: column; gap: 4px; align-items: flex-start;">${layerInfo}${roleInfo}</div>`;
-        if (r.suppresses && r.suppresses.length > 0) {
-          layerRoleCell += `<div style="margin-top: 2px;"><span class="badge" style="background: rgba(245, 158, 11, 0.12); color: #fbbf24; border: 1px solid rgba(245, 158, 11, 0.3); font-size: 9.5px;" title="显式定向抑制: ${this.escape(r.suppresses.join(', '))}">⚡ 抑制 ${r.suppresses.length} 条</span></div>`;
-        }
 
         if (r.enabled === false) {
           tr.style.opacity = "0.62";
@@ -578,42 +580,82 @@
           ? `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-danger"}" style="cursor: pointer; user-select: none; font-size: 11px; padding: 3px 8px;" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="点击快捷切换启用/禁用状态">${r.enabled !== false ? "🟢 已启用" : "⚪ 已禁用"}</span>`
           : `<span class="badge ${r.enabled !== false ? "badge-success" : "badge-muted"}">${r.enabled !== false ? "已启用" : "已禁用"}</span>`;
 
+        const canEdit = this.hasPermission("rule:edit");
+        const canDelete = this.hasPermission("rule:delete");
+
         tr.innerHTML = `
-          <td style="min-width: 140px;"><strong>${this.escape(r.name)}</strong></td>
-          <td style="min-width: 90px;">${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="margin: 1px 2px;">${this.escape(c)}</span>`).join("")}</td>
-          <td style="min-width: 110px;">${layerRoleCell}</td>
-          <td style="width: 80px;"><span class="badge badge-${sevClass}">${r.severity}</span></td>
-          <td style="min-width: 180px;"><code style="font-size: 11px;">${this.escape(r.pattern)}</code></td>
-          <td style="min-width: 110px;">${pathScope}</td>
-          <td style="width: 70px;"><span class="badge badge-muted">${r.is_regex ? "正则" : "关键词"}</span></td>
-          <td style="min-width: 220px;">${descText}${mappingBadge}</td>
-          <td style="min-width: 220px; font-size: 12px; color: var(--text-muted);">${this.escape(r.suggestion)}</td>
-          <td style="width: 80px;">${statusBadge}</td>
-          <td style="min-width: 120px;">
-            ${(() => {
-              const canEdit = this.hasPermission("rule:edit");
-              const canDelete = this.hasPermission("rule:delete");
-              if (!canEdit && !canDelete) {
-                return '<span style="color: var(--text-dim); font-size: 12px;">只读</span>';
-              }
-              let html = '<div style="display: flex; gap: 6px; align-items: center;">';
-              if (canEdit) {
-                html += `
-                  <button class="btn ${r.enabled !== false ? 'btn-warning' : 'btn-success'} btn-sm" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" title="${r.enabled !== false ? '点击禁用该规则' : '点击启用该规则'}">
-                    ${r.enabled !== false ? '禁用' : '启用'}
-                  </button>
-                  <button class="btn btn-secondary btn-sm" onclick="app.openEditRuleModal('${r.id}')">编辑</button>
-                `;
-              }
-              if (canDelete) {
-                html += `<button class="btn btn-danger btn-sm" onclick="app.deleteRule('${r.id}')">删除</button>`;
-              }
-              html += '</div>';
-              return html;
-            })()}
+          <td>
+            <div style="display: flex; align-items: center; min-width: 170px;">
+              <span class="expand-trigger-btn" id="expand-icon-${r.id}" title="点击展开/收起完整机理与专家建议">▶</span>
+              <div style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                <strong>${this.escape(r.name)}</strong>
+                <span class="badge badge-muted" style="font-size: 9.5px; margin-left: 5px;">${r.is_regex ? "正则" : "关键词"}</span>
+              </div>
+            </div>
+          </td>
+          <td>
+            <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+              <span class="badge badge-${sevClass}">${r.severity}</span>
+              ${layerInfo}
+              ${roleInfo}
+            </div>
+          </td>
+          <td>
+            <code style="font-size: 11px; max-width: 260px; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; background: rgba(255, 255, 255, 0.04); padding: 2px 6px; border-radius: 4px;" title="${this.escape(r.pattern)}">${this.escape(r.pattern)}</code>
+          </td>
+          <td class="col-priority-low">
+            <div style="display: flex; flex-wrap: wrap; gap: 3px;">
+              ${this.splitCategories(r.storage_type || "Generic").map(c => `<span class="badge badge-info" style="font-size: 10px;">${this.escape(c)}</span>`).join("")}
+            </div>
+          </td>
+          <td>${statusBadge}</td>
+          <td style="text-align: right;">
+            <div style="display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end;">
+              ${canEdit ? `<button class="btn btn-secondary btn-xs" onclick="app.openEditRuleModal('${r.id}')" style="font-size: 11px; padding: 2px 7px;">编辑</button>` : ''}
+              ${canEdit ? `<button class="btn ${r.enabled !== false ? 'btn-warning' : 'btn-success'} btn-xs" onclick="app.toggleRuleEnabled('${r.id}', ${r.enabled === false})" style="font-size: 11px; padding: 2px 6px;" title="${r.enabled !== false ? '点击禁用该规则' : '点击启用该规则'}">${r.enabled !== false ? '禁用' : '启用'}</button>` : ''}
+              ${canDelete ? `<button class="btn btn-danger btn-xs" onclick="app.deleteRule('${r.id}')" style="font-size: 11px; padding: 2px 6px;">删除</button>` : ''}
+              ${!canEdit && !canDelete ? '<span style="color: var(--text-dim); font-size: 11px;">只读</span>' : ''}
+            </div>
           </td>
         `;
         tbody.appendChild(tr);
+
+        // 渐进式详情抽屉行 (深读大段文本)
+        const drawerTr = document.createElement("tr");
+        drawerTr.className = "row-detail-drawer";
+        drawerTr.id = `rule-drawer-${r.id}`;
+        drawerTr.style.display = "none";
+        drawerTr.innerHTML = `
+          <td colspan="6">
+            <div class="drawer-content-box">
+              <div class="drawer-grid">
+                <div>
+                  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                    <h6 style="color: #38bdf8; font-size: 12px; margin: 0; font-weight: 600;">📋 故障机理与描述模板</h6>
+                    <span style="font-size: 10.5px; color: var(--text-dim); font-family: monospace;">ID: ${this.escape(r.id)}</span>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-primary); line-height: 1.6; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06); word-break: break-all;">
+                    ${r.description ? this.escape(r.description) : '<span style="color: var(--text-dim);">无特定描述模板</span>'}
+                  </div>
+                  <div style="margin-top: 8px; display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--text-muted); flex-wrap: wrap;">
+                    <span>📂 作用文件: ${pathScope}</span>
+                    ${r.suppresses && r.suppresses.length > 0 ? `<span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #fbbf24; font-size: 10px;" title="显式定向抑制">⚡ 抑制 ${r.suppresses.length} 条规则 (${this.escape(r.suppresses.join(', '))})</span>` : ''}
+                  </div>
+                </div>
+                <div>
+                  <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px;">
+                    <h6 style="color: #4ade80; font-size: 12px; margin: 0; font-weight: 600;">💡 专家处置建议与排障指南</h6>
+                  </div>
+                  <div style="font-size: 12px; color: var(--text-secondary); line-height: 1.6; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06); word-break: break-all;">
+                    ${r.suggestion ? this.escape(r.suggestion) : '<span style="color: var(--text-dim);">暂无特定处置建议</span>'}
+                  </div>
+                  ${mappingBadge ? `<div style="margin-top: 8px;">${mappingBadge}</div>` : ''}
+                </div>
+              </div>
+            </div>
+          </td>
+        `;
+        tbody.appendChild(drawerTr);
       });
     }
 
@@ -654,6 +696,17 @@
     this.rulesPageSize = parseInt(size, 10) || 15;
     this.rulesCurrentPage = 1;
     this.renderRules();
+  },
+
+  toggleRuleDrawer(id) {
+    const drawer = document.getElementById(`rule-drawer-${id}`);
+    const icon = document.getElementById(`expand-icon-${id}`);
+    const row = document.getElementById(`rule-row-${id}`);
+    if (!drawer) return;
+    const isHidden = drawer.style.display === "none";
+    drawer.style.display = isHidden ? "table-row" : "none";
+    if (row) row.classList.toggle("expanded", isHidden);
+    if (icon) icon.textContent = isHidden ? "▼" : "▶";
   },
 
   addRuleMappingRow(key = "", val = "", group = "") {

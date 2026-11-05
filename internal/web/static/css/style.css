@@ -1267,6 +1267,106 @@ tr:hover td {
   transform: translateY(-1px);
 }
 
+/* 渐进式呈现与可展开抽屉表格 (Progressive Disclosure & Expandable Tables) */
+.table-expandable {
+  width: 100%;
+  table-layout: auto;
+  border-collapse: collapse;
+}
+
+.table-expandable tbody tr.expandable-row {
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.table-expandable tbody tr.expandable-row:hover {
+  background-color: rgba(255, 255, 255, 0.035);
+}
+
+.table-expandable tbody tr.expandable-row.expanded {
+  background-color: rgba(56, 189, 248, 0.05);
+}
+
+.expand-trigger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--text-muted);
+  font-size: 9px;
+  margin-right: 6px;
+  transition: transform 0.2s cubic-bezier(0.4, 0, 0.2, 1), background-color 0.15s ease, color 0.15s ease;
+  user-select: none;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.expandable-row:hover .expand-trigger-btn {
+  background: rgba(56, 189, 248, 0.2);
+  color: #38bdf8;
+  border-color: rgba(56, 189, 248, 0.4);
+}
+
+.expandable-row.expanded .expand-trigger-btn {
+  transform: rotate(90deg);
+  background: #0ea5e9;
+  color: #ffffff;
+  border-color: #0ea5e9;
+}
+
+.row-detail-drawer {
+  background: var(--bg-card, #1e293b);
+  border-bottom: 1px solid var(--border-color);
+}
+
+.row-detail-drawer > td {
+  padding: 0 !important;
+}
+
+.drawer-content-box {
+  padding: 14px 20px;
+  background: rgba(15, 23, 42, 0.55);
+  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  border-bottom: 1px dashed rgba(255, 255, 255, 0.08);
+  box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.25);
+  animation: drawer-fade-in 0.2s ease-out;
+}
+
+@keyframes drawer-fade-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.drawer-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 16px;
+}
+
+@media (max-width: 900px) {
+  .drawer-grid {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+}
+
+/* 优先级视口自动隐藏 */
+@media (max-width: 1440px) {
+  .col-priority-low {
+    display: none !important;
+  }
+}
+
 
 /* 表单输入框 */
 .form-group {
@@ -4116,7 +4216,8 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 /* 笔记本标准视口与高分屏缩放 (<= 1536px / 1440px / 1366px) */
 @media (max-width: 1536px) {
-  .table-adaptive th, .table-adaptive td {
+  .table-adaptive th, .table-adaptive td,
+  .table-expandable th, .table-expandable td {
     padding: 8px 10px;
     font-size: 12px;
   }
@@ -4186,7 +4287,8 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 /* 紧凑笔记本与高分屏缩放 (<= 1200px) */
 @media (max-width: 1200px) {
-  .table-adaptive th, .table-adaptive td {
+  .table-adaptive th, .table-adaptive td,
+  .table-expandable th, .table-expandable td {
     padding: 6px 8px;
     font-size: 11.5px;
   }

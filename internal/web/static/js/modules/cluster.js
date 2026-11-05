@@ -368,7 +368,8 @@
         <td>${n.active_tasks || 0}</td>
         <td>${memStr}</td>
         <td>${diskHtml}</td>
-        <td>${lastHb}</td>
+        <td class="col-priority-low">${lastHb}</td>
+        <td>
           <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
             <button class="btn btn-secondary btn-sm" onclick="app.openNodeLogModal('${n.id}')" title="查看该节点实时运行日志与安装部署记录">📋 日志</button>
             ${n.role !== "manager" && this.currentUser?.role === "admin" ? `
@@ -1283,6 +1284,14 @@
 
     this.users.forEach(u => {
       const tr = document.createElement("tr");
+      tr.className = "expandable-row";
+      tr.id = `user-row-${u.username}`;
+      tr.title = "点击整行可展开/收起用户详细配额与权限明细";
+      tr.onclick = (e) => {
+        if (e.target.closest("button, a, input, select, .dropdown-menu, .badge[onclick]")) return;
+        this.toggleUserDrawer(u.username);
+      };
+
       const usedMB = (u.used_storage_bytes / (1024 * 1024)).toFixed(1);
       const quotaMB = u.space_quota_bytes > 0 ? (u.space_quota_bytes / (1024 * 1024)).toFixed(0) : "不限";
       let percent = 0;
@@ -1290,69 +1299,122 @@
         percent = Math.min(100, Math.round((u.used_storage_bytes / u.space_quota_bytes) * 100));
       }
 
-      const displayName = u.display_name ? this.escape(u.display_name) : '<span style="color: var(--text-dim);">-</span>';
+      const displayName = u.display_name ? this.escape(u.display_name) : '';
       const remark = u.remark ? this.escape(u.remark) : '<span style="color: var(--text-dim);">-</span>';
       const statusBadge = u.status === "disabled"
         ? '<span class="badge badge-danger">已禁用</span>'
         : '<span class="badge badge-success">正常启用</span>';
 
+      const permLabels = {
+        "rule:view": { label: "查规则", color: "rgba(16, 185, 129, 0.2)", textColor: "#34d399", border: "rgba(16, 185, 129, 0.4)" },
+        "rule:add": { label: "加规则", color: "rgba(59, 130, 246, 0.2)", textColor: "#60a5fa", border: "rgba(59, 130, 246, 0.4)" },
+        "rule:edit": { label: "改规则", color: "rgba(245, 158, 11, 0.2)", textColor: "#fbbf24", border: "rgba(245, 158, 11, 0.4)" },
+        "rule:delete": { label: "删规则", color: "rgba(239, 68, 68, 0.2)", textColor: "#f87171", border: "rgba(239, 68, 68, 0.4)" },
+        "rule:import": { label: "导规则", color: "rgba(168, 85, 247, 0.2)", textColor: "#c084fc", border: "rgba(168, 85, 247, 0.4)" },
+        "rule:export": { label: "出规则", color: "rgba(14, 165, 233, 0.2)", textColor: "#38bdf8", border: "rgba(14, 165, 233, 0.4)" },
+        "archive:view": { label: "看日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+        "archive:upload": { label: "传日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+        "archive:delete": { label: "删日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+        "search:query": { label: "搜日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+        "diff:view": { label: "差分", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
+      };
+
+      const perms = u.permissions || [];
+      let permChips = "";
+      if (u.role === "admin") {
+        permChips = '<span class="badge badge-primary" style="font-size: 10.5px;">🛡️ 全量权限</span>';
+      } else if (perms.length === 0) {
+        permChips = '<span style="color: var(--text-dim); font-size: 11px;">无特殊权限</span>';
+      } else {
+        permChips = perms.map(p => {
+          const item = permLabels[p] || { label: p, color: "rgba(100, 116, 139, 0.2)", textColor: "#94a3b8", border: "rgba(100, 116, 139, 0.4)" };
+          return `<span style="display: inline-block; padding: 1px 5px; font-size: 10px; border-radius: 3px; background: ${item.color}; color: ${item.textColor}; border: 1px solid ${item.border};" title="${this.escape(p)}">${this.escape(item.label)}</span>`;
+        }).join("");
+      }
+
       tr.innerHTML = `
-        <td><strong>${this.escape(u.username)}</strong></td>
-        <td>${displayName}</td>
+        <td>
+          <div style="display: flex; align-items: center; min-width: 140px;">
+            <span class="expand-trigger-btn" id="expand-icon-user-${this.escape(u.username)}" title="点击展开/收起用户详细配额与权限明细">▶</span>
+            <div>
+              <strong>${this.escape(u.username)}</strong>
+              ${displayName ? `<div style="font-size: 11px; color: var(--text-muted);">${displayName}</div>` : ''}
+            </div>
+          </div>
+        </td>
         <td><span class="badge ${u.role === "admin" ? "badge-info" : "badge-muted"}">${u.role === "admin" ? "管理员" : "普通用户"}</span></td>
         <td>
+          <div style="min-width: 160px;">
+            <div style="display: flex; justify-content: space-between; font-size: 11px; margin-bottom: 2px;">
+              <span><strong>${usedMB} MB</strong> / ${quotaMB === "不限" ? "不限" : quotaMB + " MB"}</span>
+              <span style="color: ${percent > 85 ? 'var(--danger)' : 'var(--text-muted)'}; font-weight: 600;">${percent}%</span>
+            </div>
+            <div style="height: 5px; background: #334155; border-radius: 3px; overflow: hidden;">
+              <div style="width: ${percent}%; height: 100%; background: ${percent > 85 ? "var(--danger)" : "var(--primary)"};"></div>
+            </div>
+          </div>
+        </td>
+        <td class="col-priority-low">
           <div style="display: flex; gap: 4px; flex-wrap: wrap; max-width: 220px;">
-            ${(() => {
-              if (u.role === "admin") {
-                return '<span class="badge badge-primary" style="font-size: 11px;">🛡️ 全量权限</span>';
-              }
-              const perms = u.permissions || [];
-              if (perms.length === 0) {
-                return '<span style="color: var(--text-dim); font-size: 11px;">无特殊权限</span>';
-              }
-              const permLabels = {
-                "rule:view": { label: "查规则", color: "rgba(16, 185, 129, 0.2)", textColor: "#34d399", border: "rgba(16, 185, 129, 0.4)" },
-                "rule:add": { label: "加规则", color: "rgba(59, 130, 246, 0.2)", textColor: "#60a5fa", border: "rgba(59, 130, 246, 0.4)" },
-                "rule:edit": { label: "改规则", color: "rgba(245, 158, 11, 0.2)", textColor: "#fbbf24", border: "rgba(245, 158, 11, 0.4)" },
-                "rule:delete": { label: "删规则", color: "rgba(239, 68, 68, 0.2)", textColor: "#f87171", border: "rgba(239, 68, 68, 0.4)" },
-                "rule:import": { label: "导规则", color: "rgba(168, 85, 247, 0.2)", textColor: "#c084fc", border: "rgba(168, 85, 247, 0.4)" },
-                "rule:export": { label: "出规则", color: "rgba(14, 165, 233, 0.2)", textColor: "#38bdf8", border: "rgba(14, 165, 233, 0.4)" },
-                "archive:view": { label: "看日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
-                "archive:upload": { label: "传日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
-                "archive:delete": { label: "删日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
-                "search:query": { label: "搜日志", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
-                "diff:view": { label: "差分", color: "rgba(148, 163, 184, 0.2)", textColor: "#cbd5e1", border: "rgba(148, 163, 184, 0.4)" },
-              };
-              return perms.map(p => {
-                const item = permLabels[p] || { label: p, color: "rgba(100, 116, 139, 0.2)", textColor: "#94a3b8", border: "rgba(100, 116, 139, 0.4)" };
-                return `<span style="display: inline-block; padding: 1px 5px; font-size: 10px; border-radius: 3px; background: ${item.color}; color: ${item.textColor}; border: 1px solid ${item.border};" title="${this.escape(p)}">${this.escape(item.label)}</span>`;
-              }).join("");
-            })()}
+            ${permChips}
           </div>
         </td>
         <td>${statusBadge}</td>
-        <td>${usedMB} MB</td>
-        <td>${quotaMB === "不限" ? "不限" : quotaMB + " MB"}</td>
-        <td style="width: 130px;">
-          <div style="font-size: 11px; margin-bottom: 2px;">${percent}%</div>
-          <div style="height: 6px; background: #334155; border-radius: 3px; overflow: hidden;">
-            <div style="width: ${percent}%; height: 100%; background: ${percent > 85 ? "var(--danger)" : "var(--primary)"};"></div>
-          </div>
-        </td>
-        <td style="max-width: 140px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(u.remark || '')}">${remark}</td>
-        <td>${new Date(u.created_at).toLocaleDateString()}</td>
-        <td style="white-space: nowrap;">
-          <div style="display: flex; gap: 6px; align-items: center;">
+        <td style="white-space: nowrap; text-align: right;">
+          <div style="display: inline-flex; gap: 5px; align-items: center; justify-content: flex-end;">
             <button class="btn btn-secondary btn-xs" onclick="app.openEditUserModal('${this.escape(u.username)}')" title="编辑该用户的角色、状态、配额及基本信息">✏️ 编辑</button>
             <button class="btn btn-secondary btn-xs" onclick="app.openChangePasswordModal('${this.escape(u.username)}')" title="修改该账号的登录密码">🔑 改密</button>
             ${u.username !== "admin" ? `
-              <button class="btn btn-danger btn-xs" onclick="app.deleteUser('${this.escape(u.username)}')">删除空间</button>
+              <button class="btn btn-danger btn-xs" onclick="app.deleteUser('${this.escape(u.username)}')">删除</button>
             ` : '<span style="color: var(--text-dim); font-size: 11px;">默认管理员</span>'}
           </div>
         </td>
       `;
       tbody.appendChild(tr);
+
+      // 渐进式详情抽屉行
+      const drawerTr = document.createElement("tr");
+      drawerTr.className = "row-detail-drawer";
+      drawerTr.id = `user-drawer-${u.username}`;
+      drawerTr.style.display = "none";
+      drawerTr.innerHTML = `
+        <td colspan="6">
+          <div class="drawer-content-box">
+            <div class="drawer-grid">
+              <div>
+                <h6 style="color: #38bdf8; font-size: 12px; margin: 0 0 6px 0; font-weight: 600;">🛡️ 细分功能权限明细</h6>
+                <div style="display: flex; gap: 5px; flex-wrap: wrap; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06);">
+                  ${permChips}
+                </div>
+                <div style="margin-top: 8px; font-size: 11px; color: var(--text-muted);">
+                  <span>💬 备注说明: ${remark}</span>
+                </div>
+              </div>
+              <div>
+                <h6 style="color: #4ade80; font-size: 12px; margin: 0 0 6px 0; font-weight: 600;">💾 存储配额与账号属性</h6>
+                <div style="background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06); font-size: 11.5px; color: var(--text-secondary); line-height: 1.6;">
+                  <div>空间限额: <strong>${quotaMB === "不限" ? "无上限 (不限)" : quotaMB + " MB"}</strong> · 实际占用: <strong>${usedMB} MB (${percent}%)</strong></div>
+                  <div>创建日期: <strong>${new Date(u.created_at).toLocaleString()}</strong></div>
+                  <div>专属存储目录: <code>/data/users/${this.escape(u.username)}/</code></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </td>
+      `;
+      tbody.appendChild(drawerTr);
     });
+  },
+
+  toggleUserDrawer(username) {
+    const drawer = document.getElementById(`user-drawer-${username}`);
+    const icon = document.getElementById(`expand-icon-user-${username}`);
+    const row = document.getElementById(`user-row-${username}`);
+    if (!drawer) return;
+    const isHidden = drawer.style.display === "none";
+    drawer.style.display = isHidden ? "table-row" : "none";
+    if (row) row.classList.toggle("expanded", isHidden);
+    if (icon) icon.textContent = isHidden ? "▼" : "▶";
   },
 
   openChangePasswordModal(targetUsername) {

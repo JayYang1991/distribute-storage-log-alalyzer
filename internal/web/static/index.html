@@ -243,7 +243,7 @@
             </div>
             <div class="card-body">
               <div class="table-responsive">
-                <table id="table-nodes">
+                <table id="table-nodes" class="table-adaptive">
                   <thead>
                     <tr>
                       <th>节点名称</th>
@@ -253,7 +253,7 @@
                       <th>活跃任务</th>
                       <th>内存占用</th>
                       <th>剩余磁盘</th>
-                      <th>最后心跳</th>
+                      <th class="col-priority-low">最后心跳</th>
                       <th>操作</th>
                     </tr>
                   </thead>
@@ -279,20 +279,15 @@
             </div>
             <div class="card-body">
               <div class="table-responsive">
-                <table id="table-users">
+                <table id="table-users" class="table-expandable table-adaptive">
                   <thead>
                     <tr>
-                      <th>用户名</th>
-                      <th>姓名 / 昵称</th>
-                      <th>角色</th>
-                      <th>功能细分权限</th>
-                      <th>状态</th>
-                      <th>已用存储空间</th>
-                      <th>空间配额上限</th>
-                      <th>使用百分比</th>
-                      <th>备注</th>
-                      <th>创建时间</th>
-                      <th>操作</th>
+                      <th style="min-width: 150px;">用户</th>
+                      <th style="width: 100px;">角色</th>
+                      <th style="min-width: 180px;">存储空间配额</th>
+                      <th class="col-priority-low" style="min-width: 160px;">细分权限</th>
+                      <th style="width: 90px;">状态</th>
+                      <th style="width: 140px; text-align: right;">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -574,20 +569,15 @@
             </div>
             <div class="card-body">
               <div class="table-responsive" style="border: 1px solid var(--border-color); border-radius: var(--radius-sm); margin-bottom: 8px;">
-                <table id="table-rules">
+                <table id="table-rules" class="table-expandable table-adaptive">
                   <thead>
                     <tr>
-                      <th>规则名称</th>
-                      <th>服务类型</th>
-                      <th>分层/角色</th>
-                      <th>严重级别</th>
-                      <th>匹配特征 (Pattern)</th>
-                      <th>作用文件/路径</th>
-                      <th>类型</th>
-                      <th>故障描述与翻译</th>
-                      <th>专家处置建议</th>
-                      <th>状态</th>
-                      <th>操作</th>
+                      <th style="min-width: 190px;">规则名称与标识</th>
+                      <th style="min-width: 120px;">严重度与角色</th>
+                      <th style="min-width: 180px;">匹配特征 (Pattern)</th>
+                      <th class="col-priority-low" style="min-width: 110px;">服务分类</th>
+                      <th style="width: 90px;">状态</th>
+                      <th style="width: 140px; text-align: right;">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -3681,18 +3671,18 @@
 
             <!-- 历史诊断与小队任务表格容器 -->
             <div id="ma-history-table-wrapper" class="table-responsive card" style="margin: 0; flex: 1; border: 1px solid var(--border-color); background: var(--bg-card); overflow: auto;">
-              <table class="data-table" id="ma-history-table" style="width: 100%; font-size: 13px; border-collapse: collapse;">
+              <table class="data-table table-expandable table-adaptive" id="ma-history-table" style="width: 100%; font-size: 13px; border-collapse: collapse;">
                 <thead>
                   <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
                     <th style="padding: 10px 14px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 12px;">任务 ID</th>
                     <th style="padding: 10px 14px; width: 130px; font-weight: 600; color: var(--text-muted); font-size: 12px;">执行主体</th>
                     <th style="padding: 10px 14px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 12px;">故障现象 / 任务描述</th>
                     <th style="padding: 10px 14px; width: 100px; font-weight: 600; color: var(--text-muted); font-size: 12px;">状态</th>
-                    <th style="padding: 10px 14px; width: 85px; font-weight: 600; color: var(--text-muted); font-size: 12px;">优先级</th>
-                    <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">子任务 / 阶段</th>
-                    <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">异常 / 验收</th>
+                    <th class="col-priority-low" style="padding: 10px 14px; width: 85px; font-weight: 600; color: var(--text-muted); font-size: 12px;">优先级</th>
+                    <th class="col-priority-low" style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">子任务 / 阶段</th>
+                    <th class="col-priority-low" style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">异常 / 验收</th>
                     <th style="padding: 10px 14px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 12px;">执行耗时</th>
-                    <th style="padding: 10px 14px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 12px;">创建时间</th>
+                    <th class="col-priority-low" style="padding: 10px 14px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 12px;">创建时间</th>
                     <th style="padding: 10px 14px; width: 170px; font-weight: 600; color: var(--text-muted); font-size: 12px; text-align: center;">操作</th>
                   </tr>
                 </thead>

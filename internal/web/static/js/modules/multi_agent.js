@@ -1358,17 +1358,35 @@
 
       jobs.forEach(job => {
         const tr = document.createElement("tr");
+        tr.className = "expandable-row";
+        tr.id = `ma-job-row-${job.id}`;
         tr.style.borderBottom = "1px solid var(--border-color)";
+        tr.title = "点击整行可展开/收起子任务推进与详细验收结论";
+        tr.onclick = (e) => {
+          if (e.target.closest("button, a, input, select, .dropdown-menu, .badge[onclick]")) return;
+          this.toggleJobDrawer(job.id);
+        };
         const isSquad = job.kind === "squad";
 
-        // 1. 任务 ID
+        // 1. 任务 ID (含折叠触发器)
         const tdID = document.createElement("td");
         tdID.style.padding = "10px 14px";
+        const idWrap = document.createElement("div");
+        idWrap.style.cssText = "display: flex; align-items: center; gap: 5px;";
+
+        const expandBtn = document.createElement("span");
+        expandBtn.className = "expand-trigger-btn";
+        expandBtn.id = `expand-icon-job-${job.id}`;
+        expandBtn.textContent = "▶";
+        expandBtn.title = "展开详细任务阶段与验收结论";
+        idWrap.append(expandBtn);
+
         const code = document.createElement("code");
         code.style.cssText = "font-size: 11px; padding: 2px 6px; background: rgba(99, 102, 241, 0.1); color: #818cf8; border-radius: 4px; user-select: all;";
-        code.textContent = job.id;
+        code.textContent = job.id.length > 12 ? job.id.slice(0, 12) + "..." : job.id;
         code.title = `任务唯一标识: ${job.id}`;
-        tdID.append(code);
+        idWrap.append(code);
+        tdID.append(idWrap);
         tr.append(tdID);
 
         // 2. 执行主体 (SRE 或 指定小队)
@@ -1424,8 +1442,9 @@
         tdStatus.append(statusSpan);
         tr.append(tdStatus);
 
-        // 5. 优先级
+        // 5. 优先级 (大屏展示，笔记本小屏自动隐藏)
         const tdPri = document.createElement("td");
+        tdPri.className = "col-priority-low";
         tdPri.style.padding = "10px 14px";
         const priLabels = ["普通", "较高", "高", "紧急"];
         const priColors = ["var(--text-dim)", "#38bdf8", "#fbbf24", "#f87171"];
@@ -1436,8 +1455,9 @@
         tdPri.append(priSpan);
         tr.append(tdPri);
 
-        // 6. 子任务 / 阶段
+        // 6. 子任务 / 阶段 (大屏展示，笔记本小屏自动隐藏)
         const tdIssues = document.createElement("td");
+        tdIssues.className = "col-priority-low";
         tdIssues.style.padding = "10px 14px";
         const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 1);
         tdIssues.textContent = isSquad ? `${job.phase || "阶段协同"}` : `${issueCount} 个子任务`;
@@ -1445,8 +1465,9 @@
         tdIssues.style.color = "var(--text-muted)";
         tr.append(tdIssues);
 
-        // 7. 异常 / 警示 / 验收
+        // 7. 异常 / 警示 / 验收 (大屏展示，笔记本小屏自动隐藏)
         const tdProblems = document.createElement("td");
+        tdProblems.className = "col-priority-low";
         tdProblems.style.padding = "10px 14px";
         if (isSquad) {
           const accSpan = document.createElement("span");
@@ -1500,15 +1521,16 @@
         tdDuration.append(durBadge);
         tr.append(tdDuration);
 
-        // 9. 创建时间
+        // 9. 创建时间 (大屏展示，笔记本小屏自动隐藏)
         const tdTime = document.createElement("td");
+        tdTime.className = "col-priority-low";
         tdTime.style.padding = "10px 14px";
         tdTime.style.fontSize = "12px";
         tdTime.style.color = "var(--text-dim)";
         tdTime.textContent = job.created_at ? new Date(job.created_at).toLocaleString() : "-";
         tr.append(tdTime);
 
-        // 9. 操作按钮
+        // 10. 操作按钮
         const tdActions = document.createElement("td");
         tdActions.style.padding = "10px 14px";
         tdActions.style.textAlign = "center";
@@ -1541,6 +1563,62 @@
 
         tbody.append(tr);
       });
+    },
+
+    toggleJobDrawer(jobId) {
+      let drawer = document.getElementById(`ma-job-drawer-${jobId}`);
+      const icon = document.getElementById(`expand-icon-job-${jobId}`);
+      const row = document.getElementById(`ma-job-row-${jobId}`);
+      if (!drawer && row) {
+        const job = (this.multiAgentJobsList || []).find(j => j.id === jobId) || (this.multiAgentAllJobsList || []).find(j => j.id === jobId);
+        if (job) {
+          const isSquad = job.kind === "squad";
+          const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 1);
+          const dur = typeof this.formatTaskDuration === "function" ? this.formatTaskDuration(job) : { text: "-", rawText: "-" };
+          const escapeHtml = (s) => (typeof this.escape === "function" ? this.escape(s) : (typeof this.escapeHtml === "function" ? this.escapeHtml(s) : String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")));
+          drawer = document.createElement("tr");
+          drawer.className = "row-detail-drawer";
+          drawer.id = `ma-job-drawer-${job.id}`;
+          drawer.style.display = "none";
+          drawer.innerHTML = `
+            <td colspan="6">
+              <div class="drawer-content-box">
+                <div class="drawer-grid">
+                  <div>
+                    <h6 style="color: #38bdf8; font-size: 12px; margin: 0 0 6px 0; font-weight: 600;">📋 任务目标与执行详情</h6>
+                    <div style="font-size: 12px; color: var(--text-primary); line-height: 1.6; background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06); word-break: break-all;">
+                      ${escapeHtml(job.title || job.symptom || '无详细描述')}
+                    </div>
+                    <div style="margin-top: 8px; font-size: 11px; color: var(--text-muted); display: flex; gap: 12px; flex-wrap: wrap;">
+                      <span>任务唯一ID: <code>${escapeHtml(job.id)}</code></span>
+                      <span>创建时间: ${job.created_at ? new Date(job.created_at).toLocaleString() : '-'}</span>
+                      ${job.archive_id ? `<span>关联日志: <code>${escapeHtml(job.archive_id)}</code></span>` : ''}
+                    </div>
+                  </div>
+                  <div>
+                    <h6 style="color: #4ade80; font-size: 12px; margin: 0 0 6px 0; font-weight: 600;">📊 子任务推进与验收状态</h6>
+                    <div style="background: rgba(0,0,0,0.25); padding: 8px 12px; border-radius: 4px; border: 1px solid rgba(255,255,255,0.06); font-size: 11.5px; color: var(--text-secondary); line-height: 1.6;">
+                      <div>阶段/子任务: <strong>${isSquad ? (job.phase || '阶段协同') : (issueCount + ' 项子任务')}</strong></div>
+                      <div>验收闭环与异常: <strong>${isSquad ? '全量协议校验闭环' : ((job.problem_count || 0) + ' 告警 / ' + (job.unverified_count || 0) + ' 未验证')}</strong></div>
+                      <div>总计执行耗时: <strong>${dur.rawText || dur.text}</strong></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </td>
+          `;
+          if (typeof row.after === "function") {
+            row.after(drawer);
+          } else if (row.parentNode && typeof row.parentNode.insertBefore === "function") {
+            row.parentNode.insertBefore(drawer, row.nextSibling);
+          }
+        }
+      }
+      if (!drawer) return;
+      const isHidden = drawer.style.display === "none";
+      drawer.style.display = isHidden ? "table-row" : "none";
+      if (row) row.classList.toggle("expanded", isHidden);
+      if (icon) icon.textContent = isHidden ? "▼" : "▶";
     },
 
     async loadArchiveMultiAgentHistory(archiveID, showNewForm = false) {
