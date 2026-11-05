@@ -1425,19 +1425,33 @@ tr:hover td {
   transition: width 0.25s ease, height 0.25s ease, max-width 0.25s ease;
 }
 
-/* 模态框自适应内容高度扩展：在诊断交付报告查阅模式下，高度基于实际内容自适应延展 */
-#modal-diagnosis.ma-modal-report-mode .modal-workbench-xl,
-.modal-overlay:not(.maximized) #modal-diagnosis.ma-modal-report-mode .modal-workbench-xl {
-  height: auto;
-  min-height: 480px;
-  max-height: 95vh;
+/* 诊断交付报告查阅模式：全屏铺满整屏，纵向高度链条完整贯通无坍塌 */
+#modal-diagnosis.ma-modal-report-mode .modal-workbench-xl {
+  width: 100vw !important;
+  max-width: 100vw !important;
+  height: 100vh !important;
+  max-height: 100vh !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  margin: 0 !important;
 }
 
 #modal-diagnosis.ma-modal-report-mode #diag-modal-body,
 #modal-diagnosis.ma-modal-report-mode #diag-view-multi-agent {
-  height: auto;
-  min-height: 0;
-  max-height: calc(95vh - 56px);
+  height: 100% !important;
+  flex: 1 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+  min-height: 0 !important;
+}
+
+#modal-diagnosis.ma-modal-report-mode #ma-subpane-active {
+  height: 100% !important;
+  flex: 1 !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
 }
 
 /* 22寸 / 24寸 (1080p, 1920×1080) 大屏适配 */
@@ -6556,31 +6570,14 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: var(--text-dim);
 }
 
-/* 报告正文区域与视宽三档自适应 */
+/* 报告正文区域自适应充满 */
 .ma-report-main-content {
   flex: 1;
   min-width: 0;
   width: 100%;
-  transition: max-width 0.2s ease, margin 0.2s ease;
-  box-sizing: border-box;
-}
-
-/* 视宽一：舒适阅读档 (920px 居中) */
-.ma-report-width-narrow .ma-report-main-content {
-  max-width: 920px;
-  margin: 0 auto;
-}
-
-/* 视宽二：宽屏工控档 (1380px 居中) - 默认 */
-.ma-report-width-wide .ma-report-main-content {
-  max-width: 1380px;
-  margin: 0 auto;
-}
-
-/* 视宽三：全屏铺满档 (100%) */
-.ma-report-width-full .ma-report-main-content {
   max-width: 100%;
   margin: 0;
+  box-sizing: border-box;
 }
 
 /* 报告 Markdown 内容排版与字号缩放变量 */

@@ -148,12 +148,10 @@ function fixture() {
 
   register('ma-final-verdict-badge', new Element('span'));
   register('modal-diagnosis', new Element('div'));
+  register('icon-diag-maximize', new Element('span'));
   register('btn-toggle-report-mode', new Element('button'));
   register('btn-report-font-decrease', new Element('button'));
   register('btn-report-font-increase', new Element('button'));
-  register('btn-report-width-narrow', new Element('button'));
-  register('btn-report-width-wide', new Element('button'));
-  register('btn-report-width-full', new Element('button'));
   register('btn-toggle-report-toc', new Element('button'));
 
   register('ma-squad-task-detail', new Element('div'));
@@ -187,7 +185,6 @@ function fixture() {
   const app = {
     multiAgentJob: null,
     multiAgentWorkbenchView: 'report',
-    reportReadingWidth: 'wide',
     reportFontSize: 13.5,
     reportTOCOpen: true,
     squadTaskID: null,
@@ -234,13 +231,16 @@ function testCSSResponsiveRules() {
   assert.ok(css.includes('.ma-report-toc-aside'), 'style.css must define .ma-report-toc-aside');
   assert.ok(css.includes('position: sticky;'), '.ma-report-toc-aside must be sticky');
 
-  // 视宽三档类与模态高度自适应类
-  assert.ok(css.includes('.ma-report-width-narrow'), 'style.css must define .ma-report-width-narrow');
-  assert.ok(css.includes('.ma-report-width-wide'), 'style.css must define .ma-report-width-wide');
-  assert.ok(css.includes('.ma-report-width-full'), 'style.css must define .ma-report-width-full');
-  assert.ok(css.includes('max-width: 920px;'), '.ma-report-width-narrow must have 920px max-width');
-  assert.ok(css.includes('max-width: 1380px;'), '.ma-report-width-wide must have 1380px max-width');
-  assert.ok(css.includes('ma-modal-report-mode'), 'style.css must define ma-modal-report-mode for adaptive height');
+  // 残留视宽类彻底清除看护
+  assert.ok(!css.includes('.ma-report-width-narrow'), 'style.css must not define .ma-report-width-narrow');
+  assert.ok(!css.includes('.ma-report-width-wide'), 'style.css must not define .ma-report-width-wide');
+  assert.ok(!css.includes('.ma-report-width-full'), 'style.css must not define .ma-report-width-full');
+
+  // 模态框全屏铺满与防止矮框坍塌
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .modal-workbench-xl'), 'style.css must define fullscreen rule for ma-modal-report-mode');
+  assert.ok(!css.includes('ma-modal-report-mode .modal-workbench-xl {\n  height: auto'), 'style.css must not define height: auto for ma-modal-report-mode');
+  assert.ok(css.includes('height: 100vh !important;'), 'style.css must define height 100vh for report mode');
+  assert.ok(css.includes('width: 100vw !important;'), 'style.css must define width 100vw for report mode');
   assert.ok(css.includes('.ma-squad-task-markdown'), 'style.css must define .ma-squad-task-markdown');
 
   // 字号变量体系与防溢出横向滚动
@@ -266,12 +266,12 @@ function testHTMLReaderStructure() {
   const htmlPath = path.join(__dirname, '../../internal/web/static/index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');
 
-  // 阅读器工具条
+  // 阅读器工具条：字号与目录保留，宽屏/满屏残留按钮彻底删除
   assert.ok(html.includes('id="btn-report-font-decrease"'), 'index.html must have btn-report-font-decrease');
   assert.ok(html.includes('id="btn-report-font-increase"'), 'index.html must have btn-report-font-increase');
-  assert.ok(html.includes('id="btn-report-width-narrow"'), 'index.html must have btn-report-width-narrow');
-  assert.ok(html.includes('id="btn-report-width-wide"'), 'index.html must have btn-report-width-wide');
-  assert.ok(html.includes('id="btn-report-width-full"'), 'index.html must have btn-report-width-full');
+  assert.ok(!html.includes('id="btn-report-width-narrow"'), 'index.html must not contain leftover btn-report-width-narrow');
+  assert.ok(!html.includes('id="btn-report-width-wide"'), 'index.html must not contain leftover btn-report-width-wide');
+  assert.ok(!html.includes('id="btn-report-width-full"'), 'index.html must not contain leftover btn-report-width-full');
   assert.ok(html.includes('id="btn-toggle-report-toc"'), 'index.html must have btn-toggle-report-toc');
 
   // 小队列表页详情自适应展开与沉浸查看按钮
@@ -284,26 +284,13 @@ function testHTMLReaderStructure() {
   console.log('✔ testHTMLReaderStructure passed successfully!');
 }
 
-// 3. 阅读器视宽切换与字号调节逻辑测试
+// 3. 阅读器字号调节与大纲开关逻辑测试
 function testReaderControlsAndPersistence() {
   const { app, get, localStorage } = fixture();
 
-  // (1) 视宽三档切换
-  app.setReportWidth('narrow');
-  assert.equal(app.reportReadingWidth, 'narrow', 'reportReadingWidth should be narrow');
-  assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-narrow'), 'panel must have narrow class');
-  assert.ok(get('btn-report-width-narrow').classList.contains('active'), 'narrow button should be active');
-  assert.equal(localStorage.getItem('diag_report_width'), 'narrow', 'localStorage must persist narrow width');
-
-  app.setReportWidth('full');
-  assert.equal(app.reportReadingWidth, 'full', 'reportReadingWidth should be full');
-  assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-full'), 'panel must have full class');
-  assert.ok(get('btn-report-width-full').classList.contains('active'), 'full button should be active');
-  assert.equal(localStorage.getItem('diag_report_width'), 'full', 'localStorage must persist full width');
-
-  app.setReportWidth('wide');
-  assert.equal(app.reportReadingWidth, 'wide', 'reportReadingWidth should be wide');
-  assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-wide'), 'panel must have wide class');
+  // (1) 视宽切换方法已彻底移除
+  assert.equal(typeof app.setReportWidth, 'undefined', 'setReportWidth must be removed');
+  assert.equal(typeof app.getReportWidth, 'undefined', 'getReportWidth must be removed');
 
   // (2) 字号缩放
   app.adjustReportFontSize(1); // 13.5 + 1.5 = 15
@@ -506,14 +493,17 @@ function testSquadTaskDetailCollapsible() {
   console.log('✔ testSquadTaskDetailCollapsible passed successfully!');
 }
 
-// 7. 诊断中心模态框报告模式高度自适应看护
+// 7. 诊断中心模态框报告模式全屏铺满与高度链条看护
 function testReportModalAdaptiveHeight() {
   const { app, get } = fixture();
   const modal = get('modal-diagnosis');
+  const icon = get('icon-diag-maximize');
 
   app.multiAgentWorkbenchView = 'report';
   app.applyWorkbenchViewMode();
   assert.ok(modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must contain ma-modal-report-mode in report view');
+  assert.ok(modal.classList.contains('maximized'), 'modal-diagnosis must be maximized in report view');
+  assert.equal(icon.textContent, '🗗', 'icon-diag-maximize must show restore icon in report view');
 
   app.multiAgentWorkbenchView = 'board';
   app.applyWorkbenchViewMode();

@@ -231,6 +231,12 @@
       el("ma-view").value = "board";
       this.setMultiAgentWorkbenchMode(true);
       this.openModal("modal-diagnosis");
+      if (preferredMode === 'report') {
+        const modal = el("modal-diagnosis");
+        if (modal) modal.classList.add("maximized");
+        const icon = el("icon-diag-maximize");
+        if (icon) icon.textContent = "🗗";
+      }
       this.switchDiagnosisTab("multi-agent");
       if (typeof this.switchWorkbenchSubTab === "function") {
         this.switchWorkbenchSubTab("active");

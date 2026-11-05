@@ -152,7 +152,14 @@
       const inspectorPanel = el("ma-inspector-panel");
 
       const modal = el("modal-diagnosis");
-      if (modal) modal.classList.toggle("ma-modal-report-mode", mode === "report");
+      if (modal) {
+        modal.classList.toggle("ma-modal-report-mode", mode === "report");
+        if (mode === "report") {
+          modal.classList.add("maximized");
+          const icon = el("icon-diag-maximize");
+          if (icon) icon.textContent = "🗗";
+        }
+      }
 
       if (mode === "report") {
         if (panelReport) {
@@ -208,13 +215,6 @@
       }
     },
 
-    getReportWidth() {
-      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
-        return localStorage.getItem("diag_report_width") || "wide";
-      }
-      return "wide";
-    },
-
     getReportFontSize() {
       if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
         const stored = parseFloat(localStorage.getItem("diag_report_font_size"));
@@ -228,22 +228,6 @@
         return localStorage.getItem("diag_report_toc_open") !== "false";
       }
       return true;
-    },
-
-    setReportWidth(mode) {
-      this.reportReadingWidth = mode || "wide";
-      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
-        localStorage.setItem("diag_report_width", this.reportReadingWidth);
-      }
-      const panel = el("ma-final-diagnosis-panel");
-      if (panel) {
-        panel.classList.remove("ma-report-width-narrow", "ma-report-width-wide", "ma-report-width-full");
-        panel.classList.add(`ma-report-width-${this.reportReadingWidth}`);
-      }
-      ["narrow", "wide", "full"].forEach(m => {
-        const btn = el(`btn-report-width-${m}`);
-        if (btn) btn.classList.toggle("active", m === this.reportReadingWidth);
-      });
     },
 
     adjustReportFontSize(delta) {
@@ -282,8 +266,6 @@
     },
 
     applyReportReaderSettings() {
-      const widthMode = this.reportReadingWidth || this.getReportWidth();
-      this.setReportWidth(widthMode);
       this.adjustReportFontSize(0);
       const tocOpen = this.reportTOCOpen !== undefined ? this.reportTOCOpen : this.getReportTOCOpen();
       this.toggleReportTOC(tocOpen);
