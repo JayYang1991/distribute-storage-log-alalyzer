@@ -48,14 +48,27 @@
                   resolve.textContent = outcome === "completed" ? "记录已核验完成" : "记录未执行，允许重试";
                   resolve.disabled = (job.runs || []).some(run => run.issue_id === op.issue_id && run.status === "running");
                   resolve.onclick = async () => {
-                    const reason = window.prompt("请填写实际核验方法和依据；不要将模型推测作为执行证明。"); if (!reason?.trim()) return;
-                    const body = { key: op.key, outcome, reason: reason.trim() };
-                    if (outcome === "completed") {
-                      const ref = window.prompt("已检查的同阶段结果引用（没有原始回执可留空）", op.result_ref || ""); if (ref === null) return;
-                      body.result_ref = ref.trim();
-                      if (!body.result_ref) { const observed = window.prompt("请填写实际观察到的外部执行结果。"); if (!observed?.trim()) return; body.proof = { source: "administrator inspection", observed_result: observed.trim() }; }
+                    let body = null;
+                    if (typeof this.showManualVerificationModal === "function") {
+                      const payload = await this.showManualVerificationModal({ op, outcome });
+                      if (!payload) return;
+                      body = Object.assign({ key: op.key }, payload);
+                    } else {
+                      const reason = window.prompt ? window.prompt("请填写实际核验方法和依据；不要将模型推测作为执行证明。") : "";
+                      if (!reason?.trim()) return;
+                      body = { key: op.key, outcome, reason: reason.trim() };
+                      if (outcome === "completed") {
+                        const ref = window.prompt ? window.prompt("已检查的同阶段结果引用（没有原始回执可留空）", op.result_ref || "") : "";
+                        if (ref === null) return;
+                        body.result_ref = ref.trim();
+                        if (!body.result_ref) {
+                          const observed = window.prompt ? window.prompt("请填写实际观察到的外部执行结果。") : "";
+                          if (!observed?.trim()) return;
+                          body.proof = { source: "administrator inspection", observed_result: observed.trim() };
+                        }
+                      }
+                      if (window.confirm && !window.confirm("确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。")) return;
                     }
-                    if (!window.confirm("确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。")) return;
                     try { await this.multiAgentRequest(`operations/${job.id}`, "POST", body); await load(); }
                     catch (error) { this.showNotification(error.message, "danger"); }
                   }; row.append(resolve);
@@ -1648,7 +1661,16 @@
         this.showNotification("仅管理员和任务创建者可以删除任务。", "warning");
         return;
       }
-      if (!confirm(`确定要彻底删除该记录【${title || jobID}】吗？删除后数据不可恢复。`)) {
+      const ok = typeof this.confirmModal === "function"
+        ? await this.confirmModal({
+            title: "彻底删除协同任务",
+            message: `确定要彻底删除该记录【${this.escapeHtml ? this.escapeHtml(title || jobID) : (title || jobID)}】吗？`,
+            desc: "删除后数据不可恢复，关联的推理快照与审计日志将被同步移除。",
+            type: "danger",
+            confirmText: "彻底删除"
+          })
+        : (typeof confirm === "function" ? confirm(`确定要彻底删除该记录【${title || jobID}】吗？删除后数据不可恢复。`) : true);
+      if (!ok) {
         return;
       }
       try {
@@ -4544,7 +4566,16 @@
         const actions = document.createElement("div"); actions.className = "ma-actions";
         if (canManageDiag) {
           actions.append(button("编辑 / 分享", () => this.editMultiAgentSkill(skill.id)), button("删除技能", async () => {
-            if (!confirm(`删除技能“${skill.name}”并移除所有 Agent 绑定？`)) return;
+            const ok = typeof this.confirmModal === "function"
+              ? await this.confirmModal({
+                  title: "删除技能确认",
+                  message: `删除技能“${skill.name}”并移除所有 Agent 绑定？`,
+                  desc: "从知识与技能目录中移除该定义，已配置该技能的 Agent 将解除关联。",
+                  type: "danger",
+                  confirmText: "确认删除"
+                })
+              : (typeof confirm === "function" ? confirm(`删除技能“${skill.name}”并移除所有 Agent 绑定？`) : true);
+            if (!ok) return;
             this.multiAgentConfigDirty = true;
             cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
             cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
@@ -6571,10 +6602,28 @@
             const cfg = this.multiAgentConfig;
             const referencedBy = (cfg?.agents || []).find(a => (a.runtime_ids || []).includes(runtime.id));
             if (referencedBy) {
-              alert(`环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用，请先在 Agent 配置中移除该环境后再删除。`);
+              if (typeof this.alertModal === "function") {
+                await this.alertModal({
+                  title: "无法删除执行环境",
+                  message: `环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用`,
+                  desc: "请先在 Agent 配置中移除该环境后再删除。",
+                  type: "warning"
+                });
+              } else if (typeof alert === "function") {
+                alert(`环境「${runtime.name || runtime.id}」仍被 Agent 专家「${referencedBy.name || referencedBy.id}」引用，请先在 Agent 配置中移除该环境后再删除。`);
+              }
               return;
             }
-            if (!confirm(`确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？已生成的注册凭据将永久失效。`)) {
+            const ok = typeof this.confirmModal === "function"
+              ? await this.confirmModal({
+                  title: "彻底删除执行环境",
+                  message: `确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？`,
+                  desc: "已生成的注册凭据将永久失效，正在运行的任务将失去心跳连接。",
+                  type: "danger",
+                  confirmText: "彻底删除"
+                })
+              : (typeof confirm === "function" ? confirm(`确定要彻底删除执行环境「${runtime.name || runtime.id}」吗？已生成的注册凭据将永久失效。`) : true);
+            if (!ok) {
               return;
             }
             try {
@@ -6794,8 +6843,16 @@
       const statusEl = el("runtime-clean-status");
 
       if (!dryRun) {
-        const confirmMsg = `确定要清理执行环境的离线任务空间吗？\n保留范围: ${olderThan || "全部历史任务"}\n指定Job: ${jobKey || "所有Job"}\n此操作不可恢复（正在执行的活跃任务会被系统自动跳过）。`;
-        if (!confirm(confirmMsg)) return;
+        const ok = typeof this.confirmModal === "function"
+          ? await this.confirmModal({
+              title: "清理执行环境离线任务空间",
+              message: "确定要清理执行环境的离线任务空间吗？",
+              desc: `保留范围: <strong>${olderThan || "全部历史任务"}</strong><br>指定Job: <strong>${jobKey || "所有Job"}</strong><br><br>⚠️ 此操作不可恢复（正在执行的活跃任务会被系统自动跳过）。`,
+              type: "warning",
+              confirmText: "立即下发清理"
+            })
+          : (typeof confirm === "function" ? confirm(`确定要清理执行环境的离线任务空间吗？\n保留范围: ${olderThan || "全部历史任务"}\n指定Job: ${jobKey || "所有Job"}\n此操作不可恢复（正在执行的活跃任务会被系统自动跳过）。`) : true);
+        if (!ok) return;
       }
 
       if (btn) btn.disabled = true;

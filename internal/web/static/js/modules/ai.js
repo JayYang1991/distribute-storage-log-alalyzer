@@ -4309,54 +4309,93 @@
     }
   },
 
-  copySingleAISystemPrompt() {
+  async copySingleAISystemPrompt() {
     const text = this.singleFileAIContext?.systemPrompt || this.singleFileAIContext?.llmInfo?.system_prompt || document.getElementById("single-ai-debug-system-prompt")?.innerText || "";
     if (!text) {
-      alert("未获取到 AI 系统提示词内容");
+      if (typeof this.showToast === "function") {
+        this.showToast("未获取到 AI 系统提示词内容", "warning");
+      } else if (typeof alert === "function") {
+        alert("未获取到 AI 系统提示词内容");
+      }
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => {
+    const ok = typeof this.copyToClipboard === "function" ? await this.copyToClipboard(text) : false;
+    if (ok) {
+      if (typeof this.showToast === "function") {
+        this.showToast("已成功复制 AI 系统提示词 (System Prompt) 到剪贴板！", "success");
+      } else if (typeof alert === "function") {
         alert("已成功复制 AI 系统提示词 (System Prompt) 到剪贴板！");
-      }).catch(() => {
-        if (typeof prompt === "function") prompt("请手动复制系统提示词:", text);
-      });
-    } else if (typeof prompt === "function") {
-      prompt("请手动复制系统提示词:", text);
+      }
+    } else {
+      if (typeof this.showCodeModal === "function") {
+        this.showCodeModal({
+          title: "AI 系统提示词 (System Prompt)",
+          desc: "浏览器剪贴板权限受限，已为您在下方完整呈现系统提示词全文（支持选择与复制）：",
+          content: text
+        });
+      } else if (typeof prompt === "function") {
+        prompt("请手动复制系统提示词:", text);
+      }
     }
   },
 
-  copySingleAIPrompt() {
+  async copySingleAIPrompt() {
     const promptText = this.singleFileAIContext?.prompt || this.singleFileAIContext?.llmInfo?.prompt || document.getElementById("single-ai-debug-user-prompt")?.innerText || "";
     if (!promptText) {
-      alert("未获取到当前大模型 Prompt");
+      if (typeof this.showToast === "function") {
+        this.showToast("未获取到当前大模型 Prompt", "warning");
+      } else if (typeof alert === "function") {
+        alert("未获取到当前大模型 Prompt");
+      }
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(promptText).then(() => {
+    const ok = typeof this.copyToClipboard === "function" ? await this.copyToClipboard(promptText) : false;
+    if (ok) {
+      if (typeof this.showToast === "function") {
+        this.showToast("已成功复制 AI 用户提示词 (User Prompt) 到剪贴板！", "success");
+      } else if (typeof alert === "function") {
         alert("已成功复制 AI 用户提示词 (User Prompt) 到剪贴板！");
-      }).catch(() => {
-        if (typeof prompt === "function") prompt("请手动复制用户提示词:", promptText);
-      });
-    } else if (typeof prompt === "function") {
-      prompt("请手动复制用户提示词:", promptText);
+      }
+    } else {
+      if (typeof this.showCodeModal === "function") {
+        this.showCodeModal({
+          title: "AI 用户提示词 (User Prompt)",
+          desc: "浏览器剪贴板权限受限，已为您在下方完整呈现用户提示词全文（支持选择与复制）：",
+          content: promptText
+        });
+      } else if (typeof prompt === "function") {
+        prompt("请手动复制用户提示词:", promptText);
+      }
     }
   },
 
-  copySingleAIRawResponse() {
+  async copySingleAIRawResponse() {
     const raw = this.singleFileAIContext?.rawResponse || this.singleFileAIContext?.buffer || this.singleFileAIContext?.finalContent || document.getElementById("single-ai-debug-raw-response")?.innerText || "";
     if (!raw) {
-      alert("未获取到大模型原始响应内容");
+      if (typeof this.showToast === "function") {
+        this.showToast("未获取到大模型原始响应内容", "warning");
+      } else if (typeof alert === "function") {
+        alert("未获取到大模型原始响应内容");
+      }
       return;
     }
-    if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(raw).then(() => {
+    const ok = typeof this.copyToClipboard === "function" ? await this.copyToClipboard(raw) : false;
+    if (ok) {
+      if (typeof this.showToast === "function") {
+        this.showToast("已成功复制大模型原始响应全文！", "success");
+      } else if (typeof alert === "function") {
         alert("已成功复制大模型原始响应全文！");
-      }).catch(() => {
-        if (typeof prompt === "function") prompt("请手动复制原始响应:", raw);
-      });
-    } else if (typeof prompt === "function") {
-      prompt("请手动复制原始响应:", raw);
+      }
+    } else {
+      if (typeof this.showCodeModal === "function") {
+        this.showCodeModal({
+          title: "大模型原始响应全文 (Raw Response)",
+          desc: "浏览器剪贴板权限受限，已为您在下方完整呈现大模型原始响应内容（保留完整 JSON/Markdown 格式）：",
+          content: raw
+        });
+      } else if (typeof prompt === "function") {
+        prompt("请手动复制原始响应:", raw);
+      }
     }
   },
 
@@ -5143,9 +5182,18 @@
     }
   },
 
-  clearSingleFileChatHistory() {
+  async clearSingleFileChatHistory() {
     if (!this.singleFileAIContext) return;
-    if (!confirm("确定清空当前单文件 Copilot 的多轮排障记忆并开启新排障话题吗？")) return;
+    const ok = typeof this.confirmModal === "function"
+      ? await this.confirmModal({
+          title: "清空排障记忆",
+          message: "确定清空当前单文件 Copilot 的多轮排障记忆并开启新排障话题吗？",
+          desc: "已记录的会话轮次将从当前上下文中移除，并在后端重置会话状态机。",
+          type: "warning",
+          confirmText: "清空并开启新话题"
+        })
+      : (typeof confirm === "function" ? confirm("确定清空当前单文件 Copilot 的多轮排障记忆并开启新排障话题吗？") : true);
+    if (!ok) return;
     this.singleFileAIContext.chatHistory = [];
     const msgContainer = document.getElementById("single-ai-chat-messages");
     if (msgContainer) {
@@ -5446,7 +5494,17 @@
     if (!isCurrent()) return;
 
     if (!effectiveConfig.configured) {
-      if (confirm("检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。\n只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。\n\n是否立即前往设置？")) {
+      const confirmSetup = typeof this.confirmModal === "function"
+        ? await this.confirmModal({
+            title: "大模型服务配置提示",
+            message: "检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。",
+            desc: "只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。<br><br>是否立即前往设置？",
+            type: "info",
+            confirmText: "立即前往设置",
+            cancelText: "暂不配置"
+          })
+        : (typeof confirm === "function" ? confirm("检测到系统尚未配置 AI 大模型服务地址 (BaseURL)。\n只需配置大模型 (如本地 Ollama、DeepSeek、Qwen 或通用 OpenAI 服务) 即可开启日志包全能排障 Copilot。\n\n是否立即前往设置？") : false);
+      if (confirmSetup) {
         this.openAIConfigModal();
       }
       return;

@@ -89,11 +89,12 @@ const app = {
     this.updateArchiveSortIndicators();
   },
 
-  // 劫持原生阻塞 alert()，无缝转换为非阻塞悬浮 Toast 消息
+  // 劫持原生阻塞 alert()，无缝转换为非阻塞悬浮 Toast 消息并输出控制台调用栈
   hijackNativeAlert() {
     if (typeof window !== "undefined") {
       window.alert = (msg) => {
         const text = String(msg || "");
+        console.warn("[SafeShield Intercepted window.alert]:", text, new Error().stack);
         let type = "warning";
         if (text.includes("成功") || text.includes("✔") || text.includes("🎉") || text.includes("通过")) {
           type = "success";
@@ -205,12 +206,16 @@ const app = {
   // 全局非阻塞 Promise 确认对话框 (替代原生 window.confirm)
   _confirmResolver: null,
   confirmModal(options = {}) {
+    if (typeof options === "string") {
+      options = { message: options };
+    }
     const title = options.title || "操作确认";
     const message = options.message || "确定要继续执行此操作吗？";
     const desc = options.desc || options.description || "";
     const type = options.type || "warning"; // danger | warning | info
     const confirmText = options.confirmText || "确认";
     const cancelText = options.cancelText || "取消";
+    const singleButton = Boolean(options.singleButton);
 
     const modal = document.getElementById("modal-generic-confirm");
     if (!modal) {
@@ -262,7 +267,10 @@ const app = {
     }
 
     if (btnOk) btnOk.textContent = confirmText;
-    if (btnCancel) btnCancel.textContent = cancelText;
+    if (btnCancel) {
+      btnCancel.textContent = cancelText;
+      btnCancel.style.display = singleButton ? "none" : "";
+    }
 
     if (this._confirmResolver) {
       this._confirmResolver(false);
@@ -273,7 +281,11 @@ const app = {
       this._confirmResolver = resolve;
       this.openModal("modal-generic-confirm");
       setTimeout(() => {
-        if (btnCancel) btnCancel.focus();
+        if (singleButton && btnOk) {
+          btnOk.focus();
+        } else if (btnCancel) {
+          btnCancel.focus();
+        }
       }, 60);
     });
   },
@@ -285,6 +297,272 @@ const app = {
       this._confirmResolver = null;
       res(!!result);
     }
+  },
+
+  alertModal(options = {}) {
+    if (typeof options === "string") {
+      options = { message: options };
+    }
+    const opt = Object.assign({}, options, {
+      title: options.title || "系统提示",
+      type: options.type || "info",
+      singleButton: true,
+      confirmText: options.confirmText || "我知道了"
+    });
+    return this.confirmModal(opt);
+  },
+
+  // 全局非阻塞 Promise 单行/口令输入对话框 (替代原生 window.prompt)
+  _promptResolver: null,
+  promptModal(options = {}) {
+    if (typeof options === "string") {
+      options = { message: options };
+    }
+    const title = options.title || "请输入";
+    const message = options.message || "";
+    const defaultValue = options.defaultValue || "";
+    const placeholder = options.placeholder || "";
+    const isPassword = Boolean(options.isPassword);
+    const desc = options.desc || options.description || "";
+    const confirmText = options.confirmText || "确定";
+
+    const modal = document.getElementById("modal-generic-prompt");
+    if (!modal) {
+      return Promise.resolve(window.prompt ? window.prompt(message, defaultValue) : defaultValue);
+    }
+
+    const titleEl = document.getElementById("modal-generic-prompt-title-text");
+    const msgEl = document.getElementById("modal-generic-prompt-message");
+    const input = document.getElementById("modal-generic-prompt-input");
+    const descEl = document.getElementById("modal-generic-prompt-desc");
+    const btnOk = document.getElementById("btn-generic-prompt-ok");
+    const togglePwdBtn = document.getElementById("btn-generic-prompt-toggle-pwd");
+
+    if (titleEl) titleEl.textContent = title;
+    if (msgEl) msgEl.textContent = message;
+    if (input) {
+      input.type = isPassword ? "password" : "text";
+      input.value = defaultValue;
+      input.placeholder = placeholder;
+    }
+    if (togglePwdBtn) {
+      togglePwdBtn.style.display = isPassword ? "block" : "none";
+      togglePwdBtn.textContent = "👁️";
+    }
+    if (descEl) {
+      if (desc) {
+        descEl.innerHTML = desc;
+        descEl.style.display = "block";
+      } else {
+        descEl.style.display = "none";
+      }
+    }
+    if (btnOk) btnOk.textContent = confirmText;
+
+    if (typeof this._promptResolver === "function") {
+      const prevRes = this._promptResolver;
+      this._promptResolver = null;
+      prevRes(null);
+    }
+
+    return new Promise((resolve) => {
+      this._promptResolver = resolve;
+      this.openModal("modal-generic-prompt");
+      setTimeout(() => {
+        if (input) {
+          input.focus();
+          input.select();
+        }
+      }, 60);
+    });
+  },
+
+  _resolveGenericPrompt(val) {
+    this.closeModal("modal-generic-prompt");
+    if (typeof this._promptResolver === "function") {
+      const res = this._promptResolver;
+      this._promptResolver = null;
+      res(val);
+    }
+  },
+
+  _submitGenericPrompt(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const input = document.getElementById("modal-generic-prompt-input");
+    const val = input ? input.value : "";
+    this._resolveGenericPrompt(val);
+  },
+
+  _togglePromptPasswordVisibility() {
+    const input = document.getElementById("modal-generic-prompt-input");
+    const togglePwdBtn = document.getElementById("btn-generic-prompt-toggle-pwd");
+    if (!input) return;
+    if (input.type === "password") {
+      input.type = "text";
+      if (togglePwdBtn) togglePwdBtn.textContent = "🙈";
+    } else {
+      input.type = "password";
+      if (togglePwdBtn) togglePwdBtn.textContent = "👁️";
+    }
+  },
+
+  // 全局非阻塞代码/长文本查看与复制对话框 (高保真调试信息查看)
+  showCodeModal(options = {}) {
+    if (typeof options === "string") {
+      options = { content: options };
+    }
+    const title = options.title || "查看内容";
+    const content = options.content || "";
+    const desc = options.desc || "";
+
+    const modal = document.getElementById("modal-generic-code-view");
+    if (!modal) {
+      this.alertModal({ title, message: desc, desc: content });
+      return;
+    }
+
+    const titleEl = document.getElementById("modal-generic-code-title");
+    const descEl = document.getElementById("modal-generic-code-desc");
+    const textarea = document.getElementById("modal-generic-code-content");
+    const metaEl = document.getElementById("modal-generic-code-meta");
+
+    if (titleEl) titleEl.textContent = title;
+    if (descEl) {
+      descEl.innerHTML = desc;
+      descEl.style.display = desc ? "block" : "none";
+    }
+    if (textarea) textarea.value = content;
+    if (metaEl) {
+      const charCount = content.length;
+      const lineCount = content ? content.split("\n").length : 0;
+      metaEl.textContent = `共 ${charCount.toLocaleString()} 字符 · ${lineCount} 行`;
+    }
+
+    this.openModal("modal-generic-code-view");
+  },
+
+  async _copyGenericCodeContent() {
+    const textarea = document.getElementById("modal-generic-code-content");
+    const text = textarea ? textarea.value : "";
+    if (!text) return;
+    const ok = await this.copyToClipboard(text);
+    if (ok) {
+      this.showToast("已成功复制全文到剪贴板！", "success");
+    } else {
+      if (textarea) {
+        textarea.focus();
+        textarea.select();
+      }
+      this.showToast("复制失败，已自动全选文本，请使用 Ctrl+C / Cmd+C 复制", "warning");
+    }
+  },
+
+  // SRE 智能体外部操作人工核验与审计登记模态框
+  _manualVerifyResolver: null,
+  showManualVerificationModal(options = {}) {
+    const op = options.op || {};
+    const outcome = options.outcome || "completed"; // "completed" | "not_executed"
+    const outcomeLabel = outcome === "completed" ? "已核验完成" : "未执行（允许重试）";
+
+    const modal = document.getElementById("modal-manual-verification");
+    if (!modal) {
+      return Promise.resolve(null);
+    }
+
+    const card = document.getElementById("manual-verify-summary-card");
+    if (card) {
+      const toolName = op.tool || op.key || "外部操作";
+      const escTool = this.escape ? this.escape(toolName) : toolName;
+      const escKey = this.escape ? this.escape(op.key || "") : (op.key || "");
+      const escStage = this.escape ? this.escape(op.stage_id || "") : (op.stage_id || "");
+      const escErr = op.error ? (this.escape ? this.escape(op.error) : op.error) : "";
+      card.innerHTML = `
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+          <span style="font-weight:600; color:var(--text-main); font-size:13px;">📌 目标操作: <code>${escTool}</code></span>
+          <span class="badge ${outcome === "completed" ? "badge-success" : "badge-warning"}">${outcomeLabel}</span>
+        </div>
+        <div style="color:var(--text-muted); font-size:11.5px; word-break:break-all; line-height:1.5;">
+          操作 Key: <code>${escKey}</code> · 阶段: <code>${escStage}</code>
+        </div>
+        ${escErr ? `<div style="margin-top:6px; color:#ef4444; font-size:11.5px; background:rgba(239,68,68,0.1); padding:6px 8px; border-radius:4px; word-break:break-all;"><strong>异常回执:</strong> ${escErr}</div>` : ""}
+      `;
+    }
+
+    const reasonInput = document.getElementById("manual-verify-reason");
+    const refInput = document.getElementById("manual-verify-result-ref");
+    const observedInput = document.getElementById("manual-verify-observed");
+    const completedGroup = document.getElementById("manual-verify-completed-group");
+
+    if (reasonInput) reasonInput.value = "";
+    if (refInput) refInput.value = op.result_ref || "";
+    if (observedInput) observedInput.value = "";
+
+    if (completedGroup) {
+      completedGroup.style.display = outcome === "completed" ? "flex" : "none";
+    }
+
+    if (typeof this._manualVerifyResolver === "function") {
+      const prevRes = this._manualVerifyResolver;
+      this._manualVerifyResolver = null;
+      prevRes(null);
+    }
+
+    return new Promise((resolve) => {
+      this._manualVerifyResolver = resolve;
+      this.openModal("modal-manual-verification");
+      setTimeout(() => {
+        if (reasonInput) reasonInput.focus();
+      }, 60);
+    });
+  },
+
+  _resolveManualVerification(payload) {
+    this.closeModal("modal-manual-verification");
+    if (typeof this._manualVerifyResolver === "function") {
+      const res = this._manualVerifyResolver;
+      this._manualVerifyResolver = null;
+      res(payload);
+    }
+  },
+
+  _submitManualVerification(e) {
+    if (e && e.preventDefault) e.preventDefault();
+    const reasonInput = document.getElementById("manual-verify-reason");
+    const refInput = document.getElementById("manual-verify-result-ref");
+    const observedInput = document.getElementById("manual-verify-observed");
+    const reason = reasonInput ? reasonInput.value.trim() : "";
+    if (!reason) {
+      this.showToast("请填写实际核验方法和依据", "warning");
+      if (reasonInput) reasonInput.focus();
+      return;
+    }
+
+    const completedGroup = document.getElementById("manual-verify-completed-group");
+    const isCompleted = completedGroup && completedGroup.style.display !== "none";
+
+    const payload = {
+      reason: reason,
+      outcome: isCompleted ? "completed" : "not_executed"
+    };
+
+    if (isCompleted) {
+      const ref = refInput ? refInput.value.trim() : "";
+      payload.result_ref = ref;
+      if (!ref) {
+        const observed = observedInput ? observedInput.value.trim() : "";
+        if (!observed) {
+          this.showToast("未填写阶段引用标识时，必须填写实际观察到的外部执行结果", "warning");
+          if (observedInput) observedInput.focus();
+          return;
+        }
+        payload.proof = {
+          source: "administrator inspection",
+          observed_result: observed
+        };
+      }
+    }
+
+    this._resolveManualVerification(payload);
   },
 
   // 全局键盘快捷键总线
@@ -1328,3 +1606,6 @@ const app = {
 };
 
 window.app = app;
+if (typeof app.hijackNativeAlert === "function") {
+  app.hijackNativeAlert();
+}

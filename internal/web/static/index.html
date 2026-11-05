@@ -6654,6 +6654,107 @@
     </div>
   </div>
 
+  <!-- 模态框: 全局通用单行/密码输入对话框 (替代原生 window.prompt) -->
+  <div class="modal-overlay" id="modal-generic-prompt" style="z-index: 12050;">
+    <div class="modal-content" id="modal-generic-prompt-box" style="max-width: 480px; border-radius: var(--radius-md); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.65); transition: all 0.2s ease;">
+      <div class="modal-header" style="padding: 14px 20px;">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px; font-size: 15px;">
+          <span id="modal-generic-prompt-icon">💬</span> <span id="modal-generic-prompt-title-text">请输入</span>
+        </h3>
+        <button class="modal-close" onclick="app._resolveGenericPrompt(null)">&times;</button>
+      </div>
+      <form id="form-generic-prompt" onsubmit="app._submitGenericPrompt(event)">
+        <div class="modal-body" style="padding: 18px 20px;">
+          <label id="modal-generic-prompt-message" style="display: block; font-size: 13px; line-height: 1.6; color: var(--text-main); margin-bottom: 10px;"></label>
+          <div id="modal-generic-prompt-input-wrap" style="position: relative;">
+            <input type="text" id="modal-generic-prompt-input" class="form-control" style="width: 100%; box-sizing: border-box;" autocomplete="off" />
+            <button type="button" id="btn-generic-prompt-toggle-pwd" style="display: none; position: absolute; right: 8px; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--text-muted); font-size: 14px;" title="显示/隐藏明文" onclick="app._togglePromptPasswordVisibility()">👁️</button>
+          </div>
+          <div id="modal-generic-prompt-desc" style="display: none; margin-top: 10px; background: rgba(0, 0, 0, 0.25); border: 1px solid var(--border-color); border-radius: 4px; padding: 8px 12px; font-size: 12px; line-height: 1.5; color: var(--text-muted);"></div>
+        </div>
+        <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app._resolveGenericPrompt(null)">取消</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-generic-prompt-ok">确定</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- 模态框: 全局通用代码/超长文本查看与复制对话框 (高保真大模型 Prompt/原始响应无损查看) -->
+  <div class="modal-overlay" id="modal-generic-code-view" style="z-index: 12060;">
+    <div class="modal-content" style="max-width: 780px; width: 90%; border-radius: var(--radius-md); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.65); display: flex; flex-direction: column; max-height: 85vh;">
+      <div class="modal-header" style="padding: 14px 20px; flex-shrink: 0;">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px; font-size: 15px;">
+          <span id="modal-generic-code-icon">📑</span> <span id="modal-generic-code-title">查看内容</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeModal('modal-generic-code-view')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px;">
+        <div id="modal-generic-code-desc" style="font-size: 12.5px; color: var(--text-muted); line-height: 1.5;"></div>
+        <div style="position: relative; flex: 1; min-height: 200px;">
+          <textarea id="modal-generic-code-content" readonly class="form-control" style="width: 100%; height: 100%; min-height: 280px; max-height: 55vh; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; white-space: pre; background: #0f172a; color: #e2e8f0; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; resize: vertical; box-sizing: border-box;"></textarea>
+        </div>
+      </div>
+      <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border-color); flex-shrink: 0;">
+        <span id="modal-generic-code-meta" style="font-size: 12px; color: var(--text-muted);"></span>
+        <div style="display: flex; gap: 10px;">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-generic-code-view')">关闭</button>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-generic-code-copy" onclick="app._copyGenericCodeContent()">📋 复制全文</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: SRE 智能体外部操作人工核验与审计登记 -->
+  <div class="modal-overlay" id="modal-manual-verification" style="z-index: 12070;">
+    <div class="modal-content" style="max-width: 600px; width: 92%; border-radius: var(--radius-md); box-shadow: 0 10px 40px rgba(0, 0, 0, 0.65);">
+      <div class="modal-header" style="padding: 14px 20px;">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px; font-size: 15px;">
+          <span>🛡️</span> <span>SRE 智能体外部操作人工核验</span>
+        </h3>
+        <button class="modal-close" onclick="app._resolveManualVerification(null)">&times;</button>
+      </div>
+      <form id="form-manual-verification" onsubmit="app._submitManualVerification(event)">
+        <div class="modal-body" style="padding: 16px 20px; display: flex; flex-direction: column; gap: 14px;">
+          <div id="manual-verify-summary-card" style="background: rgba(0, 0, 0, 0.25); border: 1px solid var(--border-color); border-radius: 6px; padding: 12px; font-size: 12px; line-height: 1.6;">
+            <!-- 动态注入: 目标操作、操作ID、核验结论等 -->
+          </div>
+          <div>
+            <label style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">
+              实际核验方法和依据 <span style="color: #ef4444;">*</span>
+              <span style="font-weight: normal; color: var(--text-muted); font-size: 11.5px;">（必填，请勿将模型推测作为执行证明）</span>
+            </label>
+            <textarea id="manual-verify-reason" class="form-control" rows="3" required placeholder="例如：在宿主机节点执行 ceph health detail，确认告警已恢复..." style="width: 100%; box-sizing: border-box; font-size: 12.5px;"></textarea>
+          </div>
+          <div id="manual-verify-completed-group" style="display: flex; flex-direction: column; gap: 12px;">
+            <div>
+              <label style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">
+                同阶段结果引用标识
+                <span style="font-weight: normal; color: var(--text-muted); font-size: 11.5px;">（选填，如无原始回执可留空）</span>
+              </label>
+              <input type="text" id="manual-verify-result-ref" class="form-control" placeholder="例如：ref-osd-check-001" style="width: 100%; box-sizing: border-box; font-size: 12.5px;" />
+            </div>
+            <div id="manual-verify-observed-wrap">
+              <label style="display: block; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">
+                实际观察到的外部执行结果
+                <span id="manual-verify-observed-required" style="color: #ef4444;">*</span>
+                <span style="font-weight: normal; color: var(--text-muted); font-size: 11.5px;">（若未填写阶段引用标识则必填）</span>
+              </label>
+              <textarea id="manual-verify-observed" class="form-control" rows="2" placeholder="请填写您在外部系统实际观察到的系统状态、指标或日志证据..." style="width: 100%; box-sizing: border-box; font-size: 12.5px;"></textarea>
+            </div>
+          </div>
+          <div style="font-size: 11.5px; color: var(--text-muted); line-height: 1.5; padding: 8px 10px; background: rgba(56, 189, 248, 0.08); border-left: 3px solid #38bdf8; border-radius: 0 4px 4px 0;">
+            ℹ️ 提交后系统将记录人工审计凭据，更新操作状态并允许触发后续小队诊断或重试。
+          </div>
+        </div>
+        <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app._resolveManualVerification(null)">取消</button>
+          <button type="submit" class="btn btn-primary btn-sm" id="btn-manual-verify-submit">确认并提交审计</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- 模态框: 创建小队协同任务 -->
   <div class="modal-overlay" id="modal-create-squad-task" style="z-index: 1100;">
     <div class="modal-content" style="max-width: 620px;">

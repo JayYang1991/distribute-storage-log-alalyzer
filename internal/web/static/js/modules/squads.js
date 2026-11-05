@@ -68,7 +68,17 @@
     async manageSquadTask(job, action) {
       if (!this.canManageSquadTask(job)) return;
       const label = action === "delete" ? "删除" : "停止";
-      if (!confirm(`确认${label}任务“${job.title || job.id}”？${action === "delete" ? "删除后无法恢复。" : ""}`)) return;
+      const isDelete = action === "delete";
+      const ok = typeof this.confirmModal === "function"
+        ? await this.confirmModal({
+            title: `${label}协同任务`,
+            message: `确认${label}任务“${this.escapeHtml ? this.escapeHtml(job.title || job.id) : (job.title || job.id)}”？`,
+            desc: isDelete ? "删除后无法恢复，关联的报告与执行记录将被清理。" : "停止后正在运行的智能体任务将中断并保留当前阶段状态。",
+            type: isDelete ? "danger" : "warning",
+            confirmText: `确认${label}`
+          })
+        : (typeof confirm === "function" ? confirm(`确认${label}任务“${job.title || job.id}”？${action === "delete" ? "删除后无法恢复。" : ""}`) : true);
+      if (!ok) return;
       try {
         await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}${action === "delete" ? "" : "/cancel"}`, action === "delete" ? "DELETE" : "POST");
         if (typeof this.showNotification === "function") {
@@ -446,7 +456,16 @@
             footer.append(btnEdit);
 
             const btnRemove = button("🗑️ 移除", async () => {
-              if (!confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`)) return;
+              const ok = typeof this.confirmModal === "function"
+                ? await this.confirmModal({
+                    title: "移除专家小队",
+                    message: `移除小队“${this.escapeHtml ? this.escapeHtml(squad.name) : squad.name}”？`,
+                    desc: "已创建的历史诊断任务将保留原小队快照，移除后无法再选择该小队发起新任务。",
+                    type: "danger",
+                    confirmText: "确认移除"
+                  })
+                : (typeof confirm === "function" ? confirm(`移除小队“${squad.name}”？已创建的任务保留原小队快照。`) : true);
+              if (!ok) return;
               cfg.squads = squads.filter(item => item.id !== squad.id);
               this.multiAgentConfigDirty = true;
               this.closeAgentSquadEditor();

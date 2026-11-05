@@ -1872,7 +1872,15 @@
       }
 
       if (jsonErr && jsonErr.need_password) {
-        const pwd = prompt("检测到该文件为口令加密备份包，请输入解密口令：");
+        const pwd = typeof this.promptModal === "function"
+          ? await this.promptModal({
+              title: "备份包口令解密",
+              message: "检测到该文件为口令加密备份包，请输入解密口令：",
+              placeholder: "请输入备份包解密密码",
+              isPassword: true,
+              confirmText: "解密并导入"
+            })
+          : (typeof prompt === "function" ? prompt("检测到该文件为口令加密备份包，请输入解密口令：") : "");
         if (pwd) {
           return await this.executeUserImport(file, parsedData, pwd);
         }
@@ -1883,11 +1891,25 @@
     const data = await res.json();
     const msg = data.message || `用户导入成功：新增 ${data.created || 0} 个，更新 ${data.updated || 0} 个`;
     if (data.errors && data.errors.length > 0) {
-      alert(`${msg}\n\n⚠️ 注意：\n${data.errors.join('\n')}`);
+      const errList = data.errors.map(e => `• ${this.escape ? this.escape(e) : e}`).join('<br>');
+      if (typeof this.alertModal === "function") {
+        await this.alertModal({
+          title: "用户导入部分完成",
+          message: msg,
+          desc: `<div style="max-height: 180px; overflow-y: auto; line-height: 1.6;"><strong>⚠️ 注意事项 / 导入错误：</strong><br>${errList}</div>`,
+          type: "warning"
+        });
+      } else if (typeof alert === "function") {
+        alert(`${msg}\n\n⚠️ 注意：\n${data.errors.join('\n')}`);
+      }
     } else if (typeof this.toastSuccess === 'function') {
       this.toastSuccess(msg);
     } else {
-      alert("✔ " + msg);
+      if (typeof this.toast === "function") {
+        this.toast(msg, "success");
+      } else if (typeof alert === "function") {
+        alert("✔ " + msg);
+      }
     }
     this.loadUsers();
     if (data.summary) {
