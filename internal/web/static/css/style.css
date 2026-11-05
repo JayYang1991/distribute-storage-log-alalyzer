@@ -1056,6 +1056,89 @@ tr:hover td {
   line-height: 1.4;
 }
 
+/* 自适应全保真日志表格 */
+.table-adaptive {
+  width: 100%;
+  table-layout: auto;
+}
+
+.archive-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 160px;
+  max-width: 300px;
+}
+
+.archive-filename {
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: break-all;
+  color: var(--text-main);
+}
+
+.archive-format-tag {
+  font-size: 10.5px;
+  background: rgba(148, 163, 184, 0.16);
+  color: var(--text-dim);
+  padding: 1px 4px;
+  border-radius: 3px;
+  font-family: var(--font-mono, monospace);
+  line-height: 1.2;
+}
+
+.archive-scale-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.scale-primary {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.scale-secondary {
+  font-size: 11px;
+  color: var(--text-dim);
+  font-family: var(--font-mono, monospace);
+}
+
+.archive-upload-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  white-space: nowrap;
+}
+
+.upload-user {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-main);
+}
+
+.upload-time {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.archive-tags-remark-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  max-width: 220px;
+}
+
+.archive-action-desktop {
+  display: inline-flex;
+}
+
+.archive-dropdown-desktop-item {
+  display: none;
+}
+
 /* 归档包操作列容器与分群流式布局 */
 .archive-actions-wrapper {
   display: flex;
@@ -4031,6 +4114,27 @@ th.sortable-th.sorted-desc .sort-indicator {
   }
 }
 
+/* 笔记本标准视口与高分屏缩放 (<= 1536px / 1440px / 1366px) */
+@media (max-width: 1536px) {
+  .table-adaptive th, .table-adaptive td {
+    padding: 8px 10px;
+    font-size: 12px;
+  }
+  .archive-action-desktop {
+    display: none !important;
+  }
+  .archive-dropdown-desktop-item {
+    display: flex !important;
+  }
+  .archive-actions-group .btn {
+    padding: 3px 7px;
+    font-size: 11.5px;
+  }
+  .archive-name-cell {
+    max-width: 240px;
+  }
+}
+
 /* 笔记本标准视口 (<= 1440px / 1366px) */
 @media (max-width: 1440px) {
   .top-bar {
@@ -4082,6 +4186,13 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 /* 紧凑笔记本与高分屏缩放 (<= 1200px) */
 @media (max-width: 1200px) {
+  .table-adaptive th, .table-adaptive td {
+    padding: 6px 8px;
+    font-size: 11.5px;
+  }
+  .archive-name-cell {
+    max-width: 190px;
+  }
   .top-actions {
     gap: 6px;
   }

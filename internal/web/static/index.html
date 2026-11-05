@@ -190,19 +190,16 @@
             </div>
             <div class="card-body">
               <div class="table-responsive">
-                <table id="table-recent-archives">
+                <table id="table-recent-archives" class="table-adaptive">
                   <thead>
                     <tr>
-                      <th>文件名</th>
+                      <th>归档包名称</th>
                       <th>匹配分类</th>
-                      <th>归属用户</th>
-                      <th>大小</th>
+                      <th>数据规模</th>
+                      <th>上传信息</th>
                       <th>存放节点</th>
-                      <th>文件数</th>
-                      <th>日志行数</th>
-                      <th>上传时间</th>
                       <th>状态</th>
-                      <th>操作</th>
+                      <th style="text-align: right;">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -405,21 +402,17 @@
             </div>
             <div class="card-body">
               <div class="table-responsive">
-                <table id="table-all-archives">
+                <table id="table-all-archives" class="table-adaptive">
                   <thead>
                     <tr>
                       <th class="sortable-th" onclick="app.sortArchives('filename')">归档包名称 <span id="sort-icon-filename" class="sort-indicator">↕</span></th>
                       <th class="sortable-th" onclick="app.sortArchives('category')">匹配分类 <span id="sort-icon-category" class="sort-indicator">↕</span></th>
-                      <th>上传者</th>
-                      <th>标签 & 备注</th>
-                      <th>格式</th>
-                      <th class="sortable-th" onclick="app.sortArchives('size')">大小 <span id="sort-icon-size" class="sort-indicator">↕</span></th>
-                      <th class="sortable-th" onclick="app.sortArchives('file_count')">文件数 <span id="sort-icon-file_count" class="sort-indicator">↕</span></th>
-                      <th class="sortable-th" onclick="app.sortArchives('total_lines')">总行数 <span id="sort-icon-total_lines" class="sort-indicator">↕</span></th>
-                      <th>存放节点与磁盘</th>
+                      <th>标签与备注</th>
+                      <th class="sortable-th" onclick="app.sortArchives('size')">数据规模 <span id="sort-icon-size" class="sort-indicator">↕</span></th>
+                      <th>存放位置</th>
+                      <th class="sortable-th" onclick="app.sortArchives('created_at')">上传信息 <span id="sort-icon-created_at" class="sort-indicator">↕</span></th>
                       <th class="sortable-th" onclick="app.sortArchives('status')">分析状态 <span id="sort-icon-status" class="sort-indicator">↕</span></th>
-                      <th class="sortable-th" onclick="app.sortArchives('created_at')">上传时间 <span id="sort-icon-created_at" class="sort-indicator">↕</span></th>
-                      <th>操作</th>
+                      <th style="text-align: right;">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>

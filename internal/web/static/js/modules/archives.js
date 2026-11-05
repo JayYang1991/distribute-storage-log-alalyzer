@@ -154,29 +154,41 @@
         if (isRecentOnly) {
           tr.innerHTML = `
             <td>
-              <div style="display: flex; align-items: center; gap: 4px;">
-                <strong>${this.escape(a.filename)}</strong>
+              <div class="archive-name-cell">
+                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                  <strong class="archive-filename" title="${this.escape(a.filename)}">${this.escape(a.filename)}</strong>
+                  ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
+                </div>
               </div>
             </td>
             <td>${categoryBadge}</td>
-            <td>${this.escape(a.username)}</td>
-            <td>${sizeMB} MB</td>
-            <td>${storageNodeBadge}</td>
-            <td>${a.file_count || 0}</td>
-            <td>${a.total_lines ? a.total_lines.toLocaleString() : 0}</td>
-            <td>${new Date(a.upload_time).toLocaleString()}</td>
-            <td>${statusBadge}</td>
             <td>
-              <div class="archive-actions-wrapper">
+              <div class="archive-scale-cell">
+                <div class="scale-primary"><strong>${sizeMB} MB</strong> · ${a.file_count || 0} 文件</div>
+                <div class="scale-secondary">${a.total_lines ? a.total_lines.toLocaleString() : 0} 行</div>
+              </div>
+            </td>
+            <td>
+              <div class="archive-upload-cell">
+                <div class="upload-user">👤 ${this.escape(a.username || '-')}</div>
+                <div class="upload-time">${new Date(a.upload_time).toLocaleString()}</div>
+              </div>
+            </td>
+            <td>${storageNodeBadge}</td>
+            <td>${statusBadge}</td>
+            <td style="text-align: right;">
+              <div class="archive-actions-wrapper" style="justify-content: flex-end;">
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
                     ${copilotBtn}
-                    <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
+                    <button class="btn btn-warning btn-sm archive-action-desktop" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
+                    <button class="btn btn-secondary btn-sm archive-action-desktop" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">
                       <button class="btn btn-secondary btn-sm" onclick="app.toggleArchiveDropdown(event, 'recent-${a.id}')" title="更多操作">⚙️ 更多 ▾</button>
                       <div id="archive-dropdown-menu-recent-${a.id}" class="archive-dropdown-menu">
+                        <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.openArchiveChartsGallery('${a.id}')">📈 查看图表全景</button>
+                        <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.viewFiles('${a.id}')">📁 在线文件浏览</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 查看解压日志</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 生成分享链接</button>
@@ -223,33 +235,53 @@
 
           tr.innerHTML = `
             <td>
-              <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
-                ${pinBadge}
-                <strong>${this.escape(a.filename)}</strong>
+              <div class="archive-name-cell">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  ${pinBadge}
+                  <strong class="archive-filename" title="${this.escape(a.filename)}">${this.escape(a.filename)}</strong>
+                  ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
+                </div>
                 ${extractScriptBadge}
               </div>
             </td>
             <td>${categoryBadge}</td>
-            <td><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></td>
-            <td>${tagsHtml}${remarkHtml}</td>
-            <td><code>.${a.format}</code></td>
-            <td>${sizeMB} MB</td>
-            <td>${a.file_count || 0}</td>
-            <td>${a.total_lines ? a.total_lines.toLocaleString() : 0}</td>
-            <td>${storageNodeBadge}</td>
-            <td>${statusBadge}</td>
-            <td>${new Date(a.upload_time).toLocaleString()}</td>
             <td>
-              <div class="archive-actions-wrapper">
+              <div class="archive-tags-remark-cell">
+                ${tagsHtml}
+                ${remarkHtml}
+              </div>
+            </td>
+            <td>
+              <div class="archive-scale-cell">
+                <div class="scale-primary"><strong>${sizeMB} MB</strong> · ${a.file_count || 0} 文件</div>
+                <div class="scale-secondary">${a.total_lines ? a.total_lines.toLocaleString() : 0} 行</div>
+              </div>
+            </td>
+            <td>
+              <div class="archive-location-cell">
+                ${storageNodeBadge}
+              </div>
+            </td>
+            <td>
+              <div class="archive-upload-cell">
+                <div class="upload-user"><span class="badge badge-muted" style="font-size: 11px;">👤 ${this.escape(a.username || '-')}</span></div>
+                <div class="upload-time">${new Date(a.upload_time).toLocaleString()}</div>
+              </div>
+            </td>
+            <td>${statusBadge}</td>
+            <td style="text-align: right;">
+              <div class="archive-actions-wrapper" style="justify-content: flex-end;">
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
                     ${copilotBtn}
-                    <button class="btn btn-warning btn-sm" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
-                    <button class="btn btn-secondary btn-sm" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
+                    <button class="btn btn-warning btn-sm archive-action-desktop" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
+                    <button class="btn btn-secondary btn-sm archive-action-desktop" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">
                       <button class="btn btn-secondary btn-sm" onclick="app.toggleArchiveDropdown(event, 'all-${a.id}')" title="更多操作与治理">⚙️ 更多 ▾</button>
                       <div id="archive-dropdown-menu-all-${a.id}" class="archive-dropdown-menu">
+                        <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.openArchiveChartsGallery('${a.id}')">📈 查看图表全景</button>
+                        <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.viewFiles('${a.id}')">📁 在线文件浏览</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 解压流水线日志</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 一键生成分享链接</button>

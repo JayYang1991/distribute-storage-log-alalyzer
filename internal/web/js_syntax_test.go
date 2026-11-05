@@ -375,3 +375,17 @@ func TestJavaScript_NonblockingDialogs(t *testing.T) {
 	}
 	t.Logf("✔ 全局非阻塞模态框与高保真排障弹窗看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_LaptopTableAdaptive 看护仪表盘与日志包列表笔记本小屏全保真自适应流排版、0水平滚动与12项字段零丢失
+func TestJavaScript_LaptopTableAdaptive(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_laptop_table_adaptive.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 笔记本自适应与全保真表格渲染前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 笔记本自适应与全保真表格渲染前端看护测试 100%% 通过:\n%s", string(output))
+}
