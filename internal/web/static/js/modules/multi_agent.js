@@ -151,6 +151,11 @@
       const issuesPanel = el("ma-issues-panel");
       const inspectorPanel = el("ma-inspector-panel");
 
+      const modal = el("modal-diagnosis");
+      if (modal) {
+        modal.classList.toggle("ma-modal-report-mode", mode === "report");
+      }
+
       if (mode === "report") {
         if (panelReport) {
           panelReport.style.display = "block";
@@ -162,6 +167,9 @@
         if (canvasGrid) canvasGrid.style.display = "none";
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
+        if ((this.reportReadingWidth || this.getReportWidth()) === "auto") {
+          this.adjustReportAdaptiveWidth();
+        }
       } else if (mode === "console") {
         if (panelReport) {
           panelReport.style.display = "none";
@@ -207,9 +215,9 @@
 
     getReportWidth() {
       if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
-        return localStorage.getItem("diag_report_width") || "wide";
+        return localStorage.getItem("diag_report_width") || "auto";
       }
-      return "wide";
+      return "auto";
     },
 
     getReportFontSize() {
@@ -228,19 +236,88 @@
     },
 
     setReportWidth(mode) {
-      this.reportReadingWidth = mode || "wide";
+      this.reportReadingWidth = mode || "auto";
       if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
         localStorage.setItem("diag_report_width", this.reportReadingWidth);
       }
       const panel = el("ma-final-diagnosis-panel");
       if (panel) {
-        panel.classList.remove("ma-report-width-narrow", "ma-report-width-wide", "ma-report-width-full");
+        panel.classList.remove("ma-report-width-auto", "ma-report-width-narrow", "ma-report-width-wide", "ma-report-width-full");
         panel.classList.add(`ma-report-width-${this.reportReadingWidth}`);
       }
-      ["narrow", "wide", "full"].forEach(m => {
+      ["auto", "narrow", "wide", "full"].forEach(m => {
         const btn = el(`btn-report-width-${m}`);
         if (btn) btn.classList.toggle("active", m === this.reportReadingWidth);
       });
+      if (this.reportReadingWidth === "auto") {
+        this.adjustReportAdaptiveWidth();
+      }
+    },
+
+    measureOptimalReportWidth(container) {
+      if (!container) return 1040;
+      const vw = (typeof window !== "undefined" && window.innerWidth) ? window.innerWidth : 1920;
+      const maxAllowedWidth = Math.floor(vw * 0.98);
+
+      let maxElementWidth = 0;
+
+      // 扫描并测量渲染后的 Markdown 表格真实所需宽度
+      const tables = typeof container.querySelectorAll === "function" ? container.querySelectorAll("table") : [];
+      tables.forEach(tbl => {
+        let w = 0;
+        if (tbl.scrollWidth && tbl.scrollWidth > 0) {
+          w = tbl.scrollWidth;
+        } else if (typeof tbl.getBoundingClientRect === "function") {
+          w = tbl.getBoundingClientRect().width;
+        }
+        if (w > maxElementWidth) maxElementWidth = w;
+      });
+
+      // 扫描代码块与日志终端
+      const preBlocks = typeof container.querySelectorAll === "function" ? container.querySelectorAll("pre") : [];
+      preBlocks.forEach(pre => {
+        let w = 0;
+        if (pre.scrollWidth && pre.scrollWidth > 0) {
+          w = pre.scrollWidth;
+        }
+        if (w > maxElementWidth) maxElementWidth = w;
+      });
+
+      // 扫描证据矩阵、行动建议卡片等高密度结构
+      const cards = typeof container.querySelectorAll === "function" ? container.querySelectorAll(".ma-report-actions-card, .ma-final-summary-callout, .ma-report-evidence-matrix, .alert") : [];
+      cards.forEach(c => {
+        if (c.scrollWidth && c.scrollWidth > maxElementWidth) {
+          maxElementWidth = c.scrollWidth;
+        }
+      });
+
+      // 考虑侧边栏 TOC 展开时的占位宽度
+      const tocAside = el("ma-report-toc-container");
+      const isTOCOpen = tocAside && tocAside.style && tocAside.style.display !== "none";
+      const tocWidth = isTOCOpen ? 236 : 0;
+
+      // 安全内边距及阴影余量
+      const paddingBuffer = 64;
+
+      const calculatedWidth = Math.max(1040, maxElementWidth + tocWidth + paddingBuffer);
+      return Math.min(calculatedWidth, maxAllowedWidth);
+    },
+
+    adjustReportAdaptiveWidth() {
+      const panel = el("ma-final-diagnosis-panel");
+      const body = el("ma-final-diagnosis-body");
+      const modal = el("modal-diagnosis");
+      if (!panel || !body) return;
+
+      const optimal = this.measureOptimalReportWidth(body);
+      if (optimal > 0) {
+        if (panel.style && typeof panel.style.setProperty === "function") {
+          panel.style.setProperty("--report-adaptive-width", `${optimal}px`);
+        }
+        if (modal && modal.style && typeof modal.style.setProperty === "function") {
+          modal.style.setProperty("--report-modal-adaptive-width", `${optimal + 48}px`);
+        }
+      }
     },
 
     adjustReportFontSize(delta) {
@@ -275,6 +352,9 @@
       }
       if (btn) {
         btn.classList.toggle("active", targetOpen);
+      }
+      if (this.reportReadingWidth === "auto") {
+        this.adjustReportAdaptiveWidth();
       }
     },
 
@@ -2463,6 +2543,9 @@
       const tocAside = el("ma-report-toc-container");
       this.buildReportTOC(body, tocAside);
       this.applyReportReaderSettings();
+      if ((this.reportReadingWidth || this.getReportWidth()) === "auto") {
+        this.adjustReportAdaptiveWidth();
+      }
     },
 
     async copyFinalDiagnosisReport() {
@@ -7309,4 +7392,19 @@
       }
     }
   });
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    let reportResizeTimer = null;
+    window.addEventListener("resize", () => {
+      clearTimeout(reportResizeTimer);
+      reportResizeTimer = setTimeout(() => {
+        if (window.app && typeof window.app.adjustReportAdaptiveWidth === "function") {
+          const panel = document.getElementById("ma-final-diagnosis-panel");
+          if (panel && panel.style.display !== "none") {
+            window.app.adjustReportAdaptiveWidth();
+          }
+        }
+      }, 100);
+    }, { passive: true });
+  }
 })();

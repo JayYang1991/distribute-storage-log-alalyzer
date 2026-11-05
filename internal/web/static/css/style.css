@@ -1425,6 +1425,13 @@ tr:hover td {
   transition: width 0.25s ease, height 0.25s ease, max-width 0.25s ease;
 }
 
+/* 模态框自适应内容扩展：在诊断交付报告查阅模式下，基于 CSS 变量动态扩宽 */
+#modal-diagnosis.ma-modal-report-mode .modal-workbench-xl,
+.modal-overlay:not(.maximized) #modal-diagnosis.ma-modal-report-mode .modal-workbench-xl {
+  width: min(98vw, max(1120px, var(--report-modal-adaptive-width, 1600px)));
+  max-width: 98vw;
+}
+
 /* 22寸 / 24寸 (1080p, 1920×1080) 大屏适配 */
 @media (min-width: 1440px) {
   .modal-workbench-xl,
@@ -6541,7 +6548,7 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: var(--text-dim);
 }
 
-/* 报告正文区域与视宽三档自适应 */
+/* 报告正文区域与视宽自适应体系 */
 .ma-report-main-content {
   flex: 1;
   min-width: 0;
@@ -6550,19 +6557,26 @@ th.sortable-th.sorted-desc .sort-indicator {
   box-sizing: border-box;
 }
 
-/* 视宽一：舒适阅读档 (920px 居中) */
+/* 视宽一：自适应真实内容档 (基于测量内容动态决定，最高拓展至视口极限) - 默认 */
+.ma-report-width-auto .ma-report-main-content {
+  max-width: var(--report-adaptive-width, 100%);
+  width: 100%;
+  margin: 0 auto;
+}
+
+/* 视宽二：舒适阅读档 (920px 居中) */
 .ma-report-width-narrow .ma-report-main-content {
   max-width: 920px;
   margin: 0 auto;
 }
 
-/* 视宽二：宽屏工控档 (1380px 居中) - 默认 */
+/* 视宽三：宽屏工控档 (1380px 居中) */
 .ma-report-width-wide .ma-report-main-content {
   max-width: 1380px;
   margin: 0 auto;
 }
 
-/* 视宽三：全屏铺满档 (100%) */
+/* 视宽四：全屏铺满档 (100%) */
 .ma-report-width-full .ma-report-main-content {
   max-width: 100%;
   margin: 0;
@@ -6588,10 +6602,10 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ma-final-report-markdown table,
 .ma-squad-task-markdown table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   max-width: 100%;
-  overflow-x: auto;
-  display: block;
+  box-sizing: border-box;
 }
 
 /* 小队列表页详情 Markdown 渐变自适应展收卡片 */
