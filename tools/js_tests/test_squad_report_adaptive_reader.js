@@ -141,9 +141,12 @@ function fixture() {
   wrapper.className = 'ma-report-workbench-wrapper';
   const tocAside = register('ma-report-toc-container', new Element('aside'));
   tocAside.className = 'ma-report-toc-aside';
+  const scrollContainer = register('ma-report-scroll-container', new Element('div'));
+  scrollContainer.className = 'ma-report-scroll-container';
   const body = register('ma-final-diagnosis-body', new Element('div'));
   body.className = 'card-body ma-report-main-content';
-  wrapper.append(tocAside, body);
+  scrollContainer.append(body);
+  wrapper.append(tocAside, scrollContainer);
   panel.append(wrapper);
 
   register('ma-final-verdict-badge', new Element('span'));
@@ -251,6 +254,11 @@ function testCSSResponsiveRules() {
   assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .sre-workbench-subtabs-bar'), 'style.css must hide .sre-workbench-subtabs-bar in report mode');
   assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel'), 'style.css must style seamless report panel in report mode');
 
+  // 右侧报告正文专属独立滚动条与双栏容器看护
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container'), 'style.css must style .ma-report-scroll-container');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .ma-report-workbench-wrapper'), 'style.css must style .ma-report-workbench-wrapper');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .ma-report-toc-aside'), 'style.css must style .ma-report-toc-aside');
+
   // 字号变量体系与防溢出横向滚动
   assert.ok(css.includes('--report-font-size:'), 'style.css must define --report-font-size variable');
   assert.ok(css.includes('.ma-final-report-markdown pre'), 'style.css must style pre blocks in markdown');
@@ -281,6 +289,8 @@ function testHTMLReaderStructure() {
   assert.ok(!html.includes('id="btn-report-width-wide"'), 'index.html must not contain leftover btn-report-width-wide');
   assert.ok(!html.includes('id="btn-report-width-full"'), 'index.html must not contain leftover btn-report-width-full');
   assert.ok(html.includes('id="btn-toggle-report-toc"'), 'index.html must have btn-toggle-report-toc');
+  assert.ok(html.includes('class="ma-report-scroll-container"'), 'index.html must contain ma-report-scroll-container class');
+  assert.ok(html.includes('id="ma-report-scroll-container"'), 'index.html must contain ma-report-scroll-container id');
 
   // 小队列表页详情自适应展开与沉浸查看按钮
   assert.ok(html.includes('id="btn-squad-detail-full"'), 'index.html must have btn-squad-detail-full');

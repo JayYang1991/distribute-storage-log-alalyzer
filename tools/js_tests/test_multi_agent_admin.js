@@ -687,12 +687,13 @@ async function run() {
     const indexHtml = fs.readFileSync(path.join(__dirname, "../../internal/web/static/index.html"), "utf8");
     const idxFinalPanel = indexHtml.indexOf('id="ma-final-diagnosis-panel"');
     const idxIssuesPanel = indexHtml.indexOf('id="ma-issues-panel"');
-    const idxGuidanceCard = indexHtml.indexOf('id="ma-guidance-card"');
     const idxLogDataProcess = indexHtml.indexOf('id="ma-log-data-process"');
+    const idxScrollContainer = indexHtml.indexOf('id="ma-report-scroll-container"');
     assert(idxFinalPanel > 0, "final diagnosis panel must exist in index.html");
     assert(idxIssuesPanel > 0, "issues panel must exist in index.html");
     assert(idxFinalPanel < idxIssuesPanel, "final diagnosis panel MUST be placed BEFORE issues panel for top prominence");
-    assert(idxLogDataProcess > idxGuidanceCard, "log data process MUST be placed AFTER guidance card (at the bottom)");
+    assert(idxScrollContainer > idxFinalPanel, "report scroll container must be inside final diagnosis panel");
+    assert(idxLogDataProcess > idxScrollContainer, "log data process MUST be placed inside report scroll container as technical appendix");
   }
 
   // Squad UI layout, card grid, modal dialog, and data table regression tests

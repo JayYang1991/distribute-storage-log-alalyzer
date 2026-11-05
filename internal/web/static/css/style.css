@@ -1435,11 +1435,13 @@ tr:hover td {
   border: none !important;
   box-shadow: none !important;
   margin: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
 }
 
 #modal-diagnosis.ma-modal-report-mode #diag-modal-body,
 #modal-diagnosis.ma-modal-report-mode #diag-view-multi-agent {
-  height: 100% !important;
   flex: 1 !important;
   display: flex !important;
   flex-direction: column !important;
@@ -1448,14 +1450,15 @@ tr:hover td {
 }
 
 #modal-diagnosis.ma-modal-report-mode #diag-view-multi-agent {
-  padding: 8px 16px 16px 16px !important;
+  padding: 8px 16px 12px 16px !important;
 }
 
 #modal-diagnosis.ma-modal-report-mode #ma-subpane-active {
-  height: 100% !important;
   flex: 1 !important;
   min-height: 0 !important;
-  overflow-y: auto !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
 }
 
 /* 报告模式首屏空间释放：隐藏非必要的内部子页签栏，减少顶部冗余层叠 */
@@ -1463,26 +1466,90 @@ tr:hover td {
   display: none !important;
 }
 
+/* 报告模式精简工作台顶部状态栏与工具栏紧凑排列 */
+#modal-diagnosis.ma-modal-report-mode #ma-subpane-active > div:first-child {
+  margin-bottom: 6px !important;
+  padding: 6px 14px !important;
+  flex-shrink: 0 !important;
+}
+
 /* 消除框中框感：报告卡片无缝沉浸充满工作区 */
 #modal-diagnosis.ma-modal-report-mode .ma-final-report-immersive,
 #modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel {
+  flex: 1 !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
   border: none !important;
   background: transparent !important;
   box-shadow: none !important;
   padding: 0 !important;
-  margin-bottom: 20px !important;
+  margin-bottom: 0 !important;
 }
 
 #modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel > .card-header {
   background: var(--bg-secondary) !important;
   border: 1px solid var(--border-color) !important;
   border-radius: var(--radius-sm) !important;
-  padding: 8px 14px !important;
-  margin-bottom: 12px !important;
+  padding: 6px 14px !important;
+  margin-bottom: 8px !important;
+  flex-shrink: 0 !important;
+}
+
+/* 报告工作台双栏容器：左侧固定目录大纲，右侧专属独立平滑滚动区 */
+#modal-diagnosis.ma-modal-report-mode .ma-report-workbench-wrapper {
+  flex: 1 !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  display: flex !important;
+  gap: 16px !important;
+  overflow: hidden !important;
+  width: 100% !important;
+  box-sizing: border-box !important;
+}
+
+#modal-diagnosis.ma-modal-report-mode .ma-report-toc-aside {
+  width: 220px !important;
+  min-width: 200px !important;
+  max-width: 260px !important;
+  height: 100% !important;
+  max-height: 100% !important;
+  overflow-y: auto !important;
+  position: static !important;
+  flex-shrink: 0 !important;
+  box-sizing: border-box !important;
+}
+
+/* 👉 右侧报告正文核心滚动区：具备明确独立的纵向滚动条，支持鼠标滚轮与手势顺畅滑动 */
+#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container {
+  flex: 1 !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow-y: auto !important;
+  overflow-x: hidden !important;
+  padding-right: 14px !important;
+  padding-bottom: 32px !important;
+  box-sizing: border-box !important;
+}
+
+#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container::-webkit-scrollbar {
+  width: 6px;
+}
+#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container::-webkit-scrollbar-track {
+  background: transparent;
+}
+#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.3);
+  border-radius: 3px;
+}
+#modal-diagnosis.ma-modal-report-mode .ma-report-scroll-container::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.6);
 }
 
 #modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-body {
   padding: 0 !important;
+  width: 100% !important;
 }
 
 /* 22寸 / 24寸 (1080p, 1920×1080) 大屏适配 */
