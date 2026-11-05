@@ -140,8 +140,52 @@
     multiAgentTerminalFullscreen: false,
     multiAgentTerminalFilter: "",
 
+    getMultiAgentFinalDeliverable(job) {
+      if (!job) return null;
+      // 1. 若 job 顶层已有最终报告结构
+      if (job.result && (job.result.report || job.result.summary || job.result.verdict)) {
+        return {
+          id: job.issues?.find(i => i.kind === "synthesis" || i.kind === "squad_leader")?.id || (job.issues && job.issues[0]?.id) || "root",
+          result: job.result,
+          status: job.status || "done",
+          title: job.title || "最终诊断报告",
+          isSyntheticRoot: true
+        };
+      }
+      if (!job.issues || !job.issues.length) return null;
+
+      // 2. 存在 kind === "synthesis" 且有交付结果的 Issue（多 Agent 根因综合）
+      const synth = job.issues.find(i => i.kind === "synthesis" && i.result && (i.result.report || i.result.summary || i.result.verdict));
+      if (synth) return synth;
+
+      // 3. 存在 kind === "squad_leader" 且有交付结果的 Issue（小队长汇总交付）
+      const leaderIssues = job.issues.filter(i => (i.kind === "squad_leader" || i.phase === "coordination" || (job.squad?.leader_agent_id && i.agent_id === job.squad.leader_agent_id)) && i.result && (i.result.report || i.result.summary));
+      if (leaderIssues.length > 0) return leaderIssues.slice(-1)[0];
+
+      // 4. 存在 root issue 且有交付结果
+      const rootIssue = job.issues.find(i => i.kind === "root" && i.result && (i.result.report || i.result.summary));
+      if (rootIssue) return rootIssue;
+
+      // 5. 任意已完成并产出交付报告的阶段 Issue（倒序优先获取最新结论）
+      const anyWithReport = job.issues.slice().reverse().find(i => i.result && (i.result.report || i.result.summary));
+      if (anyWithReport) return anyWithReport;
+
+      return null;
+    },
+
     applyWorkbenchViewMode() {
-      const mode = this.multiAgentWorkbenchView || "board";
+      let mode = this.multiAgentWorkbenchView || "board";
+      const finalDeliverable = this.getMultiAgentFinalDeliverable ? this.getMultiAgentFinalDeliverable(this.multiAgentJob) : null;
+      const isJobDone = this.multiAgentJob?.status === "done";
+      const hasDeliverableReport = Boolean(finalDeliverable && finalDeliverable.result && (finalDeliverable.result.report || finalDeliverable.result.summary));
+      const hasJobReports = Boolean(this.multiAgentJob?.log_analyses?.length || Object.keys(this.multiAgentJob?.materializations || {}).length);
+
+      // 智能纠偏：若当前被设为 report 模式，但任务未完成且根本不存在任何交付报告/分析输出，自动纠偏为 board 协同工作台
+      if (mode === "report" && !hasDeliverableReport && !isJobDone && !hasJobReports) {
+        mode = "board";
+        this.multiAgentWorkbenchView = "board";
+      }
+
       const btnReport = el("btn-ma-view-report");
       const btnBoard = el("btn-ma-view-board");
       const btnConsole = el("btn-ma-view-console");
@@ -2081,10 +2125,12 @@
         this.updateMultiAgentJobControls(job);
 
         if (!isPoll) {
+          const finalDeliverable = this.getMultiAgentFinalDeliverable ? this.getMultiAgentFinalDeliverable(job) : null;
+          const hasDeliverableReport = Boolean(finalDeliverable && finalDeliverable.result && (finalDeliverable.result.report || finalDeliverable.result.summary));
           if (this.multiAgentPreferredView) {
             this.multiAgentWorkbenchView = this.multiAgentPreferredView;
             this.multiAgentPreferredView = null;
-          } else if (job.status === "done") {
+          } else if (job.status === "done" && hasDeliverableReport) {
             this.multiAgentWorkbenchView = "report";
           } else if (!this.multiAgentWorkbenchView) {
             this.multiAgentWorkbenchView = "board";
@@ -2275,6 +2321,7 @@
       const metricsContainer = el("ma-metrics-ribbon");
       if (!metricsContainer || !job) return;
       if (this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {
+        metricsContainer.replaceChildren();
         metricsContainer.style.display = "none";
         return;
       }
@@ -2383,13 +2430,14 @@
         return;
       }
 
-      // 寻找最终结论承载 Issue：
-      // 1. 若存在 kind === "synthesis" 且有 result 的 Issue，优先选用（SRE 综合根因）
-      // 2. 若存在 kind === "squad_leader" 且有 result 的 Issue，选用小队长复核交付结果
-      // 3. 若 root issue 或任意已完成 Issue 拥有交付 report/summary，选用最后一个
-      let finalIssue = job.issues.find(i => i.kind === "synthesis" && i.result && (i.result.report || i.result.summary || i.result.verdict));
+      // 寻找最终结论承载 Issue（通过统一定位器 getMultiAgentFinalDeliverable 获取）
+      const finalDeliverable = this.getMultiAgentFinalDeliverable ? this.getMultiAgentFinalDeliverable(job) : null;
+      let finalIssue = finalDeliverable;
+      if (!finalIssue) {
+        finalIssue = job.issues.find(i => i.kind === "synthesis" && i.result && (i.result.report || i.result.summary || i.result.verdict));
+      }
       if (!finalIssue && job.kind === "squad") {
-        const leaders = job.issues.filter(i => i.kind === "squad_leader" && i.result && (i.result.report || i.result.summary));
+        const leaders = job.issues.filter(i => (i.kind === "squad_leader" || i.phase === "coordination") && i.result && (i.result.report || i.result.summary));
         finalIssue = leaders.slice(-1)[0];
       }
       if (!finalIssue) {
@@ -2397,7 +2445,7 @@
         finalIssue = withResults.slice(-1)[0];
       }
 
-      const isCompleted = job.status === "done" || (finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis"));
+      const isCompleted = job.status === "done" || (finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis" || finalIssue.kind === "squad_leader" || finalIssue.isSyntheticRoot));
 
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
@@ -3461,6 +3509,7 @@
         }
       }
       this.renderMultiAgentDetail();
+      this.applyWorkbenchViewMode();
     },
 
     extractDispatchedPrompt(output, issue, job) {

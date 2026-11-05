@@ -447,11 +447,104 @@ async function testSquadTasksTableReportButton() {
   console.log('✔ testSquadTasksTableReportButton passed successfully!');
 }
 
+async function testAutoFallbackAndHighlightConsistency() {
+  const { app, get } = fixture();
+
+  // 1. In-progress job entering workbench without preferredMode
+  const runningJob = {
+    id: 'squad-job-running',
+    kind: 'squad',
+    status: 'in_progress',
+    config: {
+      agents: [{ id: 'leader-1', name: '队长' }, { id: 'worker-1', name: '排查员' }]
+    },
+    issues: [
+      { id: 'issue-root', kind: 'root', title: '小队根任务', status: 'in_progress' },
+      { id: 'issue-step-1', kind: 'squad_member', agent_id: 'worker-1', title: '节点探测', status: 'in_progress' }
+    ]
+  };
+
+  app.multiAgentRequest = async (path) => {
+    if (path.startsWith('jobs/')) return runningJob;
+    return [];
+  };
+
+  // Jump into in-progress job
+  await app.openSquadWorkbench('squad-job-running');
+  assert.equal(app.multiAgentWorkbenchView, 'board', 'Running job must default to board view');
+  assert.equal(get('btn-ma-view-board').classList.contains('active'), true, 'Board button must be active for running job');
+  assert.equal(get('btn-ma-view-report').classList.contains('active'), false, 'Report button must NOT be active when viewing running job');
+  assert.equal(get('ma-dag-ribbon').style.display !== 'none', true, 'DAG ribbon must be visible in board view for running job');
+
+  // 2. Completed job WITHOUT report: must auto-fallback to board and NOT falsely highlight report button
+  const doneJobNoReport = {
+    id: 'squad-job-done-no-report',
+    kind: 'squad',
+    status: 'done',
+    config: {
+      agents: [{ id: 'leader-1', name: '队长' }]
+    },
+    issues: [
+      { id: 'issue-root', kind: 'root', title: '根任务', status: 'done' },
+      { id: 'issue-leader', kind: 'squad_leader', agent_id: 'leader-1', title: '协调', status: 'done' }
+    ]
+  };
+
+  app.multiAgentRequest = async (path) => {
+    if (path.startsWith('jobs/')) return doneJobNoReport;
+    return [];
+  };
+
+  await app.openSquadWorkbench('squad-job-done-no-report');
+  assert.equal(app.multiAgentWorkbenchView, 'board', 'Done job without report must auto-fallback to board view');
+  assert.equal(get('btn-ma-view-board').classList.contains('active'), true, 'Board button must be active on fallback');
+  assert.equal(get('btn-ma-view-report').classList.contains('active'), false, 'Report button must NOT be active when report is missing');
+
+  // 3. Completed job WITH deliverable report: report button active, DAG ribbon strictly hidden
+  const doneJobWithReport = {
+    id: 'squad-job-done-with-report',
+    kind: 'squad',
+    status: 'done',
+    config: {
+      agents: [{ id: 'leader-1', name: '队长' }]
+    },
+    issues: [
+      { id: 'issue-root', kind: 'root', title: '根任务', status: 'done' },
+      {
+        id: 'issue-leader',
+        kind: 'squad_leader',
+        agent_id: 'leader-1',
+        title: '综合终审与交付',
+        status: 'done',
+        result: {
+          verdict: 'root_cause_found',
+          report: '# 交付结论\n系统恢复正常。'
+        }
+      }
+    ]
+  };
+
+  app.multiAgentRequest = async (path) => {
+    if (path.startsWith('jobs/')) return doneJobWithReport;
+    return [];
+  };
+
+  await app.openSquadWorkbench('squad-job-done-with-report');
+  assert.equal(app.multiAgentWorkbenchView, 'report', 'Completed job with report must resolve to report view');
+  assert.equal(get('btn-ma-view-report').classList.contains('active'), true, 'Report button must be active');
+  assert.equal(get('btn-ma-view-board').classList.contains('active'), false, 'Board button must not be active');
+  assert.equal(get('ma-dag-ribbon').style.display, 'none', 'DAG ribbon must be strictly hidden in report mode');
+  assert.equal(get('ma-final-diagnosis-panel').style.display, 'block', 'Final report panel must be displayed');
+
+  console.log('✔ testAutoFallbackAndHighlightConsistency passed successfully!');
+}
+
 async function main() {
   await testReportViewLandingAndThreeModes();
   await testLeaderMultiRoundJourneyAndAttemptSeparation();
   await testTerminalFilterAndFullscreen();
   await testSquadTasksTableReportButton();
+  await testAutoFallbackAndHighlightConsistency();
   console.log('All squad report view and console journey tests passed successfully!');
   process.exit(0);
 }

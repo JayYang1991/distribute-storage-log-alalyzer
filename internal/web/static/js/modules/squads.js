@@ -1124,6 +1124,7 @@
     },
 
     renderSquadTask(job) {
+      this.squadTaskJob = job;
       const root = job.issues[0];
       el("ma-squad-task-detail").hidden = false;
       el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
@@ -1224,7 +1225,11 @@
 
     openSquadWorkbenchFromDetail() {
       if (!this.squadTaskID) return;
-      this.openSquadWorkbench(this.squadTaskID, "report");
+      const currentTask = this.squadTaskJob || (this.squadTasksList || []).find(t => t.id === this.squadTaskID);
+      const isJobDone = currentTask?.status === "done";
+      const hasReport = Boolean(currentTask?.result?.report || currentTask?.result?.summary || (currentTask?.issues && currentTask.issues.some(i => i.result && (i.result.report || i.result.summary))));
+      const targetMode = (isJobDone && hasReport) ? "report" : "board";
+      this.openSquadWorkbench(this.squadTaskID, targetMode);
     },
 
     toggleSquadTaskResultExpand() {
