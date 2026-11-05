@@ -1713,9 +1713,17 @@
             </div>
 
             <!-- 任务详情与执行结果 -->
-            <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
+            <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 沉浸式大窗查看</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
               <p id="ma-squad-task-status" role="status"></p>
-              <pre id="ma-squad-task-result" style="white-space:pre-wrap; max-height:400px; overflow:auto;"></pre>
+              <div id="ma-squad-task-result-box" class="ma-squad-result-collapsible" style="position: relative; margin-bottom: 14px;">
+                <div id="ma-squad-task-result-content" class="ma-squad-task-markdown collapsed" style="transition: max-height 0.25s ease;">
+                  <pre id="ma-squad-task-result" style="white-space:pre-wrap; margin: 0;"></pre>
+                </div>
+                <div id="ma-squad-task-result-mask" class="ma-squad-task-result-mask" style="display: none;"></div>
+                <div id="ma-squad-task-result-actions" style="margin-top: 8px; display: flex; justify-content: center;">
+                  <button type="button" id="btn-toggle-squad-task-expand" class="btn btn-secondary btn-xs" onclick="app.toggleSquadTaskResultExpand()" style="font-size: 11.5px; padding: 2px 14px; display: none;">展开完整报告 ▾</button>
+                </div>
+              </div>
               <div id="ma-squad-task-stages"></div>
               <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
             </div></div>
@@ -3444,15 +3452,28 @@
                   <h4 class="card-title" style="margin: 0; font-size: 13.5px; font-weight: 700; color: var(--text-primary);">最终诊断结论与交付报告 (Final Diagnosis & Deliverable Report)</h4>
                   <span id="ma-final-verdict-badge" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
                 </div>
-                <div style="display: flex; align-items: center; gap: 8px;">
+                <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                  <div class="ma-report-tools-group" style="display: inline-flex; align-items: center; gap: 4px; margin-right: 4px;">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-report-font-decrease" onclick="app.adjustReportFontSize(-1)" style="padding: 2px 7px; font-size: 11px;" title="缩小阅读字号 (A-)">A-</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-report-font-increase" onclick="app.adjustReportFontSize(1)" style="padding: 2px 7px; font-size: 11px;" title="放大阅读字号 (A+)">A+</button>
+                    <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color);">
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-report-width-narrow" onclick="app.setReportWidth('narrow')" style="padding: 2px 7px; font-size: 11px;" title="舒适居中视宽 (920px)">📖 舒适</button>
+                      <button type="button" class="btn btn-secondary btn-xs active" id="btn-report-width-wide" onclick="app.setReportWidth('wide')" style="padding: 2px 7px; font-size: 11px;" title="宽屏视宽 (1380px)">🖥️ 宽屏</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="btn-report-width-full" onclick="app.setReportWidth('full')" style="padding: 2px 7px; font-size: 11px;" title="充满全屏 (100%)">⛶ 满屏</button>
+                    </div>
+                    <button type="button" class="btn btn-secondary btn-xs active" id="btn-toggle-report-toc" onclick="app.toggleReportTOC()" style="padding: 2px 7px; font-size: 11px;" title="展开/收起目录大纲">📋 目录</button>
+                  </div>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-report-mode" onclick="app.toggleReportViewFull()" style="padding: 2px 8px; font-size: 11px;" title="在沉浸报告与协同看板之间切换">📑 全屏报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-share-final-diagnosis" onclick="app.shareCurrentMultiAgentJob()" style="padding: 2px 8px; font-size: 11px;" title="一键分享此诊断结论与直达链接">🔗 一键分享</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-final-report" onclick="app.copyFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;">📋 复制交付报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-locate-final-issue" onclick="app.locateFinalDiagnosisIssue()" style="padding: 2px 8px; font-size: 11px;">🔍 查看责任节点</button>
                 </div>
               </div>
-              <div class="card-body" id="ma-final-diagnosis-body" style="padding: 14px;">
-                <!-- JS 动态注入最终诊断内容 -->
+              <div class="ma-report-workbench-wrapper" style="display: flex; gap: 16px; align-items: flex-start; width: 100%; box-sizing: border-box;">
+                <aside id="ma-report-toc-container" class="ma-report-toc-aside" style="display: none;"></aside>
+                <div class="card-body ma-report-main-content" id="ma-final-diagnosis-body" style="padding: 14px; flex: 1; min-width: 0; width: 100%;">
+                  <!-- JS 动态注入最终诊断内容 -->
+                </div>
               </div>
             </section>
 

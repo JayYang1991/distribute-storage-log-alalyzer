@@ -1111,14 +1111,30 @@
           : `任务开始: ${new Date(job.created_at).toLocaleString()} | 完成耗时: ${dur.rawText} (${dur.ms}ms)`;
       }
       const taskResultEl = el("ma-squad-task-result");
+      const contentEl = el("ma-squad-task-result-content");
+      const maskEl = el("ma-squad-task-result-mask");
+      const toggleBtn = el("btn-toggle-squad-task-expand");
+      const rawReport = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
+
       if (taskResultEl) {
         if (root.error && ["failed", "blocked"].includes(root.status)) {
           taskResultEl.textContent = `【任务异常中断 / 失败原因】\n${root.error}\n\n` + (root.result?.report || root.result?.summary || "");
           taskResultEl.style.color = "#dc2626";
         } else {
-          taskResultEl.textContent = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
+          taskResultEl.textContent = rawReport;
           taskResultEl.style.color = "";
         }
+      }
+
+      const isLong = (rawReport || "").length > 300 || (rawReport || "").split("\n").length > 8;
+      if (contentEl) {
+        contentEl.classList.toggle("collapsed", isLong);
+        contentEl.style.maxHeight = isLong ? "280px" : "none";
+      }
+      if (maskEl) maskEl.style.display = isLong ? "block" : "none";
+      if (toggleBtn) {
+        toggleBtn.style.display = isLong ? "inline-block" : "none";
+        toggleBtn.textContent = "展开完整报告 ▾";
       }
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
@@ -1179,6 +1195,30 @@
         await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/resume`, "POST", { guidance: el("ma-squad-resume-guidance").value.trim() });
         el("ma-squad-resume-guidance").value = ""; await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
+    },
+
+    openSquadWorkbenchFromDetail() {
+      if (!this.squadTaskID) return;
+      this.openSquadWorkbench(this.squadTaskID, "report");
+    },
+
+    toggleSquadTaskResultExpand() {
+      const content = el("ma-squad-task-result-content");
+      const mask = el("ma-squad-task-result-mask");
+      const btn = el("btn-toggle-squad-task-expand");
+      if (!content) return;
+      const isCollapsed = content.classList.contains("collapsed");
+      if (isCollapsed) {
+        content.classList.remove("collapsed");
+        content.style.maxHeight = "none";
+        if (mask) mask.style.display = "none";
+        if (btn) btn.textContent = "折叠收起 ▴";
+      } else {
+        content.classList.add("collapsed");
+        content.style.maxHeight = "280px";
+        if (mask) mask.style.display = "block";
+        if (btn) btn.textContent = "展开完整报告 ▾";
+      }
     }
   });
 })();

@@ -143,6 +143,8 @@
 
       const panelReport = el("ma-final-diagnosis-panel");
       const dagRibbon = el("ma-dag-ribbon");
+      const squadRibbon = el("ma-squad-ribbon");
+      const metricsRibbon = el("ma-metrics-ribbon");
       const canvasGrid = document.querySelector(".ma-canvas-grid");
       const blackboardCard = el("ma-blackboard-card");
       const acceptanceCard = el("ma-acceptance-card");
@@ -155,6 +157,8 @@
           panelReport.classList.add("ma-final-report-immersive");
         }
         if (dagRibbon) dagRibbon.style.display = "none";
+        if (squadRibbon) squadRibbon.style.display = "none";
+        if (metricsRibbon) metricsRibbon.style.display = "none";
         if (canvasGrid) canvasGrid.style.display = "none";
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
@@ -164,6 +168,8 @@
           panelReport.classList.remove("ma-final-report-immersive");
         }
         if (dagRibbon) dagRibbon.style.display = "none";
+        if (squadRibbon) squadRibbon.style.display = "none";
+        if (metricsRibbon) metricsRibbon.style.display = "none";
         if (canvasGrid) {
           canvasGrid.style.display = "";
           canvasGrid.style.gridTemplateColumns = "1fr";
@@ -186,6 +192,8 @@
           }
         }
         if (dagRibbon && this.multiAgentJob?.issues?.length) dagRibbon.style.display = "";
+        if (squadRibbon && this.multiAgentJob?.kind === "squad") squadRibbon.style.display = "";
+        if (metricsRibbon) metricsRibbon.style.display = "";
         if (canvasGrid) {
           canvasGrid.style.display = "";
           canvasGrid.style.gridTemplateColumns = "";
@@ -195,6 +203,198 @@
         if (blackboardCard) blackboardCard.style.display = "";
         if (acceptanceCard && this.multiAgentJob?.kind === "squad") acceptanceCard.style.display = "";
       }
+    },
+
+    getReportWidth() {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        return localStorage.getItem("diag_report_width") || "wide";
+      }
+      return "wide";
+    },
+
+    getReportFontSize() {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        const stored = parseFloat(localStorage.getItem("diag_report_font_size"));
+        if (!isNaN(stored) && stored >= 11 && stored <= 22) return stored;
+      }
+      return 13.5;
+    },
+
+    getReportTOCOpen() {
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        return localStorage.getItem("diag_report_toc_open") !== "false";
+      }
+      return true;
+    },
+
+    setReportWidth(mode) {
+      this.reportReadingWidth = mode || "wide";
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+        localStorage.setItem("diag_report_width", this.reportReadingWidth);
+      }
+      const panel = el("ma-final-diagnosis-panel");
+      if (panel) {
+        panel.classList.remove("ma-report-width-narrow", "ma-report-width-wide", "ma-report-width-full");
+        panel.classList.add(`ma-report-width-${this.reportReadingWidth}`);
+      }
+      ["narrow", "wide", "full"].forEach(m => {
+        const btn = el(`btn-report-width-${m}`);
+        if (btn) btn.classList.toggle("active", m === this.reportReadingWidth);
+      });
+    },
+
+    adjustReportFontSize(delta) {
+      const current = this.reportFontSize || this.getReportFontSize();
+      let next = Math.round((current + delta * 1.5) * 10) / 10;
+      if (next < 12) next = 12;
+      if (next > 18) next = 18;
+      this.reportFontSize = next;
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+        localStorage.setItem("diag_report_font_size", String(next));
+      }
+      const markdowns = document.querySelectorAll(".ma-final-report-markdown, .ma-squad-task-markdown");
+      markdowns.forEach(m => {
+        if (m.style && typeof m.style.setProperty === "function") {
+          m.style.setProperty("--report-font-size", `${next}px`);
+        }
+        m.style.fontSize = `${next}px`;
+      });
+    },
+
+    toggleReportTOC(force) {
+      const aside = el("ma-report-toc-container");
+      const btn = el("btn-toggle-report-toc");
+      const currentOpen = aside ? aside.style.display !== "none" : this.getReportTOCOpen();
+      const targetOpen = force !== undefined ? force : !currentOpen;
+      this.reportTOCOpen = targetOpen;
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+        localStorage.setItem("diag_report_toc_open", targetOpen ? "true" : "false");
+      }
+      if (aside) {
+        aside.style.display = targetOpen ? "block" : "none";
+      }
+      if (btn) {
+        btn.classList.toggle("active", targetOpen);
+      }
+    },
+
+    applyReportReaderSettings() {
+      const widthMode = this.reportReadingWidth || this.getReportWidth();
+      this.setReportWidth(widthMode);
+      this.adjustReportFontSize(0);
+      const tocOpen = this.reportTOCOpen !== undefined ? this.reportTOCOpen : this.getReportTOCOpen();
+      this.toggleReportTOC(tocOpen);
+    },
+
+    buildReportTOC(container, tocAsideEl) {
+      if (!tocAsideEl || !container) return;
+      if (typeof tocAsideEl.replaceChildren === "function") {
+        tocAsideEl.replaceChildren();
+      } else {
+        tocAsideEl.innerHTML = "";
+      }
+
+      const header = document.createElement("div");
+      header.className = "ma-report-toc-header";
+      header.innerHTML = `<span>📋 目录大纲</span><span style="font-size:10px; cursor:pointer;" onclick="app.toggleReportTOC(false)" title="收起目录">✖</span>`;
+      tocAsideEl.append(header);
+
+      const list = document.createElement("ul");
+      list.className = "ma-report-toc-list";
+
+      const findOne = (cls) => {
+        if (!container) return null;
+        if (typeof container.querySelector === "function") return container.querySelector(`.${cls}`);
+        if (typeof container.querySelectorAll === "function") {
+          const res = container.querySelectorAll(`.${cls}`);
+          return (res && res.length) ? res[0] : null;
+        }
+        if (Array.isArray(container.children)) {
+          return container.children.find(c => (c.className || "").includes(cls)) || null;
+        }
+        return null;
+      };
+
+      const findAllHeadings = () => {
+        if (!container) return [];
+        if (typeof container.querySelectorAll === "function") {
+          const res = container.querySelectorAll("h1, h2, h3, h4, h5");
+          if (Array.isArray(res)) return res;
+          if (res && typeof res.forEach === "function") return Array.from(res);
+        }
+        if (Array.isArray(container.children)) {
+          const validTags = ["h1", "h2", "h3", "h4", "h5"];
+          const res = [];
+          const recurse = (node) => {
+            if (!node) return;
+            if (node.tag && validTags.includes(node.tag.toLowerCase())) res.push(node);
+            (node.children || []).forEach(recurse);
+          };
+          recurse(container);
+          return res;
+        }
+        return [];
+      };
+
+      const sections = [];
+      const summaryCallout = findOne("ma-final-summary-callout");
+      if (summaryCallout) {
+        if (!summaryCallout.id) summaryCallout.id = "report-sec-summary";
+        sections.push({ id: summaryCallout.id, title: "🎯 核心根因与结论", level: 1 });
+      }
+
+      const headings = findAllHeadings();
+      headings.forEach((h, idx) => {
+        if (!h.id) h.id = `report-sec-head-${idx}`;
+        const tagName = (h.tagName || h.tag || "h2").toLowerCase();
+        const level = parseInt(tagName.substring(1), 10) || 2;
+        sections.push({ id: h.id, title: (h.textContent || "").trim(), level: Math.min(level, 3) });
+      });
+
+      const actionsCard = findOne("ma-report-actions-card");
+      if (actionsCard) {
+        if (!actionsCard.id) actionsCard.id = "report-sec-actions";
+        sections.push({ id: actionsCard.id, title: "🛠️ 专家建议排障动作", level: 1 });
+      }
+
+      const checksCard = findOne("ma-report-checks-card");
+      if (checksCard) {
+        if (!checksCard.id) checksCard.id = "report-sec-checks";
+        sections.push({ id: checksCard.id, title: "📋 验收准则核验记录", level: 1 });
+      }
+
+      const evDetails = findOne("ma-report-evidence-card");
+      if (evDetails) {
+        if (!evDetails.id) evDetails.id = "report-sec-evidence";
+        sections.push({ id: evDetails.id, title: "🔍 权威日志证据固化", level: 1 });
+      }
+
+      if (sections.length === 0) {
+        const emptyItem = document.createElement("li");
+        emptyItem.className = "ma-report-toc-item";
+        emptyItem.style.color = "var(--text-dim)";
+        emptyItem.textContent = "暂无章节大纲";
+        list.append(emptyItem);
+      } else {
+        sections.forEach(sec => {
+          const item = document.createElement("li");
+          item.className = `ma-report-toc-item level-${sec.level}`;
+          item.textContent = sec.title;
+          item.title = sec.title;
+          item.onclick = (e) => {
+            if (e && e.stopPropagation) e.stopPropagation();
+            const target = document.getElementById(sec.id);
+            if (target && typeof target.scrollIntoView === "function") {
+              target.scrollIntoView({ behavior: "smooth", block: "start" });
+              list.querySelectorAll(".ma-report-toc-item").forEach(it => it.classList.remove("active"));
+              item.classList.add("active");
+            }
+          };
+          list.append(item);
+        });
+      }
+
+      tocAsideEl.append(list);
     },
 
     switchMultiAgentWorkbenchView(mode) {
@@ -2173,13 +2373,12 @@
       `;
       body.append(summaryBox);
 
-      // 3. 完整交付报告 (Markdown Content) - 核心优先展示
+      // 3. 完整交付报告 (Markdown Content) - 消除固定高度硬编码，流式自适应展开
       const reportText = res.report || res.summary || "";
       if (reportText) {
         const reportWrap = document.createElement("div");
         reportWrap.className = "ma-final-report-markdown";
-        const isImmersive = this.multiAgentWorkbenchView === "report";
-        reportWrap.style.cssText = `font-size: 13.5px; line-height: 1.7; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 14px; margin-bottom: 16px; ${isImmersive ? "" : "max-height: 560px; overflow-y: auto;"}`;
+        reportWrap.style.cssText = "line-height: 1.7; color: var(--text-primary); border-top: 1px solid var(--border-color); padding-top: 14px; margin-bottom: 16px; word-break: break-word;";
         reportWrap.innerHTML = typeof this.formatMarkdown === "function" ? this.formatMarkdown(reportText) : `<pre style="white-space: pre-wrap; margin: 0;">${this.escape(reportText)}</pre>`;
         body.append(reportWrap);
       }
@@ -2187,6 +2386,7 @@
       // 4. 建议处置动作 (Suggested Actions)
       if (Array.isArray(res.suggested_actions) && res.suggested_actions.length > 0) {
         const actionsCard = document.createElement("div");
+        actionsCard.className = "ma-report-actions-card";
         actionsCard.style.cssText = "margin-bottom: 12px; padding: 10px 14px; background: rgba(16, 185, 129, 0.05); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 6px;";
         actionsCard.innerHTML = `<h5 style="margin: 0 0 8px 0; font-size: 12.5px; font-weight: 600; color: #059669; display: flex; align-items: center; gap: 6px;"><span>🛠️ 专家建议排障动作 (Suggested Actions):</span></h5>`;
         const list = document.createElement("div");
@@ -2196,7 +2396,7 @@
           row.style.cssText = "font-size: 12px; line-height: 1.5; color: var(--text-primary);";
           const riskColor = act.risk_level === "high" ? "#dc2626" : act.risk_level === "medium" ? "#d97706" : "#059669";
           const riskLabel = act.risk_level ? `<span style="font-size: 10px; padding: 1px 5px; border-radius: 3px; background: ${riskColor}15; color: ${riskColor}; font-weight: 600; margin-left: 6px;">[${this.escape(act.risk_level)}]</span>` : "";
-          const cmdBlock = act.command ? `<pre style="margin: 4px 0 0 0; padding: 4px 8px; background: rgba(0, 0, 0, 0.06); border-radius: 4px; font-size: 11px; white-space: pre-wrap; font-family: monospace;">${this.escape(act.command)}</pre>` : "";
+          const cmdBlock = act.command ? `<pre style="margin: 4px 0 0 0; padding: 6px 10px; background: rgba(0, 0, 0, 0.2); border: 1px solid var(--border-color); border-radius: 4px; font-size: 11.5px; white-space: pre-wrap; font-family: monospace; overflow-x: auto; max-width: 100%;">${this.escape(act.command)}</pre>` : "";
           row.innerHTML = `<strong style="color: #059669;">${idx + 1}.</strong> <strong>${this.escape(act.title || "")}</strong>${riskLabel} ${this.escape(act.description || "")}${cmdBlock}`;
           list.append(row);
         });
@@ -2209,6 +2409,7 @@
         const passedCount = res.acceptance_checks.filter(c => c.status === "passed").length;
         const totalCount = res.acceptance_checks.length;
         const checksCard = document.createElement("details");
+        checksCard.className = "ma-report-checks-card";
         checksCard.style.cssText = "margin-top: 8px; margin-bottom: 4px; padding: 10px 14px; background: rgba(99, 102, 241, 0.05); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: 6px;";
         checksCard.innerHTML = `
           <summary style="font-size: 12.5px; font-weight: 600; color: #6366f1; cursor: pointer; user-select: none;">
@@ -2232,6 +2433,7 @@
       // 6. 权威证据清单 (Cited Evidence)
       if (Array.isArray(job.evidence) && job.evidence.length > 0) {
         const evDetails = document.createElement("details");
+        evDetails.className = "ma-report-evidence-card";
         evDetails.style.cssText = "margin-top: 8px; margin-bottom: 4px; padding: 10px 14px; background: rgba(14, 165, 233, 0.05); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: 6px;";
         evDetails.innerHTML = `
           <summary style="font-size: 12.5px; font-weight: 600; color: #0284c7; cursor: pointer; user-select: none;">
@@ -2256,6 +2458,11 @@
         evDetails.append(evList);
         body.append(evDetails);
       }
+
+      // 7. 提取目录大纲并挂载在 TOC 侧边节点上
+      const tocAside = el("ma-report-toc-container");
+      this.buildReportTOC(body, tocAside);
+      this.applyReportReaderSettings();
     },
 
     async copyFinalDiagnosisReport() {

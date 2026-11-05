@@ -347,3 +347,17 @@ func TestJavaScript_SquadReportViewAndConsoleJourney(t *testing.T) {
 	}
 	t.Logf("✔ AI 诊断交付报告直达与多轮控制台历程看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadReportAdaptiveReader 看护 AI 小队诊断报告沉浸式自适应阅读器、消除固定尺寸与嵌套滚动、TOC 大纲与全屏多档缩放
+func TestJavaScript_SquadReportAdaptiveReader(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_report_adaptive_reader.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 诊断报告沉浸自适应阅读器前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 诊断报告沉浸自适应阅读器前端看护测试 100%% 通过:\n%s", string(output))
+}

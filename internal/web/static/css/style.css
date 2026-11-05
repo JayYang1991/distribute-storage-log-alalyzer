@@ -6438,7 +6438,7 @@ th.sortable-th.sorted-desc .sort-indicator {
   height: 100% !important;
 }
 
-/* 沉浸式诊断交付报告容器 */
+/* 沉浸式诊断交付报告容器与全终端全缩放自适应体系 */
 .ma-final-report-immersive {
   background: var(--bg-card);
   border: 1px solid rgba(14, 165, 233, 0.35);
@@ -6446,4 +6446,238 @@ th.sortable-th.sorted-desc .sort-indicator {
   padding: 20px;
   margin-bottom: 16px;
   box-shadow: 0 4px 20px rgba(0, 0, 0, 0.08);
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* 报告工作区自适应主容器 */
+.ma-report-workbench-wrapper {
+  display: flex;
+  gap: 20px;
+  align-items: flex-start;
+  width: 100%;
+  box-sizing: border-box;
+}
+
+/* 悬浮目录大纲导航树 (Sticky TOC) */
+.ma-report-toc-aside {
+  width: 220px;
+  min-width: 200px;
+  max-width: 260px;
+  flex-shrink: 0;
+  position: sticky;
+  top: 10px;
+  background: rgba(15, 23, 42, 0.65);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  padding: 12px;
+  max-height: calc(85vh - 80px);
+  overflow-y: auto;
+  box-sizing: border-box;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.15);
+  z-index: 5;
+}
+
+.ma-report-toc-header {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ma-report-toc-list {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ma-report-toc-item {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  text-decoration: none;
+  padding: 4px 8px;
+  border-radius: 4px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: all 0.15s ease;
+  border-left: 2px solid transparent;
+}
+
+.ma-report-toc-item:hover {
+  color: #38bdf8;
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.ma-report-toc-item.active {
+  color: #38bdf8;
+  font-weight: 600;
+  background: rgba(56, 189, 248, 0.12);
+  border-left-color: #38bdf8;
+}
+
+.ma-report-toc-item.level-2 {
+  padding-left: 14px;
+  font-size: 11px;
+}
+
+.ma-report-toc-item.level-3 {
+  padding-left: 20px;
+  font-size: 10.5px;
+  color: var(--text-dim);
+}
+
+/* 报告正文区域与视宽三档自适应 */
+.ma-report-main-content {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  transition: max-width 0.2s ease, margin 0.2s ease;
+  box-sizing: border-box;
+}
+
+/* 视宽一：舒适阅读档 (920px 居中) */
+.ma-report-width-narrow .ma-report-main-content {
+  max-width: 920px;
+  margin: 0 auto;
+}
+
+/* 视宽二：宽屏工控档 (1380px 居中) - 默认 */
+.ma-report-width-wide .ma-report-main-content {
+  max-width: 1380px;
+  margin: 0 auto;
+}
+
+/* 视宽三：全屏铺满档 (100%) */
+.ma-report-width-full .ma-report-main-content {
+  max-width: 100%;
+  margin: 0;
+}
+
+/* 报告 Markdown 内容排版与字号缩放变量 */
+.ma-final-report-markdown,
+.ma-squad-task-markdown {
+  --report-font-size: 13.5px;
+  font-size: var(--report-font-size);
+  line-height: 1.7;
+  color: var(--text-primary);
+  word-break: break-word;
+  overflow-wrap: break-word;
+}
+
+.ma-final-report-markdown pre,
+.ma-squad-task-markdown pre {
+  max-width: 100%;
+  overflow-x: auto;
+  border-radius: 6px;
+}
+
+.ma-final-report-markdown table,
+.ma-squad-task-markdown table {
+  width: 100%;
+  max-width: 100%;
+  overflow-x: auto;
+  display: block;
+}
+
+/* 小队列表页详情 Markdown 渐变自适应展收卡片 */
+.ma-squad-result-collapsible {
+  position: relative;
+  border-radius: 6px;
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-color);
+  padding: 12px 14px;
+}
+
+.ma-squad-task-markdown.collapsed {
+  max-height: 280px;
+  overflow: hidden;
+}
+
+.ma-squad-task-result-mask {
+  position: absolute;
+  bottom: 38px;
+  left: 0;
+  right: 0;
+  height: 80px;
+  background: linear-gradient(to bottom, rgba(15, 23, 42, 0), var(--bg-secondary));
+  pointer-events: none;
+}
+
+/* 响应式媒体查询：中等屏幕与高缩放 (<=1100px) */
+@media (max-width: 1100px) {
+  .ma-report-workbench-wrapper {
+    flex-direction: column !important;
+    gap: 12px !important;
+  }
+  .ma-report-toc-aside {
+    width: 100% !important;
+    min-width: 100% !important;
+    max-width: 100% !important;
+    position: static !important;
+    max-height: 180px !important;
+    margin-bottom: 8px !important;
+  }
+}
+
+/* 响应式媒体查询：矮屏笔记本 (高度 <= 800px) */
+@media (max-height: 800px) {
+  .ma-final-report-immersive {
+    padding: 12px !important;
+  }
+  .ma-report-toc-aside {
+    max-height: calc(75vh - 70px) !important;
+    padding: 8px !important;
+  }
+}
+
+/* 打印与导出 PDF 专属排版样式 */
+@media print {
+  .sidebar,
+  .top-navbar,
+  .modal-overlay:not(.active),
+  .modal-header,
+  .ma-workbench-view-switcher,
+  .ma-report-tools-group,
+  .ma-report-toc-aside,
+  button {
+    display: none !important;
+  }
+  .modal-overlay.active {
+    position: static !important;
+    background: transparent !important;
+    padding: 0 !important;
+  }
+  .modal-content {
+    box-shadow: none !important;
+    border: none !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    max-height: none !important;
+  }
+  #ma-final-diagnosis-panel {
+    display: block !important;
+    border: none !important;
+    box-shadow: none !important;
+  }
+  .ma-final-report-markdown {
+    color: #000 !important;
+    font-size: 12pt !important;
+    line-height: 1.5 !important;
+  }
 }
