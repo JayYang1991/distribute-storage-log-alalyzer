@@ -716,9 +716,12 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	if req.LocalEndLine <= 0 {
 		req.LocalEndLine = req.LocalStartLine
 	}
-	if req.LocalEndLine < req.LocalStartLine || req.LocalEndLine-req.LocalStartLine >= 100 {
-		http.Error(w, "evidence window must contain 1..100 lines", 400)
-		return
+	if req.LocalEndLine < req.LocalStartLine {
+		req.LocalEndLine = req.LocalStartLine
+	}
+	// Automatically clamp evidence window to 100 lines max instead of hard-rejecting with HTTP 400
+	if req.LocalEndLine-req.LocalStartLine >= 100 {
+		req.LocalEndLine = req.LocalStartLine + 99
 	}
 	diskPath, err := s.ensureMaterializationSnapshot(r.Context(), j, matRec)
 	if err != nil {
@@ -766,31 +769,41 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	// Tier 2: Physical line interpretation
-	if !resolved {
-		// When Agent provides physical lines (e.g. from run_log_analysis or full source)
-		// Check if we can read from archive directly or from a full materialization
-		var sourceFullPath string
-		if archive, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil {
-			if base, bErr := filepath.EvalSymlinks(archive.ExtractPath); bErr == nil {
+	// Resolve physical full source path for Tier 2 and Tier 3 fallback
+	var sourceFullPath string
+	if archive, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil {
+		extractDirs := []string{archive.ExtractPath}
+		if s.store != nil && archive.Username != "" {
+			extractDirs = append(extractDirs, s.store.GetUserExtractDir(archive.Username, archive.ID))
+		}
+		for _, ed := range extractDirs {
+			if ed == "" {
+				continue
+			}
+			if base, bErr := filepath.EvalSymlinks(ed); bErr == nil {
 				if full, fErr := filepath.EvalSymlinks(filepath.Join(base, matRec.Manifest.SourceRelativePath)); fErr == nil {
 					if model.IsSafeSubpath(base, full) {
-						sourceFullPath = full
+						if _, sErr := os.Stat(full); sErr == nil {
+							sourceFullPath = full
+							break
+						}
 					}
 				}
 			}
 		}
-		if sourceFullPath != "" {
-			reqCount := int(req.LocalEndLine - req.LocalStartLine + 1)
-			physLines, _, _, pErr := worker.ReadFileLinesWithIndex(sourceFullPath, int(req.LocalStartLine), reqCount)
-			if pErr == nil && len(physLines) > 0 {
-				candidateContent := strings.Join(physLines, "\n")
-				if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
-					serverContent = candidateContent
-					origStart = req.LocalStartLine
-					origEnd = req.LocalStartLine + int64(len(physLines)) - 1
-					resolved = true
-				}
+	}
+
+	// Tier 2: Physical line interpretation
+	if !resolved && sourceFullPath != "" {
+		reqCount := int(req.LocalEndLine - req.LocalStartLine + 1)
+		physLines, _, _, pErr := worker.ReadFileLinesWithIndex(sourceFullPath, int(req.LocalStartLine), reqCount)
+		if pErr == nil && len(physLines) > 0 {
+			candidateContent := strings.Join(physLines, "\n")
+			if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
+				serverContent = candidateContent
+				origStart = req.LocalStartLine
+				origEnd = req.LocalStartLine + int64(len(physLines)) - 1
+				resolved = true
 			}
 		}
 	}
@@ -799,25 +812,37 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	if !resolved && req.Excerpt != "" {
 		cleanEx := normalizeEvidenceExcerpt(req.Excerpt)
 		if len(cleanEx) >= 8 {
-			// Try finding in slice diskPath
-			if contentBytes, rErr := os.ReadFile(diskPath); rErr == nil {
-				sliceStr := string(contentBytes)
-				if idx := strings.Index(sliceStr, cleanEx); idx >= 0 {
-					// Count lines up to idx
-					lineNum := int64(strings.Count(sliceStr[:idx], "\n")) + 1
-					matchLines := strings.Split(cleanEx, "\n")
-					lines, _, _, _ := worker.ReadFileLinesWithIndex(diskPath, int(lineNum), len(matchLines))
-					if len(lines) == len(matchLines) {
-						serverContent = strings.Join(lines, "\n")
-						origStart = lineNum
-						origEnd = lineNum + int64(len(matchLines)) - 1
-						if matRec.Manifest.Selection.Kind == "line_window" {
-							origStart = matRec.Manifest.Selection.StartLine + lineNum - 1
-							origEnd = matRec.Manifest.Selection.StartLine + origEnd - 1
-						}
-						resolved = true
-					}
+			trySnapInFile := func(targetPath string, isSlice bool) bool {
+				contentBytes, rErr := os.ReadFile(targetPath)
+				if rErr != nil {
+					return false
 				}
+				normStr := strings.ReplaceAll(string(contentBytes), "\r\n", "\n")
+				idx := strings.Index(normStr, cleanEx)
+				if idx < 0 {
+					return false
+				}
+				lineNum := int64(strings.Count(normStr[:idx], "\n")) + 1
+				matchLines := strings.Split(cleanEx, "\n")
+				snapLines, _, _, _ := worker.ReadFileLinesWithIndex(targetPath, int(lineNum), len(matchLines))
+				if len(snapLines) == len(matchLines) {
+					serverContent = strings.Join(snapLines, "\n")
+					origStart = lineNum
+					origEnd = lineNum + int64(len(matchLines)) - 1
+					if isSlice && matRec.Manifest.Selection.Kind == "line_window" {
+						origStart = matRec.Manifest.Selection.StartLine + lineNum - 1
+						origEnd = origStart + int64(len(matchLines)) - 1
+					}
+					return true
+				}
+				return false
+			}
+
+			// Try finding in slice diskPath first
+			if trySnapInFile(diskPath, true) {
+				resolved = true
+			} else if sourceFullPath != "" && trySnapInFile(sourceFullPath, false) {
+				resolved = true
 			}
 		}
 	}
@@ -825,7 +850,7 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	if !resolved {
 		// If slice-reading was within bounds but excerpt comparison strictly failed
 		if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
-			http.Error(w, "evidence_unverifiable: local excerpt does not match server content", http.StatusBadRequest)
+			http.Error(w, fmt.Sprintf("evidence_unverifiable: local excerpt does not match server content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), http.StatusBadRequest)
 			return
 		}
 		http.Error(w, fmt.Sprintf("local line range exceeds materialized content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), 400)

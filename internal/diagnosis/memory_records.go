@@ -110,13 +110,22 @@ func prepareMemoryRecord(j *model.DiagnosisJob, run *model.DiagnosisRun, i *mode
 	for _, id := range record.EvidenceIDs {
 		found := false
 		for _, ev := range j.Evidence {
-			if ev.ID == id && IsFileAllowedForIssue(j, i, ev.File) {
-				found = true
-				record.EvidenceHashes[id] = contentHash(ev)
-				if ev.IssueID != "" {
-					sourceIDs = append(sourceIDs, ev.IssueID)
+			if ev.ID == id {
+				// In standard runs, verify the file is authorized for this issue.
+				// In squad runs, verified evidence registered in the squad job is authoritative
+				// cross-component factual evidence and can be cited by any squad member or leader.
+				allowed := IsFileAllowedForIssue(j, i, ev.File)
+				if !allowed && j.Kind == "squad" {
+					allowed = true
 				}
-				break
+				if allowed {
+					found = true
+					record.EvidenceHashes[id] = contentHash(ev)
+					if ev.IssueID != "" && memoryStageAllowed(i, Issue(j, ev.IssueID)) {
+						sourceIDs = append(sourceIDs, ev.IssueID)
+					}
+					break
+				}
 			}
 		}
 		if !found {
@@ -155,6 +164,9 @@ func prepareMemoryRecord(j *model.DiagnosisJob, run *model.DiagnosisRun, i *mode
 		}
 		seen[id] = true
 		source := Issue(j, id)
+		if source == nil {
+			continue
+		}
 		if !memoryStageAllowed(i, source) {
 			return nil, errors.New("memory source stage unavailable or unauthorized")
 		}

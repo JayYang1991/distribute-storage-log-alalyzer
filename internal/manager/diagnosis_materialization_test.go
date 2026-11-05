@@ -646,3 +646,137 @@ func TestRemoteMaterializationLineWindowHonorsRequestedCount(t *testing.T) {
 		t.Fatalf("truncated remote window: %d %t %v", len(lines), more, err)
 	}
 }
+
+func TestEvidenceWindowClampingAndCRLFAutoSnap(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	// Set up an archive with CRLF line endings
+	arcDir := t.TempDir()
+	logPath := filepath.Join(arcDir, "crlf_storage.log")
+	var logContent strings.Builder
+	for i := 1; i <= 200; i++ {
+		logContent.WriteString(fmt.Sprintf("2026-11-05 line %03d: disk sector check ok\r\n", i))
+	}
+	logContent.WriteString("2026-11-05 line 201: CRITICAL disk failure sector 9999\r\n")
+	for i := 202; i <= 300; i++ {
+		logContent.WriteString(fmt.Sprintf("2026-11-05 line %03d: recovery ongoing\r\n", i))
+	}
+	if err := os.WriteFile(logPath, []byte(logContent.String()), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	arc := &model.LogArchive{
+		ID:          "arc-crlf",
+		Filename:    "crlf.tar.gz",
+		ExtractPath: arcDir,
+		Status:      "ready",
+	}
+	_ = s.store.SaveArchive(arc)
+
+	created := seedLegacyRuntime(t, s, "CRLF Runtime")
+	w := diagnosisRequest(s, "PUT", "runtimes/"+created.Runtime.ID, "admin-token", map[string]bool{"approved": true})
+	if w.Code != 200 {
+		t.Fatalf("approve: %d", w.Code)
+	}
+	_ = diagnosisRequest(s, "POST", "client/register", created.Token, map[string]interface{}{
+		"platform":       "linux/amd64",
+		"client_version": "v1.0.0",
+		"agents": []model.DiagnosisCapability{
+			{ID: "crlf-exec", Name: "Exec", Kind: "command", Available: true},
+		},
+		"host_capability": &model.HostExecutionCapability{
+			HostNative: true, OS: "linux", Arch: "amd64",
+		},
+	})
+	diagCfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "crlf-agent", Name: "Agent", Executor: "remote", ExecutorID: "crlf-exec", RuntimeIDs: []string{created.Runtime.ID}, Instructions: "inspect crlf logs"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{
+				Component: "General",
+				AgentID:   "crlf-agent",
+				FileAccess: &model.ComponentFileAccess{
+					Mode:    "custom",
+					Include: []string{"**"},
+				},
+			},
+		},
+		SREAgentID: "crlf-agent",
+	}
+	_ = s.store.SaveDiagnosisConfig(diagCfg)
+
+	wJob := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+		"archive_id": "arc-crlf",
+		"symptom":    "disk fail",
+	})
+	if wJob.Code != 201 {
+		t.Fatalf("create job: %d %s", wJob.Code, wJob.Body)
+	}
+	var jobCreated map[string]interface{}
+	_ = json.Unmarshal(wJob.Body.Bytes(), &jobCreated)
+	jobID := jobCreated["id"].(string)
+
+	wClaim := diagnosisRequest(s, "POST", "client/claim", created.Token, struct{}{})
+	if wClaim.Code != 200 {
+		t.Fatalf("claim: %d %s", wClaim.Code, wClaim.Body)
+	}
+	var task struct {
+		JobID string             `json:"job_id"`
+		Run   model.DiagnosisRun `json:"run"`
+	}
+	_ = json.Unmarshal(wClaim.Body.Bytes(), &task)
+
+	// Materialize partial line_window (1..50)
+	wMat := diagnosisRequest(s, "POST", "client/materializations", created.Token, map[string]interface{}{
+		"job_id":          jobID,
+		"run_id":          task.Run.ID,
+		"file_id":         "crlf_storage.log",
+		"selection":       model.MaterializationSelection{Kind: "line_window", StartLine: 1, EndLine: 50},
+		"idempotency_key": "crlf-mat-1",
+	})
+	if wMat.Code != 200 {
+		t.Fatalf("mat: %d %s", wMat.Code, wMat.Body)
+	}
+	var manifest model.MaterializationManifest
+	_ = json.Unmarshal(wMat.Body.Bytes(), &manifest)
+
+	// 1. Test window clamping: agent passes start_line=1, end_line=150 (>100 lines)
+	wEvClamp := diagnosisRequest(s, "POST", "client/evidence/register-local", created.Token, model.LocalEvidenceRegisterRequest{
+		JobID:             jobID,
+		RunID:             task.Run.ID,
+		MaterializationID: manifest.MaterializationID,
+		LocalStartLine:    1,
+		LocalEndLine:      150,
+	})
+	if wEvClamp.Code != 200 {
+		t.Fatalf("expected 200 with auto-clamping, got %d %s", wEvClamp.Code, wEvClamp.Body)
+	}
+	var clampResp struct {
+		Evidence model.DiagnosisEvidence `json:"evidence"`
+	}
+	_ = json.Unmarshal(wEvClamp.Body.Bytes(), &clampResp)
+	if clampResp.Evidence.LineEnd-clampResp.Evidence.LineStart+1 > 100 {
+		t.Fatalf("evidence window was not clamped: start=%d end=%d", clampResp.Evidence.LineStart, clampResp.Evidence.LineEnd)
+	}
+
+	// 2. Test Tier 3 CRLF Auto-Snap on physical source file when slice only covers 1..50 but excerpt is at line 201
+	wEvSnap := diagnosisRequest(s, "POST", "client/evidence/register-local", created.Token, model.LocalEvidenceRegisterRequest{
+		JobID:             jobID,
+		RunID:             task.Run.ID,
+		MaterializationID: manifest.MaterializationID,
+		LocalStartLine:    999, // Out of bounds for slice (which only has 50 lines)
+		LocalEndLine:      1000,
+		Excerpt:           "CRITICAL disk failure sector 9999", // Normal \n excerpt against CRLF file
+	})
+	if wEvSnap.Code != 200 {
+		t.Fatalf("expected 200 for Tier 3 physical CRLF auto-snap, got %d %s", wEvSnap.Code, wEvSnap.Body)
+	}
+	var snapResp struct {
+		Evidence model.DiagnosisEvidence `json:"evidence"`
+	}
+	_ = json.Unmarshal(wEvSnap.Body.Bytes(), &snapResp)
+	if snapResp.Evidence.LineStart != 201 {
+		t.Fatalf("expected snapped line 201, got %d (content: %s)", snapResp.Evidence.LineStart, snapResp.Evidence.Content)
+	}
+}

@@ -115,11 +115,13 @@ func isDeterministicClientError(err error) bool {
 		return httpErr.StatusCode >= 400 && httpErr.StatusCode < 500
 	}
 	errMsg := err.Error()
-	if strings.Contains(errMsg, "returned HTTP 400") ||
-		strings.Contains(errMsg, "returned HTTP 403") ||
-		strings.Contains(errMsg, "returned HTTP 404") ||
-		strings.Contains(errMsg, "returned HTTP 409") ||
-		strings.Contains(errMsg, "returned HTTP 422") {
+	if strings.Contains(errMsg, "returned HTTP 4") ||
+		strings.Contains(errMsg, "HTTP 400") ||
+		strings.Contains(errMsg, "HTTP 403") ||
+		strings.Contains(errMsg, "HTTP 404") ||
+		strings.Contains(errMsg, "HTTP 409") ||
+		strings.Contains(errMsg, "HTTP 422") ||
+		strings.Contains(errMsg, "evidence verification failed") {
 		return true
 	}
 	// Local argument, decoding, or validation failures
@@ -1469,8 +1471,17 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if err := json.Unmarshal(reqBytes, &args); err != nil {
 				return nil, fmt.Errorf("invalid register_local_evidence arguments: %w", err)
 			}
-			if args.EndLine <= 0 && args.StartLine > 0 {
+			if args.StartLine <= 0 {
+				args.StartLine = 1
+			}
+			if args.EndLine <= 0 {
 				args.EndLine = args.StartLine
+			}
+			if args.EndLine < args.StartLine {
+				args.EndLine = args.StartLine
+			}
+			if args.EndLine-args.StartLine >= 100 {
+				args.EndLine = args.StartLine + 99
 			}
 			matID := strings.TrimSpace(args.MaterializationID)
 			if matID == "" || strings.HasPrefix(matID, "inputs/") || strings.Contains(matID, "/") || strings.Contains(matID, "\\") {

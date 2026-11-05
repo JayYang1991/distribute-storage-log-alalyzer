@@ -224,7 +224,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	t.HumanGuidance = nil
 	i := Issue(j, r.IssueID)
 	for _, ev := range j.Evidence {
-		if IsFileAllowedForIssue(j, i, ev.File) {
+		if IsFileAllowedForIssue(j, i, ev.File) || j.Kind == "squad" {
 			copy := ev
 			copy.Content = boundedText(copy.Content, 1000)
 			if len(t.Evidence) < 24 {

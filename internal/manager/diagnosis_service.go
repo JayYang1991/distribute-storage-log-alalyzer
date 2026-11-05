@@ -457,6 +457,10 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 				task.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n【诊断证据门禁整改引导】：当前专业日志诊断任务要求通过的验收项必须提供真实登记的物理日志证据 ID（evidence_ids）。请核查已完成阶段或当前阶段已登记的证据 ID 并填入 acceptance_checks；若尚未完成取证，请使用 workflow_action='dispatch' 分派成员补充取证，严禁无证据直接宣告 passed。"
 				_ = checkpoint("", "证据门禁校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 通过的验收项必须提供真实登记的物理日志证据 ID（evidence_ids）。\n", detail))
+			} else if strings.Contains(detail, "memory evidence unavailable or unauthorized") {
+				task.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
+					"\n【事实凭证引用整改引导】：你在结构化 memory 记录中引用的 evidence_ids 存在未在平台有效注册的证据 ID，或引用了未授权文件。请确认引用的证据已通过 register_local_evidence 成功固化；若是无证据的推理或假设，请勿作为确定性事实（fact）提交。"
+				_ = checkpoint("", "事实凭证校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 引用的事实凭证未在平台有效注册。请核对 register_local_evidence 返回的凭证 ID。\n", detail))
 			} else if strings.Contains(detail, "因果时序审查未通过") || strings.Contains(detail, "根因结论必须提供可验证因果链") {
 				task.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + detail +
 					"\n【因果时序门禁整改引导】：当前判定了根因组件，必须提供合法的因果链 causal_links，且原因时间必须早于或等于结果时间。请核实证据时间戳并调整因果链起止组件；若证据不足以确认因果，请撤销 root_cause_component 或分派整改任务。"

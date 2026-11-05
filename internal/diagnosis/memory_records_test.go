@@ -46,3 +46,39 @@ func TestMemoryJournalSurvivesSummaryOverwriteAndSerialization(t *testing.T) {
 		t.Fatal("dangling replacement accepted")
 	}
 }
+
+func TestSquadCrossMemberEvidenceMemoryAllowed(t *testing.T) {
+	j := newSquadFixture(t)
+	r := squadClaim(t, j)
+	now := time.Now()
+
+	// Register an evidence item belonging to another component/file
+	ev := model.DiagnosisEvidence{
+		ID:        "ev-cross-comp",
+		IssueID:   "other-issue",
+		File:      "network/switch.log",
+		LineStart: 10,
+		LineEnd:   12,
+		Content:   "switch port dropped",
+		SHA256:    "dummy-hash",
+		CreatedAt: now,
+		Verified:  true,
+	}
+	j.Evidence = append(j.Evidence, ev)
+
+	// Append memory referencing this evidence
+	record := model.DiagnosisMemoryRecord{
+		ID:          "F-cross",
+		Kind:        "fact",
+		Content:     "Network switch packet loss caused heartbeat loss",
+		EvidenceIDs: []string{"ev-cross-comp"},
+	}
+	if err := AppendMemory(j, r.ID, r.RuntimeID, record, now); err != nil {
+		t.Fatalf("cross-member squad evidence citation must be allowed in squad job, got: %v", err)
+	}
+
+	i := Issue(j, r.IssueID)
+	if len(i.MemoryRecords) != 1 || i.MemoryRecords[0].ID != "F-cross" {
+		t.Fatalf("memory record not appended properly")
+	}
+}
