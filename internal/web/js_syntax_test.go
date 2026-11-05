@@ -403,3 +403,17 @@ func TestJavaScript_ProgressiveDisclosureTables(t *testing.T) {
 	}
 	t.Logf("✔ 渐进式呈现与多维自适应抽屉表格看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ReportScrollAndTOCNavigation 看护诊断交付报告全屏查阅模式下纵向平滑滚动贯通、双栏自适应拉伸、TOC精准跳转与视图切换
+func TestJavaScript_ReportScrollAndTOCNavigation(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_report_scroll_and_toc_navigation.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 诊断报告滚动与TOC精准跳转看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 诊断报告滚动与TOC精准跳转看护测试 100%% 通过:\n%s", string(output))
+}

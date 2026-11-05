@@ -324,6 +324,7 @@ func TestSingleFileFault_CancelBeforeAndAfterFirstChunk(t *testing.T) {
 
 	chunkStarted := make(chan struct{})
 	allowFinish := make(chan struct{})
+	var chunkOnce sync.Once
 
 	mockLLM := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -335,7 +336,9 @@ func TestSingleFileFault_CancelBeforeAndAfterFirstChunk(t *testing.T) {
 		if flusher, ok := w.(http.Flusher); ok {
 			flusher.Flush()
 		}
-		close(chunkStarted)
+		chunkOnce.Do(func() {
+			close(chunkStarted)
+		})
 
 		// 阻塞直到测试允许或客户端断开
 		select {

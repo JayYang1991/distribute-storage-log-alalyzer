@@ -395,11 +395,19 @@
           item.onclick = (e) => {
             if (e && e.stopPropagation) e.stopPropagation();
             const target = document.getElementById(sec.id);
-            if (target && typeof target.scrollIntoView === "function") {
+            if (!target) return;
+            const scrollContainer = typeof el === "function" ? el("ma-report-scroll-container") : (typeof document !== "undefined" ? document.getElementById("ma-report-scroll-container") : null);
+            const isReportMode = this.multiAgentWorkbenchView === "report";
+            if (isReportMode && scrollContainer && typeof scrollContainer.scrollTo === "function" && typeof target.getBoundingClientRect === "function" && typeof scrollContainer.getBoundingClientRect === "function") {
+              const cRect = scrollContainer.getBoundingClientRect();
+              const tRect = target.getBoundingClientRect();
+              const top = tRect.top - cRect.top + (scrollContainer.scrollTop || 0) - 8;
+              scrollContainer.scrollTo({ top: Math.max(0, top), behavior: "smooth" });
+            } else if (typeof target.scrollIntoView === "function") {
               target.scrollIntoView({ behavior: "smooth", block: "start" });
-              list.querySelectorAll(".ma-report-toc-item").forEach(it => it.classList.remove("active"));
-              item.classList.add("active");
             }
+            list.querySelectorAll(".ma-report-toc-item").forEach(it => it.classList.remove("active"));
+            item.classList.add("active");
           };
           list.append(item);
         });
@@ -919,7 +927,7 @@
     renderMultiAgentDAGRibbon(job) {
       const ribbon = el("ma-dag-ribbon");
       if (!ribbon) return;
-      if (!job || !job.issues || !job.issues.length) {
+      if (!job || !job.issues || !job.issues.length || this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {
         ribbon.style.display = "none";
         return;
       }
@@ -2211,7 +2219,7 @@
       const ribbon = el("ma-squad-ribbon");
       const membersContainer = el("ma-squad-members");
       if (!ribbon || !membersContainer) return;
-      if (!job || !job.config || !job.config.agents.length) {
+      if (!job || !job.config || !job.config.agents.length || this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {
         ribbon.style.display = "none";
         return;
       }
@@ -2266,6 +2274,11 @@
     renderMultiAgentMetricsRibbon(job) {
       const metricsContainer = el("ma-metrics-ribbon");
       if (!metricsContainer || !job) return;
+      if (this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {
+        metricsContainer.style.display = "none";
+        return;
+      }
+      metricsContainer.style.display = "";
       metricsContainer.replaceChildren();
 
       const components = job.issues.filter(issue => issue.kind === (job.kind === "squad" ? "squad_member" : "component"));
