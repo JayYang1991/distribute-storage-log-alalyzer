@@ -150,6 +150,8 @@
       const acceptanceCard = el("ma-acceptance-card");
       const issuesPanel = el("ma-issues-panel");
       const inspectorPanel = el("ma-inspector-panel");
+      const guidanceCard = el("ma-guidance-card");
+      const logDataProcess = el("ma-log-data-process");
 
       const modal = el("modal-diagnosis");
       if (modal) {
@@ -172,6 +174,10 @@
         if (canvasGrid) canvasGrid.style.display = "none";
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
+        if (guidanceCard) guidanceCard.style.display = "none";
+        if (logDataProcess && (this.multiAgentJob?.log_analyses?.length || Object.keys(this.multiAgentJob?.materializations || {}).length)) {
+          logDataProcess.hidden = false;
+        }
       } else if (mode === "console") {
         if (panelReport) {
           panelReport.style.display = "none";
@@ -191,6 +197,7 @@
         }
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
+        if (guidanceCard) guidanceCard.style.display = "";
         if (this.multiAgentInspectorTab !== "terminal") {
           this.switchMultiAgentInspectorTab("terminal", true);
         }
@@ -212,6 +219,7 @@
         if (inspectorPanel) inspectorPanel.style.display = "";
         if (blackboardCard) blackboardCard.style.display = "";
         if (acceptanceCard && this.multiAgentJob?.kind === "squad") acceptanceCard.style.display = "";
+        if (guidanceCard) guidanceCard.style.display = "";
       }
     },
 
@@ -352,6 +360,11 @@
       if (evDetails) {
         if (!evDetails.id) evDetails.id = "report-sec-evidence";
         sections.push({ id: evDetails.id, title: "🔍 权威日志证据固化", level: 1 });
+      }
+
+      const logDataPanel = typeof el === "function" ? el("ma-log-data-process") : (typeof document !== "undefined" ? document.getElementById("ma-log-data-process") : null);
+      if (logDataPanel && !logDataPanel.hidden && logDataPanel.style?.display !== "none") {
+        sections.push({ id: "ma-log-data-process", title: "📎 大文件数据与分析过程", level: 1 });
       }
 
       if (sections.length === 0) {

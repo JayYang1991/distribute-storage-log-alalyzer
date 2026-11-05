@@ -175,6 +175,10 @@ function fixture() {
   register('ma-inspector-panel', new Element('section'));
   register('ma-blackboard-card', new Element('div'));
   register('ma-acceptance-card', new Element('section'));
+  register('ma-guidance-card', new Element('section'));
+  const logDataEl = register('ma-log-data-process', new Element('details'));
+  logDataEl.hidden = true;
+  register('ma-log-data-records', new Element('div'));
   register('btn-ma-view-report', new Element('button'));
   register('btn-ma-view-board', new Element('button'));
   register('btn-ma-view-console', new Element('button'));
@@ -242,6 +246,10 @@ function testCSSResponsiveRules() {
   assert.ok(css.includes('height: 100vh !important;'), 'style.css must define height 100vh for report mode');
   assert.ok(css.includes('width: 100vw !important;'), 'style.css must define width 100vw for report mode');
   assert.ok(css.includes('.ma-squad-task-markdown'), 'style.css must define .ma-squad-task-markdown');
+
+  // 报告模式下首屏释放空间与消除卡片嵌套
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode .sre-workbench-subtabs-bar'), 'style.css must hide .sre-workbench-subtabs-bar in report mode');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel'), 'style.css must style seamless report panel in report mode');
 
   // 字号变量体系与防溢出横向滚动
   assert.ok(css.includes('--report-font-size:'), 'style.css must define --report-font-size variable');
@@ -363,6 +371,14 @@ function testTOCExtractionAndHeadingNavigation() {
   items[1].onclick({ stopPropagation: () => {} });
   assert.ok(scrolled, 'Clicking TOC item must trigger scrollIntoView on target heading');
   assert.ok(items[1].classList.contains('active'), 'Clicked TOC item must have active class');
+
+  // When logDataPanel is visible, TOC should include it
+  const logDataEl = get('ma-log-data-process');
+  logDataEl.hidden = false;
+  const tocAsideWithLog = document.createElement('aside');
+  app.buildReportTOC(container, tocAsideWithLog);
+  const itemsWithLog = tocAsideWithLog.querySelectorAll('.ma-report-toc-item');
+  assert.ok(itemsWithLog.some(i => i.textContent.includes('大文件数据与分析过程')), 'TOC must include log data appendix when visible');
 
   console.log('✔ testTOCExtractionAndHeadingNavigation passed successfully!');
 }
@@ -499,15 +515,21 @@ function testReportModalAdaptiveHeight() {
   const modal = get('modal-diagnosis');
   const icon = get('icon-diag-maximize');
 
+  app.multiAgentJob = {
+    log_analyses: [{ result: {} }]
+  };
   app.multiAgentWorkbenchView = 'report';
   app.applyWorkbenchViewMode();
   assert.ok(modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must contain ma-modal-report-mode in report view');
   assert.ok(modal.classList.contains('maximized'), 'modal-diagnosis must be maximized in report view');
   assert.equal(icon.textContent, '🗗', 'icon-diag-maximize must show restore icon in report view');
+  assert.equal(get('ma-guidance-card').style.display, 'none', 'guidance-card should be hidden in report mode');
+  assert.equal(get('ma-log-data-process').hidden, false, 'log-data-process should be shown at bottom in report mode');
 
   app.multiAgentWorkbenchView = 'board';
   app.applyWorkbenchViewMode();
   assert.ok(!modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must remove ma-modal-report-mode in board view');
+  assert.equal(get('ma-guidance-card').style.display, '', 'guidance-card should be restored in board view');
 
   console.log('✔ testReportModalAdaptiveHeight passed successfully!');
 }

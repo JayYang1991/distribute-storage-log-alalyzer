@@ -1447,11 +1447,42 @@ tr:hover td {
   min-height: 0 !important;
 }
 
+#modal-diagnosis.ma-modal-report-mode #diag-view-multi-agent {
+  padding: 8px 16px 16px 16px !important;
+}
+
 #modal-diagnosis.ma-modal-report-mode #ma-subpane-active {
   height: 100% !important;
   flex: 1 !important;
   min-height: 0 !important;
   overflow-y: auto !important;
+}
+
+/* 报告模式首屏空间释放：隐藏非必要的内部子页签栏，减少顶部冗余层叠 */
+#modal-diagnosis.ma-modal-report-mode .sre-workbench-subtabs-bar {
+  display: none !important;
+}
+
+/* 消除框中框感：报告卡片无缝沉浸充满工作区 */
+#modal-diagnosis.ma-modal-report-mode .ma-final-report-immersive,
+#modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel {
+  border: none !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  margin-bottom: 20px !important;
+}
+
+#modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-panel > .card-header {
+  background: var(--bg-secondary) !important;
+  border: 1px solid var(--border-color) !important;
+  border-radius: var(--radius-sm) !important;
+  padding: 8px 14px !important;
+  margin-bottom: 12px !important;
+}
+
+#modal-diagnosis.ma-modal-report-mode #ma-final-diagnosis-body {
+  padding: 0 !important;
 }
 
 /* 22寸 / 24寸 (1080p, 1920×1080) 大屏适配 */
