@@ -1128,13 +1128,13 @@
 
       const isLong = (rawReport || "").length > 300 || (rawReport || "").split("\n").length > 8;
       if (contentEl) {
-        contentEl.classList.toggle("collapsed", isLong);
-        contentEl.style.maxHeight = isLong ? "280px" : "none";
+        contentEl.classList.remove("collapsed");
+        contentEl.style.maxHeight = "none";
       }
-      if (maskEl) maskEl.style.display = isLong ? "block" : "none";
+      if (maskEl) maskEl.style.display = "none";
       if (toggleBtn) {
         toggleBtn.style.display = isLong ? "inline-block" : "none";
-        toggleBtn.textContent = "展开完整报告 ▾";
+        toggleBtn.textContent = "折叠收起 ▴";
       }
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);

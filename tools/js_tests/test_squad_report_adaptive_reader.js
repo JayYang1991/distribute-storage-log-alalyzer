@@ -32,7 +32,6 @@ function fixture() {
       this._className = '';
       this.hidden = false;
       this.parent = null;
-      this.scrollWidth = 0;
       this.classList = {
         _set: new Set(),
         toggle(cls, val) {
@@ -76,7 +75,6 @@ function fixture() {
       this.children = [];
       this.append(...nodes);
     }
-    getBoundingClientRect() { return { width: this.scrollWidth || 0, height: 0 }; }
     scrollIntoView() { this.scrolled = true; }
     querySelectorAll(selector) {
       const match = [];
@@ -149,11 +147,10 @@ function fixture() {
   panel.append(wrapper);
 
   register('ma-final-verdict-badge', new Element('span'));
-  register('btn-toggle-report-mode', new Element('button'));
   register('modal-diagnosis', new Element('div'));
+  register('btn-toggle-report-mode', new Element('button'));
   register('btn-report-font-decrease', new Element('button'));
   register('btn-report-font-increase', new Element('button'));
-  register('btn-report-width-auto', new Element('button'));
   register('btn-report-width-narrow', new Element('button'));
   register('btn-report-width-wide', new Element('button'));
   register('btn-report-width-full', new Element('button'));
@@ -237,16 +234,14 @@ function testCSSResponsiveRules() {
   assert.ok(css.includes('.ma-report-toc-aside'), 'style.css must define .ma-report-toc-aside');
   assert.ok(css.includes('position: sticky;'), '.ma-report-toc-aside must be sticky');
 
-  // 视宽类 (含新自适应档位与 CSS 变量)
-  assert.ok(css.includes('.ma-report-width-auto'), 'style.css must define .ma-report-width-auto');
-  assert.ok(css.includes('--report-adaptive-width'), 'style.css must use --report-adaptive-width');
+  // 视宽三档类与模态高度自适应类
   assert.ok(css.includes('.ma-report-width-narrow'), 'style.css must define .ma-report-width-narrow');
   assert.ok(css.includes('.ma-report-width-wide'), 'style.css must define .ma-report-width-wide');
   assert.ok(css.includes('.ma-report-width-full'), 'style.css must define .ma-report-width-full');
   assert.ok(css.includes('max-width: 920px;'), '.ma-report-width-narrow must have 920px max-width');
   assert.ok(css.includes('max-width: 1380px;'), '.ma-report-width-wide must have 1380px max-width');
-  assert.ok(css.includes('ma-modal-report-mode'), 'style.css must define modal adaptive extension ma-modal-report-mode');
-  assert.ok(css.includes('--report-modal-adaptive-width'), 'style.css must use --report-modal-adaptive-width');
+  assert.ok(css.includes('ma-modal-report-mode'), 'style.css must define ma-modal-report-mode for adaptive height');
+  assert.ok(css.includes('.ma-squad-task-markdown'), 'style.css must define .ma-squad-task-markdown');
 
   // 字号变量体系与防溢出横向滚动
   assert.ok(css.includes('--report-font-size:'), 'style.css must define --report-font-size variable');
@@ -274,7 +269,6 @@ function testHTMLReaderStructure() {
   // 阅读器工具条
   assert.ok(html.includes('id="btn-report-font-decrease"'), 'index.html must have btn-report-font-decrease');
   assert.ok(html.includes('id="btn-report-font-increase"'), 'index.html must have btn-report-font-increase');
-  assert.ok(html.includes('id="btn-report-width-auto"'), 'index.html must have btn-report-width-auto');
   assert.ok(html.includes('id="btn-report-width-narrow"'), 'index.html must have btn-report-width-narrow');
   assert.ok(html.includes('id="btn-report-width-wide"'), 'index.html must have btn-report-width-wide');
   assert.ok(html.includes('id="btn-report-width-full"'), 'index.html must have btn-report-width-full');
@@ -294,16 +288,7 @@ function testHTMLReaderStructure() {
 function testReaderControlsAndPersistence() {
   const { app, get, localStorage } = fixture();
 
-  // (0) 默认模式应为 auto
-  assert.equal(app.getReportWidth(), 'auto', 'getReportWidth should default to auto when unset');
-
-  // (1) 视宽切换: auto -> narrow -> full -> wide -> auto
-  app.setReportWidth('auto');
-  assert.equal(app.reportReadingWidth, 'auto', 'reportReadingWidth should be auto');
-  assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-auto'), 'panel must have auto class');
-  assert.ok(get('btn-report-width-auto').classList.contains('active'), 'auto button should be active');
-  assert.equal(localStorage.getItem('diag_report_width'), 'auto', 'localStorage must persist auto width');
-
+  // (1) 视宽三档切换
   app.setReportWidth('narrow');
   assert.equal(app.reportReadingWidth, 'narrow', 'reportReadingWidth should be narrow');
   assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-narrow'), 'panel must have narrow class');
@@ -319,12 +304,6 @@ function testReaderControlsAndPersistence() {
   app.setReportWidth('wide');
   assert.equal(app.reportReadingWidth, 'wide', 'reportReadingWidth should be wide');
   assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-wide'), 'panel must have wide class');
-
-  // 重新切回 auto
-  app.setReportWidth('auto');
-  assert.equal(app.reportReadingWidth, 'auto', 'reportReadingWidth should return to auto');
-  assert.ok(get('ma-final-diagnosis-panel').classList.contains('ma-report-width-auto'), 'panel must have auto class');
-  assert.ok(get('btn-report-width-auto').classList.contains('active'), 'auto button should be active');
 
   // (2) 字号缩放
   app.adjustReportFontSize(1); // 13.5 + 1.5 = 15
@@ -493,23 +472,25 @@ function testSquadTaskDetailCollapsible() {
   const maskEl = get('ma-squad-task-result-mask');
   const toggleBtn = get('btn-toggle-squad-task-expand');
 
-  assert.ok(contentEl.classList.contains('collapsed'), 'Long report must initially be collapsed');
-  assert.equal(maskEl.style.display, 'block', 'Gradient mask must be shown');
+  // 默认基于实际内容自适应完全展开，不截断为 280px，保证一次完整展示
+  assert.ok(!contentEl.classList.contains('collapsed'), 'Long report must initially NOT be collapsed (auto height)');
+  assert.equal(contentEl.style.maxHeight, 'none', 'maxHeight should initially be none to show complete content');
+  assert.equal(maskEl.style.display, 'none', 'Mask should initially be hidden');
   assert.equal(toggleBtn.style.display, 'inline-block', 'Toggle button must be visible');
-  assert.equal(toggleBtn.textContent, '展开完整报告 ▾', 'Button text should be 展开完整报告 ▾');
-
-  // Toggle expand
-  app.toggleSquadTaskResultExpand();
-  assert.ok(!contentEl.classList.contains('collapsed'), 'After toggle, collapsed class should be removed');
-  assert.equal(contentEl.style.maxHeight, 'none', 'maxHeight should be none');
-  assert.equal(maskEl.style.display, 'none', 'Mask should be hidden');
   assert.equal(toggleBtn.textContent, '折叠收起 ▴', 'Button text should be 折叠收起 ▴');
 
-  // Toggle collapse
+  // 用户主动点击折叠
   app.toggleSquadTaskResultExpand();
-  assert.ok(contentEl.classList.contains('collapsed'), 'After second toggle, collapsed class should be restored');
-  assert.equal(contentEl.style.maxHeight, '280px', 'maxHeight should be 280px');
-  assert.equal(maskEl.style.display, 'block', 'Mask should be shown');
+  assert.ok(contentEl.classList.contains('collapsed'), 'After toggle, collapsed class should be added');
+  assert.equal(contentEl.style.maxHeight, '280px', 'maxHeight should be 280px when collapsed');
+  assert.equal(maskEl.style.display, 'block', 'Mask should be shown when collapsed');
+  assert.equal(toggleBtn.textContent, '展开完整报告 ▾', 'Button text should be 展开完整报告 ▾');
+
+  // 用户再次点击展开
+  app.toggleSquadTaskResultExpand();
+  assert.ok(!contentEl.classList.contains('collapsed'), 'After second toggle, collapsed class should be removed');
+  assert.equal(contentEl.style.maxHeight, 'none', 'maxHeight should be restored to none');
+  assert.equal(maskEl.style.display, 'none', 'Mask should be hidden again');
 
   // Test full window reader button
   let openedMode = null;
@@ -525,48 +506,20 @@ function testSquadTaskDetailCollapsible() {
   console.log('✔ testSquadTaskDetailCollapsible passed successfully!');
 }
 
-// 7. 内容自适应宽度测量与模态框动态延展看护
-function testAdaptiveWidthMeasurementAndScaling() {
-  const { app, document, get } = fixture();
-  const body = get('ma-final-diagnosis-body');
-  const panel = get('ma-final-diagnosis-panel');
+// 7. 诊断中心模态框报告模式高度自适应看护
+function testReportModalAdaptiveHeight() {
+  const { app, get } = fixture();
   const modal = get('modal-diagnosis');
-  body.replaceChildren();
 
-  // (1) 测试内容测量：加入一个超宽表格 (scrollWidth = 1500)
-  const table = document.createElement('table');
-  table.scrollWidth = 1500;
-  body.append(table);
-
-  // TOC 展开状态 (236px 侧边栏及间距) 下测量
-  app.reportTOCOpen = true;
-  get('ma-report-toc-container').style.display = 'block';
-  const widthWithTOC = app.measureOptimalReportWidth(body);
-  // 1500 + 236 (TOC) + 64 (padding) = 1800
-  assert.equal(widthWithTOC, 1800, 'Optimal width with TOC should include 236px TOC offset + 64px padding');
-
-  // TOC 折叠状态 (0px) 下测量
-  app.reportTOCOpen = false;
-  get('ma-report-toc-container').style.display = 'none';
-  const widthWithoutTOC = app.measureOptimalReportWidth(body);
-  // 1500 + 0 + 64 = 1564
-  assert.equal(widthWithoutTOC, 1564, 'Optimal width without TOC should omit TOC offset');
-
-  // (2) 测试 adjustReportAdaptiveWidth 动态向 panel 与 modal 注入 CSS 变量
-  app.adjustReportAdaptiveWidth();
-  assert.equal(panel.style.getPropertyValue('--report-adaptive-width'), '1564px', 'Panel should receive measured adaptive width');
-  assert.equal(modal.style.getPropertyValue('--report-modal-adaptive-width'), `${1564 + 48}px`, 'Modal should receive adaptive width with padding');
-
-  // (3) 测试 applyWorkbenchViewMode 在 report 模式下为 modal-diagnosis 附加 ma-modal-report-mode
   app.multiAgentWorkbenchView = 'report';
   app.applyWorkbenchViewMode();
-  assert.ok(modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must contain ma-modal-report-mode class in report view');
+  assert.ok(modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must contain ma-modal-report-mode in report view');
 
   app.multiAgentWorkbenchView = 'board';
   app.applyWorkbenchViewMode();
-  assert.ok(!modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must remove ma-modal-report-mode class in board view');
+  assert.ok(!modal.classList.contains('ma-modal-report-mode'), 'modal-diagnosis must remove ma-modal-report-mode in board view');
 
-  console.log('✔ testAdaptiveWidthMeasurementAndScaling passed successfully!');
+  console.log('✔ testReportModalAdaptiveHeight passed successfully!');
 }
 
 async function run() {
@@ -576,7 +529,7 @@ async function run() {
   testTOCExtractionAndHeadingNavigation();
   testFinalDiagnosisAdaptiveRender();
   testSquadTaskDetailCollapsible();
-  testAdaptiveWidthMeasurementAndScaling();
+  testReportModalAdaptiveHeight();
   console.log('🎉 All squad report adaptive reader tests passed successfully!');
 }
 
