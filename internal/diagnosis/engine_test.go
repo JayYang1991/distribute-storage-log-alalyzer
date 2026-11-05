@@ -356,13 +356,24 @@ func TestCheckpointTruncatedConsoleRetainsTimestamp(t *testing.T) {
 	if err != nil || run == nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 3; i++ {
+	// Verify that output up to 250KB is preserved without truncation (expanding beyond former 128KB cap)
+	for i := 0; i < 4; i++ {
+		if err = Checkpoint(j, run.ID, "builtin", "", "", strings.Repeat("a", 60000), 0, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if strings.Contains(run.Output, "[earlier output truncated]") {
+		t.Fatal("expected 240KB output to be fully preserved under 512KB cap without truncation")
+	}
+
+	// Now write additional chunks exceeding 512KB cap (total > 600KB)
+	for i := 0; i < 7; i++ {
 		if err = Checkpoint(j, run.ID, "builtin", "", "", strings.Repeat("x", 60000), 0, now); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if len(run.Output) > 128*1024 || !strings.HasPrefix(run.Output, "["+now.Format(console.TimeLayout)+"] [earlier output truncated] ") {
-		t.Fatal("truncated console lost timestamp or exceeded cap")
+	if len(run.Output) > 512*1024 || !strings.HasPrefix(run.Output, "["+now.Format(console.TimeLayout)+"] [earlier output truncated] ") {
+		t.Fatal("truncated console lost timestamp or exceeded 512KB cap")
 	}
 }
 

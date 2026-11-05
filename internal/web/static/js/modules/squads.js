@@ -227,7 +227,7 @@
 
     async openSquadWorkbench(id, preferredMode) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
-      this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null;
+      this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null; this.multiAgentUserSelectedRun = false;
       this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
       this.multiAgentPreferredView = preferredMode || null;
       if (preferredMode === 'report') {
@@ -279,6 +279,7 @@
       this.captureSquadDiscussionDraft();
       this.multiAgentDetailID = issueID;
       this.multiAgentSelectedRunID = null;
+      this.multiAgentUserSelectedRun = false;
       this.switchMultiAgentInspectorTab("thread", true);
       const input = el("ma-squad-discussion-input");
       if (!input) return;
@@ -1201,6 +1202,8 @@
     async retrySquadTask() {
       if (!this.squadTaskID) return;
       try {
+        this.multiAgentSelectedRunID = null;
+        this.multiAgentUserSelectedRun = false;
         await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/retry`, "POST", { guidance: el("ma-squad-resume-guidance")?.value?.trim() || "" });
         if (el("ma-squad-resume-guidance")) el("ma-squad-resume-guidance").value = "";
         await this.loadSquadTasks();
@@ -1210,6 +1213,8 @@
     async retrySquadStage(stageID) {
       if (!this.squadTaskID || !stageID) return;
       try {
+        this.multiAgentSelectedRunID = null;
+        this.multiAgentUserSelectedRun = false;
         await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/stages/${encodeURIComponent(stageID)}/retry`, "POST", {});
         await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
@@ -1218,6 +1223,8 @@
     async resumeSquadTask() {
       if (!this.squadTaskID) return;
       try {
+        this.multiAgentSelectedRunID = null;
+        this.multiAgentUserSelectedRun = false;
         await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/resume`, "POST", { guidance: el("ma-squad-resume-guidance").value.trim() });
         el("ma-squad-resume-guidance").value = ""; await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }

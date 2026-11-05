@@ -444,11 +444,41 @@ body {
 #ma-detail, #ma-events { white-space: pre-wrap; overflow-wrap: anywhere; }
 #ma-detail pre { max-height: 320px; overflow: auto; }
 .ma-terminal-block {
+  position: relative;
   margin: 10px 0 14px 0;
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
   background: var(--bg-card);
   overflow: hidden;
+}
+.ma-terminal-block pre.ma-agent-terminal {
+  max-height: 520px;
+  min-height: 260px;
+}
+.ma-terminal-scroll-hint {
+  position: absolute;
+  bottom: 44px;
+  right: 18px;
+  z-index: 10;
+  background: rgba(30, 41, 59, 0.92);
+  color: #38bdf8;
+  border: 1px solid rgba(56, 189, 248, 0.4);
+  padding: 4px 10px;
+  border-radius: 20px;
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.25);
+  display: none;
+  align-items: center;
+  gap: 4px;
+  backdrop-filter: blur(4px);
+  transition: all 0.2s ease;
+}
+.ma-terminal-scroll-hint:hover {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #0284c7;
 }
 .ma-terminal-summary {
   padding: 8px 12px;
@@ -467,7 +497,8 @@ body {
   font-family: Consolas, "Courier New", monospace !important;
   font-size: 12px !important;
   line-height: 1.5 !important;
-  max-height: 280px !important;
+  max-height: 520px;
+  min-height: 260px;
   overflow-y: auto !important;
   white-space: pre-wrap !important;
   word-break: break-all !important;

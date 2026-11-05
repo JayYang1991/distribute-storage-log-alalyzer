@@ -135,6 +135,7 @@
     multiAgentFilterAgentID: null,
     multiAgentEvidenceFilter: "all",
     multiAgentSelectedRunID: null,
+    multiAgentUserSelectedRun: false,
     multiAgentWorkbenchView: "board",
     multiAgentPreferredView: null,
     multiAgentTerminalFullscreen: false,
@@ -1062,6 +1063,7 @@
         node.onclick = () => {
           this.multiAgentDetailID = issue.id;
           this.multiAgentSelectedRunID = null;
+          this.multiAgentUserSelectedRun = false;
           // 若为已结束/已出交付结果的阶段，直达阶段诊断报告 Tab；否则重置自适应聚集
           if (issue.status === "done" || (issue.result && (issue.result.report || issue.result.summary))) {
             this.multiAgentInspectorTab = "findings";
@@ -2193,9 +2195,12 @@
       if (issue) {
         const isSquadRoot = job.kind === "squad" && issue.kind === "root";
         const runs = isSquadRoot ? (job.runs || []) : (job.runs || []).filter(run => run.issue_id === issue.id);
-        let activeRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+        let activeRun = null;
+        if (this.multiAgentUserSelectedRun && this.multiAgentSelectedRunID) {
+          activeRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+        }
         if (!activeRun) {
-          activeRun = runs.slice(-1)[0];
+          activeRun = runs.find(run => run.status === "running") || runs.slice(-1)[0];
         }
         if (!activeRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
           let triageOut = issue.triage_output;
@@ -2248,11 +2253,17 @@
             }
             if (terminalPre) {
               const outputText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
-              if (terminalPre.textContent !== outputText) {
-                const shouldScroll = terminalPre.scrollTop + terminalPre.clientHeight >= terminalPre.scrollHeight - 30 || isRunning;
-                terminalPre.textContent = outputText;
-                if (shouldScroll) {
+              const wasNearBottom = (terminalPre.scrollHeight - terminalPre.scrollTop - terminalPre.clientHeight) <= 40;
+              const scrollHint = detail.querySelector(".ma-terminal-scroll-hint");
+
+              if (terminalPre.dataset.rawText !== outputText) {
+                terminalPre.dataset.rawText = outputText;
+                this.applyTerminalFilter(terminalPre, outputText);
+                if (wasNearBottom) {
                   terminalPre.scrollTop = terminalPre.scrollHeight;
+                  if (scrollHint) scrollHint.style.display = "none";
+                } else if (isRunning && scrollHint) {
+                  scrollHint.style.display = "inline-flex";
                 }
               }
             }
@@ -2792,6 +2803,7 @@
       this.switchMultiAgentWorkbenchView("board");
       this.multiAgentDetailID = this.currentFinalDiagnosisIssueID;
       this.multiAgentSelectedRunID = null;
+      this.multiAgentUserSelectedRun = false;
       this.multiAgentUserTabSelected = false;
       document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === this.currentFinalDiagnosisIssueID));
       this.updateMultiAgentDAGRibbonActive();
@@ -2876,7 +2888,7 @@
           link.href = "javascript:void(0)";
           link.textContent = "查看对应 Issue";
           link.style.marginLeft = "6px";
-          link.onclick = () => { this.multiAgentDetailID = problem.issue_id; this.multiAgentSelectedRunID = null; this.renderMultiAgentDetail(true); };
+          link.onclick = () => { this.multiAgentDetailID = problem.issue_id; this.multiAgentSelectedRunID = null; this.multiAgentUserSelectedRun = false; this.renderMultiAgentDetail(true); };
           row.append(link);
           wrap.append(row);
         });
@@ -3052,6 +3064,7 @@
         card.onclick = () => {
           this.multiAgentDetailID = issue.id;
           this.multiAgentSelectedRunID = null;
+          this.multiAgentUserSelectedRun = false;
           // 若为已结束/已出交付结果的阶段，直达阶段诊断报告 Tab；否则重置自适应聚集
           if (issue.status === "done" || (issue.result && (issue.result.report || issue.result.summary))) {
             this.multiAgentInspectorTab = "findings";
@@ -3556,10 +3569,14 @@
 
       const isSquadRoot = job.kind === "squad" && issue.kind === "root";
       const runs = isSquadRoot ? (job.runs || []) : (job.runs || []).filter(run => run.issue_id === issue.id);
-      let selectedRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+      let selectedRun = null;
+      if (this.multiAgentUserSelectedRun && this.multiAgentSelectedRunID) {
+        selectedRun = runs.find(run => run.id === this.multiAgentSelectedRunID);
+      }
       if (!selectedRun) {
-        selectedRun = runs.slice(-1)[0];
+        selectedRun = runs.find(run => run.status === "running") || runs.slice(-1)[0];
         this.multiAgentSelectedRunID = selectedRun?.id || null;
+        this.multiAgentUserSelectedRun = false;
       }
       if (!selectedRun && (issue.kind === "root" || issue.phase === "triage" || issue.triage_output)) {
         let triageOut = issue.triage_output;
@@ -3882,6 +3899,7 @@
               rBtn.title = `Run ID: ${r.id} | 阶段: ${stageIssue ? stageIssue.title : "阶段任务"} | 开始时间: ${new Date(r.started_at).toLocaleTimeString()}`;
               rBtn.onclick = () => {
                 this.multiAgentSelectedRunID = r.id;
+                this.multiAgentUserSelectedRun = true;
                 this.renderMultiAgentDetail(true);
               };
               switcher.append(rBtn);
@@ -3914,6 +3932,7 @@
               pill.title = `Run ID: ${r.id} | 状态: ${r.status} | 开始时间: ${r.started_at || "未知"}${isRetry ? " [系统因前次异常自动重试]" : " [首次启动]"}`;
               pill.onclick = () => {
                 this.multiAgentSelectedRunID = r.id;
+                this.multiAgentUserSelectedRun = true;
                 this.renderMultiAgentDetail(true);
               };
               attemptBar.append(pill);
@@ -4049,6 +4068,24 @@
           const rawTerminalText = activeRun.output ? activeRun.output : (isRunning ? "Agent 正在启动并执行任务，等待第一批输出..." : "本次运行无标准控制台输出。");
           this.applyTerminalFilter(pre, rawTerminalText);
 
+          const scrollHint = document.createElement("button");
+          scrollHint.type = "button";
+          scrollHint.className = "ma-terminal-scroll-hint";
+          scrollHint.innerHTML = "<span>⬇️ 自动滚屏已暂停 (点击回到底部)</span>";
+          scrollHint.onclick = () => {
+            pre.scrollTop = pre.scrollHeight;
+            scrollHint.style.display = "none";
+          };
+
+          pre.onscroll = () => {
+            const isAtBottom = (pre.scrollHeight - pre.scrollTop - pre.clientHeight) <= 40;
+            if (isAtBottom) {
+              scrollHint.style.display = "none";
+            } else if (isRunning) {
+              scrollHint.style.display = "inline-flex";
+            }
+          };
+
           if (this.multiAgentTerminalFullscreen) {
             termContainer.classList.add("fullscreen");
           }
@@ -4059,7 +4096,7 @@
           const cleanLabel = activeRun.cleanup_status === "cleaned" ? "🧹 宿主机任务目录已安全回收 (无残留)" : (activeRun.cleanup_status === "cleaning" ? "⏳ 正在回收临时任务目录..." : (activeRun.cleanup_status === "cleanup_failed" ? "⚠️ 目录回收告警: " + (activeRun.cleanup_error || "") : ""));
           auditFooter.innerHTML = `<span>Token 消耗: <strong>${activeRun.usage?.total_tokens || "未提供"}</strong></span> <span style="color: ${activeRun.cleanup_status === 'cleaned' ? '#059669' : '#d97706'};">${cleanLabel}</span>`;
 
-          termContainer.append(termBar, pre, auditFooter);
+          termContainer.append(termBar, pre, scrollHint, auditFooter);
           detail.append(termContainer);
 
           requestAnimationFrame(() => {

@@ -36,8 +36,9 @@ function fixture() {
     querySelectorAll(selector) {
       const match = node => {
         if (!node) return false;
-        if (selector.startsWith('.')) {
-          const cls = selector.slice(1);
+        if (selector.includes('.')) {
+          const [tag, cls] = selector.split('.');
+          if (tag && node.tag !== tag) return false;
           return (node.className || '').split(/\s+/).includes(cls);
         }
         return node.tag === selector;
@@ -93,6 +94,7 @@ function fixture() {
   for (const name of ['setMultiAgentWorkbenchMode', 'updateMultiAgentCurrentJobBar', 'setMultiAgentMessage', 'renderMultiAgentSquadRibbon', 'renderMultiAgentMetricsRibbon', 'renderMultiAgentDAGRibbon', 'renderMultiAgentLogData']) {
     app[name] = () => {};
   }
+  const realUpdateMultiAgentLiveProgress = app.updateMultiAgentLiveProgress;
   app.updateMultiAgentDAGRibbonActive = () => {};
   app.updateMultiAgentLiveProgress = () => {};
   app.showNotification = () => {};
@@ -119,11 +121,11 @@ function fixture() {
     ]
   };
 
-  return { app, document, get: id => document.getElementById(id) };
+  return { app, document, get: id => document.getElementById(id), realUpdateMultiAgentLiveProgress };
 }
 
 async function run() {
-  const { app, get } = fixture();
+  const { app, get, realUpdateMultiAgentLiveProgress } = fixture();
 
   // 1. Inspect root issue console
   app.multiAgentDetailID = 'issue-root';
@@ -189,6 +191,58 @@ async function run() {
   // Verify that prompt content extracted does not include header timestamp or generation time
   const extracted = app.extractDispatchedPrompt(app.multiAgentJob.runs[2].output, app.multiAgentJob.issues[2], app.multiAgentJob);
   assert.equal(extracted, 'Prompt content with deliverables', 'Extracted prompt should be pure content without generation time header');
+
+  // 4. Test retry auto-tracking & no stickiness to older failed runs
+  app.multiAgentDetailID = 'stage-2';
+  app.multiAgentJob.runs[1].status = 'failed';
+  app.multiAgentJob.runs.push({
+    id: 'run-retry-stage-2',
+    issue_id: 'stage-2',
+    status: 'running',
+    started_at: new Date().toISOString(),
+    output: 'Attempt 2: running new analysis...'
+  });
+  app.multiAgentUserSelectedRun = false;
+  app.renderMultiAgentDetail(true);
+  assert.equal(app.multiAgentSelectedRunID, 'run-retry-stage-2', 'Should automatically track newest running retry run, not sticky to old failed run');
+
+  // 5. Test retry actions explicitly reset sticky selection state
+  app.multiAgentUserSelectedRun = true;
+  app.multiAgentSelectedRunID = 'run-2';
+  app.squadTaskID = 'squad-job-1';
+  app.multiAgentRequest = async () => ({ ok: true });
+  app.loadSquadTasks = async () => {};
+  await app.retrySquadStage('stage-2');
+  assert.equal(app.multiAgentSelectedRunID, null, 'retrySquadStage must reset multiAgentSelectedRunID');
+  assert.equal(app.multiAgentUserSelectedRun, false, 'retrySquadStage must reset multiAgentUserSelectedRun');
+
+  await app.retrySquadTask();
+  assert.equal(app.multiAgentSelectedRunID, null, 'retrySquadTask must reset multiAgentSelectedRunID');
+  assert.equal(app.multiAgentUserSelectedRun, false, 'retrySquadTask must reset multiAgentUserSelectedRun');
+
+  // 6. Test live progress smooth scroll protection (no auto-scroll hijack when reading earlier history)
+  app.multiAgentInspectorTab = 'terminal';
+  app.renderMultiAgentDetail(true);
+  const termPre = detail.querySelector('.ma-agent-terminal');
+  assert.ok(termPre, 'Terminal pre must exist');
+
+  // Case 6A: User scrolled up (e.g. at line 0, 800px away from bottom) -> must NOT jump to bottom
+  termPre.scrollTop = 0;
+  termPre.clientHeight = 200;
+  termPre.scrollHeight = 1000;
+  termPre.dataset.rawText = 'Old output';
+  app.multiAgentJob.runs[3].output = 'Attempt 2: new stream output received';
+  realUpdateMultiAgentLiveProgress.call(app, app.multiAgentJob);
+  assert.equal(termPre.scrollTop, 0, 'Scroll position must remain at 0 while user is reading upper content');
+
+  // Case 6B: User was near bottom (e.g. 20px <= 40px away) -> should auto-follow to bottom
+  termPre.scrollTop = 790;
+  termPre.clientHeight = 200;
+  termPre.scrollHeight = 1000;
+  termPre.dataset.rawText = 'Earlier output';
+  app.multiAgentJob.runs[3].output = 'Attempt 2: streaming even more output';
+  realUpdateMultiAgentLiveProgress.call(app, app.multiAgentJob);
+  assert.equal(termPre.scrollTop, termPre.scrollHeight, 'Scroll position must follow to bottom when user is near bottom');
 
   console.log('✔ All squad console clarity regression tests passed!');
 }
