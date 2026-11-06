@@ -471,3 +471,143 @@ bash tools/build_agent_cli.sh
 1. **专有术语词典 (Glossary)**：在【AI 知识与模型配置】中录入专有名词（如 `OSD`、`Split-Brain`、`XFS_FSHUTDOWN`）。系统在单文件推演与多 Agent 提示词生成时自动匹配术语，动态注入中英文定义与专家处置建议。
 2. **误报消噪白名单 (Noise Shield)**：在【误报消噪白名单】中录入常规健康探针日志、心跳重试等已知良性模式。诊断引擎在预处理与特征匹配阶段自动执行物理过滤，防止噪声日志污染系统健康分。
 3. **LogKB 源码级知识卡片 (`logkb.card/v1`)**：使用 `tools/logkb` 静态分析被测系统源码提取日志点，导出为标准知识卡片并放入 Manager 数据目录 `data/logkb/`。多 Agent 在排查中可调用受控工具 `search_diagnostic_knowledge`，实现“日志输出行 ➔ 源码触发条件 ➔ 候选故障诱因 ➔ 恢复建议”的秒级穿透检索。
+
+---
+
+## 4、日志向量知识库 (LogKB) 使用与依赖指南
+
+`logkb`（位于 `tools/logkb`）是系统中完全独立的子模块与命令行工具。它面向大型生产源码仓库（百万行级 C/C++、Go 等），负责静态提取日志调用与分支上下文，借助大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片（`logkb.card/v1`），并打包为高可移植的离线向量知识库包（`logkb.bundle/v1`）。
+
+---
+
+### 4.1 前置依赖与各阶段依赖边界
+
+LogKB 采用阶段化设计，**不同操作阶段对外部组件的依赖严格解耦**：
+
+| 阶段 / 核心命令 | 是否需要 Qdrant 向量库？ | 是否需要 LLM 分析模型？ | 是否需要 Embedding 服务？ | 是否需要源码仓库？ | 适用环境 |
+|---|:---:|:---:|:---:|:---:|---|
+| **代码日志扫描 (`scan`)** | ❌ 否 | ❌ 否 | ❌ 否 | **✅ 是** | 构建机 / 开发环境 |
+| **知识库全量构建 (`build`)** | ❌ 否 | **✅ 是** | **✅ 是** | **✅ 是** | 构建机 / 编译发布集群 |
+| **打包导出离线包 (`export`)** | ❌ 否 | ❌ 否 | ❌ 否 | ❌ 否 | 构建机 |
+| **离线完整性校验 (`verify`)** | ❌ 否 | ❌ 否 | ❌ 否 | ❌ 否 | 任意环境 (纯离线) |
+| **向量库暂存导入 (`import`)** | **✅ 是** | ❌ 否 | ❌ 否 | ❌ 否 | 现场机 / 诊断服务器 |
+| **原子切换别名 (`activate`)** | **✅ 是** | ❌ 否 | ❌ 否 | ❌ 否 | 现场机 / 诊断服务器 |
+| **现场故障日志检索 (`query`)** | **✅ 是** | ❌ 否 | **✅ 是** (仅将查询转向量) | ❌ 否 (卡片自含源码切片) | 现场机 / 诊断服务器 |
+
+> 💡 **依赖核心原则**：
+> 1. **构建侧不需要 Qdrant**：在开发和构建机器上扫描、分析与导出时，完全无需安装或启动 Qdrant 数据库；导出的知识库包中已预先计算并包含了全部多维稠密向量。
+> 2. **诊断检索侧不需要源码与 LLM 分析大模型**：知识卡片内置了带哈希的代码片段与推演结论，现场只需 Qdrant 和轻量 Embedding 服务（用于查询文本向量化），即可在无源码、无外网的环境下完成毫秒级证据检索。
+
+---
+
+### 4.2 外部依赖服务准备
+
+#### 1. Qdrant 向量数据库（仅导入与查询阶段需要）
+- **版本要求**：Qdrant `v1.8.x ~ v1.12.x`
+- **Docker 极简启动（推荐）**：
+  ```bash
+  docker run -d --name qdrant \
+    -p 6333:6333 -p 6334:6334 \
+    -v $(pwd)/qdrant_storage:/qdrant/storage:z \
+    qdrant/qdrant:v1.11.0
+  ```
+- **验证连通性**：`curl http://127.0.0.1:6333/`，返回版本 JSON 即表示就绪。
+
+#### 2. Embedding 向量服务（构建阶段与现场查询阶段需要）
+- 支持任何兼容 OpenAI `/v1/embeddings` 接口的服务（如 OpenAI `text-embedding-3-small`、私网部署的 bge/qwen 等模型）；
+- **离线/现场推荐方案：Ollama（纯 CPU 流畅运行）**：
+  Embedding 模型仅约数百兆，**纯 CPU 运算单次向量推理仅需 10~30ms，完全无需 GPU 显卡**：
+  ```bash
+  # 启动 Ollama 并拉取嵌入模型
+  ollama run bge-m3:latest
+  # 验证接口响应
+  curl http://localhost:11434/v1/embeddings \
+    -H "Content-Type: application/json" \
+    -d '{"model": "bge-m3", "input": "test log"}'
+  ```
+
+#### 3. LLM 结构化分析模型（仅构建阶段需要）
+- 兼容标准 OpenAI 聊天接口（`/v1/chat/completions`）；
+- 推荐使用具备较强代码理解与 JSON 遵循能力的大模型，设置 `temperature: 0`。
+
+---
+
+### 4.3 编译与安装
+
+在仓库根目录下执行构建脚本，一键编译并打包跨平台发布产物：
+
+```bash
+bash tools/build_logkb.sh
+```
+
+脚本将在 `dist/logkb/` 目录下生成各平台独立二进制及配置样本：
+- `dist/logkb/linux-amd64/bin/logkb`
+- `dist/logkb/linux-arm64/bin/logkb`
+- `dist/logkb/windows-amd64/bin/logkb.exe`
+
+---
+
+### 4.4 全流程使用步骤 (Step-by-Step)
+
+#### 步骤 1：环境与配置文件自检 (`doctor`)
+准备构建配置文件 `configs/build.json`（指定目标 Git 仓库路径、分析模型与 Embedding 端点），执行预检：
+```bash
+./bin/logkb doctor --config configs/build.json
+```
+系统将检查 Git 提交对象、模型连通性、上下文窗口及 Embedding 向量空间一致性。
+
+#### 步骤 2：源码日志点盘点提取 (`scan`)
+快速扫描源码仓库，识别所有符合特征的日志调用并生成统计清单：
+```bash
+./bin/logkb scan --config configs/build.json
+```
+
+#### 步骤 3：构建知识卡片与向量 (`build`)
+启动流水线，收集代码上下文分支、驱动模型分析并生成卡片与向量（支持随时中断与断点续跑）：
+```bash
+# 启动构建流水线 (支持指定并发数)
+./bin/logkb build --config configs/build.json --concurrency 4
+
+# 查看当前构建进度与 Token 预算消耗
+./bin/logkb status --config configs/build.json
+
+# (可选) 意外中断后恢复构建
+./bin/logkb resume --config configs/build.json
+```
+
+#### 步骤 4：打包导出可移植知识库 (`export`)
+构建完成后，将生成的内容打包为可离线发布的压缩包：
+```bash
+./bin/logkb export --config configs/build.json --output dist/storage-logkb-v1.tar.gz
+```
+
+#### 步骤 5：离线安全校验 (`verify`)
+在任意机器（无需源码和模型）上检验知识库包的完整性与 Schema 合规性：
+```bash
+./bin/logkb verify --bundle dist/storage-logkb-v1.tar.gz
+```
+
+#### 步骤 6：导入 Qdrant 暂存集合 (`import`)
+将知识库包中的全量卡片和双稠密向量导入诊断环境的 Qdrant 实例：
+```bash
+./bin/logkb import --config configs/query.json --bundle dist/storage-logkb-v1.tar.gz
+```
+
+#### 步骤 7：原子切换生效 (`activate`)
+将新导入的知识库版本原子切换为当前生效别名（Active Alias）：
+```bash
+./bin/logkb activate --config configs/query.json --generation <GENERATION_ID>
+```
+
+#### 步骤 8：现场日志检索与根因证据排查 (`query`)
+运维人员或诊断系统输入生产环境中的具体报错日志，秒级返回精准匹配的源码位置、直接触发条件及候选根因：
+```bash
+# 按单行日志检索 Top-3 候选根因
+./bin/logkb query --config configs/query.json \
+  --text "replica write failed on node storage-02: timeout" \
+  --top-k 3 --json
+
+# 或直接读取异常日志文件批量检索
+./bin/logkb query --config configs/query.json \
+  --log-file /path/to/panic.log --top-k 5
+```
