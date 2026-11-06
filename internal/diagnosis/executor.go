@@ -59,8 +59,10 @@ type Task struct {
 	ValidateResult        func(model.DiagnosisFinding) error `json:"-"`
 	Blackboard            model.IncidentBlackboard           `json:"blackboard"`
 	HumanGuidance         []model.DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
-	MaxRetries            int                                `json:"max_retries,omitempty"`
-	FileAccess            *model.ComponentFileAccess         `json:"file_access,omitempty"`
+	MaxRetries              int                                `json:"max_retries,omitempty"`
+	MaxPrefetchSingleFileMB int                                `json:"max_prefetch_single_file_mb,omitempty"`
+	MaxPrefetchTotalMB      int                                `json:"max_prefetch_total_mb,omitempty"`
+	FileAccess              *model.ComponentFileAccess         `json:"file_access,omitempty"`
 	ConfiguredFiles       []string                           `json:"configured_files,omitempty"`
 	LocalInputs           []model.MaterializationManifest    `json:"local_inputs,omitempty"`
 	UnmaterializedFiles   []string                           `json:"unmaterialized_files,omitempty"`
@@ -78,7 +80,7 @@ type IssueReport struct {
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries()}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
 	t.InferenceBudgetPolicy = j.Config.InferenceBudget
 	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)

@@ -4495,6 +4495,8 @@
       if (el("ma-tool-metadata-max")) cfg.tool_budget_metadata_max = Number(el("ma-tool-metadata-max").value || 50);
       if (el("ma-tool-collab-max")) cfg.tool_budget_collaboration_max = Number(el("ma-tool-collab-max").value || 15);
       if (el("ma-max-evidence")) cfg.max_evidence_per_job = Number(el("ma-max-evidence").value || 1000);
+      if (el("ma-log-prefetch-single-file-mb")) cfg.max_prefetch_single_file_mb = Number(el("ma-log-prefetch-single-file-mb").value || 100);
+      if (el("ma-log-prefetch-total-mb")) cfg.max_prefetch_total_mb = Number(el("ma-log-prefetch-total-mb").value || 500);
       if (el("ma-react-max-steps")) {
         cfg.react_policy = {
           max_steps_per_slice: Number(el("ma-react-max-steps").value || 20),
@@ -4597,6 +4599,51 @@
       }
     },
 
+    applyLogPrefetchPreset(presetKey) {
+      const presets = {
+        light: { single: 50, total: 200 },
+        standard: { single: 100, total: 500 },
+        heavy: { single: 256, total: 1500 }
+      };
+      const p = presets[presetKey] || presets.standard;
+      const singleEl = el("ma-log-prefetch-single-file-mb");
+      const totalEl = el("ma-log-prefetch-total-mb");
+      if (singleEl) singleEl.value = p.single;
+      if (totalEl) totalEl.value = p.total;
+      this.validateLogPrefetchBudgets();
+      this.markMultiAgentConfigDirty();
+      if (typeof this.showNotification === "function") {
+        const labels = { light: "轻量节能 (50M/200M)", standard: "推荐标准 (100M/500M)", heavy: "深度海量 (256M/1.5G)" };
+        this.showNotification(`已应用日志下载配额预设：${labels[presetKey] || presetKey}`, "success");
+      }
+    },
+
+    validateLogPrefetchBudgets() {
+      const singleEl = el("ma-log-prefetch-single-file-mb");
+      const totalEl = el("ma-log-prefetch-total-mb");
+      const hintEl = el("ma-log-prefetch-hint");
+      if (!singleEl || !totalEl || !hintEl) return true;
+      const single = Number(singleEl.value || 100);
+      const total = Number(totalEl.value || 500);
+      let isValid = true;
+      if (single > total) {
+        isValid = false;
+        singleEl.style.borderColor = "#ef4444";
+        totalEl.style.borderColor = "#ef4444";
+        hintEl.innerHTML = `<span style="color: #f87171; font-weight: 600;">⚠️ 约束冲突：单文件上限 (${single} MiB) 不能超过累计总上限 (${total} MiB)</span>`;
+      } else if (single < 10 || total < 50) {
+        isValid = false;
+        if (single < 10) singleEl.style.borderColor = "#f59e0b";
+        if (total < 50) totalEl.style.borderColor = "#f59e0b";
+        hintEl.innerHTML = `<span style="color: #fbbf24;">⚠️ 配额过小：单文件至少 10 MiB，累计总额至少 50 MiB</span>`;
+      } else {
+        singleEl.style.borderColor = "";
+        totalEl.style.borderColor = "";
+        hintEl.innerHTML = `单文件上限 <strong>${single} MiB</strong> ≤ 累计总额 <strong>${total} MiB</strong>；超限自动降级为平台检索 (mode=platform)。`;
+      }
+      return isValid;
+    },
+
     async discardMultiAgentConfigChanges() {
       if (!this.multiAgentConfigDirty) return;
       this.multiAgentConfigDirty = false;
@@ -4647,6 +4694,9 @@
       if (el("ma-tool-metadata-max")) el("ma-tool-metadata-max").value = cfg.tool_budget_metadata_max || 50;
       if (el("ma-tool-collab-max")) el("ma-tool-collab-max").value = cfg.tool_budget_collaboration_max || 15;
       if (el("ma-max-evidence")) el("ma-max-evidence").value = cfg.max_evidence_per_job || 1000;
+      if (el("ma-log-prefetch-single-file-mb")) el("ma-log-prefetch-single-file-mb").value = cfg.max_prefetch_single_file_mb || 100;
+      if (el("ma-log-prefetch-total-mb")) el("ma-log-prefetch-total-mb").value = cfg.max_prefetch_total_mb || 500;
+      this.validateLogPrefetchBudgets();
       const reactPol = cfg.react_policy || {};
       if (el("ma-react-max-steps")) el("ma-react-max-steps").value = reactPol.max_steps_per_slice || 20;
       if (el("ma-react-soft-deadline")) el("ma-react-soft-deadline").value = reactPol.soft_deadline_warn_steps || 2;
@@ -6462,6 +6512,10 @@
       if (this.multiAgentPublishing) return;
       if (!el("ma-agent-editor").hidden) { el("ma-admin-message").textContent = "请先添加 / 保存正在编辑的 Agent，或取消编辑后再发布配置。"; return; }
       this.captureMultiAgentPolicy();
+      if (!this.validateLogPrefetchBudgets()) {
+        if (el("ma-admin-message")) el("ma-admin-message").textContent = "日志物化与下载配额配置有误：单文件上限不能大于累计总额，且需在有效范围内，请修正后重试。";
+        return;
+      }
       if (this.multiAgentConfig.agents.length && !this.multiAgentConfig.sre_agent_id) { el("ma-admin-message").textContent = "请至少添加一个 Agent，并选择 SRE 汇总 Agent。"; return; }
       const syncButtons = [
         el("ma-publish-config"),

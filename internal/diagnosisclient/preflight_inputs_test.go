@@ -116,3 +116,89 @@ func TestPrefetchRejectsGrowingManifestBeforeContentDownload(t *testing.T) {
 		t.Fatal("manifest exceeded cap or began download")
 	}
 }
+
+func TestPrefetchCustomLimitsBoundaries(t *testing.T) {
+	singleLimit := int64(100 << 20)
+	totalLimit := int64(500 << 20)
+	for _, test := range []struct {
+		size, used int64
+		want       bool
+	}{
+		{100 << 20, 0, true},
+		{(100 << 20) + 1, 0, false},
+		{50 << 20, 450 << 20, true},
+		{50 << 20, (450 << 20) + 1, false},
+		{0, 500 << 20, true},
+		{1, 500 << 20, false},
+		{-1, 0, false},
+		{1, -1, false},
+	} {
+		if got := fitsPrefetchLimits(test.size, test.used, singleLimit, totalLimit); got != test.want {
+			t.Fatalf("size=%d used=%d allowed=%v, want=%v", test.size, test.used, got, test.want)
+		}
+	}
+}
+
+func TestPrefetchEnforcesConfiguredSingleFileLimit(t *testing.T) {
+	const size int64 = 65 << 20
+	hash := sha256.New()
+	_, _ = io.CopyN(hash, zeros{}, size)
+	digest := hex.EncodeToString(hash.Sum(nil))
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: "storage/osd.log", Size: size}}})
+		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			json.NewEncoder(w).Encode(model.MaterializationManifest{MaterializationID: "mat-osd", FileID: "storage/osd.log", LocalRelativePath: "inputs/storage/osd.log", ContentSize: size, ContentSHA256: digest})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			_, _ = io.CopyN(w, zeros{}, size)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	// 1. Single file limit = 50 MiB, file size = 65 MiB -> should be rejected
+	ws1, err := NewTaskWorkspace(t.TempDir(), "runtime", "job1", "issue1", "run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	var logs1 strings.Builder
+	c.preMaterializeConfiguredInputs(context.Background(), diagnosis.Task{
+		JobID:                   "job1",
+		Run:                     model.DiagnosisRun{ID: "run1"},
+		ConfiguredFiles:         []string{"storage/**"},
+		MaxPrefetchSingleFileMB: 50,
+		MaxPrefetchTotalMB:      500,
+	}, NewTaskBroker(c, ws1), func(s string) { logs1.WriteString(s) })
+
+	if _, err := os.Stat(ws1.RootDir + "/inputs/storage/osd.log"); err == nil {
+		t.Fatalf("expected 65 MiB file to NOT be downloaded when single limit is 50 MiB, logs=%s", logs1.String())
+	}
+	if !strings.Contains(logs1.String(), "超出单文件预下载上限 (50 MiB)") {
+		t.Fatalf("expected log to indicate single file limit exceeded, got logs:\n%s", logs1.String())
+	}
+
+	// 2. Single file limit = 100 MiB, file size = 65 MiB -> should be downloaded
+	ws2, err := NewTaskWorkspace(t.TempDir(), "runtime", "job2", "issue2", "run2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var logs2 strings.Builder
+	c.preMaterializeConfiguredInputs(context.Background(), diagnosis.Task{
+		JobID:                   "job2",
+		Run:                     model.DiagnosisRun{ID: "run2"},
+		ConfiguredFiles:         []string{"storage/**"},
+		MaxPrefetchSingleFileMB: 100,
+		MaxPrefetchTotalMB:      500,
+	}, NewTaskBroker(c, ws2), func(s string) { logs2.WriteString(s) })
+
+	info, err := os.Stat(ws2.RootDir + "/inputs/storage/osd.log")
+	if err != nil || info.Size() != size {
+		t.Fatalf("expected 65 MiB file to be downloaded when single limit is 100 MiB: %v, logs=%s", err, logs2.String())
+	}
+	if !strings.Contains(logs2.String(), "单文件上限 100 MiB") || !strings.Contains(logs2.String(), "本次累计预下载上限 500 MiB") {
+		t.Fatalf("expected log to display configured limits, got logs:\n%s", logs2.String())
+	}
+}

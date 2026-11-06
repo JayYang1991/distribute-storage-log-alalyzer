@@ -417,3 +417,17 @@ func TestJavaScript_ReportScrollAndTOCNavigation(t *testing.T) {
 	}
 	t.Logf("✔ 诊断报告滚动与TOC精准跳转看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_LogDownloadBudgetUI 看护日志物化与预下载配额治理界面DOM完整性、回填、预设模板切换与跨字段约束校验
+func TestJavaScript_LogDownloadBudgetUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_log_download_budget_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志下载配额治理界面看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志下载配额治理界面看护测试 100%% 通过:\n%s", string(output))
+}

@@ -100,6 +100,15 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.MaxEvidencePerJob != 0 && (cfg.MaxEvidencePerJob < 50 || cfg.MaxEvidencePerJob > 10000) {
 		return errors.New("max_evidence_per_job must be 0 (default 1000) or 50..10000")
 	}
+	if cfg.MaxPrefetchSingleFileMB < 0 || (cfg.MaxPrefetchSingleFileMB != 0 && (cfg.MaxPrefetchSingleFileMB < 10 || cfg.MaxPrefetchSingleFileMB > 2048)) {
+		return errors.New("max_prefetch_single_file_mb must be 0 (default 100) or 10..2048")
+	}
+	if cfg.MaxPrefetchTotalMB < 0 || (cfg.MaxPrefetchTotalMB != 0 && (cfg.MaxPrefetchTotalMB < 50 || cfg.MaxPrefetchTotalMB > 10240)) {
+		return errors.New("max_prefetch_total_mb must be 0 (default 500) or 50..10240")
+	}
+	if cfg.GetMaxPrefetchSingleFileMB() > cfg.GetMaxPrefetchTotalMB() {
+		return errors.New("max_prefetch_single_file_mb cannot exceed max_prefetch_total_mb")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {

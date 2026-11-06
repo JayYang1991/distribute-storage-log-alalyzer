@@ -1237,8 +1237,37 @@
                         </div>
                       </div>
 
-                      <!-- 组 4: 🧠 ReAct 推演与自愈引擎 (ReAct Engine) -->
-                      <div class="card ma-policy-group-card" style="border-left: 3px solid #8b5cf6; grid-column: span 3;">
+                      <!-- 组 4: 📦 日志物化与下载配额 -->
+                      <div class="card ma-policy-group-card" style="border-left: 3px solid #06b6d4;">
+                        <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 4px;">
+                          <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #06b6d4;">📦 日志物化与下载配额 (Materialization)</h5>
+                          <span class="badge" style="background: rgba(6, 182, 212, 0.15); color: #22d3ee; font-size: 10px;">防磁盘溢出</span>
+                        </div>
+                        <div class="card-body" style="padding: 12px; display: flex; flex-direction: column; gap: 8px;">
+                          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 2px;">
+                            <span style="font-size: 11px; color: var(--text-muted);">快速预设：</span>
+                            <div class="btn-group btn-group-sm" role="group" aria-label="日志下载配额预设">
+                              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyLogPrefetchPreset('light')" title="轻量模式: 单文件 50 MiB, 累计总额 200 MiB" style="padding: 1px 6px; font-size: 10.5px;">轻量 200M</button>
+                              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyLogPrefetchPreset('standard')" title="推荐标准: 单文件 100 MiB, 累计总额 500 MiB" style="padding: 1px 6px; font-size: 10.5px;">标准 500M</button>
+                              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyLogPrefetchPreset('heavy')" title="大容量: 单文件 256 MiB, 累计总额 1500 MiB" style="padding: 1px 6px; font-size: 10.5px;">深度 1.5G</button>
+                            </div>
+                          </div>
+                          <label class="ma-field" style="margin: 0;" title="单个日志文件允许预下载到 Agent 本地沙箱 inputs/ 目录的最大体积（默认 100 MiB，允许 10..2048 MiB）。超限文件将保留在服务端，由 Agent 通过平台工具按需检索。">
+                            <span>单文件下载上限 (MiB)<span class="field-help-tip" title="单个日志文件允许预下载到本地沙箱的最大体积（默认 100 MiB，允许 10..2048 MiB）。">ℹ️</span></span>
+                            <input id="ma-log-prefetch-single-file-mb" class="form-control" type="number" min="10" max="2048" step="10" value="100" oninput="app.validateLogPrefetchBudgets()" onchange="app.markMultiAgentConfigDirty()" title="单个日志文件下载上限（默认 100 MiB）">
+                          </label>
+                          <label class="ma-field" style="margin: 0;" title="单次任务执行前，允许预下载到客户端本地 inputs/ 目录的全部日志文件累计总大小上限（默认 500 MiB，允许 50..10240 MiB）。防止海量日志打满宿主机磁盘。">
+                            <span>累计下载总上限 (MiB)<span class="field-help-tip" title="单次任务所有匹配日志累计预下载总大小上限（默认 500 MiB，允许 50..10240 MiB）。">ℹ️</span></span>
+                            <input id="ma-log-prefetch-total-mb" class="form-control" type="number" min="50" max="10240" step="50" value="500" oninput="app.validateLogPrefetchBudgets()" onchange="app.markMultiAgentConfigDirty()" title="累计预下载总上限（默认 500 MiB）">
+                          </label>
+                          <div id="ma-log-prefetch-hint" style="font-size: 11px; color: var(--text-muted); margin-top: 2px; line-height: 1.4;">
+                            单文件上限 ≤ 累计总上限；超限自动降级为平台检索 (mode=platform) 或窗口切片。
+                          </div>
+                        </div>
+                      </div>
+
+                      <!-- 组 5: 🧠 ReAct 推演与自愈引擎 (ReAct Engine) -->
+                      <div class="card ma-policy-group-card" style="border-left: 3px solid #8b5cf6; grid-column: 1 / -1;">
                         <div class="card-header" style="padding: 8px 12px; border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                           <div style="display: flex; align-items: center; gap: 8px;">
                             <h5 class="card-title" style="font-size: 12.5px; margin: 0; color: #a78bfa;">🧠 ReAct 推演与自愈引擎 (ReAct Engine)</h5>

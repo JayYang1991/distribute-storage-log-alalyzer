@@ -27,6 +27,8 @@ type DiagnosisConfig struct {
 	ToolBudgetMetadataMax      int                    `json:"tool_budget_metadata_max,omitempty"`
 	ToolBudgetCollaborationMax int                    `json:"tool_budget_collaboration_max,omitempty"`
 	MaxEvidencePerJob          int                    `json:"max_evidence_per_job,omitempty"`
+	MaxPrefetchSingleFileMB    int                    `json:"max_prefetch_single_file_mb,omitempty"`
+	MaxPrefetchTotalMB         int                    `json:"max_prefetch_total_mb,omitempty"`
 }
 
 // ReActEnginePolicy controls the agent's iterative reasoning, tool execution, and self-healing loop.
@@ -221,6 +223,20 @@ func (c DiagnosisConfig) GetMaxEvidencePerJob() int {
 		return 1000
 	}
 	return c.MaxEvidencePerJob
+}
+
+func (c DiagnosisConfig) GetMaxPrefetchSingleFileMB() int {
+	if c.MaxPrefetchSingleFileMB <= 0 {
+		return 100
+	}
+	return c.MaxPrefetchSingleFileMB
+}
+
+func (c DiagnosisConfig) GetMaxPrefetchTotalMB() int {
+	if c.MaxPrefetchTotalMB <= 0 {
+		return 500
+	}
+	return c.MaxPrefetchTotalMB
 }
 
 type DiagnosisAgent struct {

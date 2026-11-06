@@ -1802,22 +1802,38 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 
 	var used int64
 	files := c.configuredPrefetchInputs(ctx, t, candidates, emit)
-	emit(fmt.Sprintf("[PRECHECK] 去重后 %d 个完整授权路径；单文件及本次累计预下载上限 500 MiB。\n", len(files)))
+	singleLimitMB := t.MaxPrefetchSingleFileMB
+	if singleLimitMB <= 0 {
+		singleLimitMB = 100
+	}
+	totalLimitMB := t.MaxPrefetchTotalMB
+	if totalLimitMB <= 0 {
+		totalLimitMB = 500
+	}
+	singleLimitBytes := int64(singleLimitMB) << 20
+	totalLimitBytes := int64(totalLimitMB) << 20
+
+	emit(fmt.Sprintf("[PRECHECK] 去重后 %d 个完整授权路径；单文件上限 %d MiB，本次累计预下载上限 %d MiB。\n", len(files), singleLimitMB, totalLimitMB))
 	for _, file := range files {
 		if ctx.Err() != nil {
 			emit("[PRECHECK] 日志准备被取消，未下载文件不能视为本地已就绪。\n")
 			break
 		}
-		if !fitsPrefetchBudget(file.Size, used) {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件或累计预下载预算(500 MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 500 MiB 预下载预算)", file.File, file.Size))
+		if singleLimitBytes > 0 && file.Size > singleLimitBytes {
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件预下载上限 (%d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, singleLimitMB))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 单文件上限)", file.File, file.Size, singleLimitMB))
+			continue
+		}
+		if !fitsPrefetchLimits(file.Size, used, singleLimitBytes, totalLimitBytes) {
+			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出累计预下载预算剩余额度 (总上限 %d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, totalLimitMB))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 累计预下载预算)", file.File, file.Size, totalLimitMB))
 			continue
 		}
 		sel := model.MaterializationSelection{Kind: "full"}
 		if t.WindowStart != "" || t.WindowEnd != "" {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
-		manifest, localPath, err := broker.requestMaterialization(ctx, file.File, sel, maxPrefetchBytes-used, emit)
+		manifest, localPath, err := broker.requestMaterialization(ctx, file.File, sel, totalLimitBytes-used, emit)
 		if err != nil {
 			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
 			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", file.File, err))

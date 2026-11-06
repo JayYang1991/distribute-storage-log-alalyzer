@@ -100,6 +100,19 @@ func (c *Client) configuredPrefetchInputs(ctx context.Context, t diagnosis.Task,
 	return result
 }
 
+func fitsPrefetchLimits(size, used, singleLimit, totalLimit int64) bool {
+	if size < 0 || used < 0 {
+		return false
+	}
+	if singleLimit > 0 && size > singleLimit {
+		return false
+	}
+	if totalLimit > 0 && (used > totalLimit || size > totalLimit-used) {
+		return false
+	}
+	return true
+}
+
 func fitsPrefetchBudget(size, used int64) bool {
-	return size >= 0 && used >= 0 && used <= maxPrefetchBytes && size <= maxPrefetchBytes-used
+	return fitsPrefetchLimits(size, used, maxPrefetchBytes, maxPrefetchBytes)
 }
