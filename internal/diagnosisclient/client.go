@@ -121,7 +121,9 @@ func isDeterministicClientError(err error) bool {
 		strings.Contains(errMsg, "HTTP 404") ||
 		strings.Contains(errMsg, "HTTP 409") ||
 		strings.Contains(errMsg, "HTTP 422") ||
-		strings.Contains(errMsg, "evidence verification failed") {
+		strings.Contains(errMsg, "evidence verification failed") ||
+		strings.Contains(errMsg, "evidence_unverifiable") ||
+		strings.Contains(errMsg, "local line range exceeds") {
 		return true
 	}
 	// Local argument, decoding, or validation failures

@@ -43,6 +43,10 @@ func normalizeEvidenceExcerpt(s string) string {
 	return s
 }
 
+func normalizeLineWords(s string) string {
+	return strings.Join(strings.Fields(s), " ")
+}
+
 func matchesEvidenceExcerpt(serverContent, clientExcerpt string) bool {
 	if clientExcerpt == "" {
 		return true
@@ -83,6 +87,49 @@ func matchesEvidenceExcerpt(serverContent, clientExcerpt string) bool {
 	if strings.Contains(normServer, strippedClient) || (len(normServer) >= 12 && strings.Contains(strippedClient, normServer)) {
 		return true
 	}
+
+	// Subsequence matching for multi-line excerpts with gaps/omissions:
+	// When an agent extracts key anomaly lines from a wider line range (e.g. 3 key lines out of 21 lines),
+	// check if all non-empty client lines appear in server lines in relative order.
+	var effectiveClientLines []string
+	for _, line := range strippedClientLines {
+		norm := normalizeLineWords(line)
+		if norm == "" || norm == "..." || norm == "…" || norm == "---" || norm == "***" {
+			continue
+		}
+		effectiveClientLines = append(effectiveClientLines, norm)
+	}
+	if len(effectiveClientLines) == 0 {
+		return true
+	}
+
+	rawServerLines := strings.Split(normServer, "\n")
+	var normServerLines []string
+	for _, sl := range rawServerLines {
+		normServerLines = append(normServerLines, normalizeLineWords(sl))
+	}
+
+	serverIdx := 0
+	matchedCount := 0
+	for _, cLine := range effectiveClientLines {
+		found := false
+		for i := serverIdx; i < len(normServerLines); i++ {
+			sLine := normServerLines[i]
+			if sLine == cLine || strings.Contains(sLine, cLine) || (len(sLine) >= 12 && strings.Contains(cLine, sLine)) {
+				serverIdx = i + 1
+				matchedCount++
+				found = true
+				break
+			}
+		}
+		if !found {
+			break
+		}
+	}
+	if matchedCount == len(effectiveClientLines) {
+		return true
+	}
+
 	return false
 }
 func (s *Server) handleDiagnosisMaterializations(w http.ResponseWriter, r *http.Request, parts []string, rt model.DiagnosisRuntime) {
@@ -737,35 +784,62 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	var origStart, origEnd int64
 	resolved := false
 
-	// Tier 1: Slice-relative reading
-	lines, _, _, readErr := worker.ReadFileLinesWithIndex(diskPath, int(req.LocalStartLine), int(req.LocalEndLine-req.LocalStartLine+1))
-	if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
-		candidateContent := strings.Join(lines, "\n")
-		if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
-			serverContent = candidateContent
-			origStart = req.LocalStartLine
-			origEnd = req.LocalEndLine
-			if matRec.Manifest.Selection.Kind == "line_window" {
-				origStart = matRec.Manifest.Selection.StartLine + req.LocalStartLine - 1
-				origEnd = matRec.Manifest.Selection.StartLine + req.LocalEndLine - 1
-			} else if matRec.Manifest.Selection.Kind == "time_window" {
-				if f, e := os.Open(diskPath + ".map"); e == nil {
-					defer f.Close()
-					if _, e = f.Seek((req.LocalStartLine-1)*8, io.SeekStart); e == nil {
-						var physical int64
-						if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
-							origStart = physical
+	// Tier 1A: If materialization is a line_window and caller passed physical 1-based lines within the window,
+	// automatically project to slice-relative lines.
+	if matRec.Manifest.Selection.Kind == "line_window" &&
+		req.LocalStartLine >= matRec.Manifest.Selection.StartLine &&
+		req.LocalStartLine <= matRec.Manifest.Selection.EndLine {
+		sliceStart := req.LocalStartLine - matRec.Manifest.Selection.StartLine + 1
+		sliceEnd := req.LocalEndLine - matRec.Manifest.Selection.StartLine + 1
+		if sliceEnd < sliceStart {
+			sliceEnd = sliceStart
+		}
+		reqCount := int(sliceEnd - sliceStart + 1)
+		sLines, _, _, sErr := worker.ReadFileLinesWithIndex(diskPath, int(sliceStart), reqCount)
+		if sErr == nil && len(sLines) == reqCount {
+			candidate := strings.Join(sLines, "\n")
+			if matchesEvidenceExcerpt(candidate, req.Excerpt) {
+				serverContent = candidate
+				origStart = req.LocalStartLine
+				origEnd = req.LocalEndLine
+				resolved = true
+			}
+		}
+	}
+
+	// Tier 1B: Slice-relative reading
+	var lines []string
+	var readErr error
+	if !resolved {
+		lines, _, _, readErr = worker.ReadFileLinesWithIndex(diskPath, int(req.LocalStartLine), int(req.LocalEndLine-req.LocalStartLine+1))
+		if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
+			candidateContent := strings.Join(lines, "\n")
+			if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
+				serverContent = candidateContent
+				origStart = req.LocalStartLine
+				origEnd = req.LocalEndLine
+				if matRec.Manifest.Selection.Kind == "line_window" {
+					origStart = matRec.Manifest.Selection.StartLine + req.LocalStartLine - 1
+					origEnd = matRec.Manifest.Selection.StartLine + req.LocalEndLine - 1
+				} else if matRec.Manifest.Selection.Kind == "time_window" {
+					if f, e := os.Open(diskPath + ".map"); e == nil {
+						defer f.Close()
+						if _, e = f.Seek((req.LocalStartLine-1)*8, io.SeekStart); e == nil {
+							var physical int64
+							if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
+								origStart = physical
+							}
 						}
-					}
-					if _, e = f.Seek((req.LocalEndLine-1)*8, io.SeekStart); e == nil {
-						var physical int64
-						if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
-							origEnd = physical
+						if _, e = f.Seek((req.LocalEndLine-1)*8, io.SeekStart); e == nil {
+							var physical int64
+							if e = binary.Read(f, binary.LittleEndian, &physical); e == nil {
+								origEnd = physical
+							}
 						}
 					}
 				}
+				resolved = true
 			}
-			resolved = true
 		}
 	}
 
@@ -794,10 +868,14 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	}
 
 	// Tier 2: Physical line interpretation
+	var physReadSuccess bool
 	if !resolved && sourceFullPath != "" {
 		reqCount := int(req.LocalEndLine - req.LocalStartLine + 1)
 		physLines, _, _, pErr := worker.ReadFileLinesWithIndex(sourceFullPath, int(req.LocalStartLine), reqCount)
 		if pErr == nil && len(physLines) > 0 {
+			if int64(len(physLines)) == int64(reqCount) {
+				physReadSuccess = true
+			}
 			candidateContent := strings.Join(physLines, "\n")
 			if matchesEvidenceExcerpt(candidateContent, req.Excerpt) {
 				serverContent = candidateContent
@@ -848,8 +926,8 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	}
 
 	if !resolved {
-		// If slice-reading was within bounds but excerpt comparison strictly failed
-		if readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1 {
+		// If slice-reading or physical source reading was within bounds but excerpt comparison strictly failed
+		if (readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1) || physReadSuccess {
 			http.Error(w, fmt.Sprintf("evidence_unverifiable: local excerpt does not match server content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), http.StatusBadRequest)
 			return
 		}
