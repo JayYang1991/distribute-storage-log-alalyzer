@@ -386,6 +386,7 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 - 小队限制：最多 16 轮队长会话，每阶段最多 16 个分派，总工作流节点上限 96 个。无需激活全部成员。通用小队禁止输出 followups。
 - 现场参数与通用规则分离：分派任务时，请将时间范围、节点 ID、错误码、文件路径等现场实例值集中在任务说明的独立参数区块，不要混入成员通用角色定义。
 - 授权越界处置：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 report 中客观说明已分析范围及外部依赖，缺少关键前置输入时返回 blocked 请求人工补充。分派说明中严禁要求队员提交验收结论或填写 checks，验收标准的判定全权由队长在复核阶段完成。
+- 原子取证分派要求：分派异常排查与取证类任务时，在 instructions 中必须明确要求队员在【当前单次任务内】完成证据登记（通过在 complete 结果中包含 register_evidences 数组或使用 register_local_evidence 工具信封），严禁将分析与证据登记拆分为多次往返。
 
 【报告阅读与结构化记忆】
 - task.squad.report_groups 是平台分层报告导航摘要，由 report_roots 逐层调用 read_squad_report_group，再根据叶节点 ID 在 read_squad_tasks 中分页读取原始交付；索引保留状态、来源哈希与 unknown_count。验收必须引用原始阶段 ID，不能引用 report-group ID。
@@ -406,7 +407,12 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
 2. 双引擎自主探索与证据登记：
    • 宿主本地能力完全自由：可自由使用宿主 Shell、Python 脚本或 rg 分析已下载在 ../inputs/ 中的日志文件；
    • 平台工具调用协议：平台工具（如 read_log_context、search_logs、register_local_evidence 等）运行在日志分析服务端，不在你本地沙箱环境。切勿在本地环境使用 ToolSearch、ExecuteTool 或搜索 MCP 寻找这些平台工具；
-   • 证据登记协议：分析定位到物理日志异常行号后，如需登记平台权威证据获取 ev-... 证据 ID，直接在输出中返回标准 JSON 工具信封：{"tool":{"name":"register_local_evidence","materialization_id":"...","start_line":10,"end_line":12},"memory":"登记异常"} 或 {"tool":{"name":"read_log_context","file":"...","start_line":1},"memory":"核对日志"}，平台服务端执行后会在下一轮返回权威数据；
+   • 必须闭环登记物理证据（原子取证义务）：分析定位到物理日志异常行号后，必须在当前任务内完成证据登记，严禁留到后续轮次或仅在 report 文本中说明行号。未登记证据的交付将被队长反幻觉门禁直接拦截拒收！推荐采用以下方式之一登记证据：
+     方式 1（一站式交付，首选推荐）：在最终完成 JSON 的 result 中直接包含 register_evidences 数组，例如：
+     {"result":{"summary":"定位到核心异常","memory":"备忘记录","report":"详细排查过程...","workflow_action":"complete","register_evidences":[{"file":"logs/server.log","start_line":120,"end_line":125,"statement":"服务内存溢出"}]}}
+     平台服务端在交付时会自动核验物理日志、即时签发权威 ev-... 证据并挂载至本阶段交付成果中！
+     方式 2（交互式信封）：在中间分析过程输出标准工具信封：{"tool":{"name":"register_local_evidence","materialization_id":"...","start_line":10,"end_line":12},"memory":"登记异常"}，平台服务端将返回权威 ev-... 证据。
+   • 登记失败原地纠偏：若证据登记参数不合规（如行号越界或内容不匹配），平台将返回具体错误引导并在本轮内提示你修正重试。请根据提示在当前任务内修正行号后重新提交，严禁放弃取证或直接忽略证据。
    • 严禁以“本地无工具/ToolSearch无匹配/ExecuteTool返回null”为由放弃取证或拒绝登记证据。
 3. 将你的分析成果、物理日志证据、行号与推论完整记录在 report 字段中。本地临时工作区在运行结束后会自动清理且不与其他阶段共享；report 是你提交给队长与平台的唯一永久交付物。
 4. 执行完成后，仅返回单个标准 JSON 对象：

@@ -173,3 +173,78 @@ func TestDeterministicLocalToolRejectionUnwindsAndAllowsLLMSelfHealing(t *testin
 		t.Fatalf("expected stage to complete successfully via self-healing, got %d", completed.Load())
 	}
 }
+
+func TestEvidenceRegistrationRejectedInRunCorrection(t *testing.T) {
+	var completeCalls, modelCalls atomic.Int32
+	var injectedCorrection atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			count := completeCalls.Add(1)
+			if count == 1 {
+				// First complete attempt fails with registration rejection
+				http.Error(w, "【证据登记校验未通过】：登记证据文件 storage/engine.log (行号 99999..99999) 失败: local line range exceeds materialized content", http.StatusBadRequest)
+				return
+			}
+			// Second complete attempt succeeds
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"ok":true,"terminal":true}`)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			turn := modelCalls.Add(1)
+			// Read the prompt to verify instruction injection
+			var body struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				if strings.Contains(m.Content, "证据登记原地纠偏引导") {
+					injectedCorrection.Store(true)
+				}
+			}
+
+			answer := `{"result":{"summary":"analysis done","report":"found log","memory":"notes","workflow_action":"complete","register_evidences":[{"file":"storage/engine.log","start_line":99999,"end_line":99999}]}}`
+			if turn > 1 {
+				// Turn 2: corrected lines
+				answer = `{"result":{"summary":"analysis done corrected","report":"found log","memory":"notes","workflow_action":"complete","register_evidences":[{"file":"storage/engine.log","start_line":10,"end_line":15}]}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{
+		ManagerURL: srv.URL,
+		Token:      "runtime",
+		WorkDir:    t.TempDir(),
+		MaxRetries: 1,
+		Executors: []Executor{
+			{ID: "api", Kind: "api", Model: model.AIConfig{Provider: "openai", BaseURL: srv.URL, Model: "mock", ContextWindow: 65536}},
+		},
+	}
+	task := diagnosis.Task{
+		JobID: "job",
+		Kind:  "squad",
+		Issue: model.DiagnosisIssue{ID: "stage1", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run1", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "member", Executor: "remote", ExecutorID: "api"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c.execute(ctx, task)
+
+	if completeCalls.Load() != 2 {
+		t.Fatalf("expected 2 complete calls (1 rejection + 1 correction), got %d", completeCalls.Load())
+	}
+	if !injectedCorrection.Load() {
+		t.Fatalf("expected 证据登记原地纠偏引导 to be injected into Agent instructions on correction retry")
+	}
+}

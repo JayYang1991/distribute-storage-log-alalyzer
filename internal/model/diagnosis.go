@@ -501,6 +501,7 @@ type DiagnosisFinding struct {
 	RootCauseComponent string                     `json:"root_cause_component,omitempty"`
 	Report             string                     `json:"report,omitempty"`
 	Memory             string                     `json:"memory"`
+	RegisterEvidences  []LocalEvidenceRegisterItem `json:"register_evidences,omitempty"`
 	Followups          []DiagnosisFollowup        `json:"followups,omitempty"`
 	SuggestedActions   []SuggestedAction          `json:"suggested_actions,omitempty"`
 	CausalLinks        []DiagnosisCausalLink      `json:"causal_links,omitempty"`
@@ -891,6 +892,16 @@ type MaterializationRecord struct {
 	RuntimeID      string                  `json:"runtime_id"`
 	RunID          string                  `json:"run_id"`
 	SourceData     []byte                  `json:"source_data,omitempty"`
+}
+
+// LocalEvidenceRegisterItem allows an agent finding to register platform evidence inline during completion.
+type LocalEvidenceRegisterItem struct {
+	MaterializationID string `json:"materialization_id,omitempty"`
+	File              string `json:"file,omitempty"`
+	StartLine         int64  `json:"start_line"`
+	EndLine           int64  `json:"end_line"`
+	Excerpt           string `json:"excerpt,omitempty"`
+	Statement         string `json:"statement,omitempty"`
 }
 
 // LocalEvidenceRegisterRequest requests server-side validation of client local observations.

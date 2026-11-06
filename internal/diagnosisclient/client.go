@@ -1631,6 +1631,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【因果时序门禁整改引导】：当前判定了根因组件，必须提供合法的因果链 causal_links，且原因时间必须早于或等于结果时间。请核实证据时间戳并调整因果链起止组件；若证据不足以确认因果，请撤销 root_cause_component 或分派整改任务。"
 				_ = checkpoint("", "因果门禁校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 根因因果链必须严格满足时序先后因果关系。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "证据登记校验未通过") || strings.Contains(validation.detail, "evidence_registration_rejected") || strings.Contains(validation.detail, "证据登记失败") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【证据登记原地纠偏引导】：你提交的 register_evidences 存在行号越界、文件不存在或内容不匹配。请仔细核实日志文件的实际行数与物理行号，修正 register_evidences 字段中的 start_line 和 end_line 后重新提交结果，严禁放弃取证或直接忽略证据！"
+				_ = checkpoint("", "证据登记校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[原地纠偏引导] 证据登记参数未通过校验，请修正行号后重新提交。\n", validation.detail))
 			} else if t.Issue.Kind != "squad_leader" || strings.Contains(validation.detail, "只有队长") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"

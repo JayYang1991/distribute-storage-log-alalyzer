@@ -1374,6 +1374,56 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
 				return errors.New("invalid token usage")
 			}
+			if len(body.Result.RegisterEvidences) > 0 {
+				targetRun, rErr := s.validateActiveRun(j, body.RunID, rt)
+				if rErr != nil {
+					return rErr
+				}
+				var registeredIDs []string
+				for _, item := range body.Result.RegisterEvidences {
+					req := model.LocalEvidenceRegisterRequest{
+						JobID:             body.JobID,
+						RunID:             body.RunID,
+						MaterializationID: item.MaterializationID,
+						LocalStartLine:    item.StartLine,
+						LocalEndLine:      item.EndLine,
+						Excerpt:           item.Excerpt,
+						Statement:         item.Statement,
+					}
+					if req.MaterializationID == "" {
+						req.MaterializationID = item.File
+					}
+					targetLabel := item.File
+					if targetLabel == "" {
+						targetLabel = item.MaterializationID
+					}
+					ev, regErr := s.registerLocalEvidenceCore(r.Context(), j, targetRun, rt, req)
+					if regErr != nil {
+						return fmt.Errorf("【证据登记校验未通过】：登记证据文件 %q (行号 %d..%d) 失败: %w", targetLabel, item.StartLine, item.EndLine, regErr)
+					}
+					if len(j.Evidence) >= j.Config.GetMaxEvidencePerJob() {
+						return errors.New("【证据登记校验未通过】：小队证据配额已达上限")
+					}
+					j.Evidence = append(j.Evidence, *ev)
+					registeredIDs = append(registeredIDs, ev.ID)
+				}
+				if len(registeredIDs) > 0 {
+					hasEvidenceClaim := false
+					for idx := range body.Result.Observations {
+						if strings.Contains(body.Result.Observations[idx].Statement, "证据") || len(body.Result.Observations[idx].EvidenceIDs) == 0 {
+							body.Result.Observations[idx].EvidenceIDs = append(body.Result.Observations[idx].EvidenceIDs, registeredIDs...)
+							hasEvidenceClaim = true
+							break
+						}
+					}
+					if !hasEvidenceClaim {
+						body.Result.Observations = append(body.Result.Observations, model.DiagnosisClaim{
+							Statement:   "已登记物理日志权威证据",
+							EvidenceIDs: registeredIDs,
+						})
+					}
+				}
+			}
 			if e := diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now()); e != nil {
 				log.Printf("[Diagnosis Complete Rejection] job=%s run=%s runtime=%s action=%s: %v", body.JobID, body.RunID, rt.ID, body.Result.WorkflowAction, e)
 				return e

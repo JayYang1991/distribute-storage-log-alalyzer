@@ -726,6 +726,36 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		return nil
 	})
 
+	ev, err := s.registerLocalEvidenceCore(r.Context(), j, targetRun, rt, req)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
+			return e
+		}
+		if len(job.Evidence) >= job.Config.GetMaxEvidencePerJob() {
+			return errors.New("diagnosis evidence budget exhausted")
+		}
+		job.Evidence = append(job.Evidence, *ev)
+		return nil
+	})
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+
+	diagnosisJSON(w, http.StatusOK, map[string]interface{}{
+		"evidence_id": ev.ID,
+		"evidence":    *ev,
+		"verified":    true,
+	})
+}
+
+// registerLocalEvidenceCore performs authoritative server-side evidence verification from local observations.
+func (s *Server) registerLocalEvidenceCore(ctx context.Context, j *model.DiagnosisJob, targetRun *model.DiagnosisRun, rt model.DiagnosisRuntime, req model.LocalEvidenceRegisterRequest) (*model.DiagnosisEvidence, error) {
 	matRec, ok := j.Materializations[req.MaterializationID]
 	if !ok {
 		// Try to resolve materialization by file path or suffix within this run
@@ -741,20 +771,57 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 			}
 		}
 	}
+	if !ok && j.ArchiveID != "" {
+		// Fallback: If not explicitly materialized in j.Materializations, resolve against authorized archive extract
+		cleanFile := strings.TrimPrefix(req.MaterializationID, "../")
+		cleanFile = strings.TrimPrefix(cleanFile, "inputs/")
+		cleanFile = strings.TrimPrefix(cleanFile, "/")
+		issue := diagnosis.Issue(j, targetRun.IssueID)
+		if issue != nil && cleanFile != "" && diagnosis.IsFileAllowedForIssue(j, issue, cleanFile) {
+			if archive, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil {
+				extractDirs := []string{archive.ExtractPath}
+				if s.store != nil && archive.Username != "" {
+					extractDirs = append(extractDirs, s.store.GetUserExtractDir(archive.Username, archive.ID))
+				}
+				for _, ed := range extractDirs {
+					if ed == "" {
+						continue
+					}
+					if base, bErr := filepath.EvalSymlinks(ed); bErr == nil {
+						if full, fErr := filepath.EvalSymlinks(filepath.Join(base, cleanFile)); fErr == nil {
+							if model.IsSafeSubpath(base, full) {
+								if fi, sErr := os.Stat(full); sErr == nil && !fi.IsDir() {
+									matRec = &model.MaterializationRecord{
+										RunID:     targetRun.ID,
+										RuntimeID: rt.ID,
+										Manifest: model.MaterializationManifest{
+											MaterializationID:  "auto-" + filepath.Base(cleanFile),
+											SourceRelativePath: cleanFile,
+											LocalRelativePath:  "inputs/" + cleanFile,
+											Selection:          model.MaterializationSelection{Kind: "full"},
+										},
+									}
+									ok = true
+									break
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 	if !ok {
-		http.Error(w, "materialization_not_found: evidence references unknown materialization", http.StatusNotFound)
-		return
+		return nil, fmt.Errorf("materialization_not_found: 未找到与 %q 对应的物化记录或授权日志文件", req.MaterializationID)
 	}
 
 	if matRec.RunID != targetRun.ID || matRec.RuntimeID != rt.ID {
-		http.Error(w, "scope_denied: materialization does not belong to this run", http.StatusForbidden)
-		return
+		return nil, errors.New("scope_denied: materialization does not belong to this run")
 	}
 
 	issue := diagnosis.Issue(j, targetRun.IssueID)
 	if issue == nil || !diagnosis.IsFileAllowedForIssue(j, issue, matRec.Manifest.SourceRelativePath) {
-		http.Error(w, "scope_denied: materialization source is not in authorized component scope", http.StatusForbidden)
-		return
+		return nil, errors.New("scope_denied: materialization source is not in authorized component scope")
 	}
 
 	if req.LocalStartLine <= 0 {
@@ -770,10 +837,9 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	if req.LocalEndLine-req.LocalStartLine >= 100 {
 		req.LocalEndLine = req.LocalStartLine + 99
 	}
-	diskPath, err := s.ensureMaterializationSnapshot(r.Context(), j, matRec)
+	diskPath, err := s.ensureMaterializationSnapshot(ctx, j, matRec)
 	if err != nil {
-		diagnosisError(w, err)
-		return
+		return nil, err
 	}
 
 	// 3-Tier server evidence resolution:
@@ -928,41 +994,18 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	if !resolved {
 		// If slice-reading or physical source reading was within bounds but excerpt comparison strictly failed
 		if (readErr == nil && int64(len(lines)) == req.LocalEndLine-req.LocalStartLine+1) || physReadSuccess {
-			http.Error(w, fmt.Sprintf("evidence_unverifiable: local excerpt does not match server content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), http.StatusBadRequest)
-			return
+			return nil, fmt.Errorf("evidence_unverifiable: local excerpt does not match server content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine)
 		}
-		http.Error(w, fmt.Sprintf("local line range exceeds materialized content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine), 400)
-		return
+		return nil, fmt.Errorf("local line range exceeds materialized content (start=%d, end=%d)", req.LocalStartLine, req.LocalEndLine)
 	}
 
 	if len(serverContent) > 64000 {
-		http.Error(w, "evidence exceeds 64KB; narrow line range", 400)
-		return
+		return nil, errors.New("evidence exceeds 64KB; narrow line range")
 	}
 	ev := newDiagnosisEvidence(targetRun.IssueID, matRec.Manifest.SourceRelativePath, origStart, origEnd, serverContent)
 	ev.FileVersion = matRec.Manifest.SourceVersion
 	ev.Verified = true
-
-	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
-			return e
-		}
-		if len(job.Evidence) >= job.Config.GetMaxEvidencePerJob() {
-			return errors.New("diagnosis evidence budget exhausted")
-		}
-		job.Evidence = append(job.Evidence, ev)
-		return nil
-	})
-	if err != nil {
-		diagnosisError(w, err)
-		return
-	}
-
-	diagnosisJSON(w, http.StatusOK, map[string]interface{}{
-		"evidence_id": ev.ID,
-		"evidence":    ev,
-		"verified":    true,
-	})
+	return &ev, nil
 }
 
 // handleDiagnosisArtifacts handles artifact upload preparation, content upload, and finalization.

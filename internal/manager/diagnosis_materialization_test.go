@@ -30,7 +30,6 @@ func TestDiagnosisMaterializationAndLocalEvidence(t *testing.T) {
 		t.Fatalf("approve runtime: %d %s", w.Code, w.Body)
 	}
 
-	// Register with HostCapability
 	regPayload := map[string]interface{}{
 		"platform":       "linux/amd64",
 		"client_version": "v1.0.0",
@@ -778,5 +777,156 @@ func TestEvidenceWindowClampingAndCRLFAutoSnap(t *testing.T) {
 	_ = json.Unmarshal(wEvSnap.Body.Bytes(), &snapResp)
 	if snapResp.Evidence.LineStart != 201 {
 		t.Fatalf("expected snapped line 201, got %d (content: %s)", snapResp.Evidence.LineStart, snapResp.Evidence.Content)
+	}
+}
+
+func TestDiagnosisCompleteInlineEvidence(t *testing.T) {
+	s, symptomID := diagnosisServer(t)
+	created := seedLegacyRuntime(t, s, "Inline Evidence Runtime")
+
+	w := diagnosisRequest(s, "PUT", "runtimes/"+created.Runtime.ID, "admin-token", map[string]bool{"approved": true})
+	if w.Code != 200 {
+		t.Fatalf("approve runtime: %d %s", w.Code, w.Body)
+	}
+
+	regPayload := map[string]interface{}{
+		"platform":       "linux/amd64",
+		"client_version": "v1.0.0",
+		"agents": []model.DiagnosisCapability{
+			{ID: "cmd-exec", Name: "Host Native", Kind: "command", Available: true},
+		},
+		"host_capability": &model.HostExecutionCapability{
+			ProtocolVersions: []string{"host_native/v1"},
+			HostNative:       true,
+			OS:               "linux",
+			Arch:             "amd64",
+			CanCleanup:       true,
+			MaxConcurrency:   2,
+		},
+	}
+	w = diagnosisRequest(s, "POST", "client/register", created.Token, regPayload)
+	if w.Code != 200 {
+		t.Fatalf("register runtime: %d %s", w.Code, w.Body)
+	}
+
+	diagCfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "expert", Name: "Storage Expert", Executor: "remote", ExecutorID: "cmd-exec", RuntimeIDs: []string{created.Runtime.ID}, Instructions: "inspect storage"},
+		},
+		Bindings: []model.DiagnosisBinding{
+			{
+				Component: "storage",
+				AgentID:   "expert",
+			},
+		},
+		SREAgentID: "expert",
+	}
+	if err := s.store.SaveDiagnosisConfig(diagCfg); err != nil {
+		t.Fatal(err)
+	}
+
+	jobResp := diagnosisRequest(s, "POST", "jobs", "admin-token", map[string]interface{}{
+		"archive_id": "archive",
+		"symptom":    symptomID,
+		"priority":   1,
+	})
+	if jobResp.Code != 201 {
+		t.Fatalf("create job: %d %s", jobResp.Code, jobResp.Body)
+	}
+	var jobCreated map[string]interface{}
+	if err := json.Unmarshal(jobResp.Body.Bytes(), &jobCreated); err != nil {
+		t.Fatal(err)
+	}
+	jobID := jobCreated["id"].(string)
+
+	// Claim task
+	claimResp := diagnosisRequest(s, "POST", "client/claim", created.Token, struct{}{})
+	if claimResp.Code != 200 {
+		t.Fatalf("claim: %d %s", claimResp.Code, claimResp.Body)
+	}
+	var task struct {
+		JobID string `json:"job_id"`
+		Run   struct {
+			ID string `json:"id"`
+		} `json:"run"`
+	}
+	_ = json.Unmarshal(claimResp.Body.Bytes(), &task)
+
+	// 1. Materialize a log file
+	matResp := diagnosisRequest(s, "POST", "client/materializations", created.Token, map[string]interface{}{
+		"job_id":  jobID,
+		"run_id":  task.Run.ID,
+		"file_id": "storage.log",
+		"selection": map[string]interface{}{
+			"kind":       "line_window",
+			"start_line": 1,
+			"end_line":   50,
+		},
+	})
+	if matResp.Code != 200 {
+		t.Fatalf("materialize: %d %s", matResp.Code, matResp.Body)
+	}
+	var manifest model.MaterializationManifest
+	_ = json.Unmarshal(matResp.Body.Bytes(), &manifest)
+
+	// 2. Test Invalid Inline Evidence (line number out of bounds)
+	invalidResult := model.DiagnosisFinding{
+		Summary:        "Test inline invalid",
+		Verdict:        "supported",
+		Report:         "analysis report",
+		Memory:         "memory record",
+		WorkflowAction: "complete",
+		RegisterEvidences: []model.LocalEvidenceRegisterItem{
+			{
+				MaterializationID: manifest.MaterializationID,
+				StartLine:         999999,
+				EndLine:           999999,
+			},
+		},
+	}
+	compErrResp := diagnosisRequest(s, "POST", "client/complete", created.Token, map[string]interface{}{
+		"job_id": task.JobID,
+		"run_id": task.Run.ID,
+		"result": invalidResult,
+	})
+	if compErrResp.Code != 400 || !strings.Contains(compErrResp.Body.String(), "【证据登记校验未通过】") {
+		t.Fatalf("expected 400 with 证据登记校验未通过, got %d: %s", compErrResp.Code, compErrResp.Body.String())
+	}
+
+	// 3. Test Valid Inline Evidence
+	validResult := model.DiagnosisFinding{
+		Summary:        "Test inline valid",
+		Verdict:        "supported",
+		Report:         "analysis report with evidence",
+		Memory:         "memory record",
+		WorkflowAction: "complete",
+		RegisterEvidences: []model.LocalEvidenceRegisterItem{
+			{
+				MaterializationID: manifest.MaterializationID,
+				StartLine:         1,
+				EndLine:           1,
+			},
+		},
+	}
+	compOkResp := diagnosisRequest(s, "POST", "client/complete", created.Token, map[string]interface{}{
+		"job_id": task.JobID,
+		"run_id": task.Run.ID,
+		"result": validResult,
+	})
+	if compOkResp.Code != 200 {
+		t.Fatalf("expected 200 for valid inline evidence, got %d: %s", compOkResp.Code, compOkResp.Body.String())
+	}
+
+	// Verify job.Evidence in store
+	updatedJob, err := s.store.GetDiagnosis(jobID)
+	if err != nil {
+		t.Fatalf("get diagnosis: %v", err)
+	}
+	if len(updatedJob.Evidence) == 0 {
+		t.Fatalf("expected at least 1 registered evidence in job, got 0")
+	}
+	lastEv := updatedJob.Evidence[len(updatedJob.Evidence)-1]
+	if lastEv.LineStart != 1 || lastEv.LineEnd != 1 {
+		t.Fatalf("expected line 1..1, got %d..%d", lastEv.LineStart, lastEv.LineEnd)
 	}
 }
