@@ -17,6 +17,8 @@ log_message() {
 set -e
 
 PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
+export GOCACHE="${GOCACHE:-$PROJECT_ROOT/.gocache}"
+mkdir -p "$GOCACHE"
 PACKAGE_NAME="dist-log-analyzer-linux-amd64"
 DIST_DIR="$PROJECT_ROOT/dist"
 STAGE_DIR="$DIST_DIR/$PACKAGE_NAME"

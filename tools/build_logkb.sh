@@ -11,6 +11,8 @@ log_message() {
 set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export GOCACHE="${GOCACHE:-$repo_root/.gocache}"
+mkdir -p "$GOCACHE"
 logkb_root="$repo_root/tools/logkb"
 logkb_version="${LOGKB_VERSION:-$(git -C "$repo_root" describe --tags --always --dirty 2>/dev/null || echo "v1.0.0")}"
 logkb_output="$repo_root/dist/logkb"

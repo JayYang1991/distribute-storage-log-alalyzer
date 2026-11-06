@@ -10,6 +10,8 @@ log_message() {
 }
 set -euo pipefail
 agent_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+export GOCACHE="${GOCACHE:-$agent_root/.gocache}"
+mkdir -p "$GOCACHE"
 cd "$agent_root"
 git_commit="$(git rev-parse --short HEAD 2>/dev/null || echo "")"
 is_dirty=""

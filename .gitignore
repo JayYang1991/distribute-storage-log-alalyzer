@@ -17,6 +17,8 @@ sessions/
 .vscode/
 .idea/
 .DS_Store
+.env
+.envrc
 
 # Python
 __pycache__/
