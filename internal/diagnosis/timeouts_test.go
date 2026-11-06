@@ -1,6 +1,7 @@
 package diagnosis
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -267,5 +268,44 @@ func TestMaintainSquadQueues_TimeoutErrorFormatted(t *testing.T) {
 	expectedPrefix := "小队任务超过总时限 (8h0m0s，实际已耗时 8h0m2s)"
 	if j.Issues[0].Error != expectedPrefix {
 		t.Fatalf("expected formatted timeout error %q, got %q", expectedPrefix, j.Issues[0].Error)
+	}
+}
+
+func TestReap_AppendsTimeoutBannerToOutput(t *testing.T) {
+	j := fixture(t)
+	now := time.Now().UTC()
+	r, err := Claim(j, "builtin", now)
+	if err != nil || r == nil {
+		t.Fatal(err)
+	}
+	// Simulate executor output that ends abruptly with [EXECUTOR OUTPUT START]
+	r.Output = "[EXECUTOR OUTPUT START]\n"
+
+	// Advance time past LeaseUntil (3m)
+	reapTime := now.Add(4 * time.Minute)
+	Reap(j, reapTime)
+
+	if r.Status != "timed_out" {
+		t.Fatalf("expected run status to be timed_out, got %s", r.Status)
+	}
+	if !strings.Contains(r.Output, "[TIMEOUT]") || !strings.Contains(r.Output, "任务执行租约到期 (3分钟无心跳)") {
+		t.Fatalf("expected r.Output to contain [TIMEOUT] banner, got:\n%s", r.Output)
+	}
+
+	issue := Issue(j, r.IssueID)
+	if issue.Status != "todo" || issue.Phase != "retry_queued" {
+		t.Fatalf("expected issue to be reset to todo/retry_queued, got status=%s, phase=%s", issue.Status, issue.Phase)
+	}
+	if issue.Attempts != 1 {
+		t.Fatalf("expected issue.Attempts to be 1 after first attempt, got %d", issue.Attempts)
+	}
+
+	// Next claim should succeed and advance attempts to 2
+	r2, err := Claim(j, "builtin", reapTime.Add(time.Second))
+	if err != nil || r2 == nil {
+		t.Fatalf("expected second claim to succeed, got %v", err)
+	}
+	if issue.Attempts != 2 {
+		t.Fatalf("expected issue.Attempts to be 2 on second attempt, got %d", issue.Attempts)
 	}
 }

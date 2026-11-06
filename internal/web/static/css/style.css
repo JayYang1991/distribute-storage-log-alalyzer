@@ -6783,6 +6783,18 @@ th.sortable-th.sorted-desc .sort-indicator {
   border-color: rgba(16, 185, 129, 0.3);
 }
 
+.ma-attempt-pill.timed_out {
+  background: rgba(245, 158, 11, 0.15);
+  color: #f59e0b;
+  border-color: rgba(245, 158, 11, 0.35);
+}
+
+.ma-attempt-pill.cancelled {
+  background: rgba(148, 163, 184, 0.12);
+  color: #94a3b8;
+  border-color: rgba(148, 163, 184, 0.3);
+}
+
 .ma-attempt-pill.running {
   background: rgba(14, 165, 233, 0.15);
   color: #38bdf8;

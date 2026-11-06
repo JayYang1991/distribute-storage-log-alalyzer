@@ -3889,8 +3889,8 @@
               rBtn.type = "button";
               rBtn.className = `btn btn-xs ${isSelected ? "btn-primary" : "btn-secondary"}`;
               rBtn.style.cssText = `padding: 2px 8px; font-size: 11px; display: inline-flex; align-items: center; gap: 4px; ${isSelected ? "font-weight: 700;" : ""}`;
-              const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : "⚪");
-              const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "已结束");
+              const statusSymbol = r.status === "running" ? "🟢" : (r.status === "failed" ? "🔴" : (r.status === "timed_out" ? "⏰" : (r.status === "cancelled" ? "⚪" : "✅")));
+              const statusText = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : (r.status === "timed_out" ? "超时" : (r.status === "cancelled" ? "已取消" : "成功")));
               const stageIssue = job.issues.find(i => i.id === r.issue_id);
               const stageAgent = stageIssue ? (job.config?.agents?.find(a => a.id === stageIssue.agent_id)?.name || stageIssue.agent_id) : "";
               const stageRole = stageIssue ? (stageIssue.kind === "squad_leader" ? "队长" : "队员") : "";
@@ -3920,12 +3920,12 @@
               const pill = document.createElement("button");
               pill.type = "button";
               const isRetry = idx > 0;
-              const statusClass = r.status === "failed" ? "failed" : (r.status === "running" ? "running" : "success");
+              const statusClass = r.status === "failed" ? "failed" : (r.status === "running" ? "running" : (r.status === "timed_out" ? "timed_out" : (r.status === "cancelled" ? "cancelled" : "success")));
               pill.className = `ma-attempt-pill ${statusClass} ${isSelected ? "active" : ""}`;
 
-              const icon = r.status === "running" ? "🔵" : (r.status === "failed" ? "🔴" : "🟢");
+              const icon = r.status === "running" ? "🔵" : (r.status === "failed" ? "🔴" : (r.status === "timed_out" ? "⏰" : (r.status === "cancelled" ? "⚪" : "🟢")));
               const attemptName = isRetry ? `重试 Attempt #${idx + 1}` : `首次 Attempt #1`;
-              const statusDesc = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : "成功");
+              const statusDesc = r.status === "running" ? "运行中" : (r.status === "failed" ? "失败" : (r.status === "timed_out" ? "超时" : (r.status === "cancelled" ? "已取消" : "成功")));
               const timeStr = r.started_at ? new Date(r.started_at).toLocaleTimeString() : "";
 
               pill.innerHTML = `<span>${icon}</span> <span>${attemptName} (${statusDesc}${timeStr ? ` · ${timeStr}` : ""})</span>`;
@@ -3978,7 +3978,7 @@
           termBar.style.alignItems = "center";
 
           const isRunning = activeRun.status === "running";
-          const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : "⚪ 已完成");
+          const statusIcon = isRunning ? "🟢 正在执行" : (activeRun.status === "failed" ? "🔴 执行失败" : (activeRun.status === "timed_out" ? "⏰ 执行超时" : (activeRun.status === "cancelled" ? "⚪ 已取消" : "⚪ 已完成")));
           const runIdx = runs.findIndex(r => r.id === activeRun.id);
           const isRetry = runIdx > 0;
           const attemptText = runs.length > 1 ? (isSquadRoot ? `第 ${runIdx + 1} 阶段 · ` : (isRetry ? `重试 Attempt #${runIdx + 1} · ` : `首次 Attempt #1 · `)) : "";

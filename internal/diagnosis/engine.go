@@ -341,6 +341,12 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 		}
 		r.Status = "timed_out"
 		r.CompletedAt = now
+		if r.Output != "" {
+			if !strings.HasSuffix(r.Output, "\n") {
+				r.Output += "\n"
+			}
+			r.Output += console.TimestampText("[TIMEOUT] 任务执行租约到期 (3分钟无心跳)，已被服务端回收并自动重新排队。\n", now, true)
+		}
 		issue := Issue(j, r.IssueID)
 		pauseRecovery(issue, "execution lease expired", now)
 		issue.Status, issue.Phase = "todo", "retry_queued"
