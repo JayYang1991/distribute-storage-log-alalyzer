@@ -30,6 +30,11 @@
     if (viewRules) viewRules.style.display = isRules ? "block" : "none";
 
     if (isMA) {
+      if (this.currentDiagnosisArchiveID && this.multiAgentJob && this.multiAgentJob.archive_id && this.multiAgentJob.archive_id !== this.currentDiagnosisArchiveID) {
+        this.multiAgentJob = null;
+        if (typeof this.renderMultiAgentJob === "function") this.renderMultiAgentJob();
+        if (typeof this.loadArchiveMultiAgentHistory === "function") this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID);
+      }
       if (typeof this.switchWorkbenchSubTab === "function") {
         this.switchWorkbenchSubTab(isHistory ? "history" : "active");
       }
@@ -90,6 +95,47 @@
 
   async viewDiagnosis(archiveID, showNewForm = false) {
     if (this.setMultiAgentWorkbenchMode) this.setMultiAgentWorkbenchMode(false);
+
+    // Layer 1 归档作用域上下文原子清洗：若切换日志归档或当前内存任务不属于此归档，彻底重置任务状态
+    const prevArchiveID = this.currentDiagnosisArchiveID;
+    const isArchiveChanged = prevArchiveID && prevArchiveID !== archiveID;
+    const isJobMismatched = this.multiAgentJob && this.multiAgentJob.archive_id && this.multiAgentJob.archive_id !== archiveID;
+
+    if (isArchiveChanged || isJobMismatched) {
+      if (this.multiAgentTimer) {
+        clearTimeout(this.multiAgentTimer);
+        this.multiAgentTimer = null;
+      }
+      this.multiAgentJob = null;
+      this.multiAgentDetailID = null;
+      this.multiAgentFilterAgentID = null;
+      this.multiAgentSelectedRunID = null;
+      this.multiAgentUserSelectedRun = false;
+      this.multiAgentJobsList = [];
+      this.multiAgentAllJobsList = [];
+      if (typeof this.updateMultiAgentJobControls === "function") {
+        this.updateMultiAgentJobControls(null);
+      }
+      const panel = document.getElementById("ma-final-diagnosis-panel");
+      if (panel) panel.style.display = "none";
+      const ribbon = document.getElementById("ma-metrics-ribbon");
+      if (ribbon) ribbon.replaceChildren();
+      const detail = document.getElementById("ma-detail");
+      if (detail) detail.replaceChildren();
+      const issues = document.getElementById("ma-issues");
+      if (issues) issues.replaceChildren();
+      const problems = document.getElementById("ma-problems");
+      if (problems) problems.replaceChildren();
+      const select = document.getElementById("ma-job-select");
+      if (select) {
+        select.replaceChildren();
+        const opt = document.createElement("option");
+        opt.value = "";
+        opt.textContent = "加载任务中...";
+        select.append(opt);
+      }
+    }
+
     this.currentDiagnosisArchiveID = archiveID;
     this.currentArchiveId = archiveID;
     this.bindDiagnosisCopilot(archiveID);

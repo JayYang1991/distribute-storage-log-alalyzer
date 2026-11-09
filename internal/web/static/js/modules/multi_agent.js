@@ -1373,14 +1373,16 @@
       const badgeSquads = el("ma-history-badge-squads");
       const navBadge = el("ma-nav-history-count");
 
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
       const allJobs = this.multiAgentAllJobsList || [];
       const jobs = this.multiAgentJobsList || [];
-      const totalAll = allJobs.length;
+      const statsJobs = archiveID ? jobs : allJobs;
+      const totalAll = statsJobs.length;
       let runningCount = 0;
       let doneCount = 0;
       let squadCount = 0;
 
-      allJobs.forEach(j => {
+      statsJobs.forEach(j => {
         if (j.status === "in_progress") runningCount++;
         else if (j.status === "done") doneCount++;
         if (j.kind === "squad") squadCount++;
@@ -1718,20 +1720,28 @@
           issue_count: 1
         }));
 
-        // 合并并按创建时间倒序
-        const allJobs = [...formattedDiag, ...formattedSquad].sort((a, b) => {
+        // 合并并按任务 ID 去重，按创建时间倒序
+        const jobMap = new Map();
+        [...formattedDiag, ...formattedSquad].forEach(j => {
+          if (j && j.id && !jobMap.has(j.id)) {
+            jobMap.set(j.id, j);
+          }
+        });
+        const allJobs = Array.from(jobMap.values()).sort((a, b) => {
           return new Date(b.created_at || 0) - new Date(a.created_at || 0);
         });
 
         this.multiAgentAllJobsList = allJobs;
-        this.multiAgentJobsList = allJobs;
+        // Layer 2 严格按归档隔离：若指定了 archiveID，则当前列表只允许包含与该归档绑定的任务
+        this.multiAgentJobsList = archiveID ? allJobs.filter(j => j.archive_id === archiveID) : allJobs;
 
         const select = el("ma-job-select");
         const deleteBtn = el("btn-ma-delete-job");
         if (select) {
           select.replaceChildren();
           if (!this.multiAgentJobsList.length) {
-            const opt = text("option", "暂无任务记录");
+            const emptyLabel = archiveID ? "当前日志包暂无任务记录" : "暂无任务记录";
+            const opt = text("option", emptyLabel);
             opt.value = "";
             select.append(opt);
           } else {
@@ -1752,25 +1762,24 @@
           if (deleteBtn) deleteBtn.disabled = true;
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
-          this.setMultiAgentMessage("当前暂无任务记录。请在上方选择小队并输入故障现象或目标，发起小队任务。");
+          const emptyTip = archiveID
+            ? "当前日志包暂无 Agent 诊断任务记录。您可以在下方输入故障现象或排查目标，发起多 Agent 协同诊断。"
+            : "当前暂无任务记录。请在上方选择小队并输入故障现象或目标，发起小队任务。";
+          this.setMultiAgentMessage(emptyTip);
           this.toggleNewDiagnosisForm(true);
           return;
         }
 
         let targetJobID = "";
-        if (this.multiAgentJob && this.multiAgentJobsList.some(j => j.id === this.multiAgentJob.id)) {
+        // Layer 3 任务选择算法：仅在当前归档任务池中复用或选取，彻底杜绝跨归档偷取其他日志包任务
+        if (this.multiAgentJob && (!archiveID || this.multiAgentJob.archive_id === archiveID) && this.multiAgentJobsList.some(j => j.id === this.multiAgentJob.id)) {
           targetJobID = this.multiAgentJob.id;
         } else {
-          // 优先选择与当前日志归档 archiveID 绑定的任务 (进行中优先，其次最新)
-          const archiveJobs = archiveID ? this.multiAgentJobsList.filter(j => j.archive_id === archiveID) : [];
-          const archiveRunning = archiveJobs.find(j => j.status === "in_progress" || j.status === "todo");
-          if (archiveRunning) {
-            targetJobID = archiveRunning.id;
-          } else if (archiveJobs.length > 0) {
-            targetJobID = archiveJobs[0].id;
+          const runningJob = this.multiAgentJobsList.find(j => j.status === "in_progress" || j.status === "todo");
+          if (runningJob) {
+            targetJobID = runningJob.id;
           } else {
-            const anyRunning = this.multiAgentJobsList.find(j => j.status === "in_progress" || j.status === "todo");
-            targetJobID = anyRunning ? anyRunning.id : this.multiAgentJobsList[0].id;
+            targetJobID = this.multiAgentJobsList[0].id;
           }
         }
 
@@ -2127,6 +2136,16 @@
         if (select && select.value !== id) return;
         const prevJob = this.multiAgentJob;
         if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
+
+        // Layer 4 归档作用域守卫：若当前工作台绑定了特定归档，且目标任务显式属于其他归档，拦截挂载与渲染
+        const expectedArchiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+        if (expectedArchiveID && job.archive_id && job.archive_id !== expectedArchiveID) {
+          console.warn(`[ScopeGuard] 拦截跨归档任务挂载: currentArchive=${expectedArchiveID}, targetJob=${job.id}, jobArchive=${job.archive_id}`);
+          this.multiAgentJob = null;
+          this.renderMultiAgentJob();
+          return;
+        }
+
         this.multiAgentJob = job;
         this.updateMultiAgentJobControls(job);
 

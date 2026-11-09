@@ -445,3 +445,17 @@ func TestJavaScript_SquadArchiveTagDisplay(t *testing.T) {
 	}
 	t.Logf("✔ AI 小队任务与 AI 诊断归档日志标签优先看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ArchiveDiagnosisIsolation 看护 Agent 协同工作台多 Agent 诊断报告与任务列表按日志包归档强隔离
+func TestJavaScript_ArchiveDiagnosisIsolation(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_archive_diagnosis_isolation.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Agent 协同工作台归档强隔离看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Agent 协同工作台归档强隔离看护测试 100%% 通过:\n%s", string(output))
+}
