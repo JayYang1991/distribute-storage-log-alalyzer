@@ -59,8 +59,8 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	key := sha256.Sum256(keyData)
 	cacheDir := filepath.Join(ws.BaseDir, "log-cache-v2")
 	cachePath := filepath.Join(cacheDir, hex.EncodeToString(key[:])+".data")
-	logDownloadMu.Lock()
-	defer logDownloadMu.Unlock()
+	unlock := logDownloadKeyedMu.Lock(cachePath)
+	defer unlock()
 	shaPrefix := manifest.ContentSHA256
 	if len(shaPrefix) > 12 {
 		shaPrefix = shaPrefix[:12]
@@ -74,7 +74,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		var lastErr error
 		for attempt := 0; attempt < 3; attempt++ {
 			if verifiedLogCache(partPath, manifest) {
-				if e := os.Rename(partPath, cachePath); e != nil {
+				if e := atomicRename(partPath, cachePath); e != nil {
 					return "", e
 				}
 				lastErr = nil
@@ -150,7 +150,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 				lastErr = errors.New("checksum_mismatch")
 				continue
 			}
-			if e = os.Rename(partPath, cachePath); e != nil {
+			if e = atomicRename(partPath, cachePath); e != nil {
 				return "", e
 			}
 			lastErr = nil
@@ -167,25 +167,11 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		emit(fmt.Sprintf("    • [OK] 本地日志缓存命中: SHA256=%s... (大小: %d 字节)，直接复用本地缓存\n", shaPrefix, manifest.ContentSize))
 	}
 	// Independent task copy: native scripts cannot mutate or pin the shared cache.
-	f, e := os.Open(cachePath)
-	if e != nil {
-		return "", e
-	}
-	defer f.Close()
-	out, e := os.OpenFile(targetPath+".part", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if e != nil {
-		return "", e
-	}
-	_, e = io.Copy(logdata.BudgetWriter(out, ws.InputsDir, manifest.ContentSize), logdata.ContextReader{Ctx: ctx, Reader: f})
-	ce := out.Close()
-	if e == nil {
-		e = ce
-	}
-	if e != nil {
+	if err := cloneOrCopyFile(ctx, cachePath, targetPath+".part", manifest.ContentSize, ws.InputsDir); err != nil {
 		_ = os.Remove(targetPath + ".part")
-		return "", e
+		return "", err
 	}
-	if e = os.Rename(targetPath+".part", targetPath); e != nil {
+	if e := atomicRename(targetPath+".part", targetPath); e != nil {
 		return "", e
 	}
 	// Preserve immutable source time so per-task copies reuse the sparse index.
@@ -197,7 +183,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	_ = os.Chmod(targetPath, 0400)
 	emit(fmt.Sprintf("    • [OK] 放置到只读 inputs/ 目录: %s (权限 0400 安全保护)\n", cleanRel))
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
-	if e = os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {
+	if e := os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {
 		return "", e
 	}
 	// Publish convenience reference at inputs/<filename> if not conflicting, so native agents can inspect inputs/ directly
@@ -206,7 +192,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		relLink := filepath.Join(manifest.MaterializationID, filepath.Base(targetPath))
 		if lErr := os.Symlink(relLink, flatTarget); lErr != nil {
 			if hErr := os.Link(targetPath, flatTarget); hErr != nil {
-				copyFlatInput(targetPath, flatTarget)
+				copyFlatInput(ctx, targetPath, flatTarget, manifest.ContentSize)
 			}
 		}
 	}
@@ -215,21 +201,47 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 	return targetPath, nil
 }
 
-func copyFlatInput(src, dst string) {
-	in, err := os.Open(src)
-	if err != nil {
-		return
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0400)
-	if err != nil {
-		return
-	}
-	defer out.Close()
-	_, _ = io.Copy(out, in)
+func copyFlatInput(ctx context.Context, src, dst string, size int64) {
+	_ = cloneOrCopyFile(ctx, src, dst, size, "")
+	_ = os.Chmod(dst, 0400)
 }
 
-var logDownloadMu sync.Mutex
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	mu  sync.Mutex
+	ref int
+}
+
+func (m *keyedMutex) Lock(key string) func() {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[string]*keyedLock)
+	}
+	l, ok := m.locks[key]
+	if !ok {
+		l = &keyedLock{}
+		m.locks[key] = l
+	}
+	l.ref++
+	m.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.mu.Lock()
+		l.ref--
+		if l.ref <= 0 {
+			delete(m.locks, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+var logDownloadKeyedMu keyedMutex
 
 func verifiedLogCache(path string, m model.MaterializationManifest) bool {
 	f, e := os.Open(path)

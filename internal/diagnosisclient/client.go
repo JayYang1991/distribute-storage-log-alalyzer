@@ -53,25 +53,26 @@ type ActiveTask struct {
 }
 
 type Client struct {
-	ManagerURL       string
-	RelayIP          string
-	TargetManagerURL string
-	Token            string
-	Model            model.AIConfig
-	HTTP             *http.Client
-	Executors        []Executor
-	DefaultExecutor  string
-	WorkDir          string
-	Version          string
-	MaxRetries       int
-	MaxConcurrency   int
-	OnState          func(string)
-	Logger           *log.Logger
-	ConfigPath       string
-	OnTokenReceived  func(string) error
-	OnUpgrade        func(context.Context, *model.ClientUpgrade) error
-	UpgradeReport    func() *model.ClientUpgradeReport
-	OnRegistered     func(model.DiagnosisRuntime)
+	ManagerURL             string
+	RelayIP                string
+	TargetManagerURL       string
+	Token                  string
+	Model                  model.AIConfig
+	HTTP                   *http.Client
+	Executors              []Executor
+	DefaultExecutor        string
+	WorkDir                string
+	Version                string
+	MaxRetries             int
+	MaxConcurrency         int
+	MaxDownloadConcurrency int
+	OnState                func(string)
+	Logger                 *log.Logger
+	ConfigPath             string
+	OnTokenReceived        func(string) error
+	OnUpgrade              func(context.Context, *model.ClientUpgrade) error
+	UpgradeReport          func() *model.ClientUpgradeReport
+	OnRegistered           func(model.DiagnosisRuntime)
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
@@ -439,7 +440,14 @@ func (c *Client) prepare() error {
 		c.WorkDir = "state"
 	}
 	if c.HTTP == nil {
-		c.HTTP = &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+		tr := http.DefaultTransport.(*http.Transport).Clone()
+		tr.MaxIdleConns = 100
+		tr.MaxIdleConnsPerHost = 10
+		c.HTTP = &http.Client{
+			Transport:     tr,
+			Timeout:       45 * time.Second,
+			CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+		}
 	}
 	return nil
 }
@@ -1818,6 +1826,14 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	totalLimitBytes := int64(totalLimitMB) << 20
 
 	emit(fmt.Sprintf("[PRECHECK] 去重后 %d 个完整授权路径；单文件上限 %d MiB，本次累计预下载上限 %d MiB。\n", len(files), singleLimitMB, totalLimitMB))
+
+	type candidateToDownload struct {
+		file preflightInput
+		sel  model.MaterializationSelection
+	}
+	var toDownload []candidateToDownload
+	var plannedBudget int64
+
 	for _, file := range files {
 		if ctx.Err() != nil {
 			emit("[PRECHECK] 日志准备被取消，未下载文件不能视为本地已就绪。\n")
@@ -1828,40 +1844,159 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 单文件上限)", file.File, file.Size, singleLimitMB))
 			continue
 		}
-		if !fitsPrefetchLimits(file.Size, used, singleLimitBytes, totalLimitBytes) {
+		if !fitsPrefetchLimits(file.Size, plannedBudget, singleLimitBytes, totalLimitBytes) {
 			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出累计预下载预算剩余额度 (总上限 %d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, totalLimitMB))
 			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 累计预下载预算)", file.File, file.Size, totalLimitMB))
 			continue
 		}
+		plannedBudget += file.Size
 		sel := model.MaterializationSelection{Kind: "full"}
 		if t.WindowStart != "" || t.WindowEnd != "" {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
-		manifest, localPath, err := broker.requestMaterialization(ctx, file.File, sel, totalLimitBytes-used, emit)
+		toDownload = append(toDownload, candidateToDownload{file: file, sel: sel})
+	}
+
+	concurrency := c.MaxDownloadConcurrency
+	if concurrency <= 0 {
+		concurrency = 3
+	} else if concurrency > 6 {
+		concurrency = 6
+	}
+	if concurrency > len(toDownload) {
+		concurrency = len(toDownload)
+	}
+
+	if len(toDownload) == 1 {
+		item := toDownload[0]
+		manifest, localPath, err := broker.requestMaterialization(ctx, item.file.File, item.sel, totalLimitBytes, emit)
 		if err != nil {
-			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", file.File, err))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", file.File, err))
-			continue
+			emit(fmt.Sprintf("[PRECHECK] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", item.file.File, err))
+			skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", item.file.File, err))
+		} else {
+			used += manifest.ContentSize
+			shaStr := ""
+			relPath := localPath
+			if manifest != nil {
+				shaStr = manifest.ContentSHA256
+				if len(shaStr) > 12 {
+					shaStr = shaStr[:12]
+				}
+				if manifest.LocalRelativePath != "" {
+					relPath = manifest.LocalRelativePath
+				}
+			}
+			downloadedItems = append(downloadedItems, downloadedItem{
+				file:     item.file.File,
+				localRel: relPath,
+				size:     manifest.ContentSize,
+				sha:      shaStr,
+			})
+			emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", item.file.File, used))
 		}
-		used += manifest.ContentSize
-		shaStr := ""
-		relPath := localPath
-		if manifest != nil {
-			shaStr = manifest.ContentSHA256
+	} else if len(toDownload) > 1 {
+		emit(fmt.Sprintf("[PRECHECK] 启动并行预下载管道 (并发数: %d, 计划拉取: %d 项, 预分配预算: %d bytes)...\n", concurrency, len(toDownload), plannedBudget))
+
+		type downloadResult struct {
+			file     string
+			manifest *model.MaterializationManifest
+			localRel string
+			err      error
+		}
+		results := make([]downloadResult, len(toDownload))
+
+		type downloadJob struct {
+			idx  int
+			item candidateToDownload
+		}
+		jobs := make(chan downloadJob, len(toDownload))
+		for idx, item := range toDownload {
+			jobs <- downloadJob{idx: idx, item: item}
+		}
+		close(jobs)
+
+		var wg sync.WaitGroup
+		var completedCount int32
+		var emitMu sync.Mutex
+		safeEmit := func(msg string) {
+			emitMu.Lock()
+			emit(msg)
+			emitMu.Unlock()
+		}
+
+		for w := 0; w < concurrency; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for job := range jobs {
+					if ctx.Err() != nil {
+						results[job.idx] = downloadResult{file: job.item.file.File, err: ctx.Err()}
+						continue
+					}
+
+					tag := fmt.Sprintf("[并行 %d/%d: %s] ", job.idx+1, len(toDownload), filepath.Base(job.item.file.File))
+					itemEmit := func(msg string) {
+						trimmed := strings.TrimRight(msg, "\n")
+						if trimmed != "" {
+							lines := strings.Split(trimmed, "\n")
+							for _, line := range lines {
+								safeEmit(tag + line + "\n")
+							}
+						}
+					}
+
+					maxBytes := totalLimitBytes
+					if singleLimitBytes > 0 && singleLimitBytes < maxBytes {
+						maxBytes = singleLimitBytes
+					}
+					manifest, localPath, err := broker.requestMaterialization(ctx, job.item.file.File, job.item.sel, maxBytes, itemEmit)
+					results[job.idx] = downloadResult{
+						file:     job.item.file.File,
+						manifest: manifest,
+						localRel: localPath,
+						err:      err,
+					}
+
+					done := atomic.AddInt32(&completedCount, 1)
+					if err == nil {
+						relPath := localPath
+						if manifest != nil && manifest.LocalRelativePath != "" {
+							relPath = manifest.LocalRelativePath
+						}
+						safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 就绪] %s 已校验并放置到只读 inputs/ (%s)\n", done, len(toDownload), job.item.file.File, relPath))
+					} else {
+						safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 失败] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", done, len(toDownload), job.item.file.File, err))
+					}
+				}
+			}()
+		}
+		wg.Wait()
+
+		for _, res := range results {
+			if res.err != nil {
+				skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", res.file, res.err))
+				continue
+			}
+			if res.manifest == nil {
+				continue
+			}
+			used += res.manifest.ContentSize
+			shaStr := res.manifest.ContentSHA256
 			if len(shaStr) > 12 {
 				shaStr = shaStr[:12]
 			}
-			if manifest.LocalRelativePath != "" {
-				relPath = manifest.LocalRelativePath
+			relPath := res.localRel
+			if res.manifest.LocalRelativePath != "" {
+				relPath = res.manifest.LocalRelativePath
 			}
+			downloadedItems = append(downloadedItems, downloadedItem{
+				file:     res.file,
+				localRel: relPath,
+				size:     res.manifest.ContentSize,
+				sha:      shaStr,
+			})
 		}
-		downloadedItems = append(downloadedItems, downloadedItem{
-			file:     file.File,
-			localRel: relPath,
-			size:     manifest.ContentSize,
-			sha:      shaStr,
-		})
-		emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", file.File, used))
+		emit(fmt.Sprintf("[PRECHECK] 并行预下载管道全部完成，累计预下载 %d bytes。\n", used))
 	}
 
 	if len(downloadedItems) > 0 {

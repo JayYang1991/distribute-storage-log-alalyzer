@@ -17,7 +17,42 @@ import (
 	"sync"
 )
 
-var largeLogPreparationMu sync.Mutex
+type keyedMutex struct {
+	mu    sync.Mutex
+	locks map[string]*keyedLock
+}
+
+type keyedLock struct {
+	mu  sync.Mutex
+	ref int
+}
+
+func (m *keyedMutex) Lock(key string) func() {
+	m.mu.Lock()
+	if m.locks == nil {
+		m.locks = make(map[string]*keyedLock)
+	}
+	l, ok := m.locks[key]
+	if !ok {
+		l = &keyedLock{}
+		m.locks[key] = l
+	}
+	l.ref++
+	m.mu.Unlock()
+
+	l.mu.Lock()
+	return func() {
+		l.mu.Unlock()
+		m.mu.Lock()
+		l.ref--
+		if l.ref <= 0 {
+			delete(m.locks, key)
+		}
+		m.mu.Unlock()
+	}
+}
+
+var largeLogPreparationKeyedMu keyedMutex
 
 type largeLogCache struct {
 	Hash string `json:"hash"`
@@ -96,8 +131,8 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 	key := sha256.Sum256([]byte(owner + "\x00" + a.ID + "\x00" + file + "\x00" + version))
 	dir := filepath.Join(filepath.Dir(s.materializationDataPath("cache")), "cache-v2")
 	cachePath := filepath.Join(dir, hex.EncodeToString(key[:])+".data")
-	largeLogPreparationMu.Lock()
-	defer largeLogPreparationMu.Unlock()
+	unlock := largeLogPreparationKeyedMu.Lock(cachePath)
+	defer unlock()
 	var cached largeLogCache
 	if data, e := os.ReadFile(cachePath + ".json"); e == nil && json.Unmarshal(data, &cached) == nil && cached.Size == size {
 		if logdata.VerifyFile(ctx, cachePath, cached.Hash, size) {
