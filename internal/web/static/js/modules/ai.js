@@ -5521,12 +5521,15 @@
     // 绑定标题
     const titleEl = document.getElementById("copilot-archive-title");
     const badgeEl = document.getElementById("copilot-archive-badge");
-    const archive = (this.archiveCache && this.archiveCache[archiveID]) || null;
+    const archive = (this.archiveCache && this.archiveCache[archiveID]) || (Array.isArray(this.archives) ? this.archives.find(a => a.id === archiveID) : null);
+    const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
     if (titleEl) {
-      titleEl.innerText = archive ? `排障副驾驶: ${archive.filename}` : `排障副驾驶: ${archiveID}`;
+      const displayTitle = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (archive ? archive.filename : archiveID);
+      titleEl.innerText = `排障副驾驶: ${displayTitle}`;
     }
     if (badgeEl) {
-      badgeEl.innerText = archive ? `分类: ${archive.category || '通用'} | 文件: ${archive.file_count || 0} | 格式: .${archive.format || 'log'}` : `ID: ${archiveID}`;
+      const tagsStr = (meta && meta.tags && meta.tags.length > 0) ? `标签: ${meta.tags.join(", ")} | ` : "";
+      badgeEl.innerText = archive ? `${tagsStr}分类: ${archive.category || '通用'} | 文件: ${archive.file_count || 0} | 格式: .${archive.format || 'log'}` : `ID: ${archiveID}`;
     }
 
     // 初始化快捷建议 Chips

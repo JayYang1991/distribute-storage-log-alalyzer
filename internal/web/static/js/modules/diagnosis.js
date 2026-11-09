@@ -111,8 +111,10 @@
 
     // 尝试拉取归档名称与服务类别补充到标题栏
     const titleEl = document.getElementById("diag-modal-title");
+    const initMeta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
+    const initialLabel = (initMeta && initMeta.primaryTag) ? `🏷️ ${initMeta.primaryTag}` : archiveID;
     if (titleEl) {
-      titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${archiveID}`;
+      titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${initialLabel}`;
     }
     try {
       this.api(`/api/reports/summary?archive_id=${encodeURIComponent(archiveID)}`).then(async res => {
@@ -121,7 +123,9 @@
           if (this.currentDiagnosisArchiveID !== archiveID) return;
           if (titleEl) {
             const cat = s.detected_category || s.category || "通用";
-            titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${s.filename || archiveID} [服务: ${cat}]`;
+            const curMeta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
+            const primary = (curMeta && curMeta.primaryTag) ? `🏷️ ${curMeta.primaryTag} (${s.filename || archiveID})` : (s.filename || archiveID);
+            titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${primary} [服务: ${cat}]`;
           }
         }
       }).catch(() => {});

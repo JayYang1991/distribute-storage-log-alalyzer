@@ -21,6 +21,12 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				diagnosisError(w, err)
 				return
 			}
+			archiveMap := make(map[string]*model.LogArchive)
+			if allArcs, err := s.store.ListArchives("", true); err == nil {
+				for _, a := range allArcs {
+					archiveMap[a.ID] = a
+				}
+			}
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0; n-- {
 				j := jobs[n]
@@ -35,18 +41,34 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					status, phase = j.Issues[0].Status, j.Issues[0].Phase
 				}
 				durationMs := j.ComputeDurationMs()
+				archiveTag, archiveName := j.ArchiveTag, j.ArchiveName
+				archiveTags := j.ArchiveTags
+				if j.ArchiveID != "" {
+					if arc, ok := archiveMap[j.ArchiveID]; ok && arc != nil {
+						if len(arc.Tags) > 0 {
+							archiveTag = arc.Tags[0]
+							archiveTags = arc.Tags
+						}
+						if arc.Filename != "" {
+							archiveName = arc.Filename
+						}
+					}
+				}
 				out = append(out, map[string]interface{}{
-					"id":          j.ID,
-					"archive_id":  j.ArchiveID,
-					"title":       j.Symptom,
-					"squad":       j.Squad,
-					"status":      status,
-					"phase":       phase,
-					"created_at":  j.CreatedAt,
-					"updated_at":  j.UpdatedAt,
-					"duration_ms": durationMs,
-					"owner":       j.Owner,
-					"can_manage":  canManageSquadTask(u, &j),
+					"id":           j.ID,
+					"archive_id":   j.ArchiveID,
+					"archive_tag":  archiveTag,
+					"archive_tags": archiveTags,
+					"archive_name": archiveName,
+					"title":        j.Symptom,
+					"squad":        j.Squad,
+					"status":       status,
+					"phase":        phase,
+					"created_at":   j.CreatedAt,
+					"updated_at":   j.UpdatedAt,
+					"duration_ms":  durationMs,
+					"owner":        j.Owner,
+					"can_manage":   canManageSquadTask(u, &j),
 				})
 			}
 			diagnosisJSON(w, 200, out)
@@ -96,6 +118,15 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if err != nil {
 				diagnosisError(w, err)
 				return
+			}
+			if body.ArchiveID != "" {
+				if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil {
+					job.ArchiveName = arc.Filename
+					job.ArchiveTags = arc.Tags
+					if len(arc.Tags) > 0 {
+						job.ArchiveTag = arc.Tags[0]
+					}
+				}
 			}
 			if body.WorkflowType != "" && job.Squad != nil {
 				job.Squad.WorkflowType = body.WorkflowType

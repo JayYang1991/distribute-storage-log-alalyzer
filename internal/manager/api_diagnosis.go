@@ -140,6 +140,12 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, e)
 				return
 			}
+			archiveMap := make(map[string]*model.LogArchive)
+			if allArcs, err := s.store.ListArchives("", true); err == nil {
+				for _, a := range allArcs {
+					archiveMap[a.ID] = a
+				}
+			}
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := &jobs[n]
@@ -157,9 +163,25 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					durationMs := j.ComputeDurationMs()
+					archiveTag, archiveName := j.ArchiveTag, j.ArchiveName
+					archiveTags := j.ArchiveTags
+					if j.ArchiveID != "" {
+						if arc, ok := archiveMap[j.ArchiveID]; ok && arc != nil {
+							if len(arc.Tags) > 0 {
+								archiveTag = arc.Tags[0]
+								archiveTags = arc.Tags
+							}
+							if arc.Filename != "" {
+								archiveName = arc.Filename
+							}
+						}
+					}
 					out = append(out, map[string]interface{}{
 						"id":               j.ID,
 						"archive_id":       j.ArchiveID,
+						"archive_tag":      archiveTag,
+						"archive_tags":     archiveTags,
+						"archive_name":     archiveName,
 						"title":            j.Symptom,
 						"status":           j.Issues[0].Status,
 						"created_at":       j.CreatedAt,
@@ -230,6 +252,13 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				diagnosisError(w, e)
 				return
+			}
+			if archive != nil {
+				job.ArchiveName = archive.Filename
+				job.ArchiveTags = archive.Tags
+				if len(archive.Tags) > 0 {
+					job.ArchiveTag = archive.Tags[0]
+				}
 			}
 			if len(job.Issues) > 0 {
 				verdict := "通过"
@@ -325,6 +354,15 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 {
 		switch r.Method {
 		case http.MethodGet:
+			if j.ArchiveID != "" && (j.ArchiveTag == "" || j.ArchiveName == "") {
+				if arc, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil && arc != nil {
+					j.ArchiveName = arc.Filename
+					j.ArchiveTags = arc.Tags
+					if len(arc.Tags) > 0 {
+						j.ArchiveTag = arc.Tags[0]
+					}
+				}
+			}
 			diagnosisJSON(w, 200, j)
 			return
 		case http.MethodDelete:

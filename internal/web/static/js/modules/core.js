@@ -1581,6 +1581,47 @@ const app = {
     return html;
   },
 
+  getArchiveDisplayMeta(archiveID, job = null) {
+    if (!archiveID) {
+      return { isGeneric: true, label: "🌐 通用任务", primaryTag: "", tags: [], filename: "", id: "", title: "通用任务 (无绑定归档)" };
+    }
+    const arc = Array.isArray(this.archives) ? this.archives.find(a => a.id === archiveID) : null;
+    let tags = [];
+    if (arc && Array.isArray(arc.tags) && arc.tags.length > 0) {
+      tags = arc.tags;
+    } else if (job && Array.isArray(job.archive_tags) && job.archive_tags.length > 0) {
+      tags = job.archive_tags;
+    } else if (job && job.archive_tag) {
+      tags = [job.archive_tag];
+    }
+    const primaryTag = tags.length > 0 ? tags[0] : "";
+    const filename = (arc && arc.filename) || (job && (job.archive_name || job.archive_filename)) || "";
+
+    let label = "";
+    if (primaryTag) {
+      label = `🏷️ ${primaryTag}`;
+    } else if (filename) {
+      label = `📦 ${filename}`;
+    } else {
+      label = `📦 ${archiveID.length > 15 ? archiveID.slice(0, 15) + "..." : archiveID}`;
+    }
+
+    const tooltipParts = [];
+    if (tags.length > 0) tooltipParts.push(`标签: ${tags.join(", ")}`);
+    if (filename) tooltipParts.push(`包名: ${filename}`);
+    tooltipParts.push(`ID: ${archiveID}`);
+
+    return {
+      isGeneric: false,
+      label,
+      primaryTag,
+      tags,
+      filename,
+      id: archiveID,
+      title: tooltipParts.join(" | ")
+    };
+  },
+
   escape(str) {
     if (!str) return "";
     return String(str).replace(/[&<>"']/g, m => ({

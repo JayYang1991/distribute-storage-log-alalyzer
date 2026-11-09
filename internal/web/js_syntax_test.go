@@ -431,3 +431,17 @@ func TestJavaScript_LogDownloadBudgetUI(t *testing.T) {
 	}
 	t.Logf("✔ 日志下载配额治理界面看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadArchiveTagDisplay 看护 AI 小队任务与全项目 AI 诊断关联归档日志标签优先显示逻辑
+func TestJavaScript_SquadArchiveTagDisplay(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_archive_tag_display.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 小队任务与 AI 诊断归档日志标签优先看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 小队任务与 AI 诊断归档日志标签优先看护测试 100%% 通过:\n%s", string(output))
+}

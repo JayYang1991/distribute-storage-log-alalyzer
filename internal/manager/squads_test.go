@@ -214,3 +214,103 @@ func TestSquadDiscussionAPIAndTools(t *testing.T) {
 		t.Fatal("discussion actor identities incorrect")
 	}
 }
+
+func TestSquadTask_ArchiveTagAndLabelEnrichment(t *testing.T) {
+	s, _ := squadServer(t)
+
+	// 1. 创建带标签的归档包
+	arc := &model.LogArchive{
+		ID:          "arc_prod_ceph",
+		Filename:    "ceph-cluster-node1.tar.gz",
+		Tags:        []string{"上海生产-OSD异常", "核心集群"},
+		Status:      "ready",
+		ExtractPath: "/tmp/extract/ceph",
+	}
+	if err := s.store.SaveArchive(arc); err != nil {
+		t.Fatalf("failed to save archive: %v", err)
+	}
+
+	// 2. 创建关联该归档的小队任务
+	w := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]string{
+		"squad_id":    "delivery",
+		"title":       "排查上海生产OSD高延迟告警",
+		"description": "分析日志中的slow request及心跳丢失",
+		"archive_id":  "arc_prod_ceph",
+	})
+	if w.Code != 201 {
+		t.Fatalf("create squad task failed: %d %s", w.Code, w.Body)
+	}
+	var job model.DiagnosisJob
+	if err := json.Unmarshal(w.Body.Bytes(), &job); err != nil {
+		t.Fatalf("unmarshal created job: %v", err)
+	}
+	if job.ArchiveTag != "上海生产-OSD异常" {
+		t.Errorf("expected job.ArchiveTag to be '上海生产-OSD异常', got '%s'", job.ArchiveTag)
+	}
+	if job.ArchiveName != "ceph-cluster-node1.tar.gz" {
+		t.Errorf("expected job.ArchiveName to be 'ceph-cluster-node1.tar.gz', got '%s'", job.ArchiveName)
+	}
+	if len(job.ArchiveTags) != 2 || job.ArchiveTags[0] != "上海生产-OSD异常" {
+		t.Errorf("expected job.ArchiveTags to have 2 tags, got %+v", job.ArchiveTags)
+	}
+
+	// 3. 验证 GET /api/diagnosis/squad-tasks 列表正确富集标签
+	wList := diagnosisRequest(s, "GET", "squad-tasks", "admin-token", nil)
+	if wList.Code != 200 {
+		t.Fatalf("get squad tasks list failed: %d %s", wList.Code, wList.Body)
+	}
+	var tasksList []map[string]interface{}
+	if err := json.Unmarshal(wList.Body.Bytes(), &tasksList); err != nil {
+		t.Fatalf("unmarshal squad tasks list: %v", err)
+	}
+	var matchedItem map[string]interface{}
+	for _, item := range tasksList {
+		if item["id"] == job.ID {
+			matchedItem = item
+			break
+		}
+	}
+	if matchedItem == nil {
+		t.Fatalf("did not find job %s in squad tasks list", job.ID)
+	}
+	if tag, ok := matchedItem["archive_tag"].(string); !ok || tag != "上海生产-OSD异常" {
+		t.Errorf("expected item archive_tag '上海生产-OSD异常', got '%v'", matchedItem["archive_tag"])
+	}
+	if name, ok := matchedItem["archive_name"].(string); !ok || name != "ceph-cluster-node1.tar.gz" {
+		t.Errorf("expected item archive_name 'ceph-cluster-node1.tar.gz', got '%v'", matchedItem["archive_name"])
+	}
+	if tags, ok := matchedItem["archive_tags"].([]interface{}); !ok || len(tags) != 2 {
+		t.Errorf("expected item archive_tags with 2 items, got '%v'", matchedItem["archive_tags"])
+	}
+
+	// 4. 验证动态标签更新能力：修改归档标签后，小队任务列表立即动态反映新标签
+	arc.Tags = []string{"深圳生产-OSD新标签"}
+	if err := s.store.SaveArchive(arc); err != nil {
+		t.Fatalf("failed to update archive tags: %v", err)
+	}
+	wListAfter := diagnosisRequest(s, "GET", "squad-tasks", "admin-token", nil)
+	var tasksListAfter []map[string]interface{}
+	if err := json.Unmarshal(wListAfter.Body.Bytes(), &tasksListAfter); err != nil {
+		t.Fatalf("unmarshal squad tasks list after tag update: %v", err)
+	}
+	for _, item := range tasksListAfter {
+		if item["id"] == job.ID {
+			if tag, ok := item["archive_tag"].(string); !ok || tag != "深圳生产-OSD新标签" {
+				t.Errorf("expected updated archive_tag '深圳生产-OSD新标签', got '%v'", item["archive_tag"])
+			}
+		}
+	}
+
+	// 5. 验证 GET /api/diagnosis/jobs/:id 详情获取时的标签富集
+	wDetail := diagnosisRequest(s, "GET", "jobs/"+job.ID, "admin-token", nil)
+	if wDetail.Code != 200 {
+		t.Fatalf("get job detail failed: %d %s", wDetail.Code, wDetail.Body)
+	}
+	var jobDetail model.DiagnosisJob
+	if err := json.Unmarshal(wDetail.Body.Bytes(), &jobDetail); err != nil {
+		t.Fatalf("unmarshal job detail: %v", err)
+	}
+	if jobDetail.ArchiveID != "arc_prod_ceph" {
+		t.Errorf("expected ArchiveID 'arc_prod_ceph', got '%s'", jobDetail.ArchiveID)
+	}
+}

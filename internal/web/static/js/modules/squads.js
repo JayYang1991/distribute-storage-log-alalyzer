@@ -692,7 +692,8 @@
         const empty = text("option", "不关联归档（通用任务，不下载日志）"); empty.value = "";
         select.replaceChildren(empty);
         archives.forEach(archive => {
-          const option = text("option", `${archive.filename || archive.id} (${archive.id})`);
+          const tagDesc = (Array.isArray(archive.tags) && archive.tags.length > 0) ? `🏷️ [${archive.tags.join(", ")}] ` : "";
+          const option = text("option", `${tagDesc}${archive.filename || archive.id} (${archive.id})`);
           option.value = archive.id; select.append(option);
         });
         // Do not silently downgrade a selected archive task to a generic task.
@@ -781,7 +782,8 @@
       const filtered = allJobs.filter(job => {
         if (statusFilter !== "all" && job.status !== statusFilter) return false;
         if (query) {
-          const target = [job.id, job.title, job.description, job.squad?.name, job.archive_id, job.owner].join(" ").toLowerCase();
+          const tagStr = Array.isArray(job.archive_tags) ? job.archive_tags.join(" ") : (job.archive_tag || "");
+          const target = [job.id, job.title, job.description, job.squad?.name, job.archive_id, job.archive_name, tagStr, job.owner].join(" ").toLowerCase();
           if (!target.includes(query)) return false;
         }
         return true;
@@ -927,20 +929,15 @@
         const tdArchive = document.createElement("td");
         tdArchive.style.padding = "8px 12px";
         tdArchive.style.verticalAlign = "middle";
-        if (job.archive_id) {
-          const arcSpan = document.createElement("span");
-          arcSpan.style.fontSize = "11.5px";
-          arcSpan.style.color = "var(--text-secondary)";
-          arcSpan.title = job.archive_id;
-          arcSpan.textContent = "📦 " + (job.archive_id.length > 15 ? job.archive_id.slice(0, 15) + "..." : job.archive_id);
-          tdArchive.append(arcSpan);
-        } else {
-          const arcSpan = document.createElement("span");
-          arcSpan.style.fontSize = "11px";
-          arcSpan.style.color = "var(--text-muted)";
-          arcSpan.textContent = "🌐 通用任务";
-          tdArchive.append(arcSpan);
-        }
+        const meta = this.getArchiveDisplayMeta ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id || "🌐 通用任务", primaryTag: "", title: job.archive_id || "通用任务" };
+        const arcSpan = document.createElement("span");
+        arcSpan.style.fontSize = meta.isGeneric ? "11px" : "11.5px";
+        arcSpan.style.color = meta.isGeneric ? "var(--text-muted)" : (meta.primaryTag ? "#38bdf8" : "var(--text-secondary)");
+        arcSpan.style.fontWeight = meta.primaryTag ? "500" : "normal";
+        arcSpan.title = meta.title;
+        const displayLabel = meta.label.length > 24 ? meta.label.slice(0, 24) + "..." : meta.label;
+        arcSpan.textContent = displayLabel;
+        tdArchive.append(arcSpan);
         tr.append(tdArchive);
 
         // 5. Status
@@ -1131,7 +1128,9 @@
       el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
       const dur = this.formatTaskDuration(job);
       const durStr = dur.text !== "-" ? ` · ⏱️ 耗时 ${dur.text}` : "";
-      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config.revision} · ${job.archive_id ? "日志归档 " + job.archive_id : "通用任务（无日志归档）"} · ${job.id}`;
+      const meta = this.getArchiveDisplayMeta ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id || "通用任务（无日志归档）" };
+      const arcDesc = meta.isGeneric ? "通用任务（无日志归档）" : `关联日志 ${meta.label}`;
+      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config.revision} · ${arcDesc} · ${job.id}`;
       if (dur.ms > 0 && job.created_at) {
         el("ma-squad-task-status").title = dur.isRunning
           ? `任务开始: ${new Date(job.created_at).toLocaleString()} | 当前耗时: ${dur.rawText}`

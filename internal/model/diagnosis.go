@@ -294,6 +294,9 @@ type DiagnosisJob struct {
 	ID                         string                            `json:"id"`
 	Owner                      string                            `json:"owner"`
 	ArchiveID                  string                            `json:"archive_id"`
+	ArchiveTag                 string                            `json:"archive_tag,omitempty"`
+	ArchiveTags                []string                          `json:"archive_tags,omitempty"`
+	ArchiveName                string                            `json:"archive_name,omitempty"`
 	Symptom                    string                            `json:"symptom"`
 	Config                     DiagnosisConfig                   `json:"config"`
 	Revision                   int                               `json:"revision"`

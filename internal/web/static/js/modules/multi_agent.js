@@ -808,12 +808,13 @@
       if (!banner) return;
       const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
       if (archiveID) {
+        const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
         banner.style.background = "rgba(14, 165, 233, 0.08)";
         banner.style.border = "1px solid rgba(14, 165, 233, 0.25)";
-        if (nameEl) nameEl.textContent = this.currentArchiveName || archiveID;
+        if (nameEl) nameEl.textContent = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta?.filename || this.currentArchiveName || archiveID);
         if (idEl) idEl.textContent = `(${archiveID})`;
         if (tagEl) {
-          tagEl.textContent = "已自动绑定该归档";
+          tagEl.textContent = (meta && meta.primaryTag) ? `标签: ${meta.primaryTag}` : "已自动绑定该归档";
           tagEl.style.color = "#0284c7";
           tagEl.style.background = "rgba(14, 165, 233, 0.15)";
         }
@@ -1344,7 +1345,9 @@
       }
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
-        const arcInfo = job.archive_id ? ` · 📦 关联归档: ${job.archive_id}` : " · 📦 关联归档: 全局小队任务 (无绑定归档)";
+        const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id, title: job.archive_id };
+        const arcDisplay = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta ? (meta.filename || meta.id) : job.archive_id);
+        const arcInfo = job.archive_id ? ` · 📦 关联归档: ${arcDisplay}` : " · 📦 关联归档: 全局小队任务 (无绑定归档)";
         let flowName = "专家协作小队";
         if (job.kind === "squad") {
           const isDiag = job.squad?.workflow_type === "diagnostic";
@@ -1356,7 +1359,7 @@
         const dur = this.formatTaskDuration(job);
         const durInfo = dur.text !== "-" ? ` · ⏱️ ${dur.text}` : "";
         timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo}${durInfo} ${timeStr ? "· " + timeStr : ""}`;
-        timeEl.title = `任务 ID: ${job.id} | 归档: ${job.archive_id || "全局小队任务"} | 流程: ${flowName}${dur.text !== "-" ? " | 耗时: " + dur.text : ""}${timeStr ? " | 创建时间: " + timeStr : ""}`;
+        timeEl.title = `任务 ID: ${job.id} | ${meta.title || ("归档: " + (job.archive_id || "全局小队任务"))} | 流程: ${flowName}${dur.text !== "-" ? " | 耗时: " + dur.text : ""}${timeStr ? " | 创建时间: " + timeStr : ""}`;
       }
     },
 
@@ -1630,6 +1633,7 @@
           const issueCount = job.issue_count !== undefined ? job.issue_count : (job.issues ? job.issues.length : 1);
           const dur = typeof this.formatTaskDuration === "function" ? this.formatTaskDuration(job) : { text: "-", rawText: "-" };
           const escapeHtml = (s) => (typeof this.escape === "function" ? this.escape(s) : (typeof this.escapeHtml === "function" ? this.escapeHtml(s) : String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")));
+          const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(job.archive_id, job) : { label: job.archive_id, title: job.archive_id };
           drawer = document.createElement("tr");
           drawer.className = "row-detail-drawer";
           drawer.id = `ma-job-drawer-${job.id}`;
@@ -1646,7 +1650,7 @@
                     <div style="margin-top: 8px; font-size: 11px; color: var(--text-muted); display: flex; gap: 12px; flex-wrap: wrap;">
                       <span>任务唯一ID: <code>${escapeHtml(job.id)}</code></span>
                       <span>创建时间: ${job.created_at ? new Date(job.created_at).toLocaleString() : '-'}</span>
-                      ${job.archive_id ? `<span>关联日志: <code>${escapeHtml(job.archive_id)}</code></span>` : ''}
+                      ${job.archive_id ? `<span title="${escapeHtml(meta.title)}">关联日志: <code>${escapeHtml(meta.label)}</code></span>` : ''}
                     </div>
                   </div>
                   <div>
@@ -2668,7 +2672,8 @@
       const archiveID = job.archive_id || this.currentDiagnosisArchiveID || this.currentArchiveId || "";
 
       let shareID = "";
-      let archiveName = archiveID || "未关联归档";
+      const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID, job) : null;
+      let archiveName = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (archiveID || "未关联归档");
       try {
         if (archiveID) {
           const resp = await this.api("/api/shares", "POST", { archive_id: archiveID, job_id: job.id });
