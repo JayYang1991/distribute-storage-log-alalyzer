@@ -73,27 +73,57 @@ func SquadTaskToolCatalog(j *model.DiagnosisJob, issue *model.DiagnosisIssue) []
 }
 
 func configureSquadLogInputs(j *model.DiagnosisJob, issue *model.DiagnosisIssue, t *Task) {
-	if j.ArchiveID == "" {
+	if j.ArchiveID == "" || issue == nil {
 		return
 	}
 	t.ArchiveID, t.WindowStart, t.WindowEnd = j.ArchiveID, j.WindowStart, j.WindowEnd
-	bindings := SquadArchiveBindings(j, issue)
-	seen := map[string]bool{}
-	for _, binding := range bindings {
-		patterns := []string{"**"} // legacy scopes are still filtered authoritatively by the server
-		if binding.FileAccess != nil && binding.FileAccess.Mode != "legacy" {
-			patterns = binding.FileAccess.Include
+
+	isLeader := issue.Kind == "squad_leader" && j.Squad != nil && issue.AgentID == j.Squad.LeaderAgentID
+
+	// 1. 查找客户为当前 Agent 显式配置的关联日志绑定 (优先精准匹配当前 AgentID)
+	var explicitBindings []model.DiagnosisBinding
+	for _, b := range j.Config.Bindings {
+		if b.AgentID == issue.AgentID {
+			explicitBindings = append(explicitBindings, b)
 		}
-		for _, pattern := range patterns {
+	}
+
+	var targetBindings []model.DiagnosisBinding
+	if len(explicitBindings) > 0 {
+		// 客户显式配置了关联日志：严格且仅预下载客户配置的关联日志
+		targetBindings = explicitBindings
+	} else if !isLeader {
+		// 队员未配置专属 AgentID 规则时，若任务指定了具体的组件 Component，则继承该组件的关联规则
+		if issue.Component != "" {
+			for _, b := range j.Config.Bindings {
+				if b.Component == issue.Component {
+					targetBindings = append(targetBindings, b)
+				}
+			}
+		}
+	}
+	// 注意：若队长未显式配置专属关联日志，队长作为任务编排者，绝不兜底预下载全队所有日志或全包 "**"
+
+	seen := map[string]bool{}
+	for _, binding := range targetBindings {
+		if binding.FileAccess == nil || binding.FileAccess.Mode == "legacy" {
+			continue
+		}
+		for _, pattern := range binding.FileAccess.Include {
+			// 队长即使在自定义规则中，也过滤掉直接匹配整个归档的全局 "**"，防范意外全量拉取
+			if pattern == "**" && isLeader {
+				continue
+			}
 			if !seen[pattern] {
 				t.ConfiguredFiles = append(t.ConfiguredFiles, pattern)
 				seen[pattern] = true
 			}
 		}
 	}
-	if len(bindings) == 1 {
-		t.Issue.Component = bindings[0].Component
-		if source := bindings[0].FileAccess; source != nil {
+
+	if len(targetBindings) == 1 {
+		t.Issue.Component = targetBindings[0].Component
+		if source := targetBindings[0].FileAccess; source != nil {
 			copy := *source
 			copy.Include = append([]string(nil), source.Include...)
 			copy.Exclude = append([]string(nil), source.Exclude...)
