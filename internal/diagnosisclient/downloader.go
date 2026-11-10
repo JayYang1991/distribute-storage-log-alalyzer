@@ -1,6 +1,9 @@
 package diagnosisclient
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"dist-log-analyzer/internal/logdata"
@@ -102,10 +105,7 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 				req.Header.Set("Range", fmt.Sprintf("bytes=%d-", offset))
 				req.Header.Set("If-Range", fmt.Sprintf("\"%s\"", manifest.ContentSHA256))
 			}
-			httpClient := d.client.HTTP
-			if httpClient == nil {
-				httpClient = http.DefaultClient
-			}
+			httpClient := d.client.httpClient()
 			downloadClient := *httpClient
 			downloadClient.Timeout = 0
 			resp, e := downloadClient.Do(req)
@@ -180,8 +180,6 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		stamp := time.Unix(0, sourceNanos)
 		_ = os.Chtimes(targetPath, stamp, stamp)
 	}
-	_ = os.Chmod(targetPath, 0400)
-	emit(fmt.Sprintf("    • [OK] 放置到只读 inputs/ 目录: %s (权限 0400 安全保护)\n", cleanRel))
 	manifestBytes, _ := json.MarshalIndent(manifest, "", "  ")
 	if e := os.WriteFile(filepath.Join(ws.ManifestsDir, manifest.MaterializationID+".json"), manifestBytes, 0600); e != nil {
 		return "", e
@@ -192,10 +190,17 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 		relLink := filepath.Join(manifest.MaterializationID, filepath.Base(targetPath))
 		if lErr := os.Symlink(relLink, flatTarget); lErr != nil {
 			if hErr := os.Link(targetPath, flatTarget); hErr != nil {
-				copyFlatInput(ctx, targetPath, flatTarget, manifest.ContentSize)
+				if manifest.ContentSize <= 1<<20 {
+					copyFlatInput(ctx, targetPath, flatTarget, manifest.ContentSize)
+				}
 			}
 		}
 	}
+	_ = os.Chmod(targetPath, 0400)
+	if _, err := os.Stat(flatTarget); err == nil {
+		_ = os.Chmod(flatTarget, 0400)
+	}
+	emit(fmt.Sprintf("    • [OK] 放置到只读 inputs/ 目录: %s (权限 0400 安全保护)\n", cleanRel))
 	// Record job association with cache file for terminal cleanup tracking
 	_ = RecordJobCache(ws.BaseDir, ws.JobID, cachePath)
 	return targetPath, nil
@@ -204,6 +209,155 @@ func (d *Downloader) Download(ctx context.Context, ws *TaskWorkspace, manifest m
 func copyFlatInput(ctx context.Context, src, dst string, size int64) {
 	_ = cloneOrCopyFile(ctx, src, dst, size, "")
 	_ = os.Chmod(dst, 0400)
+}
+
+// DownloadBundle downloads a streaming tar.gz bundle from the manager,
+// extracts files to ws.InputsDir/matID/..., computes hashes, and writes individual manifests.
+func (d *Downloader) DownloadBundle(ctx context.Context, ws *TaskWorkspace, req model.MaterializationBundleRequest, logFn ...func(string)) (*model.MaterializationBundleManifest, error) {
+	emit := func(msg string) {
+		if len(logFn) > 0 && logFn[0] != nil {
+			logFn[0](msg)
+		}
+	}
+	if ws == nil {
+		return nil, errors.New("workspace is nil")
+	}
+
+	requestURL := fmt.Sprintf("%s/api/diagnosis/client/materializations/bundle", strings.TrimRight(d.client.ManagerURL, "/"))
+	bodyBytes, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, requestURL, bytes.NewReader(bodyBytes))
+	if err != nil {
+		return nil, err
+	}
+	httpReq.Header.Set("Authorization", "Bearer "+d.client.Token)
+	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("X-Job-ID", req.JobID)
+	if d.client.TargetManagerURL != "" {
+		httpReq.Header.Set("X-Target-Manager", d.client.TargetManagerURL)
+	}
+
+	httpClient := d.client.httpClient()
+	downloadClient := *httpClient
+	downloadClient.Timeout = 0
+
+	emit(fmt.Sprintf("  • 向管理端发起组件整包流式打包请求 (文件数: %d 项, 最大预算: %d 字节)...\n", len(req.Files), req.MaxTotalBytes))
+	resp, err := downloadClient.Do(httpReq)
+	if err != nil {
+		return nil, fmt.Errorf("bundle request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed {
+		return nil, errors.New("bundle_not_supported")
+	}
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("bundle download returned HTTP %d: %s", resp.StatusCode, string(body))
+	}
+
+	gzReader, err := gzip.NewReader(resp.Body)
+	if err != nil {
+		return nil, fmt.Errorf("gzip reader error: %w", err)
+	}
+	defer gzReader.Close()
+	tarReader := tar.NewReader(gzReader)
+
+	// Pre-reserve total quota in cache / workspace
+	if req.MaxTotalBytes > 0 {
+		_ = logdata.ReserveBatch(ws.InputsDir, req.MaxTotalBytes)
+	}
+
+	var bundleManifest *model.MaterializationBundleManifest
+	fileCount := 0
+
+	for {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		hdr, err := tarReader.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("corrupted bundle tar stream: %w", err)
+		}
+
+		cleanName := filepath.Clean(hdr.Name)
+		if strings.HasPrefix(cleanName, "..") || filepath.IsAbs(cleanName) {
+			continue
+		}
+
+		if cleanName == "bundle-manifest.json" {
+			data, rErr := io.ReadAll(io.LimitReader(tarReader, 4<<20))
+			if rErr != nil {
+				return nil, fmt.Errorf("reading bundle manifest failed: %w", rErr)
+			}
+			var bm model.MaterializationBundleManifest
+			if uErr := json.Unmarshal(data, &bm); uErr != nil {
+				return nil, fmt.Errorf("parsing bundle manifest failed: %w", uErr)
+			}
+			bundleManifest = &bm
+			_ = os.WriteFile(filepath.Join(ws.ManifestsDir, "bundle-manifest.json"), data, 0600)
+			continue
+		}
+
+		if hdr.Typeflag == tar.TypeDir {
+			_ = os.MkdirAll(filepath.Join(ws.RootDir, cleanName), 0700)
+			continue
+		}
+
+		targetPath := filepath.Join(ws.RootDir, cleanName)
+		if err := os.MkdirAll(filepath.Dir(targetPath), 0700); err != nil {
+			return nil, fmt.Errorf("creating directory for bundle entry: %w", err)
+		}
+
+		out, err := os.OpenFile(targetPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+		if err != nil {
+			return nil, fmt.Errorf("opening bundle entry file: %w", err)
+		}
+
+		h := sha256.New()
+		progress := &logDownloadProgress{client: d.client, runID: ws.RunID, total: hdr.Size}
+		writer := io.MultiWriter(out, h, progress)
+		copied, copyErr := io.Copy(writer, tarReader)
+		out.Close()
+		if copyErr != nil {
+			return nil, fmt.Errorf("writing bundle entry %s failed: %w", cleanName, copyErr)
+		}
+
+		// Hardlink or symlink convenience reference in inputs/
+		flatTarget := filepath.Join(ws.InputsDir, filepath.Base(targetPath))
+		if _, statErr := os.Stat(flatTarget); os.IsNotExist(statErr) {
+			relLink := filepath.Join(filepath.Base(filepath.Dir(targetPath)), filepath.Base(targetPath))
+			if lErr := os.Symlink(relLink, flatTarget); lErr != nil {
+				if hErr := os.Link(targetPath, flatTarget); hErr != nil {
+					if copied <= 1<<20 {
+						copyFlatInput(ctx, targetPath, flatTarget, copied)
+					}
+				}
+			}
+		}
+
+		_ = os.Chmod(targetPath, 0400)
+		if _, err := os.Stat(flatTarget); err == nil {
+			_ = os.Chmod(flatTarget, 0400)
+		}
+		fileCount++
+	}
+
+	if bundleManifest != nil {
+		for _, entry := range bundleManifest.Entries {
+			mBytes, _ := json.MarshalIndent(entry, "", "  ")
+			_ = os.WriteFile(filepath.Join(ws.ManifestsDir, entry.MaterializationID+".json"), mBytes, 0600)
+		}
+	}
+
+	emit(fmt.Sprintf("  • [OK] 组件整包流式接收并解包完成: 提取 %d 项文件至 inputs/\n", fileCount))
+	return bundleManifest, nil
 }
 
 type keyedMutex struct {

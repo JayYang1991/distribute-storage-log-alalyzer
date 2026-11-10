@@ -144,6 +144,7 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 		TargetManagerURL:       targetManagerURL,
 		RelayIP:                cfg.RelayIP,
 		Token:                  token,
+		HTTP:                   diagnosisclient.NewOptimizedHTTPClient(),
 		Executors:              items,
 		DefaultExecutor:        cfg.DefaultExecutor,
 		MaxRetries:             cfg.MaxRetries,

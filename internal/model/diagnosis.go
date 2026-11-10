@@ -488,27 +488,27 @@ type DiagnosisUsage struct {
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
-	MemoryRecords      []DiagnosisMemoryRecord    `json:"memory_records,omitempty"`
-	MemoryReferences   []DiagnosisMemoryReference `json:"memory_references,omitempty"`
-	BlockingReason     string                     `json:"blocking_reason,omitempty"`
-	BlockingResource   string                     `json:"blocking_resource,omitempty"`
-	AcceptanceCriteria []SquadAcceptanceCriterion `json:"acceptance_criteria,omitempty"`
-	AcceptanceChecks   []SquadAcceptanceCheck     `json:"acceptance_checks,omitempty"`
-	WorkflowAction     string                     `json:"workflow_action,omitempty"`
-	Assignments        []SquadAssignment          `json:"assignments,omitempty"`
-	Summary            string                     `json:"summary"`
-	Verdict            string                     `json:"verdict"` // supported, refuted, partial, insufficient
-	Observations       []DiagnosisClaim           `json:"observations"`
-	Hypotheses         []DiagnosisClaim           `json:"hypotheses"`
-	Unknowns           []string                   `json:"unknowns"`
-	RootCauseComponent string                     `json:"root_cause_component,omitempty"`
-	Report             string                     `json:"report,omitempty"`
-	Memory             string                     `json:"memory"`
+	MemoryRecords      []DiagnosisMemoryRecord     `json:"memory_records,omitempty"`
+	MemoryReferences   []DiagnosisMemoryReference  `json:"memory_references,omitempty"`
+	BlockingReason     string                      `json:"blocking_reason,omitempty"`
+	BlockingResource   string                      `json:"blocking_resource,omitempty"`
+	AcceptanceCriteria []SquadAcceptanceCriterion  `json:"acceptance_criteria,omitempty"`
+	AcceptanceChecks   []SquadAcceptanceCheck      `json:"acceptance_checks,omitempty"`
+	WorkflowAction     string                      `json:"workflow_action,omitempty"`
+	Assignments        []SquadAssignment           `json:"assignments,omitempty"`
+	Summary            string                      `json:"summary"`
+	Verdict            string                      `json:"verdict"` // supported, refuted, partial, insufficient
+	Observations       []DiagnosisClaim            `json:"observations"`
+	Hypotheses         []DiagnosisClaim            `json:"hypotheses"`
+	Unknowns           []string                    `json:"unknowns"`
+	RootCauseComponent string                      `json:"root_cause_component,omitempty"`
+	Report             string                      `json:"report,omitempty"`
+	Memory             string                      `json:"memory"`
 	RegisterEvidences  []LocalEvidenceRegisterItem `json:"register_evidences,omitempty"`
-	Followups          []DiagnosisFollowup        `json:"followups,omitempty"`
-	SuggestedActions   []SuggestedAction          `json:"suggested_actions,omitempty"`
-	CausalLinks        []DiagnosisCausalLink      `json:"causal_links,omitempty"`
-	SchedulingProblems []DiagnosisProblem         `json:"scheduling_problems,omitempty"`
+	Followups          []DiagnosisFollowup         `json:"followups,omitempty"`
+	SuggestedActions   []SuggestedAction           `json:"suggested_actions,omitempty"`
+	CausalLinks        []DiagnosisCausalLink       `json:"causal_links,omitempty"`
+	SchedulingProblems []DiagnosisProblem          `json:"scheduling_problems,omitempty"`
 }
 
 type DiagnosisCausalLink struct {
@@ -621,12 +621,12 @@ type RuntimeCleanRequest struct {
 
 // RuntimeCleanResult reports the outcome of a completed clean request.
 type RuntimeCleanResult struct {
-	RequestID          string                  `json:"request_id"`
-	RemovedCount       int                     `json:"removed_count"`
-	BytesFreed         int64                   `json:"bytes_freed"`
-	SkippedActiveCount int                     `json:"skipped_active_count"`
-	DryRun             bool                    `json:"dry_run,omitempty"`
-	CleanedAt          time.Time               `json:"cleaned_at"`
+	RequestID          string                   `json:"request_id"`
+	RemovedCount       int                      `json:"removed_count"`
+	BytesFreed         int64                    `json:"bytes_freed"`
+	SkippedActiveCount int                      `json:"skipped_active_count"`
+	DryRun             bool                     `json:"dry_run,omitempty"`
+	CleanedAt          time.Time                `json:"cleaned_at"`
 	Storage            *DiagnosisRuntimeStorage `json:"storage,omitempty"`
 }
 
@@ -895,6 +895,29 @@ type MaterializationRecord struct {
 	RuntimeID      string                  `json:"runtime_id"`
 	RunID          string                  `json:"run_id"`
 	SourceData     []byte                  `json:"source_data,omitempty"`
+}
+
+// MaterializationBundleRequest requests streaming bundle download for multiple files or a component.
+type MaterializationBundleRequest struct {
+	JobID          string                   `json:"job_id"`
+	RunID          string                   `json:"run_id"`
+	Component      string                   `json:"component,omitempty"`
+	Files          []string                 `json:"files,omitempty"`
+	Selection      MaterializationSelection `json:"selection,omitempty"`
+	MaxTotalBytes  int64                    `json:"max_total_bytes,omitempty"`
+	MaxSingleBytes int64                    `json:"max_single_bytes,omitempty"`
+}
+
+// MaterializationBundleManifest describes the contents of a streaming bundle archive.
+type MaterializationBundleManifest struct {
+	SchemaVersion int                       `json:"schema_version"`
+	JobID         string                    `json:"job_id"`
+	RunID         string                    `json:"run_id"`
+	Component     string                    `json:"component,omitempty"`
+	TotalFiles    int                       `json:"total_files"`
+	TotalBytes    int64                     `json:"total_bytes"`
+	Entries       []MaterializationManifest `json:"entries"`
+	SkippedFiles  []string                  `json:"skipped_files,omitempty"`
 }
 
 // LocalEvidenceRegisterItem allows an agent finding to register platform evidence inline during completion.

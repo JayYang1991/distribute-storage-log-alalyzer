@@ -71,6 +71,15 @@ func (b *TaskBroker) RequestMaterialization(ctx context.Context, fileID string, 
 	return b.requestMaterialization(ctx, fileID, sel, -1, logFn...)
 }
 
+// RequestMaterializationBundle requests a compressed bundle of files for a component or file list,
+// streaming and extracting them into the workspace in a single round-trip.
+func (b *TaskBroker) RequestMaterializationBundle(ctx context.Context, req model.MaterializationBundleRequest, logFn ...func(string)) (*model.MaterializationBundleManifest, error) {
+	if b.downloader == nil {
+		return nil, errors.New("downloader is nil")
+	}
+	return b.downloader.DownloadBundle(ctx, b.ws, req, logFn...)
+}
+
 // Preflight enforces the remaining budget against the actual manifest too, so a
 // file growing after catalog planning cannot bypass the automatic download cap.
 func (b *TaskBroker) requestMaterialization(ctx context.Context, fileID string, sel model.MaterializationSelection, maxBytes int64, logFn ...func(string)) (*model.MaterializationManifest, string, error) {

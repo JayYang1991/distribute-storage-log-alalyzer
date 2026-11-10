@@ -1,6 +1,8 @@
 package diagnosisclient
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"dist-log-analyzer/internal/diagnosis"
@@ -404,5 +406,108 @@ func TestPrefetchConcurrentBudgetEnforcement(t *testing.T) {
 	}
 	if !strings.Contains(logs.String(), "已成功预下载 1 个文件") {
 		t.Fatalf("expected 1 file successfully downloaded, got logs:\n%s", logs.String())
+	}
+}
+
+func TestPreMaterializeConfiguredInputs_BundlePathway(t *testing.T) {
+	files := []string{"storage/osd.1.log", "storage/osd.2.log"}
+	file1Data := []byte("2026-11-10 10:00:00 [ERROR] disk full\n")
+	file2Data := []byte("2026-11-10 10:00:05 [WARN] peer timeout\n")
+
+	h1 := sha256.Sum256(file1Data)
+	h2 := sha256.Sum256(file2Data)
+	hash1 := hex.EncodeToString(h1[:])
+	hash2 := hex.EncodeToString(h2[:])
+
+	mat1 := model.MaterializationManifest{
+		SchemaVersion:     2,
+		MaterializationID: "mat-bundle-1",
+		FileID:            "storage/osd.1.log",
+		ContentSHA256:     hash1,
+		ContentSize:       int64(len(file1Data)),
+		LocalRelativePath: "inputs/mat-bundle-1/osd.1.log",
+		Complete:          true,
+	}
+	mat2 := model.MaterializationManifest{
+		SchemaVersion:     2,
+		MaterializationID: "mat-bundle-2",
+		FileID:            "storage/osd.2.log",
+		ContentSHA256:     hash2,
+		ContentSize:       int64(len(file2Data)),
+		LocalRelativePath: "inputs/mat-bundle-2/osd.2.log",
+		Complete:          true,
+	}
+
+	bundleManifest := model.MaterializationBundleManifest{
+		SchemaVersion: 1,
+		JobID:         "job-bundle-e2e",
+		RunID:         "run-bundle-e2e",
+		Component:     "storage",
+		TotalFiles:    2,
+		TotalBytes:    int64(len(file1Data) + len(file2Data)),
+		Entries:       []model.MaterializationManifest{mat1, mat2},
+	}
+
+	bundleCalled := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			entries := []preflightInput{
+				{File: files[0], Size: int64(len(file1Data))},
+				{File: files[1], Size: int64(len(file2Data))},
+			}
+			_ = json.NewEncoder(w).Encode(preflightPlan{Entries: entries})
+		case strings.HasSuffix(r.URL.Path, "/materializations/bundle"):
+			bundleCalled = true
+			w.Header().Set("Content-Type", "application/gzip")
+			gw := gzip.NewWriter(w)
+			tw := tar.NewWriter(gw)
+
+			_ = tw.WriteHeader(&tar.Header{Name: mat1.LocalRelativePath, Mode: 0400, Size: int64(len(file1Data)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write(file1Data)
+
+			_ = tw.WriteHeader(&tar.Header{Name: mat2.LocalRelativePath, Mode: 0400, Size: int64(len(file2Data)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write(file2Data)
+
+			mBytes, _ := json.Marshal(bundleManifest)
+			_ = tw.WriteHeader(&tar.Header{Name: "bundle-manifest.json", Mode: 0600, Size: int64(len(mBytes)), Typeflag: tar.TypeReg})
+			_, _ = tw.Write(mBytes)
+
+			_ = tw.Close()
+			_ = gw.Close()
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job-bundle-e2e", "issue-storage", "run-bundle-e2e")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	c := &Client{
+		ManagerURL: server.URL,
+		Token:      "token",
+	}
+
+	var logs strings.Builder
+	skipped := c.preMaterializeConfiguredInputs(context.Background(), diagnosis.Task{
+		JobID:           "job-bundle-e2e",
+		Run:             model.DiagnosisRun{ID: "run-bundle-e2e"},
+		ConfiguredFiles: []string{"storage/**"},
+	}, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+
+	if !bundleCalled {
+		t.Fatal("expected /materializations/bundle to be called")
+	}
+	if len(skipped) != 0 {
+		t.Fatalf("expected 0 skipped files, got %d: %v", len(skipped), skipped)
+	}
+	if !strings.Contains(logs.String(), "组件整包流式传输成功！") {
+		t.Fatalf("expected logs to indicate bundle stream success, got:\n%s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "已成功预下载 2 个文件") {
+		t.Fatalf("expected summary to indicate 2 files downloaded, got:\n%s", logs.String())
 	}
 }

@@ -110,9 +110,12 @@ var cacheAdmissionMu sync.Mutex
 // Reserve groups input and derived caches under one budget. Very recent/partial
 // files and active materialization snapshots are protected from LRU eviction.
 func Reserve(dir string, needed int64) error {
+	if needed <= 0 {
+		return nil
+	}
 	cacheAdmissionMu.Lock()
 	defer cacheAdmissionMu.Unlock()
-	if needed < 0 || needed > Quota() {
+	if needed > Quota() {
 		return fmt.Errorf("log cache quota exceeded: need %d bytes, quota %d", needed, Quota())
 	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
@@ -152,6 +155,13 @@ func Reserve(dir string, needed int64) error {
 	}
 	return nil
 }
+
+// ReserveBatch reserves quota once for a collection of files, eliminating redundant
+// directory scans and mutex contention across parallel downloads.
+func ReserveBatch(dir string, totalNeeded int64) error {
+	return Reserve(dir, totalNeeded)
+}
+
 func ResultBudget(dir string) int64 {
 	entries, e := cacheEntries(dir)
 	if e != nil {

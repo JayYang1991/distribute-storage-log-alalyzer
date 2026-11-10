@@ -50,3 +50,22 @@ func TestCacheTTLAndPartialProtection(t *testing.T) {
 		t.Fatal("incomplete download evicted")
 	}
 }
+
+func TestReserveBatchAndZeroBytes(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "batch-cache")
+	_ = os.MkdirAll(dir, 0700)
+
+	// Zero or negative bytes fast path
+	if err := Reserve(dir, 0); err != nil {
+		t.Fatalf("expected nil for 0 bytes reserve, got: %v", err)
+	}
+	if err := Reserve(dir, -10); err != nil {
+		t.Fatalf("expected nil for negative bytes reserve, got: %v", err)
+	}
+
+	// ReserveBatch single-pass check
+	if err := ReserveBatch(dir, 1024); err != nil {
+		t.Fatalf("ReserveBatch failed: %v", err)
+	}
+}

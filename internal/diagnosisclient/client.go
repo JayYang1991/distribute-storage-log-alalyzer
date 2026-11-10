@@ -52,6 +52,39 @@ type ActiveTask struct {
 	SessionID     string    `json:"session_id,omitempty"`
 }
 
+var defaultOptimizedTransport = &http.Transport{
+	Proxy: http.ProxyFromEnvironment,
+	DialContext: (&net.Dialer{
+		Timeout:   15 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}).DialContext,
+	ForceAttemptHTTP2:     true,
+	MaxIdleConns:          100,
+	MaxIdleConnsPerHost:   32,
+	IdleConnTimeout:       90 * time.Second,
+	TLSHandshakeTimeout:   10 * time.Second,
+	ExpectContinueTimeout: 1 * time.Second,
+	ResponseHeaderTimeout: 60 * time.Second,
+}
+
+var defaultOptimizedClient = &http.Client{
+	Transport: defaultOptimizedTransport,
+}
+
+// NewOptimizedHTTPClient returns an HTTP client configured with high idle connections and HTTP/2 multiplexing.
+func NewOptimizedHTTPClient() *http.Client {
+	return &http.Client{
+		Transport: defaultOptimizedTransport,
+	}
+}
+
+func (c *Client) httpClient() *http.Client {
+	if c != nil && c.HTTP != nil {
+		return c.HTTP
+	}
+	return defaultOptimizedClient
+}
+
 type Client struct {
 	ManagerURL             string
 	RelayIP                string
@@ -277,10 +310,7 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 			req.Header.Set("X-Wait-MS", "3000")
 		}
 		req.Header.Set("Content-Type", "application/json")
-		client := c.HTTP
-		if client == nil {
-			client = http.DefaultClient
-		}
+		client := c.httpClient()
 		if op == "materializations" || op == "tool" {
 			copyClient := *client
 			copyClient.Timeout = 0
@@ -1895,108 +1925,151 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			emit(fmt.Sprintf("[PRECHECK] %s 已校验并放置到只读 inputs/，累计预下载 %d bytes。\n", item.file.File, used))
 		}
 	} else if len(toDownload) > 1 {
-		emit(fmt.Sprintf("[PRECHECK] 启动并行预下载管道 (并发数: %d, 计划拉取: %d 项, 预分配预算: %d bytes)...\n", concurrency, len(toDownload), plannedBudget))
-
-		type downloadResult struct {
-			file     string
-			manifest *model.MaterializationManifest
-			localRel string
-			err      error
+		// Attempt high-speed streaming bundle download first to eliminate N HTTP round-trips
+		candidateFileNames := make([]string, len(toDownload))
+		for i, c := range toDownload {
+			candidateFileNames[i] = c.file.File
 		}
-		results := make([]downloadResult, len(toDownload))
-
-		type downloadJob struct {
-			idx  int
-			item candidateToDownload
+		bundleReq := model.MaterializationBundleRequest{
+			JobID:          t.JobID,
+			RunID:          t.Run.ID,
+			Component:      t.Issue.Component,
+			Files:          candidateFileNames,
+			MaxTotalBytes:  totalLimitBytes,
+			MaxSingleBytes: singleLimitBytes,
 		}
-		jobs := make(chan downloadJob, len(toDownload))
-		for idx, item := range toDownload {
-			jobs <- downloadJob{idx: idx, item: item}
+		if t.WindowStart != "" || t.WindowEnd != "" {
+			bundleReq.Selection = model.MaterializationSelection{
+				Kind:      "time_window",
+				StartTime: t.WindowStart,
+				EndTime:   t.WindowEnd,
+			}
 		}
-		close(jobs)
-
-		var wg sync.WaitGroup
-		var completedCount int32
-		var emitMu sync.Mutex
-		safeEmit := func(msg string) {
-			emitMu.Lock()
-			emit(msg)
-			emitMu.Unlock()
+		bundleManifest, bundleErr := broker.RequestMaterializationBundle(ctx, bundleReq, emit)
+		if bundleErr == nil && bundleManifest != nil && len(bundleManifest.Entries) > 0 {
+			emit(fmt.Sprintf("[PRECHECK] 组件整包流式传输成功！已极速解压挂载 %d 项日志到 inputs/ (总大小: %d 字节)\n", len(bundleManifest.Entries), bundleManifest.TotalBytes))
+			for _, entry := range bundleManifest.Entries {
+				shaStr := entry.ContentSHA256
+				if len(shaStr) > 12 {
+					shaStr = shaStr[:12]
+				}
+				downloadedItems = append(downloadedItems, downloadedItem{
+					file:     entry.FileID,
+					localRel: entry.LocalRelativePath,
+					size:     entry.ContentSize,
+					sha:      shaStr,
+				})
+			}
+			used += bundleManifest.TotalBytes
+			toDownload = nil // Successfully materialized via bundle, bypass per-file pipeline
+		} else if bundleErr != nil && bundleErr != context.Canceled {
+			emit(fmt.Sprintf("[PRECHECK] 组件整包通道未命中或需降级 (%v)，自动平滑切换至并发 HTTP/2 单文件下载管道...\n", bundleErr))
 		}
 
-		for w := 0; w < concurrency; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for job := range jobs {
-					if ctx.Err() != nil {
-						results[job.idx] = downloadResult{file: job.item.file.File, err: ctx.Err()}
-						continue
-					}
+		if len(toDownload) > 0 {
+			emit(fmt.Sprintf("[PRECHECK] 启动并行预下载管道 (并发数: %d, 计划拉取: %d 项, 预分配预算: %d bytes)...\n", concurrency, len(toDownload), plannedBudget))
 
-					tag := fmt.Sprintf("[并行 %d/%d: %s] ", job.idx+1, len(toDownload), filepath.Base(job.item.file.File))
-					itemEmit := func(msg string) {
-						trimmed := strings.TrimRight(msg, "\n")
-						if trimmed != "" {
-							lines := strings.Split(trimmed, "\n")
-							for _, line := range lines {
-								safeEmit(tag + line + "\n")
+			type downloadResult struct {
+				file     string
+				manifest *model.MaterializationManifest
+				localRel string
+				err      error
+			}
+			results := make([]downloadResult, len(toDownload))
+
+			type downloadJob struct {
+				idx  int
+				item candidateToDownload
+			}
+			jobs := make(chan downloadJob, len(toDownload))
+			for idx, item := range toDownload {
+				jobs <- downloadJob{idx: idx, item: item}
+			}
+			close(jobs)
+
+			var wg sync.WaitGroup
+			var completedCount int32
+			var emitMu sync.Mutex
+			safeEmit := func(msg string) {
+				emitMu.Lock()
+				emit(msg)
+				emitMu.Unlock()
+			}
+
+			for w := 0; w < concurrency; w++ {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					for job := range jobs {
+						if ctx.Err() != nil {
+							results[job.idx] = downloadResult{file: job.item.file.File, err: ctx.Err()}
+							continue
+						}
+
+						tag := fmt.Sprintf("[并行 %d/%d: %s] ", job.idx+1, len(toDownload), filepath.Base(job.item.file.File))
+						itemEmit := func(msg string) {
+							trimmed := strings.TrimRight(msg, "\n")
+							if trimmed != "" {
+								lines := strings.Split(trimmed, "\n")
+								for _, line := range lines {
+									safeEmit(tag + line + "\n")
+								}
 							}
 						}
-					}
 
-					maxBytes := totalLimitBytes
-					if singleLimitBytes > 0 && singleLimitBytes < maxBytes {
-						maxBytes = singleLimitBytes
-					}
-					manifest, localPath, err := broker.requestMaterialization(ctx, job.item.file.File, job.item.sel, maxBytes, itemEmit)
-					results[job.idx] = downloadResult{
-						file:     job.item.file.File,
-						manifest: manifest,
-						localRel: localPath,
-						err:      err,
-					}
-
-					done := atomic.AddInt32(&completedCount, 1)
-					if err == nil {
-						relPath := localPath
-						if manifest != nil && manifest.LocalRelativePath != "" {
-							relPath = manifest.LocalRelativePath
+						maxBytes := totalLimitBytes
+						if singleLimitBytes > 0 && singleLimitBytes < maxBytes {
+							maxBytes = singleLimitBytes
 						}
-						safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 就绪] %s 已校验并放置到只读 inputs/ (%s)\n", done, len(toDownload), job.item.file.File, relPath))
-					} else {
-						safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 失败] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", done, len(toDownload), job.item.file.File, err))
-					}
-				}
-			}()
-		}
-		wg.Wait()
+						manifest, localPath, err := broker.requestMaterialization(ctx, job.item.file.File, job.item.sel, maxBytes, itemEmit)
+						results[job.idx] = downloadResult{
+							file:     job.item.file.File,
+							manifest: manifest,
+							localRel: localPath,
+							err:      err,
+						}
 
-		for _, res := range results {
-			if res.err != nil {
-				skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", res.file, res.err))
-				continue
+						done := atomic.AddInt32(&completedCount, 1)
+						if err == nil {
+							relPath := localPath
+							if manifest != nil && manifest.LocalRelativePath != "" {
+								relPath = manifest.LocalRelativePath
+							}
+							safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 就绪] %s 已校验并放置到只读 inputs/ (%s)\n", done, len(toDownload), job.item.file.File, relPath))
+						} else {
+							safeEmit(fmt.Sprintf("[PRECHECK] [%d/%d 失败] %s 预下载未完成：%v；可使用 run_log_analysis mode=platform，禁止静默抽样。\n", done, len(toDownload), job.item.file.File, err))
+						}
+					}
+				}()
 			}
-			if res.manifest == nil {
-				continue
+			wg.Wait()
+
+			for _, res := range results {
+				if res.err != nil {
+					skippedItems = append(skippedItems, fmt.Sprintf("%s (下载未完成: %v)", res.file, res.err))
+					continue
+				}
+				if res.manifest == nil {
+					continue
+				}
+				used += res.manifest.ContentSize
+				shaStr := res.manifest.ContentSHA256
+				if len(shaStr) > 12 {
+					shaStr = shaStr[:12]
+				}
+				relPath := res.localRel
+				if res.manifest.LocalRelativePath != "" {
+					relPath = res.manifest.LocalRelativePath
+				}
+				downloadedItems = append(downloadedItems, downloadedItem{
+					file:     res.file,
+					localRel: relPath,
+					size:     res.manifest.ContentSize,
+					sha:      shaStr,
+				})
 			}
-			used += res.manifest.ContentSize
-			shaStr := res.manifest.ContentSHA256
-			if len(shaStr) > 12 {
-				shaStr = shaStr[:12]
-			}
-			relPath := res.localRel
-			if res.manifest.LocalRelativePath != "" {
-				relPath = res.manifest.LocalRelativePath
-			}
-			downloadedItems = append(downloadedItems, downloadedItem{
-				file:     res.file,
-				localRel: relPath,
-				size:     res.manifest.ContentSize,
-				sha:      shaStr,
-			})
+			emit(fmt.Sprintf("[PRECHECK] 并行预下载管道全部完成，累计预下载 %d bytes。\n", used))
 		}
-		emit(fmt.Sprintf("[PRECHECK] 并行预下载管道全部完成，累计预下载 %d bytes。\n", used))
 	}
 
 	if len(downloadedItems) > 0 {

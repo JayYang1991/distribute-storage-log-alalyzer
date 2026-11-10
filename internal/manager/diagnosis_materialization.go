@@ -1,11 +1,14 @@
 package manager
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"dist-log-analyzer/internal/logdata"
 	"encoding/binary"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -139,6 +142,15 @@ func (s *Server) handleDiagnosisMaterializations(w http.ResponseWriter, r *http.
 			return
 		}
 		s.handleCreateMaterialization(w, r, rt)
+		return
+	}
+
+	if len(parts) == 1 && parts[0] == "bundle" {
+		if r.Method != http.MethodPost {
+			http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		s.handleCreateMaterializationBundle(w, r, rt)
 		return
 	}
 
@@ -547,6 +559,286 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	}
 
 	diagnosisJSON(w, http.StatusOK, manifest)
+}
+
+func (s *Server) handleCreateMaterializationBundle(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	var req model.MaterializationBundleRequest
+	if err := diagnosisDecode(w, r, &req); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if req.JobID == "" || req.RunID == "" {
+		http.Error(w, "job_id and run_id are required", http.StatusBadRequest)
+		return
+	}
+
+	j, err := s.store.GetDiagnosis(req.JobID)
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+
+	if _, e := s.diagnosisOwner(j); e != nil {
+		http.Error(w, e.Error(), 403)
+		return
+	}
+	targetRun, err := s.validateActiveRun(j, req.RunID, rt)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
+
+	_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		for idx := range job.Runs {
+			if job.Runs[idx].ID == req.RunID && job.Runs[idx].Status == "running" {
+				job.Runs[idx].LeaseUntil = time.Now().UTC().Add(3 * time.Minute)
+				break
+			}
+		}
+		return nil
+	})
+
+	issue := diagnosis.Issue(j, targetRun.IssueID)
+	if issue == nil {
+		http.Error(w, "issue not found", http.StatusBadRequest)
+		return
+	}
+
+	archive, err := s.store.GetArchive(j.ArchiveID)
+	if err != nil {
+		diagnosisError(w, fmt.Errorf("archive not found: %w", err))
+		return
+	}
+
+	var candidateFiles []string
+	if len(req.Files) > 0 {
+		for _, f := range req.Files {
+			clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(f), "/"))
+			if clean != "" && clean != "." {
+				candidateFiles = append(candidateFiles, clean)
+			}
+		}
+	} else {
+		catFiles, cErr := (&serverArchiveCatalog{srv: s}).ListArchiveFiles(r.Context(), &model.User{ID: j.Owner, Username: j.Owner}, j.ArchiveID)
+		if cErr == nil {
+			compLower := strings.ToLower(req.Component)
+			for _, f := range catFiles {
+				if f.IsDirectory {
+					continue
+				}
+				clean := path.Clean(strings.TrimPrefix(strings.TrimSpace(f.RelativePath), "/"))
+				if compLower == "" || strings.Contains(strings.ToLower(clean), compLower) {
+					candidateFiles = append(candidateFiles, clean)
+				}
+			}
+		}
+	}
+
+	var authorizedFiles []string
+	var skippedFiles []string
+	seen := make(map[string]bool)
+	for _, f := range candidateFiles {
+		if seen[f] {
+			continue
+		}
+		seen[f] = true
+		if !diagnosis.IsFileAllowedForIssue(j, issue, f) {
+			skippedFiles = append(skippedFiles, fmt.Sprintf("%s (scope_denied)", f))
+			continue
+		}
+		authorizedFiles = append(authorizedFiles, f)
+	}
+
+	if len(authorizedFiles) == 0 {
+		http.Error(w, "no authorized files found for bundle", http.StatusNotFound)
+		return
+	}
+
+	singleLimit := req.MaxSingleBytes
+	if singleLimit <= 0 {
+		singleLimit = 100 << 20
+	}
+	totalLimit := req.MaxTotalBytes
+	if totalLimit <= 0 {
+		totalLimit = 500 << 20
+	}
+
+	w.Header().Set("Content-Type", "application/gzip")
+	w.Header().Set("Content-Disposition", "attachment; filename=\"bundle.tar.gz\"")
+	w.WriteHeader(http.StatusOK)
+
+	gw, _ := gzip.NewWriterLevel(w, gzip.BestSpeed)
+	tw := tar.NewWriter(gw)
+
+	var entries []model.MaterializationManifest
+	var totalBytes int64
+
+	isRemoteWorker := archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary"
+	base, _ := filepath.EvalSymlinks(archive.ExtractPath)
+
+	for _, reqFileClean := range authorizedFiles {
+		var fileSize int64
+		var sourceVer string
+		var readStream io.ReadCloser
+
+		if isRemoteWorker {
+			ver, verErr := s.remoteLogVersion(r.Context(), archive, reqFileClean)
+			if verErr != nil {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (stat failed: %v)", reqFileClean, verErr))
+				continue
+			}
+			sourceVer = ver
+			endpoint := fmt.Sprintf("http://%s:%d/api/worker/storage/download-file?path=%s&extract_path=%s",
+				archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(reqFileClean), url.QueryEscape(archive.ExtractPath))
+			wReq, wErr := http.NewRequestWithContext(r.Context(), http.MethodGet, endpoint, nil)
+			if wErr != nil {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (worker req failed: %v)", reqFileClean, wErr))
+				continue
+			}
+			wReq.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			client := s.httpClient
+			if client == nil {
+				client = &http.Client{Timeout: 30 * time.Second}
+			}
+			wResp, wErr := client.Do(wReq)
+			if wErr != nil || wResp.StatusCode != 200 {
+				if wResp != nil {
+					wResp.Body.Close()
+				}
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (worker download failed)", reqFileClean))
+				continue
+			}
+			fileSize = wResp.ContentLength
+			readStream = wResp.Body
+		} else {
+			fullPath := filepath.Join(base, reqFileClean)
+			if !model.IsSafeSubpath(base, fullPath) {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (unsafe path)", reqFileClean))
+				continue
+			}
+			info, statErr := os.Stat(fullPath)
+			if statErr != nil || !info.Mode().IsRegular() {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (stat failed)", reqFileClean))
+				continue
+			}
+			fileSize = info.Size()
+			sourceVer = fmt.Sprintf("%d-%d", fileSize, info.ModTime().UnixNano())
+			f, oErr := os.Open(fullPath)
+			if oErr != nil {
+				skippedFiles = append(skippedFiles, fmt.Sprintf("%s (open failed: %v)", reqFileClean, oErr))
+				continue
+			}
+			readStream = f
+		}
+
+		if singleLimit > 0 && fileSize > singleLimit {
+			readStream.Close()
+			skippedFiles = append(skippedFiles, fmt.Sprintf("%s (%d bytes > %d single limit)", reqFileClean, fileSize, singleLimit))
+			continue
+		}
+		if totalLimit > 0 && totalBytes+fileSize > totalLimit {
+			readStream.Close()
+			skippedFiles = append(skippedFiles, fmt.Sprintf("%s (%d bytes exceeds total budget)", reqFileClean, fileSize))
+			continue
+		}
+
+		matID := diagnosis.ID("mat-")
+		baseName := filepath.Base(reqFileClean)
+		if baseName == "" || baseName == "." {
+			baseName = "content.log"
+		}
+		entryPath := fmt.Sprintf("inputs/%s/%s", matID, baseName)
+
+		contentBytes, rErr := io.ReadAll(io.LimitReader(readStream, fileSize+1))
+		readStream.Close()
+		if rErr != nil {
+			skippedFiles = append(skippedFiles, fmt.Sprintf("%s (read error: %v)", reqFileClean, rErr))
+			continue
+		}
+		actualSize := int64(len(contentBytes))
+		h := sha256.Sum256(contentBytes)
+		contentHash := hex.EncodeToString(h[:])
+
+		hdr := &tar.Header{
+			Name:     entryPath,
+			Mode:     0400,
+			Size:     actualSize,
+			ModTime:  time.Now().UTC(),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			break
+		}
+		if _, err := tw.Write(contentBytes); err != nil {
+			break
+		}
+
+		manifest := model.MaterializationManifest{
+			SchemaVersion:      2,
+			Owner:              j.Owner,
+			MaterializationID:  matID,
+			JobID:              j.ID,
+			IssueID:            targetRun.IssueID,
+			PolicyRevision:     j.Revision,
+			ArchiveID:          j.ArchiveID,
+			FileID:             reqFileClean,
+			SourceRelativePath: reqFileClean,
+			SourceVersion:      sourceVer,
+			SourceSHA256:       contentHash,
+			ContentSHA256:      contentHash,
+			ContentSize:        actualSize,
+			Selection:          model.MaterializationSelection{Kind: "full"},
+			LocalRelativePath:  entryPath,
+			LineMapID:          "map-" + matID,
+			Complete:           true,
+			Encoding:           "utf-8",
+		}
+		entries = append(entries, manifest)
+		totalBytes += actualSize
+
+		diskPath := s.materializationDataPath(matID)
+		_ = os.WriteFile(diskPath, contentBytes, 0600)
+		matRecord := &model.MaterializationRecord{
+			Manifest:  manifest,
+			Status:    "available",
+			CreatedAt: time.Now().UTC(),
+			ExpiresAt: time.Now().UTC().Add(12 * time.Hour),
+			RuntimeID: rt.ID,
+			RunID:     req.RunID,
+		}
+		_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.Materializations == nil {
+				job.Materializations = make(map[string]*model.MaterializationRecord)
+			}
+			job.Materializations[matID] = matRecord
+			return nil
+		})
+	}
+
+	bundleManifest := model.MaterializationBundleManifest{
+		SchemaVersion: 1,
+		JobID:         req.JobID,
+		RunID:         req.RunID,
+		Component:     req.Component,
+		TotalFiles:    len(entries),
+		TotalBytes:    totalBytes,
+		Entries:       entries,
+		SkippedFiles:  skippedFiles,
+	}
+
+	manifestBytes, _ := json.MarshalIndent(bundleManifest, "", "  ")
+	hdr := &tar.Header{
+		Name:     "bundle-manifest.json",
+		Mode:     0600,
+		Size:     int64(len(manifestBytes)),
+		ModTime:  time.Now().UTC(),
+		Typeflag: tar.TypeReg,
+	}
+	_ = tw.WriteHeader(hdr)
+	_, _ = tw.Write(manifestBytes)
+
+	_ = tw.Close()
+	_ = gw.Close()
 }
 
 func (s *Server) findJobForMaterialization(r *http.Request, matID string) (*model.DiagnosisJob, error) {
