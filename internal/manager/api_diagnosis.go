@@ -305,6 +305,19 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			job.WindowStart, job.WindowEnd = body.WindowStart, body.WindowEnd
+			if job.WindowStart == "" && job.WindowEnd == "" {
+				anchorTime := time.Now().UTC()
+				if body.ArchiveID != "" {
+					if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil && !arc.UploadTime.IsZero() {
+						anchorTime = arc.UploadTime
+					}
+				}
+				if inferred, ok := diagnosis.InferFaultTimeWindow(body.Symptom, anchorTime); ok {
+					job.WindowStart = inferred.StartTime
+					job.WindowEnd = inferred.EndTime
+					diagnosis.Event(job, job.Issues[0].ID, "job.time_window_inferred", fmt.Sprintf("已从故障描述自动识别时间窗口: %s ~ %s (%s)", job.WindowStart, job.WindowEnd, inferred.Reason))
+				}
+			}
 			key := r.Header.Get("Idempotency-Key")
 			if len(key) > 128 {
 				http.Error(w, "idempotency key too long", 400)

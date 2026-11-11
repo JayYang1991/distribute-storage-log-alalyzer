@@ -1864,24 +1864,28 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	var toDownload []candidateToDownload
 	var plannedBudget int64
 
+	hasExplicitTimeWindow := t.WindowStart != "" || t.WindowEnd != ""
+
 	for _, file := range files {
 		if ctx.Err() != nil {
 			emit("[PRECHECK] 日志准备被取消，未下载文件不能视为本地已就绪。\n")
 			break
 		}
-		if singleLimitBytes > 0 && file.Size > singleLimitBytes {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件预下载上限 (%d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, singleLimitMB))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 单文件上限)", file.File, file.Size, singleLimitMB))
-			continue
+		if !hasExplicitTimeWindow {
+			if singleLimitBytes > 0 && file.Size > singleLimitBytes {
+				emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件预下载上限 (%d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, singleLimitMB))
+				skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 单文件上限)", file.File, file.Size, singleLimitMB))
+				continue
+			}
+			if !fitsPrefetchLimits(file.Size, plannedBudget, singleLimitBytes, totalLimitBytes) {
+				emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出累计预下载预算剩余额度 (总上限 %d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, totalLimitMB))
+				skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 累计预下载预算)", file.File, file.Size, totalLimitMB))
+				continue
+			}
+			plannedBudget += file.Size
 		}
-		if !fitsPrefetchLimits(file.Size, plannedBudget, singleLimitBytes, totalLimitBytes) {
-			emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出累计预下载预算剩余额度 (总上限 %d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, totalLimitMB))
-			skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 累计预下载预算)", file.File, file.Size, totalLimitMB))
-			continue
-		}
-		plannedBudget += file.Size
 		sel := model.MaterializationSelection{Kind: "full"}
-		if t.WindowStart != "" || t.WindowEnd != "" {
+		if hasExplicitTimeWindow {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
 		toDownload = append(toDownload, candidateToDownload{file: file, sel: sel})

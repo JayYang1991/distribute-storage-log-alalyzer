@@ -432,6 +432,8 @@ type DiagnosisIssue struct {
 	Title                string                 `json:"title"`
 	Question             string                 `json:"question,omitempty"`
 	Component            string                 `json:"component,omitempty"`
+	WindowStart          string                 `json:"window_start,omitempty"`
+	WindowEnd            string                 `json:"window_end,omitempty"`
 	AgentID              string                 `json:"agent_id"`
 	ArtifactIssueIDs     []string               `json:"artifact_issue_ids,omitempty"`
 	Dependencies         []string               `json:"dependencies,omitempty"`
@@ -485,6 +487,15 @@ type DiagnosisUsage struct {
 	TotalTokens      int `json:"total_tokens"`
 }
 
+// TimeWindowInference represents the structured result of an inferred time window.
+type TimeWindowInference struct {
+	StartTime  string `json:"start_time"`
+	EndTime    string `json:"end_time"`
+	Reason     string `json:"reason,omitempty"`
+	Source     string `json:"source,omitempty"` // "regex_standard", "regex_chinese", "model"
+	IsSinglePt bool   `json:"is_single_point,omitempty"`
+}
+
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
@@ -492,6 +503,7 @@ type DiagnosisFinding struct {
 	MemoryReferences   []DiagnosisMemoryReference  `json:"memory_references,omitempty"`
 	BlockingReason     string                      `json:"blocking_reason,omitempty"`
 	BlockingResource   string                      `json:"blocking_resource,omitempty"`
+	InferredTimeWindow *TimeWindowInference        `json:"inferred_time_window,omitempty"`
 	AcceptanceCriteria []SquadAcceptanceCriterion  `json:"acceptance_criteria,omitempty"`
 	AcceptanceChecks   []SquadAcceptanceCheck      `json:"acceptance_checks,omitempty"`
 	WorkflowAction     string                      `json:"workflow_action,omitempty"`

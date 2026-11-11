@@ -76,7 +76,13 @@ func configureSquadLogInputs(j *model.DiagnosisJob, issue *model.DiagnosisIssue,
 	if j.ArchiveID == "" || issue == nil {
 		return
 	}
-	t.ArchiveID, t.WindowStart, t.WindowEnd = j.ArchiveID, j.WindowStart, j.WindowEnd
+	winStart := issue.WindowStart
+	winEnd := issue.WindowEnd
+	if winStart == "" && winEnd == "" {
+		winStart = j.WindowStart
+		winEnd = j.WindowEnd
+	}
+	t.ArchiveID, t.WindowStart, t.WindowEnd = j.ArchiveID, winStart, winEnd
 
 	isLeader := issue.Kind == "squad_leader" && j.Squad != nil && issue.AgentID == j.Squad.LeaderAgentID
 

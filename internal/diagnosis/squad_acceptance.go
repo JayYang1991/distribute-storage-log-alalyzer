@@ -235,6 +235,17 @@ func applySquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mod
 	if f.WorkflowAction == "plan" {
 		j.Acceptance.Criteria = append([]model.SquadAcceptanceCriterion{}, f.AcceptanceCriteria...)
 		j.Acceptance.Status = "pending"
+		if f.InferredTimeWindow != nil {
+			wStart := strings.TrimSpace(f.InferredTimeWindow.StartTime)
+			wEnd := strings.TrimSpace(f.InferredTimeWindow.EndTime)
+			if (wStart != "" || wEnd != "") && ValidateTimeWindowFormat(wStart, wEnd) == nil {
+				if j.WindowStart == "" && j.WindowEnd == "" {
+					j.WindowStart = wStart
+					j.WindowEnd = wEnd
+					Event(j, i.ID, "squad.time_window_locked", fmt.Sprintf("队长模型推导并锁定分析时间窗口: %s ~ %s", wStart, wEnd))
+				}
+			}
+		}
 	}
 	for _, incoming := range f.AcceptanceChecks {
 		check := incoming

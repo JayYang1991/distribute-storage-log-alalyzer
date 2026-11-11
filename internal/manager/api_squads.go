@@ -3,6 +3,7 @@ package manager
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -138,6 +139,19 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			job.Priority = body.Priority
 			job.WindowStart = strings.TrimSpace(body.WindowStart)
 			job.WindowEnd = strings.TrimSpace(body.WindowEnd)
+			if job.WindowStart == "" && job.WindowEnd == "" {
+				anchorTime := time.Now().UTC()
+				if body.ArchiveID != "" {
+					if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil && !arc.UploadTime.IsZero() {
+						anchorTime = arc.UploadTime
+					}
+				}
+				if inferred, ok := diagnosis.InferFaultTimeWindow(body.Title+" "+body.Description, anchorTime); ok {
+					job.WindowStart = inferred.StartTime
+					job.WindowEnd = inferred.EndTime
+					diagnosis.Event(job, job.Issues[0].ID, "job.time_window_inferred", fmt.Sprintf("已从任务描述自动识别故障时间窗口: %s ~ %s (%s)", job.WindowStart, job.WindowEnd, inferred.Reason))
+				}
+			}
 			key := r.Header.Get("Idempotency-Key")
 			if len(key) > 128 {
 				http.Error(w, "idempotency key too long", 400)

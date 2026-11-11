@@ -511,3 +511,70 @@ func TestPreMaterializeConfiguredInputs_BundlePathway(t *testing.T) {
 		t.Fatalf("expected summary to indicate 2 files downloaded, got:\n%s", logs.String())
 	}
 }
+
+
+// TestPrefetchTimeWindowSlice_IgnoresRawFileSizeLimit 验证当指定了时间窗口时，
+// 客户端不会因为原始日志原文件过大（如 200 MiB 超出默认 100 MiB 限制）而提前拒绝，
+// 而是按切片后的实际大小（512 字节）顺利物化并放置于 inputs/ 目录。
+func TestPrefetchTimeWindowSlice_IgnoresRawFileSizeLimit(t *testing.T) {
+	const rawSize int64 = 200 << 20 // 200 MiB raw log
+	sliceData := strings.Repeat("2026-10-18 13:28:00 osd.0 error message\n", 10)
+	sum := sha256.Sum256([]byte(sliceData))
+	digest := hex.EncodeToString(sum[:])
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: "storage/osd-huge.log", Size: rawSize}}})
+		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			var body struct {
+				Selection model.MaterializationSelection `json:"selection"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Selection.Kind != "time_window" || body.Selection.StartTime != "2026-10-18 13:25:00" {
+				http.Error(w, "bad selection", 400)
+				return
+			}
+			json.NewEncoder(w).Encode(model.MaterializationManifest{
+				MaterializationID: "mat-slice",
+				FileID:            "storage/osd-huge.log",
+				LocalRelativePath: "inputs/storage/osd-huge.log",
+				ContentSize:       int64(len(sliceData)),
+				ContentSHA256:     digest,
+				Selection:         body.Selection,
+			})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			w.Write([]byte(sliceData))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	var logs strings.Builder
+
+	task := diagnosis.Task{
+		JobID:                   "job",
+		Run:                     model.DiagnosisRun{ID: "run"},
+		ConfiguredFiles:         []string{"storage/**"},
+		WindowStart:             "2026-10-18 13:25:00",
+		WindowEnd:               "2026-10-18 13:35:00",
+		MaxPrefetchSingleFileMB: 100, // 原文件 200 MiB 超出此阈值
+		MaxPrefetchTotalMB:      500,
+	}
+
+	skipped := c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+	if len(skipped) != 0 {
+		t.Fatalf("expected 0 skipped files when time_window specified, got %v, logs=%s", skipped, logs.String())
+	}
+
+	info, err := os.Stat(ws.RootDir + "/inputs/storage/osd-huge.log")
+	if err != nil || info.Size() != int64(len(sliceData)) {
+		t.Fatalf("slice not materialized: %v, size=%d, want=%d, logs=%s", err, info.Size(), len(sliceData), logs.String())
+	}
+}

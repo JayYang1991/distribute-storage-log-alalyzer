@@ -709,7 +709,16 @@
     async createSquadTask() {
       const message = el("ma-squad-task-message");
       if (this.multiAgentConfigDirty) { message.textContent = "请先同步小队和智能体配置。"; return; }
-      const body = { squad_id: el("ma-squad-task-squad").value, archive_id: el("ma-squad-task-archive").value, title: el("ma-squad-task-title").value.trim(), description: el("ma-squad-task-description").value.trim() };
+      const winStart = el("ma-squad-task-window-start")?.value?.trim() || "";
+      const winEnd = el("ma-squad-task-window-end")?.value?.trim() || "";
+      const body = {
+        squad_id: el("ma-squad-task-squad").value,
+        archive_id: el("ma-squad-task-archive").value,
+        title: el("ma-squad-task-title").value.trim(),
+        description: el("ma-squad-task-description").value.trim(),
+        window_start: winStart,
+        window_end: winEnd
+      };
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === body.squad_id);
       if (squad && squad.workflow_type === "diagnostic" && !body.archive_id) {

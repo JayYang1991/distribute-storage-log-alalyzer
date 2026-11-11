@@ -6804,7 +6804,21 @@
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
               补充排查说明与背景要求 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(可选)</span>
             </label>
-            <textarea id="ma-squad-task-description" class="form-control" rows="4" placeholder="补充详细背景、时间点、关键怀疑点或要求小队重点核验的模块..." style="width: 100%; font-size: 13px;"></textarea>
+            <textarea id="ma-squad-task-description" class="form-control" rows="4" placeholder="补充详细背景、时间点（支持汉语如'一点半'或标准时间）、关键怀疑点..." style="width: 100%; font-size: 13px;"></textarea>
+          </div>
+
+          <!-- 时间窗口配置与自动识别提示 -->
+          <div class="form-group" style="margin-bottom: 16px; background: rgba(255, 255, 255, 0.02); padding: 10px 12px; border-radius: 6px; border: 1px dashed var(--border-color);">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+              <label class="form-label" style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin: 0;">
+                ⏱️ 故障分析时间窗口 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(未勾选或未填时将自动从描述中智能推导并只下载切片)</span>
+              </label>
+            </div>
+            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+              <input type="text" id="ma-squad-task-window-start" class="form-control" placeholder="起始: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" />
+              <input type="text" id="ma-squad-task-window-end" class="form-control" placeholder="截止: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" />
+            </div>
+            <div id="ma-squad-task-time-hint" style="font-size: 11px; color: var(--accent-color, #38bdf8); margin-top: 6px; display: none;"></div>
           </div>
 
           <div id="ma-squad-task-message" class="text-sm" style="margin-bottom: 12px; min-height: 18px; color: var(--accent-color, #38bdf8); font-size: 12px;"></div>

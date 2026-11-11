@@ -219,10 +219,17 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	// Full prior output is already available through the scoped report reader.
 	t.Issue.Result = nil
 	t.Kind = "squad"
-	t.Tools = SquadTaskToolCatalog(j, Issue(j, r.IssueID))
-	configureSquadLogInputs(j, Issue(j, r.IssueID), &t)
-	t.HumanGuidance = nil
 	i := Issue(j, r.IssueID)
+	winStart := i.WindowStart
+	winEnd := i.WindowEnd
+	if winStart == "" && winEnd == "" {
+		winStart = j.WindowStart
+		winEnd = j.WindowEnd
+	}
+	t.WindowStart, t.WindowEnd = winStart, winEnd
+	t.Tools = SquadTaskToolCatalog(j, i)
+	configureSquadLogInputs(j, i, &t)
+	t.HumanGuidance = nil
 	for _, ev := range j.Evidence {
 		if IsFileAllowedForIssue(j, i, ev.File) || j.Kind == "squad" {
 			copy := ev
@@ -238,9 +245,13 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 	}
 	if i.Kind == "squad_leader" && j.Acceptance != nil && len(j.Acceptance.Criteria) == 0 {
+		planInstruction := "【首轮任务契约 / FIRST TURN CONTRACT】当前为任务规划首轮，尚未固化验收标准。队长必须且仅能输出 workflow_action='plan' 并定义 1..12 条具体的 acceptance_criteria。严禁在此轮直接生成 assignments 分派任务或使用 workflow_action='complete'。标准固化后平台会自动调度下一轮由你进行分派。"
+		if j.WindowStart == "" && j.WindowEnd == "" {
+			planInstruction += "\n\n【时间窗口智能提取】当前任务未手动勾选时间窗口。若任务描述或标题中包含故障时间（如自然语言'一点半'、'下午两点到三点'或标准时间戳），请推导为精确的 'YYYY-MM-DD HH:mm:ss' 并在 JSON 中附带 inferred_time_window: {\"start_time\":\"...\",\"end_time\":\"...\",\"reason\":\"...\"}。平台将自动锁定该时间窗口并驱动后续队员切片下载。"
+		}
 		firstTurnGuidance := model.DiagnosisHumanGuidance{
 			Author:    "System Protocol Gate",
-			Content:   "【首轮任务契约 / FIRST TURN CONTRACT】当前为任务规划首轮，尚未固化验收标准。队长必须且仅能输出 workflow_action='plan' 并定义 1..12 条具体的 acceptance_criteria。严禁在此轮直接生成 assignments 分派任务或使用 workflow_action='complete'。标准固化后平台会自动调度下一轮由你进行分派。\n\n请直接输出单个标准 JSON 报文（严禁附加多余文本说明，严禁在对象或数组最后一项末尾保留多余逗号）：\n{\"result\":{\"summary\":\"简述拟定的验收标准\",\"memory\":\"记录规划状态\",\"workflow_action\":\"plan\",\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"具体可观察的目标\",\"verification\":\"具体验证方法与依据\"}]}}",
+			Content:   planInstruction + "\n\n请直接输出单个标准 JSON 报文（严禁附加多余文本说明，严禁在对象或数组最后一项末尾保留多余逗号）：\n{\"result\":{\"summary\":\"简述拟定的验收标准\",\"memory\":\"记录规划状态\",\"workflow_action\":\"plan\",\"inferred_time_window\":{\"start_time\":\"YYYY-MM-DD HH:mm:ss\",\"end_time\":\"YYYY-MM-DD HH:mm:ss\"},\"acceptance_criteria\":[{\"id\":\"C1\",\"description\":\"具体可观察的目标\",\"verification\":\"具体验证方法与依据\"}]}}",
 			CreatedAt: time.Now(),
 		}
 		t.HumanGuidance = append([]model.DiagnosisHumanGuidance{firstTurnGuidance}, t.HumanGuidance...)
@@ -379,7 +390,8 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 
 【队长分派与阶段流转指南 (LEADER)】
 选择 workflow_action="dispatch" 配合非空 assignments 数组创建下一阶段任务：
-{"result":{"summary":"分派总结","memory":"上下文备忘","workflow_action":"dispatch","assignments":[{"request_id":"阶段唯一标识(1..80字节)","agent_id":"准确的花名册 Agent ID","title":"任务标题","instructions":"具体的验收要求、排查指引与现场参数","depends_on":[],"artifact_issue_ids":[]}]}}
+{"result":{"summary":"分派总结","memory":"上下文备忘","workflow_action":"dispatch","assignments":[{"request_id":"阶段唯一标识(1..80字节)","agent_id":"准确的花名册 Agent ID","title":"任务标题","instructions":"具体的验收要求、排查指引与现场参数","depends_on":[],"artifact_issue_ids":[],"window_start":"可选特定时间窗口","window_end":"可选特定时间窗口"}]}}
+- 动态时间漏斗（Time Zooming）：分派子任务时，若前序阶段已定位到较窄的物理异常发生时间点（例如 13:28:14 报错），强烈建议在 assignment 中指定更狭窄聚焦的 window_start 与 window_end（如前向缓冲3分钟、后向2分钟：2026-10-18 13:25:00 ~ 13:30:00）。平台将自动优先使用该阶段专属时间窗口进行极速切片下载，大幅减少队员日志分析干扰；若未指定则自动继承全局时间窗口。
 - 同批次依赖 (depends_on)：仅能引用同批次 assignments 中的 request_id，且必须构成有向无环图（DAG），表示执行先后顺序。
 - 跨批次资料引用 (artifact_issue_ids)：若新阶段需要查阅前序已完成批次的交付报告，必须填入已完成阶段的 issue-... ID（最多16个，目标阶段必须为 status="done" 且交付报告非空），平台将据此对成员开放对应前序报告可见性。切勿将历史 issue ID 填入 depends_on。
 - 分派后当前轮次即结束；Manager 会按图调度各阶段执行，并在所有子阶段到达终止态后重新拉起队长新一轮会话。你随后检查子阶段结果（包含失败节点），决定下一阶段分派、安排整改或以 workflow_action="complete" 最终交付。严禁刚完成分派就声称父任务已交付。
@@ -546,6 +558,11 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 		if strings.TrimSpace(a.RequestID) == "" || len(a.RequestID) > 80 || !containsString(j.Squad.MemberIDs, a.AgentID) || strings.TrimSpace(a.Title) == "" || len(a.Title) > 200 || strings.TrimSpace(a.Instructions) == "" || len(a.Instructions) > 16000 {
 			return errors.New("分派必须提供有效 request_id、小队成员、标题及具体任务说明")
 		}
+		if a.WindowStart != "" || a.WindowEnd != "" {
+			if err := ValidateTimeWindowFormat(a.WindowStart, a.WindowEnd); err != nil {
+				return fmt.Errorf("assignment %s 时间窗口格式非法: %w", a.RequestID, err)
+			}
+		}
 		if _, ok := byKey[a.RequestID]; ok {
 			return errors.New("重复的分派 request_id")
 		}
@@ -695,7 +712,21 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				}
 			}
 			for _, a := range f.Assignments {
-				child := model.DiagnosisIssue{ID: ids[a.RequestID], ParentID: id, Kind: "squad_member", AgentID: a.AgentID, Title: a.Title, Question: a.Instructions, Status: "todo", Phase: "queued", QueuedAt: now, RequestKey: a.RequestID, ArtifactIssueIDs: append([]string{}, a.ArtifactIssueIDs...)}
+				child := model.DiagnosisIssue{
+					ID:               ids[a.RequestID],
+					ParentID:         id,
+					Kind:             "squad_member",
+					AgentID:          a.AgentID,
+					Title:            a.Title,
+					Question:         a.Instructions,
+					Status:           "todo",
+					Phase:            "queued",
+					QueuedAt:         now,
+					RequestKey:       a.RequestID,
+					ArtifactIssueIDs: append([]string{}, a.ArtifactIssueIDs...),
+					WindowStart:      strings.TrimSpace(a.WindowStart),
+					WindowEnd:        strings.TrimSpace(a.WindowEnd),
+				}
 				for _, dep := range a.DependsOn {
 					child.Dependencies = append(child.Dependencies, ids[dep])
 				}
