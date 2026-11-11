@@ -459,3 +459,17 @@ func TestJavaScript_ArchiveDiagnosisIsolation(t *testing.T) {
 	}
 	t.Logf("✔ Agent 协同工作台归档强隔离看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadTimeWindowUIEvolution 看护小队任务时间窗口交互演进（实时推导联动、高级折叠与手动微调）
+func TestJavaScript_SquadTimeWindowUIEvolution(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_time_window_ui_evolution.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 小队任务时间窗口交互演进看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 小队任务时间窗口交互演进看护测试 100%% 通过:\n%s", string(output))
+}

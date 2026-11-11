@@ -517,6 +517,14 @@
       }
       const msg = el("ma-squad-task-message");
       if (msg) msg.textContent = "";
+      const startEl = el("ma-squad-task-window-start");
+      const endEl = el("ma-squad-task-window-end");
+      if (startEl) startEl.value = "";
+      if (endEl) endEl.value = "";
+      const adv = el("ma-squad-task-time-advanced");
+      if (adv) adv.open = false;
+      this.inferredSquadTimeWindow = null;
+      this.onSquadTaskInput();
       this.openModal("modal-create-squad-task");
       setTimeout(() => {
         const titleInput = el("ma-squad-task-title");
@@ -1264,6 +1272,96 @@
         if (mask) mask.style.display = "block";
         if (btn) btn.textContent = "展开完整报告 ▾";
       }
+    },
+
+    onSquadTaskInput() {
+      const startEl = el("ma-squad-task-window-start");
+      const endEl = el("ma-squad-task-window-end");
+      if ((startEl && startEl.value.trim()) || (endEl && endEl.value.trim())) {
+        this.onSquadTaskTimeManualInput();
+        return;
+      }
+      const title = el("ma-squad-task-title")?.value || "";
+      const desc = el("ma-squad-task-description")?.value || "";
+      const text = (title + " " + desc).trim();
+      const badgeText = el("ma-squad-task-time-badge-text");
+      const adjustBtn = el("ma-squad-task-time-adjust-btn");
+      if (!badgeText) return;
+
+      const inferred = this.inferQuickTimeWindow(text);
+      if (inferred) {
+        this.inferredSquadTimeWindow = inferred;
+        if (inferred.start === inferred.end && inferred.start === "自动识别中...") {
+          badgeText.textContent = "💡 识别到自然语言时间线索 (系统将在派发时智能扩窗推导并自动切片)";
+          if (adjustBtn) adjustBtn.style.display = "none";
+        } else {
+          badgeText.textContent = `💡 智能识别时间: ${inferred.start} ~ ${inferred.end} (已自动关联切片)`;
+          if (adjustBtn) adjustBtn.style.display = "inline-block";
+        }
+      } else {
+        this.inferredSquadTimeWindow = null;
+        badgeText.textContent = "⏱️ 智能推导时间: 未显式指定时，将自动从任务描述推导或由队长规划切片";
+        if (adjustBtn) adjustBtn.style.display = "none";
+      }
+    },
+
+    onSquadTaskTimeManualInput() {
+      const start = el("ma-squad-task-window-start")?.value?.trim() || "";
+      const end = el("ma-squad-task-window-end")?.value?.trim() || "";
+      const badgeText = el("ma-squad-task-time-badge-text");
+      const adjustBtn = el("ma-squad-task-time-adjust-btn");
+      if (!badgeText) return;
+      if (start || end) {
+        badgeText.textContent = "🎯 已设定手动时间窗口 (优先级最高，将覆盖自动推导)";
+        if (adjustBtn) adjustBtn.style.display = "none";
+      } else {
+        this.onSquadTaskInput();
+      }
+    },
+
+    adjustSquadTaskTimeWindow() {
+      const adv = el("ma-squad-task-time-advanced");
+      if (adv) adv.open = true;
+      if (this.inferredSquadTimeWindow && this.inferredSquadTimeWindow.start !== "自动识别中...") {
+        const startEl = el("ma-squad-task-window-start");
+        const endEl = el("ma-squad-task-window-end");
+        if (startEl && !startEl.value) startEl.value = this.inferredSquadTimeWindow.start;
+        if (endEl && !endEl.value) endEl.value = this.inferredSquadTimeWindow.end;
+      }
+      this.onSquadTaskTimeManualInput();
+    },
+
+    inferQuickTimeWindow(text) {
+      if (!text) return null;
+      // 1. 标准 YYYY-MM-DD HH:mm:ss ~ YYYY-MM-DD HH:mm:ss 范围
+      const stdRange = /(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)\s*(?:至|到|~|-)\s*(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}(?::\d{2})?)/;
+      const mStd = text.match(stdRange);
+      if (mStd) {
+        const s = mStd[1].length === 16 ? mStd[1] + ":00" : mStd[1];
+        const e = mStd[2].length === 16 ? mStd[2] + ":00" : mStd[2];
+        return { start: s, end: e };
+      }
+      // 2. 时分范围 HH:mm ~ HH:mm
+      const timeRange = /(\d{1,2}:\d{2}(?::\d{2})?)\s*(?:至|到|~|-)\s*(\d{1,2}:\d{2}(?::\d{2})?)/;
+      const mT = text.match(timeRange);
+      if (mT) {
+        const today = new Date().toISOString().slice(0, 10);
+        const formatT = (t) => {
+          const parts = t.split(":");
+          const hh = parts[0].padStart(2, "0");
+          const mm = parts[1].padStart(2, "0");
+          const ss = parts[2] ? parts[2].padStart(2, "0") : "00";
+          return `${today} ${hh}:${mm}:${ss}`;
+        };
+        return { start: formatT(mT[1]), end: formatT(mT[2]) };
+      }
+      // 3. 中文时间线索判断
+      const chPattern = /(?:下午|上午|早上|中午|昨晚|今天)?\s*[\d零一二两三四五六七八九十]+点(?:半|一刻|三刻|[\d零一二两三四五六七八九十]+分?)?/;
+      const mCh = text.match(chPattern);
+      if (mCh) {
+        return { start: "自动识别中...", end: "自动识别中..." };
+      }
+      return null;
     }
   });
 })();

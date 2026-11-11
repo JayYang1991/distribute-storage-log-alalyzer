@@ -6797,28 +6797,37 @@
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
               任务标题 / 核心目标 <span style="color: var(--danger-color, #ef4444);">*</span>
             </label>
-            <input type="text" id="ma-squad-task-title" class="form-control" placeholder="简述故障或排障目标，例如：分析 OSD 宕机主因与复现路径" style="width: 100%; font-size: 13px;" required />
+            <input type="text" id="ma-squad-task-title" class="form-control" placeholder="简述故障或排障目标，例如：分析 OSD 宕机主因与复现路径" style="width: 100%; font-size: 13px;" oninput="app.onSquadTaskInput()" required />
           </div>
 
           <div class="form-group" style="margin-bottom: 16px;">
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
               补充排查说明与背景要求 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(可选)</span>
             </label>
-            <textarea id="ma-squad-task-description" class="form-control" rows="4" placeholder="补充详细背景、时间点（支持汉语如'一点半'或标准时间）、关键怀疑点..." style="width: 100%; font-size: 13px;"></textarea>
+            <textarea id="ma-squad-task-description" class="form-control" rows="4" placeholder="补充详细背景、时间点（支持汉语如'一点半'或标准时间）、关键怀疑点..." style="width: 100%; font-size: 13px;" oninput="app.onSquadTaskInput()"></textarea>
           </div>
 
-          <!-- 时间窗口配置与自动识别提示 -->
-          <div class="form-group" style="margin-bottom: 16px; background: rgba(255, 255, 255, 0.02); padding: 10px 12px; border-radius: 6px; border: 1px dashed var(--border-color);">
-            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-              <label class="form-label" style="font-size: 12px; font-weight: bold; color: var(--text-secondary); margin: 0;">
-                ⏱️ 故障分析时间窗口 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(未勾选或未填时将自动从描述中智能推导并只下载切片)</span>
-              </label>
+          <!-- 智能时间感知与高级折叠设置 -->
+          <div class="form-group" style="margin-bottom: 16px;">
+            <!-- 实时时间推导感知栏 -->
+            <div id="ma-squad-task-time-badge" style="font-size: 12px; padding: 8px 12px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; color: var(--accent-color, #38bdf8); display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
+              <span id="ma-squad-task-time-badge-text">⏱️ 智能推导时间: 未显式指定时，将自动从任务描述推导或由队长规划切片</span>
+              <button type="button" id="ma-squad-task-time-adjust-btn" class="btn btn-secondary btn-xs" style="display: none; padding: 2px 8px; font-size: 11px;" onclick="app.adjustSquadTaskTimeWindow()">微调</button>
             </div>
-            <div style="display: flex; gap: 10px; flex-wrap: wrap;">
-              <input type="text" id="ma-squad-task-window-start" class="form-control" placeholder="起始: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" />
-              <input type="text" id="ma-squad-task-window-end" class="form-control" placeholder="截止: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" />
-            </div>
-            <div id="ma-squad-task-time-hint" style="font-size: 11px; color: var(--accent-color, #38bdf8); margin-top: 6px; display: none;"></div>
+
+            <!-- 可折叠的高级时间与切片手动覆盖 -->
+            <details id="ma-squad-task-time-advanced" style="background: rgba(255, 255, 255, 0.02); padding: 8px 12px; border-radius: 6px; border: 1px dashed var(--border-color); font-size: 12px;">
+              <summary style="cursor: pointer; color: var(--text-muted); font-size: 12px; user-select: none;">
+                <span>⚙️ 高级时间与日志切片设置 (可选手动覆盖)</span>
+              </summary>
+              <div style="margin-top: 10px;">
+                <div style="font-size: 11px; color: var(--text-dim); margin-bottom: 6px;">若需精准对齐告警平台时间或覆盖智能推导，请直接在此处输入标准时间 (格式: YYYY-MM-DD HH:mm:ss)：</div>
+                <div style="display: flex; gap: 10px; flex-wrap: wrap;">
+                  <input type="text" id="ma-squad-task-window-start" class="form-control" placeholder="起始: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" oninput="app.onSquadTaskTimeManualInput()" />
+                  <input type="text" id="ma-squad-task-window-end" class="form-control" placeholder="截止: YYYY-MM-DD HH:mm:ss" style="flex: 1; min-width: 170px; font-size: 12px;" oninput="app.onSquadTaskTimeManualInput()" />
+                </div>
+              </div>
+            </details>
           </div>
 
           <div id="ma-squad-task-message" class="text-sm" style="margin-bottom: 12px; min-height: 18px; color: var(--accent-color, #38bdf8); font-size: 12px;"></div>
