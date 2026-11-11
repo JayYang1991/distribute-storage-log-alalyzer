@@ -473,3 +473,17 @@ func TestJavaScript_SquadTimeWindowUIEvolution(t *testing.T) {
 	}
 	t.Logf("✔ 小队任务时间窗口交互演进看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadInterventionCockpit 看护 SRE 实时指挥舱交互（干预队长下轮分配、直接人工插单与阶段命令纠偏）
+func TestJavaScript_SquadInterventionCockpit(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_intervention_cockpit.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ SRE 实时指挥舱前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ SRE 实时指挥舱前端看护测试 100%% 通过:\n%s", string(output))
+}

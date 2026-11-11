@@ -1182,11 +1182,16 @@
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
+
+      // 渲染 SRE 实时指挥舱
+      this.renderSquadCockpit(job);
+
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
       const agentName = id => job.config.agents.find(agent => agent.id === id)?.name || id;
       job.issues.filter(issue => issue.kind !== "root").forEach(issue => {
         const card = document.createElement("details"); card.className = "card card-body";
-        card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}`));
+        const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";
+        card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}${injectedTag}`));
         card.append(text("p", issue.question || "复核上一阶段结果并决定下一步"));
         if (issue.dependencies?.length) card.append(text("p", "前置阶段：" + issue.dependencies.join("、")));
         if (issue.error && ["failed", "blocked"].includes(issue.status)) {
@@ -1196,9 +1201,24 @@
           card.append(errAlert);
         }
         const result = text("pre", issue.result?.report || issue.result?.summary || issue.error || "等待执行结果"); result.style.whiteSpace = "pre-wrap"; card.append(result);
+        const actionRow = document.createElement("div"); actionRow.className = "ma-actions"; actionRow.style.marginTop = "8px"; actionRow.style.display = "flex"; actionRow.style.gap = "6px";
+        let hasAction = false;
         if (["failed", "blocked"].includes(issue.status)) {
-          const actionRow = document.createElement("div"); actionRow.className = "ma-actions"; actionRow.style.marginTop = "8px";
           actionRow.append(button("🔄 重试此阶段", async () => { await this.retrySquadStage(issue.id); }));
+          hasAction = true;
+        }
+        if (issue.kind === "squad_member" && ["in_progress", "todo"].includes(issue.status)) {
+          const btnSteer = button("⚡ 补充命令/纠偏", () => this.promptSteerStage(issue.id, issue.title, issue.status === "in_progress"));
+          btnSteer.className = "btn btn-secondary btn-xs";
+          actionRow.append(btnSteer);
+          hasAction = true;
+        } else if (issue.kind === "squad_member" && issue.status === "done") {
+          const btnFollow = button("➕ 追加追问任务", () => this.promptSteerStage(issue.id, issue.title, false));
+          btnFollow.className = "btn btn-secondary btn-xs";
+          actionRow.append(btnFollow);
+          hasAction = true;
+        }
+        if (hasAction) {
           card.append(actionRow);
         }
         (job.runs || []).filter(run => run.issue_id === issue.id).forEach(run => {
@@ -1207,6 +1227,186 @@
         });
         stages.append(card);
       });
+    },
+
+    renderSquadCockpit(job) {
+      const cockpit = el("ma-squad-command-cockpit");
+      if (!cockpit) return;
+      const root = job.issues[0];
+      const canManage = this.canManageSquadTask(job) && ["in_progress", "blocked"].includes(root.status);
+      cockpit.hidden = !canManage;
+      if (!canManage) return;
+
+      const memberAgents = (job.config?.agents || []).filter(a => (job.squad?.member_ids || []).includes(a.id));
+      const reqSelect = el("cockpit-require-agents");
+      const excSelect = el("cockpit-exclude-agents");
+      const injSelect = el("cockpit-inject-agent");
+
+      if (reqSelect && excSelect && injSelect) {
+        const populate = (sel, filterLeader) => {
+          const oldVal = Array.from(sel.selectedOptions).map(o => o.value);
+          sel.replaceChildren();
+          memberAgents.forEach(a => {
+            if (filterLeader && a.id === job.squad.leader_agent_id) return;
+            const opt = document.createElement("option");
+            opt.value = a.id;
+            opt.textContent = `${a.name || a.id} (${a.id})`;
+            if (oldVal.includes(a.id)) opt.selected = true;
+            sel.append(opt);
+          });
+        };
+        populate(reqSelect, false);
+        populate(excSelect, false);
+        populate(injSelect, true);
+      }
+
+      // 渲染指令历史
+      const directives = job.squad_directives || [];
+      const badge = el("ma-squad-directives-badge");
+      const historyBox = el("cockpit-directives-history");
+      const list = el("cockpit-directives-list");
+      if (badge) {
+        badge.hidden = directives.length === 0;
+        badge.textContent = `${directives.length} 条指令`;
+      }
+      if (historyBox && list) {
+        historyBox.hidden = directives.length === 0;
+        list.replaceChildren();
+        directives.forEach(d => {
+          const item = document.createElement("div");
+          item.style.cssText = "font-size: 11.5px; padding: 4px 8px; border-radius: 4px; background: rgba(15, 23, 42, 0.4); display: flex; justify-content: space-between; align-items: center;";
+          const statusBadge = d.status === "pending"
+            ? '<span class="badge" style="background:#f59e0b;color:#000;">生效中 (待下一轮分派)</span>'
+            : '<span class="badge" style="background:#10b981;color:#fff;">已应用</span>';
+          let constraints = [];
+          if (d.require_agents?.length) constraints.push(`必派: ${d.require_agents.join(",")}`);
+          if (d.exclude_agents?.length) constraints.push(`禁派: ${d.exclude_agents.join(",")}`);
+          const cStr = constraints.length ? ` [${constraints.join("; ")}]` : "";
+          item.innerHTML = `<span><strong>${escapeHTML(d.directive || "定向分派")}</strong>${cStr} <span style="color:var(--text-muted);font-size:10.5px;">(${d.author || "SRE"} · ${new Date(d.created_at).toLocaleTimeString()})</span></span> ${statusBadge}`;
+          list.append(item);
+        });
+      }
+    },
+
+    toggleSquadCockpit() {
+      const body = el("ma-squad-cockpit-body");
+      const icon = el("icon-squad-cockpit-toggle");
+      if (!body) return;
+      const isHidden = body.hidden;
+      body.hidden = !isHidden;
+      if (icon) icon.textContent = isHidden ? "收起 ▴" : "展开 ▾";
+    },
+
+    switchCockpitTab(tab) {
+      const btnDir = el("btn-cockpit-tab-directive");
+      const btnInj = el("btn-cockpit-tab-inject");
+      const paneDir = el("cockpit-pane-directive");
+      const paneInj = el("cockpit-pane-inject");
+      if (tab === "directive") {
+        btnDir?.classList.add("active");
+        btnInj?.classList.remove("active");
+        if (paneDir) paneDir.hidden = false;
+        if (paneInj) paneInj.hidden = true;
+      } else {
+        btnInj?.classList.add("active");
+        btnDir?.classList.remove("active");
+        if (paneInj) paneInj.hidden = false;
+        if (paneDir) paneDir.hidden = true;
+      }
+    },
+
+    async submitLeaderDirective() {
+      if (!this.squadTaskID) return;
+      const textEl = el("cockpit-directive-text");
+      const reqSelect = el("cockpit-require-agents");
+      const excSelect = el("cockpit-exclude-agents");
+      const directive = textEl?.value?.trim() || "";
+      const requireAgents = reqSelect ? Array.from(reqSelect.selectedOptions).map(o => o.value) : [];
+      const excludeAgents = excSelect ? Array.from(excSelect.selectedOptions).map(o => o.value) : [];
+
+      if (!directive && !requireAgents.length && !excludeAgents.length) {
+        alert("请输入指令说明或选择强制/严禁派发的智能体！");
+        return;
+      }
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/leader-directive`, "POST", {
+          directive,
+          require_agents: requireAgents,
+          exclude_agents: excludeAgents,
+        });
+        if (textEl) textEl.value = "";
+        if (typeof this.showNotification === "function") {
+          this.showNotification("队长调度强指令已下发，下一轮分派将被硬性约束！", "success");
+        }
+        await this.loadSquadTasks();
+      } catch (err) {
+        alert("下发强指令失败: " + err.message);
+      }
+    },
+
+    async submitInjectStage() {
+      if (!this.squadTaskID) return;
+      const agentSel = el("cockpit-inject-agent");
+      const compEl = el("cockpit-inject-component");
+      const titleEl = el("cockpit-inject-title");
+      const instEl = el("cockpit-inject-instructions");
+
+      const agentID = agentSel?.value;
+      const component = compEl?.value?.trim() || "";
+      const title = titleEl?.value?.trim() || "";
+      const instructions = instEl?.value?.trim() || "";
+
+      if (!agentID || !title || !instructions) {
+        alert("请选择目标专家角色，并输入任务标题和排查指引！");
+        return;
+      }
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/inject-stage`, "POST", {
+          agent_id: agentID,
+          component,
+          title,
+          instructions,
+        });
+        if (titleEl) titleEl.value = "";
+        if (instEl) instEl.value = "";
+        if (typeof this.showNotification === "function") {
+          this.showNotification(`已直接挂载并派发专家任务 [${title}]！`, "success");
+        }
+        await this.loadSquadTasks();
+      } catch (err) {
+        alert("人工插单失败: " + err.message);
+      }
+    },
+
+    async promptSteerStage(stageID, stageTitle, isRunning) {
+      if (!this.squadTaskID || !stageID) return;
+      const promptMsg = isRunning
+        ? `请输入给阶段 [${stageTitle}] 注入的补充/纠偏命令：\n(提示：若需要立即中止当前运行并重跑，请在命令开头输入 !preempt)`
+        : `请输入给阶段 [${stageTitle}] 追加的排查命令与指引：`;
+      const input = prompt(promptMsg);
+      if (!input || !input.trim()) return;
+
+      let guidance = input.trim();
+      let preempt = false;
+      if (isRunning && guidance.startsWith("!preempt")) {
+        preempt = true;
+        guidance = guidance.replace(/^!preempt\s*/, "").trim();
+      } else if (isRunning) {
+        preempt = confirm("检测到该阶段当前正在执行中：\n点击【确定】立即中止当前执行并抢占重跑；\n点击【取消】进行温和在航补充注入。");
+      }
+
+      try {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/stages/${encodeURIComponent(stageID)}/steer`, "POST", {
+          guidance,
+          preempt,
+        });
+        if (typeof this.showNotification === "function") {
+          this.showNotification(`已成功向阶段注入指令！`, "success");
+        }
+        await this.loadSquadTasks();
+      } catch (err) {
+        alert("阶段指令纠偏失败: " + err.message);
+      }
     },
 
     async cancelSquadTask() {

@@ -315,6 +315,7 @@ type DiagnosisJob struct {
 	CoverageRecords            []AnalysisCoverageRecord          `json:"coverage_records,omitempty"`
 	Blackboard                 IncidentBlackboard                `json:"blackboard"`
 	HumanGuidance              []DiagnosisHumanGuidance          `json:"human_guidance,omitempty"`
+	SquadDirectives            []SquadLeaderDirective            `json:"squad_directives,omitempty"`
 	AdditionalEvidenceRequests []AdditionalEvidenceRequest       `json:"additional_evidence_requests,omitempty"`
 	ToolBudgets                map[string]*ToolBudgetRecord      `json:"tool_budgets,omitempty"`
 	Materializations           map[string]*MaterializationRecord `json:"materializations,omitempty"`
@@ -454,6 +455,7 @@ type DiagnosisIssue struct {
 	RequestKey           string                 `json:"request_key,omitempty"`
 	RequestHash          string                 `json:"request_hash,omitempty"`
 	RequestAliases       []string               `json:"request_aliases,omitempty"`
+	InjectedBy           string                 `json:"injected_by,omitempty"`
 	TriageOutput         string                 `json:"triage_output,omitempty"`
 	TriagePrompt         string                 `json:"triage_prompt,omitempty"`
 	TriageSystem         string                 `json:"triage_system,omitempty"`
@@ -765,6 +767,31 @@ type DiagnosisHumanGuidance struct {
 	IssueID   string    `json:"issue_id,omitempty"`
 	Content   string    `json:"content"`
 	CreatedAt time.Time `json:"created_at"`
+}
+
+// SquadLeaderDirective stores mandatory dispatch constraints and directives for the squad leader.
+type SquadLeaderDirective struct {
+	ID                string    `json:"id"`
+	Author            string    `json:"author"`
+	Directive         string    `json:"directive"`
+	RequireAgents     []string  `json:"require_agents,omitempty"`
+	ExcludeAgents     []string  `json:"exclude_agents,omitempty"`
+	RequireComponents []string  `json:"require_components,omitempty"`
+	Status            string    `json:"status"` // "pending", "applied", "cancelled"
+	CreatedAt         time.Time `json:"created_at"`
+	AppliedAt         time.Time `json:"applied_at,omitempty"`
+}
+
+// SquadInjectStageRequest represents an operator request to directly inject or append an expert stage.
+type SquadInjectStageRequest struct {
+	AgentID          string   `json:"agent_id"`
+	Component        string   `json:"component,omitempty"`
+	Title            string   `json:"title"`
+	Instructions     string   `json:"instructions"`
+	WindowStart      string   `json:"window_start,omitempty"`
+	WindowEnd        string   `json:"window_end,omitempty"`
+	ArtifactIssueIDs []string `json:"artifact_issue_ids,omitempty"`
+	Author           string   `json:"author,omitempty"`
 }
 
 // ToolBudgetRecord tracks categorized invocation limits and remaining budgets per issue.

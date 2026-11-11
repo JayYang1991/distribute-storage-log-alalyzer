@@ -1736,6 +1736,76 @@
                   <button type="button" id="btn-toggle-squad-task-expand" class="btn btn-secondary btn-xs" onclick="app.toggleSquadTaskResultExpand()" style="font-size: 11.5px; padding: 2px 14px; display: none;">展开完整报告 ▾</button>
                 </div>
               </div>
+
+              <!-- SRE 小队协同实时指挥舱 -->
+              <div id="ma-squad-command-cockpit" class="card" style="margin-bottom: 14px; background: rgba(30, 41, 59, 0.4); border: 1px solid var(--border-color);" hidden>
+                <div class="card-header" style="padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;" onclick="app.toggleSquadCockpit()">
+                  <div style="font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+                    <span>🎮 SRE 实时指挥舱 (HITL Command Console)</span>
+                    <span id="ma-squad-directives-badge" class="badge" style="font-size: 11px; background: rgba(59, 130, 246, 0.2); color: #60a5fa;" hidden>0 条指令</span>
+                  </div>
+                  <span id="icon-squad-cockpit-toggle" style="font-size: 12px; color: var(--text-muted);">收起 ▴</span>
+                </div>
+                <div id="ma-squad-cockpit-body" class="card-body" style="padding: 12px;">
+                  <div style="display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+                    <button type="button" class="btn btn-secondary btn-xs active" id="btn-cockpit-tab-directive" onclick="app.switchCockpitTab('directive')">🎯 干预队长下一轮分配 (强指令)</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cockpit-tab-inject" onclick="app.switchCockpitTab('inject')">⚡ 给专家增加命令 / 立即插单</button>
+                  </div>
+
+                  <!-- 队长调度强指令面板 -->
+                  <div id="cockpit-pane-directive">
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">强制必须派发的智能体 (可多选):</label>
+                        <select id="cockpit-require-agents" class="form-control" multiple style="height: 60px; font-size: 12px;"></select>
+                      </div>
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">严禁派发的智能体 (可多选):</label>
+                        <select id="cockpit-exclude-agents" class="form-control" multiple style="height: 60px; font-size: 12px;"></select>
+                      </div>
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">强指令说明与排查方向 (违反将被系统门禁拦截驳回):</label>
+                      <input type="text" id="cockpit-directive-text" class="form-control" placeholder="例如：重点排查网络丢包与链路波动，暂时排除存储介质硬件故障" maxlength="2000" style="font-size: 12px;">
+                    </div>
+                    <div style="display: flex; justify-content: flex-end;">
+                      <button type="button" class="btn btn-primary btn-sm" onclick="app.submitLeaderDirective()">🚀 下发队长调度强指令</button>
+                    </div>
+                  </div>
+
+                  <!-- 人工插单/指派任务面板 -->
+                  <div id="cockpit-pane-inject" hidden>
+                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">目标专家角色 *:</label>
+                        <select id="cockpit-inject-agent" class="form-control" style="font-size: 12px;"></select>
+                      </div>
+                      <div>
+                        <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">指定排查组件 (可选):</label>
+                        <input type="text" id="cockpit-inject-component" class="form-control" placeholder="例如: network / osd" style="font-size: 12px;">
+                      </div>
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">任务标题 *:</label>
+                      <input type="text" id="cockpit-inject-title" class="form-control" placeholder="例如: 人工排查网卡 drop 计数与链路波动" maxlength="200" style="font-size: 12px;">
+                    </div>
+                    <div style="margin-bottom: 8px;">
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">具体排查指引与命令 *:</label>
+                      <textarea id="cockpit-inject-instructions" class="form-control" rows="3" placeholder="请输入给该专家的明确排查要求与命令..." maxlength="8000" style="font-size: 12px;"></textarea>
+                    </div>
+                    <div style="display: flex; justify-content: flex-end;">
+                      <button type="button" class="btn btn-primary btn-sm" onclick="app.submitInjectStage()">⚡ 挂载并立即执行插单</button>
+                    </div>
+                  </div>
+
+                  <!-- 指令历史与状态列表 -->
+                  <div id="cockpit-directives-history" style="margin-top: 10px; border-top: 1px dashed var(--border-color); padding-top: 8px;" hidden>
+                    <div style="font-size: 11.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;">📋 已登记的调度强指令:</div>
+                    <div id="cockpit-directives-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+                  </div>
+                </div>
+              </div>
+
               <div id="ma-squad-task-stages"></div>
               <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
             </div></div>

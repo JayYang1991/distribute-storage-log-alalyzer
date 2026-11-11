@@ -256,6 +256,32 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		}
 		t.HumanGuidance = append([]model.DiagnosisHumanGuidance{firstTurnGuidance}, t.HumanGuidance...)
 	}
+	if i.Kind == "squad_leader" {
+		var activeDirectives []string
+		for _, d := range j.SquadDirectives {
+			if d.Status == "pending" {
+				detail := fmt.Sprintf("• 指令说明: %s", d.Directive)
+				if len(d.RequireAgents) > 0 {
+					detail += fmt.Sprintf("\n  【强制要求分派智能体】: %s", strings.Join(d.RequireAgents, ", "))
+				}
+				if len(d.ExcludeAgents) > 0 {
+					detail += fmt.Sprintf("\n  【严禁分派智能体】: %s", strings.Join(d.ExcludeAgents, ", "))
+				}
+				if len(d.RequireComponents) > 0 {
+					detail += fmt.Sprintf("\n  【限制排查组件】: %s", strings.Join(d.RequireComponents, ", "))
+				}
+				activeDirectives = append(activeDirectives, detail)
+			}
+		}
+		if len(activeDirectives) > 0 {
+			directiveGuidance := model.DiagnosisHumanGuidance{
+				Author:    "System Mandatory Directive Gate",
+				Content:   "【人工专家调度强指令 / MANDATORY DISPATCH DIRECTIVES】\n人工专家已下达以下调度强指令。在下一轮组织 assignments 分派任务时，系统安全门禁将硬性校验这些规则；若违反，分派将被系统自动驳回：\n" + strings.Join(activeDirectives, "\n\n"),
+				CreatedAt: time.Now(),
+			}
+			t.HumanGuidance = append([]model.DiagnosisHumanGuidance{directiveGuidance}, t.HumanGuidance...)
+		}
+	}
 	var squadAcceptance *model.SquadAcceptance
 	if i.Kind == "squad_leader" {
 		squadAcceptance = j.Acceptance
@@ -535,11 +561,55 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 	if err := checkSquadFalseTruncationBlocked(j, i, f); err != nil {
 		return err
 	}
+	if i.Kind == "squad_leader" && f.WorkflowAction == "complete" {
+		for _, d := range j.SquadDirectives {
+			if d.Status == "pending" && len(d.RequireAgents) > 0 {
+				return fmt.Errorf("存在未满足的人工专家分派强指令（要求分派: %s），不能直接交付结案", strings.Join(d.RequireAgents, ", "))
+			}
+		}
+	}
 	if err := validateSquadAcceptance(j, i, f); err != nil {
 		return err
 	}
 	if f.WorkflowAction != "dispatch" {
 		return nil
+	}
+	if i.Kind == "squad_leader" {
+		dispatchedAgents := make(map[string]bool)
+		dispatchedComps := make(map[string]bool)
+		for _, a := range f.Assignments {
+			dispatchedAgents[a.AgentID] = true
+			if strings.TrimSpace(a.Component) != "" {
+				dispatchedComps[strings.TrimSpace(a.Component)] = true
+			}
+		}
+		for _, d := range j.SquadDirectives {
+			if d.Status != "pending" {
+				continue
+			}
+			for _, ex := range d.ExcludeAgents {
+				if dispatchedAgents[ex] {
+					return fmt.Errorf("违反人工专家强指令：本轮严禁分派智能体 %s（指令说明: %s）", ex, d.Directive)
+				}
+			}
+			for _, req := range d.RequireAgents {
+				if !dispatchedAgents[req] {
+					return fmt.Errorf("违反人工专家强指令：本轮必须分派智能体 %s（指令说明: %s）", req, d.Directive)
+				}
+			}
+			if len(d.RequireComponents) > 0 {
+				matched := false
+				for _, rc := range d.RequireComponents {
+					if dispatchedComps[rc] {
+						matched = true
+						break
+					}
+				}
+				if !matched {
+					return fmt.Errorf("违反人工专家强指令：本轮分派必须包含指定组件 %s（指令说明: %s）", strings.Join(d.RequireComponents, ", "), d.Directive)
+				}
+			}
+		}
 	}
 	if len(f.Assignments) == 0 || len(f.Assignments) > 16 || len(j.Issues)+len(f.Assignments)+1 > maxSquadIssues {
 		return errors.New("小队阶段任务数超限或 assignments 为空")
@@ -756,6 +826,13 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 			}
 			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "复核阶段结果并决定后续流程", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "waiting_members", Dependencies: deps})
 			j.Issues[0].Phase = "waiting_members"
+			for n := range j.SquadDirectives {
+				if j.SquadDirectives[n].Status == "pending" {
+					j.SquadDirectives[n].Status = "applied"
+					j.SquadDirectives[n].AppliedAt = now
+					Event(j, id, "squad.leader_directive_applied", fmt.Sprintf("队长已依据人工专家强指令完成任务分派: %s", j.SquadDirectives[n].Directive))
+				}
+			}
 		case "complete":
 			j.Issues[0].Status = "done"
 			j.Issues[0].Phase = "delivered"
@@ -1010,4 +1087,263 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 		}
 	}
 	return changed
+}
+
+// AddSquadLeaderDirective adds a mandatory directive to constrain the leader's next dispatch turn.
+func AddSquadLeaderDirective(j *model.DiagnosisJob, directive string, requireAgents, excludeAgents, requireComponents []string, author string, now time.Time) (*model.SquadLeaderDirective, error) {
+	if j.Kind != "squad" {
+		return nil, errors.New("仅小队任务支持添加队长调度指令")
+	}
+	if len(j.Issues) == 0 || (j.Issues[0].Status != "in_progress" && j.Issues[0].Status != "blocked") {
+		return nil, errors.New("小队任务未处于活跃状态，无法添加调度指令")
+	}
+	directive = strings.TrimSpace(directive)
+	if directive == "" && len(requireAgents) == 0 && len(excludeAgents) == 0 && len(requireComponents) == 0 {
+		return nil, errors.New("调度指令内容与过滤规则不能同时为空")
+	}
+	if len(directive) > 8000 {
+		return nil, errors.New("调度指令内容过长")
+	}
+	if author == "" {
+		author = "admin"
+	}
+
+	cleanRequire := make([]string, 0, len(requireAgents))
+	for _, a := range requireAgents {
+		a = strings.TrimSpace(a)
+		if a != "" && !containsString(cleanRequire, a) {
+			cleanRequire = append(cleanRequire, a)
+		}
+	}
+	cleanExclude := make([]string, 0, len(excludeAgents))
+	for _, a := range excludeAgents {
+		a = strings.TrimSpace(a)
+		if a != "" && !containsString(cleanExclude, a) {
+			cleanExclude = append(cleanExclude, a)
+		}
+	}
+	cleanComps := make([]string, 0, len(requireComponents))
+	for _, c := range requireComponents {
+		c = strings.TrimSpace(c)
+		if c != "" && !containsString(cleanComps, c) {
+			cleanComps = append(cleanComps, c)
+		}
+	}
+
+	d := model.SquadLeaderDirective{
+		ID:                ID("dir-"),
+		Author:            author,
+		Directive:         directive,
+		RequireAgents:     cleanRequire,
+		ExcludeAgents:     cleanExclude,
+		RequireComponents: cleanComps,
+		Status:            "pending",
+		CreatedAt:         now,
+	}
+	j.SquadDirectives = append(j.SquadDirectives, d)
+
+	msgContent := fmt.Sprintf("【下达队长调度强指令】%s", directive)
+	if len(cleanRequire) > 0 {
+		msgContent += fmt.Sprintf(" (必派智能体: %s)", strings.Join(cleanRequire, ", "))
+	}
+	if len(cleanExclude) > 0 {
+		msgContent += fmt.Sprintf(" (禁派智能体: %s)", strings.Join(cleanExclude, ", "))
+	}
+	if len(cleanComps) > 0 {
+		msgContent += fmt.Sprintf(" (限制组件: %s)", strings.Join(cleanComps, ", "))
+	}
+	squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", author, "comment", msgContent, now)
+	Event(j, j.Issues[0].ID, "squad.leader_directive_added", fmt.Sprintf("人工专家 [%s] 下达了队长调度强指令: %s", author, directive))
+	return &d, nil
+}
+
+// InjectSquadStage allows human operators to directly inject a new squad member stage.
+func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, now time.Time) (*model.DiagnosisIssue, error) {
+	if j.Kind != "squad" {
+		return nil, errors.New("仅小队任务支持人工直接插单")
+	}
+	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+		return nil, errors.New("小队任务当前未处于运行状态，无法插单")
+	}
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	if req.AgentID == "" || !containsString(j.Squad.MemberIDs, req.AgentID) {
+		return nil, fmt.Errorf("指定的专家智能体 %q 不在当前小队花名册中", req.AgentID)
+	}
+	req.Title = strings.TrimSpace(req.Title)
+	if req.Title == "" || len(req.Title) > 200 {
+		return nil, errors.New("插单标题不能为空且不得超过 200 字符")
+	}
+	req.Instructions = strings.TrimSpace(req.Instructions)
+	if req.Instructions == "" || len(req.Instructions) > 16000 {
+		return nil, errors.New("插单排查指引不能为空且不得超过 16000 字符")
+	}
+	if req.WindowStart != "" || req.WindowEnd != "" {
+		if err := ValidateTimeWindowFormat(req.WindowStart, req.WindowEnd); err != nil {
+			return nil, fmt.Errorf("插单时间窗口格式非法: %w", err)
+		}
+	} else {
+		req.WindowStart = j.WindowStart
+		req.WindowEnd = j.WindowEnd
+	}
+	if len(j.Issues)+1 > maxSquadIssues {
+		return nil, errors.New("小队总阶段数已达系统上限 (96)")
+	}
+	for _, id := range req.ArtifactIssueIDs {
+		source := Issue(j, id)
+		if source == nil || source.Status != "done" || source.Result == nil || source.Result.Report == "" || source.Kind == "root" {
+			return nil, errors.New("artifact 必须引用已完成阶段的成果报告")
+		}
+	}
+
+	comp := strings.TrimSpace(req.Component)
+	if comp == "" {
+		var agentComps []string
+		for _, b := range j.Config.Bindings {
+			if b.AgentID == req.AgentID && b.Component != "" && !containsString(agentComps, b.Component) {
+				agentComps = append(agentComps, b.Component)
+			}
+		}
+		if len(agentComps) == 1 {
+			comp = agentComps[0]
+		} else if len(agentComps) > 1 {
+			comp = strings.Join(agentComps, ", ")
+		}
+	}
+
+	author := req.Author
+	if author == "" {
+		author = "admin"
+	}
+
+	childID := ID("issue-")
+	child := model.DiagnosisIssue{
+		ID:               childID,
+		ParentID:         j.Issues[0].ID,
+		Kind:             "squad_member",
+		AgentID:          req.AgentID,
+		Component:        comp,
+		Title:            req.Title,
+		Question:         req.Instructions,
+		Status:           "todo",
+		Phase:            "queued",
+		QueuedAt:         now,
+		RequestKey:       fmt.Sprintf("human-%d", now.UnixNano()),
+		ArtifactIssueIDs: append([]string{}, req.ArtifactIssueIDs...),
+		WindowStart:      strings.TrimSpace(req.WindowStart),
+		WindowEnd:        strings.TrimSpace(req.WindowEnd),
+		InjectedBy:       author,
+	}
+
+	// 动态屏障挂载：将插单节点挂入正在等待的队长节点依赖中
+	var waitingLeader *model.DiagnosisIssue
+	for n := len(j.Issues) - 1; n >= 0; n-- {
+		if j.Issues[n].Kind == "squad_leader" && (j.Issues[n].Phase == "waiting_members" || j.Issues[n].Status == "todo") {
+			waitingLeader = &j.Issues[n]
+			break
+		}
+	}
+	if waitingLeader != nil {
+		waitingLeader.Dependencies = append(waitingLeader.Dependencies, childID)
+	}
+
+	j.Issues = append(j.Issues, child)
+	squadMessage(j, j.Issues[0].ID, child.ID, child.ID, j.Squad.LeaderAgentID, author, "dispatch", fmt.Sprintf("【人工专家直接指派】%s\n%s", req.Title, req.Instructions), now)
+	Event(j, child.ID, "squad.stage_injected", fmt.Sprintf("人工专家 [%s] 针对 %s 直接插入阶段任务: %s", author, req.AgentID, req.Title))
+	RefreshSquadReportHierarchy(j)
+	return &child, nil
+}
+
+// SteerSquadStage allows human operators to append commands or preemptively rectify an existing squad stage.
+func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, preempt bool, now time.Time, author string) error {
+	if j.Kind != "squad" {
+		return errors.New("仅小队任务支持阶段纠偏与追加命令")
+	}
+	target := Issue(j, stageID)
+	if target == nil {
+		return errors.New("指定阶段未找到")
+	}
+	if target.Kind != "squad_member" {
+		return errors.New("仅支持对专家成员阶段进行指令纠偏")
+	}
+	guidance = strings.TrimSpace(guidance)
+	if guidance == "" {
+		return errors.New("纠偏与追加命令内容不能为空")
+	}
+	if len(guidance) > 16000 {
+		return errors.New("命令内容过长")
+	}
+	if author == "" {
+		author = "admin"
+	}
+
+	switch target.Status {
+	case "todo":
+		target.Question += fmt.Sprintf("\n\n【人工专家补充命令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
+			ID:        ID("guidance-"),
+			Author:    author,
+			IssueID:   target.ID,
+			Content:   guidance,
+			CreatedAt: now,
+		})
+		squadMessage(j, j.Issues[0].ID, target.ID, target.ID, "", author, "comment", "补充指令："+guidance, now)
+		Event(j, target.ID, "squad.stage_steered", fmt.Sprintf("人工专家 [%s] 对待执行阶段 [%s] 补充了命令", author, target.Title))
+		return nil
+
+	case "in_progress":
+		if preempt {
+			target.Question += fmt.Sprintf("\n\n【人工专家抢占重跑纠偏命令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+			target.Status = "todo"
+			target.Phase = "retry_queued"
+			target.Error = ""
+			target.Attempts = 0
+			target.QueuedAt = now
+			target.UnverifiedOperations = 0
+			invalidateSquadConsumers(j, target.ID, now)
+			RefreshSquadReportHierarchy(j)
+			j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
+				ID:        ID("guidance-"),
+				Author:    author,
+				IssueID:   target.ID,
+				Content:   "【抢占纠偏】" + guidance,
+				CreatedAt: now,
+			})
+			squadMessage(j, j.Issues[0].ID, target.ID, target.ID, "", author, "comment", "抢占中止并纠偏重跑："+guidance, now)
+			Event(j, target.ID, "squad.stage_steered", fmt.Sprintf("人工专家 [%s] 对正在执行的阶段 [%s] 发起抢占纠偏重跑", author, target.Title))
+			return nil
+		}
+		// 温和追加
+		target.Question += fmt.Sprintf("\n\n【人工专家在航补充提示】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
+			ID:        ID("guidance-"),
+			Author:    author,
+			IssueID:   target.ID,
+			Content:   guidance,
+			CreatedAt: now,
+		})
+		squadMessage(j, j.Issues[0].ID, target.ID, target.ID, "", author, "comment", "在航补充指令："+guidance, now)
+		Event(j, target.ID, "squad.stage_steered", fmt.Sprintf("人工专家 [%s] 向正在执行的阶段 [%s] 注入在航指令", author, target.Title))
+		return nil
+
+	case "done", "failed":
+		// 已完成或失败的阶段：派生一个带有前序报告引用的新专家任务，并挂载到当前 waiting_members
+		req := model.SquadInjectStageRequest{
+			AgentID:          target.AgentID,
+			Component:        target.Component,
+			Title:            fmt.Sprintf("%s (追加排查)", target.Title),
+			Instructions:     fmt.Sprintf("基于前序阶段 [%s] 的分析成果，人工专家追加以下排查指令：\n%s", target.ID, guidance),
+			WindowStart:      target.WindowStart,
+			WindowEnd:        target.WindowEnd,
+			ArtifactIssueIDs: []string{target.ID},
+			Author:           author,
+		}
+		if target.Status != "done" {
+			req.ArtifactIssueIDs = nil
+		}
+		_, err := InjectSquadStage(j, req, now)
+		return err
+
+	default:
+		return fmt.Errorf("当前阶段状态 %s 不支持纠偏", target.Status)
+	}
 }

@@ -47,6 +47,9 @@ Manager 和 agent-cli 均需更新至支持通用小队协议的版本。仅支�
 - `GET /api/diagnosis/jobs/{id}`：查看任务快照、阶段和执行记录。
 - `POST /api/diagnosis/jobs/{id}/cancel`：取消。
 - `POST /api/diagnosis/squad-tasks/{id}/resume`：携带 guidance 恢复等待人工处理的任务。
+- `POST /api/diagnosis/squad-tasks/{id}/leader-directive`：下达队长调度强指令（支持 require_agents、exclude_agents 及排查方向约束，违反将被系统门禁拦截自纠偏）。
+- `POST /api/diagnosis/squad-tasks/{id}/inject-stage`：人工直接插单，将指定专家、组件与排查指令动态挂载至当前队长等待屏障（Stage Barrier）。
+- `POST /api/diagnosis/squad-tasks/{id}/stages/{stage_id}/steer`：对特定阶段追加指令或在航抢占重跑（preempt 模式立即作废当前运行租约并重置执行）。
 
 仅有效管理员可创建/管理小队、提交和查看小队任务。所有者失去管理员权限后，调度和执行回调被拒绝。诊断历史列表不混入通用任务。
 

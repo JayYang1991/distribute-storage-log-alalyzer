@@ -221,6 +221,84 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "leader-directive" && r.Method == http.MethodPost {
+		var body struct {
+			Directive         string   `json:"directive"`
+			RequireAgents     []string `json:"require_agents"`
+			ExcludeAgents     []string `json:"exclude_agents"`
+			RequireComponents []string `json:"require_components"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		var created *model.SquadLeaderDirective
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			d, e := diagnosis.AddSquadLeaderDirective(job, body.Directive, body.RequireAgents, body.ExcludeAgents, body.RequireComponents, u.Username, time.Now().UTC())
+			if e != nil {
+				return e
+			}
+			created = d
+			return nil
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "directive": created})
+		return
+	}
+	if len(parts) == 3 && parts[2] == "inject-stage" && r.Method == http.MethodPost {
+		var body model.SquadInjectStageRequest
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		body.Author = u.Username
+		var created *model.DiagnosisIssue
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			st, e := diagnosis.InjectSquadStage(job, body, time.Now().UTC())
+			if e != nil {
+				return e
+			}
+			created = st
+			return nil
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 201, map[string]interface{}{"ok": true, "stage": created})
+		return
+	}
+	if len(parts) == 5 && parts[2] == "stages" && parts[4] == "steer" && r.Method == http.MethodPost {
+		var body struct {
+			Guidance string `json:"guidance"`
+			Preempt  bool   `json:"preempt"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无小队任务访问权限")
+			}
+			return diagnosis.SteerSquadStage(job, parts[3], body.Guidance, body.Preempt, time.Now().UTC(), u.Username)
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 200, map[string]bool{"ok": true})
+		return
+	}
 	if len(parts) == 5 && parts[2] == "stages" && parts[4] == "retry" && r.Method == http.MethodPost {
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {

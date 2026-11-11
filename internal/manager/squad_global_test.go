@@ -47,6 +47,8 @@ func TestGlobalSquadVisibilityAndControl(t *testing.T) {
 		{"POST", "jobs/global-000/cancel"}, {"DELETE", "jobs/global-000"},
 		{"POST", "jobs/global-000/retry"}, {"POST", "jobs/global-000/human-guidance"},
 		{"POST", "squad-tasks/global-000/retry"}, {"POST", "squad-tasks/global-000/resume"},
+		{"POST", "squad-tasks/global-000/leader-directive"}, {"POST", "squad-tasks/global-000/inject-stage"},
+		{"POST", "squad-tasks/global-000/stages/root/steer"},
 		{"POST", "squad-tasks/global-000/stages/root/retry"}, {"POST", "squad-tasks"},
 		{"GET", "jobs/global-000/log-analyses/missing/content"},
 	} {
