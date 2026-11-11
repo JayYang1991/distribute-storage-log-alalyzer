@@ -390,7 +390,7 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 
 【队长分派与阶段流转指南 (LEADER)】
 选择 workflow_action="dispatch" 配合非空 assignments 数组创建下一阶段任务：
-{"result":{"summary":"分派总结","memory":"上下文备忘","workflow_action":"dispatch","assignments":[{"request_id":"阶段唯一标识(1..80字节)","agent_id":"准确的花名册 Agent ID","title":"任务标题","instructions":"具体的验收要求、排查指引与现场参数","depends_on":[],"artifact_issue_ids":[],"window_start":"可选特定时间窗口","window_end":"可选特定时间窗口"}]}}
+{"result":{"summary":"分派总结","memory":"上下文备忘","workflow_action":"dispatch","assignments":[{"request_id":"阶段唯一标识(1..80字节)","agent_id":"准确的花名册 Agent ID","component":"可选排查组件名称(如 osd/mon/storage)","title":"任务标题","instructions":"具体的验收要求、排查指引与现场参数","depends_on":[],"artifact_issue_ids":[],"window_start":"可选特定时间窗口","window_end":"可选特定时间窗口"}]}}
 - 动态时间漏斗（Time Zooming）：分派子任务时，若前序阶段已定位到较窄的物理异常发生时间点（例如 13:28:14 报错），强烈建议在 assignment 中指定更狭窄聚焦的 window_start 与 window_end（如前向缓冲3分钟、后向2分钟：2026-10-18 13:25:00 ~ 13:30:00）。平台将自动优先使用该阶段专属时间窗口进行极速切片下载，大幅减少队员日志分析干扰；若未指定则自动继承全局时间窗口。
 - 同批次依赖 (depends_on)：仅能引用同批次 assignments 中的 request_id，且必须构成有向无环图（DAG），表示执行先后顺序。
 - 跨批次资料引用 (artifact_issue_ids)：若新阶段需要查阅前序已完成批次的交付报告，必须填入已完成阶段的 issue-... ID（最多16个，目标阶段必须为 status="done" 且交付报告非空），平台将据此对成员开放对应前序报告可见性。切勿将历史 issue ID 填入 depends_on。
@@ -712,11 +712,26 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				}
 			}
 			for _, a := range f.Assignments {
+				comp := strings.TrimSpace(a.Component)
+				if comp == "" {
+					var agentComps []string
+					for _, b := range j.Config.Bindings {
+						if b.AgentID == a.AgentID && b.Component != "" && !containsString(agentComps, b.Component) {
+							agentComps = append(agentComps, b.Component)
+						}
+					}
+					if len(agentComps) == 1 {
+						comp = agentComps[0]
+					} else if len(agentComps) > 1 {
+						comp = strings.Join(agentComps, ", ")
+					}
+				}
 				child := model.DiagnosisIssue{
 					ID:               ids[a.RequestID],
 					ParentID:         id,
 					Kind:             "squad_member",
 					AgentID:          a.AgentID,
+					Component:        comp,
 					Title:            a.Title,
 					Question:         a.Instructions,
 					Status:           "todo",

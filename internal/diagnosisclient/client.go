@@ -1770,31 +1770,46 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	if len(candidates) == 0 && t.Issue.Component != "" {
 		// Discover authorized files via find_files catalog for default/legacy mode
 		emit(fmt.Sprintf("[PRECHECK] 组件 (%s) 日志配置为兼容/缺省模式，正在向平台查询已授权的组件日志列表...\n", t.Issue.Component))
-		var findOut struct {
-			Entries []struct {
-				Path string `json:"path"`
-				Name string `json:"name"`
-			} `json:"entries"`
-		}
-		pattern := "*" + strings.ToLower(t.Issue.Component) + "*"
-		err := c.call(ctx, "tool", map[string]interface{}{
-			"job_id": t.JobID,
-			"run_id": t.Run.ID,
-			"tool": diagnosis.ToolRequest{
-				Name:    "find_files",
-				Pattern: pattern,
-				Limit:   5,
-			},
-		}, &findOut)
-		if err == nil {
-			for _, entry := range findOut.Entries {
-				if entry.Path != "" {
-					candidates = append(candidates, entry.Path)
+		seenEntry := map[string]bool{}
+		compParts := strings.Split(t.Issue.Component, ",")
+		for _, rawPart := range compParts {
+			part := strings.ToLower(strings.TrimSpace(rawPart))
+			if part == "" {
+				continue
+			}
+			pattern := "*" + part + "*"
+			var partOut struct {
+				Entries []struct {
+					Path string `json:"path"`
+					Name string `json:"name"`
+				} `json:"entries"`
+			}
+			err := c.call(ctx, "tool", map[string]interface{}{
+				"job_id": t.JobID,
+				"run_id": t.Run.ID,
+				"tool": diagnosis.ToolRequest{
+					Name:    "find_files",
+					Pattern: pattern,
+					Limit:   5,
+				},
+			}, &partOut)
+			if err == nil {
+				for _, entry := range partOut.Entries {
+					if entry.Path != "" && !seenEntry[entry.Path] {
+						candidates = append(candidates, entry.Path)
+						seenEntry[entry.Path] = true
+					}
 				}
 			}
 		}
 		// If specific component pattern returned empty, try fallback to all allowed files in catalog
 		if len(candidates) == 0 {
+			var findOut struct {
+				Entries []struct {
+					Path string `json:"path"`
+					Name string `json:"name"`
+				} `json:"entries"`
+			}
 			_ = c.call(ctx, "tool", map[string]interface{}{
 				"job_id": t.JobID,
 				"run_id": t.Run.ID,
@@ -1805,8 +1820,9 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 				},
 			}, &findOut)
 			for _, entry := range findOut.Entries {
-				if entry.Path != "" {
+				if entry.Path != "" && !seenEntry[entry.Path] {
 					candidates = append(candidates, entry.Path)
+					seenEntry[entry.Path] = true
 				}
 			}
 		}

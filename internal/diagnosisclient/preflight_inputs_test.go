@@ -578,3 +578,122 @@ func TestPrefetchTimeWindowSlice_IgnoresRawFileSizeLimit(t *testing.T) {
 		t.Fatalf("slice not materialized: %v, size=%d, want=%d, logs=%s", err, info.Size(), len(sliceData), logs.String())
 	}
 }
+
+func TestPreMaterializeMultiComponentAndLegacyDiscovery(t *testing.T) {
+	searchedPatterns := []string{}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Tool diagnosis.ToolRequest `json:"tool"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		if body.Tool.Name == "find_files" {
+			searchedPatterns = append(searchedPatterns, body.Tool.Pattern)
+			if strings.Contains(body.Tool.Pattern, "osd") {
+				json.NewEncoder(w).Encode(struct {
+					Entries []struct {
+						Path string `json:"path"`
+						Name string `json:"name"`
+					} `json:"entries"`
+				}{
+					Entries: []struct {
+						Path string `json:"path"`
+						Name string `json:"name"`
+					}{
+						{Path: "var/log/ceph/osd.0.log", Name: "osd.0.log"},
+					},
+				})
+				return
+			}
+			if strings.Contains(body.Tool.Pattern, "mon") {
+				json.NewEncoder(w).Encode(struct {
+					Entries []struct {
+						Path string `json:"path"`
+						Name string `json:"name"`
+					} `json:"entries"`
+				}{
+					Entries: []struct {
+						Path string `json:"path"`
+						Name string `json:"name"`
+					}{
+						{Path: "var/log/ceph/mon.a.log", Name: "mon.a.log"},
+					},
+				})
+				return
+			}
+			json.NewEncoder(w).Encode(struct {
+				Entries []struct {
+					Path string `json:"path"`
+					Name string `json:"name"`
+				} `json:"entries"`
+			}{Entries: nil})
+			return
+		}
+		// mock plan & download
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/plan"):
+			json.NewEncoder(w).Encode(preflightPlan{Entries: []preflightInput{{File: body.Tool.File, Size: 1024}}})
+		case strings.HasSuffix(r.URL.Path, "/materialize"):
+			json.NewEncoder(w).Encode(struct {
+				FileID            string `json:"file_id"`
+				LocalRelativePath string `json:"local_relative_path"`
+				ContentSize       int64  `json:"content_size"`
+				ContentSHA256     string `json:"content_sha256"`
+			}{
+				FileID:            body.Tool.File,
+				LocalRelativePath: "inputs/" + body.Tool.File,
+				ContentSize:       4,
+				ContentSHA256:     "abcd",
+			})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			w.Write([]byte("mock"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	var logs strings.Builder
+
+	// 测试多组件逗号连接且 ConfiguredFiles 为空的兼容模式
+	task := diagnosis.Task{
+		JobID: "job",
+		Run:   model.DiagnosisRun{ID: "run"},
+		Issue: model.DiagnosisIssue{
+			ID:        "member-multi-issue",
+			Kind:      "squad_member",
+			Component: "storage-osd, storage-mon",
+		},
+		MaxPrefetchSingleFileMB: 100,
+		MaxPrefetchTotalMB:      500,
+	}
+
+	c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+
+	// 断言两个组件都被分别作为模式检索了
+	foundOSD := false
+	foundMON := false
+	for _, p := range searchedPatterns {
+		if strings.Contains(p, "storage-osd") {
+			foundOSD = true
+		}
+		if strings.Contains(p, "storage-mon") {
+			foundMON = true
+		}
+	}
+	if !foundOSD || !foundMON {
+		t.Fatalf("expected find_files to search both components, searched: %v, logs=%s", searchedPatterns, logs.String())
+	}
+
+	// 确认日志输出中已成功找到文件并准备预下载，而不是报“未指定目标组件”
+	if strings.Contains(logs.String(), "未指定目标组件或为协同编排阶段") {
+		t.Fatalf("unexpected '未指定目标组件或为协同编排阶段' in logs: %s", logs.String())
+	}
+	if !strings.Contains(logs.String(), "自动检索到 2 个授权日志文件") {
+		t.Fatalf("expected '自动检索到 2 个授权日志文件' in logs: %s", logs.String())
+	}
+}

@@ -99,6 +99,7 @@ func TestSquadAutoTimeWindow_InferenceAndDynamicZoom(t *testing.T) {
 			{
 				RequestID:    "req-storage-zoom",
 				AgentID:      "worker",
+				Component:    "storage-daemon",
 				Title:        "核验13:28异常点",
 				Instructions: "分析 13:27 ~ 13:30 日志",
 				WindowStart:  "2026-10-18 13:27:00",
@@ -124,7 +125,10 @@ func TestSquadAutoTimeWindow_InferenceAndDynamicZoom(t *testing.T) {
 		t.Fatalf("expected dispatched member issue")
 	}
 
-	// 验证子任务已继承了阶段专属的缩小时间窗口
+	// 验证子任务已继承了阶段专属的缩小时间窗口与组件
+	if memberIssue.Component != "storage-daemon" {
+		t.Fatalf("expected member issue component to be storage-daemon, got %q", memberIssue.Component)
+	}
 	if memberIssue.WindowStart != "2026-10-18 13:27:00" || memberIssue.WindowEnd != "2026-10-18 13:30:00" {
 		t.Fatalf("expected member issue to have narrowed window 13:27:00 ~ 13:30:00, got %q ~ %q", memberIssue.WindowStart, memberIssue.WindowEnd)
 	}

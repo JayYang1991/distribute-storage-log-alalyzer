@@ -1,8 +1,10 @@
 package diagnosis
 
 import (
-	"dist-log-analyzer/internal/model"
+	"strings"
 	"testing"
+
+	"dist-log-analyzer/internal/model"
 )
 
 func TestSquadArchiveScopeAndSnapshot(t *testing.T) {
@@ -185,5 +187,62 @@ func TestSquadLeaderAndMemberLogInputIsolation(t *testing.T) {
 
 	if len(noneLeaderTask.ConfiguredFiles) != 0 {
 		t.Fatalf("无任何配置时队长严禁下发任何预下载文件规则 (严禁通配 **); 得到: %v", noneLeaderTask.ConfiguredFiles)
+	}
+}
+
+// TestSquadMemberMultipleBindingsAndLegacySupport 验证队员关联多组件、Legacy兼容模式以及分派继承
+func TestSquadMemberMultipleBindingsAndLegacySupport(t *testing.T) {
+	cfg := squadConfig()
+	cfg.Agents = append(cfg.Agents,
+		model.DiagnosisAgent{ID: "worker-multi", Name: "多组件专家", Executor: "builtin", Instructions: "负责多组件排查"},
+		model.DiagnosisAgent{ID: "worker-legacy", Name: "兼容模式专家", Executor: "builtin", Instructions: "负责旧版兼容排查"},
+	)
+	cfg.Squads[0].MemberIDs = append(cfg.Squads[0].MemberIDs, "worker-multi", "worker-legacy")
+
+	cfg.Bindings = []model.DiagnosisBinding{
+		{Component: "storage-osd", AgentID: "worker-multi", FileAccess: &model.ComponentFileAccess{Mode: "custom", Include: []string{"osd/**"}}},
+		{Component: "storage-mon", AgentID: "worker-multi", FileAccess: &model.ComponentFileAccess{Mode: "custom", Include: []string{"mon/**"}}},
+		{Component: "network-daemon", AgentID: "worker-legacy", FileAccess: &model.ComponentFileAccess{Mode: "legacy"}},
+	}
+
+	job, err := NewSquadJobWithArchive("admin", "test-multi", "check", "delivery", "arc-multi", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 验证非队长 Agent 关联多个组件时，所有组件日志均被正确聚合下载，Component 不被置空
+	multiIssue := model.DiagnosisIssue{ID: "multi-issue", Kind: "squad_member", AgentID: "worker-multi"}
+	job.Issues = append(job.Issues, multiIssue)
+	multiTask := MakeTask(job, model.DiagnosisRun{IssueID: multiIssue.ID})
+
+	if len(multiTask.ConfiguredFiles) != 2 {
+		t.Fatalf("多组件队员必须聚合下载所有关联组件日志，期望 2 项，得到: %v", multiTask.ConfiguredFiles)
+	}
+	if !strings.Contains(multiTask.Issue.Component, "storage-osd") || !strings.Contains(multiTask.Issue.Component, "storage-mon") {
+		t.Fatalf("多组件队员 Component 应包含所有关联组件名，得到: %q", multiTask.Issue.Component)
+	}
+	if multiTask.FileAccess == nil || len(multiTask.FileAccess.Include) != 2 {
+		t.Fatalf("多组件队员 FileAccess 应聚合所有 Include 规则，得到: %+v", multiTask.FileAccess)
+	}
+
+	// 2. 验证非队长 Agent 为 legacy 规则时，Component 不为空且 FileAccess.Mode == legacy，确保客户端正常触发 find_files
+	legacyIssue := model.DiagnosisIssue{ID: "legacy-issue", Kind: "squad_member", AgentID: "worker-legacy"}
+	job.Issues = append(job.Issues, legacyIssue)
+	legacyTask := MakeTask(job, model.DiagnosisRun{IssueID: legacyIssue.ID})
+
+	if legacyTask.Issue.Component != "network-daemon" {
+		t.Fatalf("Legacy 队员 Component 必须准确保留为 network-daemon，得到: %q", legacyTask.Issue.Component)
+	}
+	if legacyTask.FileAccess == nil || legacyTask.FileAccess.Mode != "legacy" {
+		t.Fatalf("Legacy 队员 FileAccess.Mode 必须为 legacy，得到: %+v", legacyTask.FileAccess)
+	}
+
+	// 3. 验证通过队长 assignment 指定 component 时，队员自动继承并加载对应组件规则
+	dispatchIssue := model.DiagnosisIssue{ID: "dispatch-issue", Kind: "squad_member", AgentID: "worker", Component: "storage-osd"}
+	job.Issues = append(job.Issues, dispatchIssue)
+	dispatchTask := MakeTask(job, model.DiagnosisRun{IssueID: dispatchIssue.ID})
+
+	if len(dispatchTask.ConfiguredFiles) != 1 || dispatchTask.ConfiguredFiles[0] != "osd/**" {
+		t.Fatalf("按组件分派队员必须继承对应组件的 osd/** 规则，得到: %v", dispatchTask.ConfiguredFiles)
 	}
 }

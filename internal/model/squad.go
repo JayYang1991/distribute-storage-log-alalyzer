@@ -55,6 +55,7 @@ type SquadAssignment struct {
 	ArtifactIssueIDs []string `json:"artifact_issue_ids,omitempty"`
 	RequestID        string   `json:"request_id"`
 	AgentID          string   `json:"agent_id"`
+	Component        string   `json:"component,omitempty"`
 	Title            string   `json:"title"`
 	Instructions     string   `json:"instructions"`
 	DependsOn        []string `json:"depends_on,omitempty"`
