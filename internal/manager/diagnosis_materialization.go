@@ -319,6 +319,16 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 	if isRemoteWorker {
 		switch req.Selection.Kind {
 		case "time_window":
+			if logdata.IsStaticSnapshotFile(reqFileClean) {
+				req.Selection.Kind = "full"
+				stagedPath, stagedHash, stagedSize, sourceVer, err = s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+				if err != nil {
+					diagnosisError(w, err)
+					return
+				}
+				isComplete = true
+				break
+			}
 			source, sourceHash, _, version, e := s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
 			if e != nil {
 				diagnosisError(w, e)
@@ -326,7 +336,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			sourceVer = version
 			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
-			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash})
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash, SourceFile: reqFileClean})
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -405,6 +415,16 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 
 		switch req.Selection.Kind {
 		case "time_window":
+			if logdata.IsStaticSnapshotFile(reqFileClean) {
+				req.Selection.Kind = "full"
+				stagedPath, stagedHash, stagedSize, sourceVer, err = s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
+				if err != nil {
+					diagnosisError(w, err)
+					return
+				}
+				isComplete = true
+				break
+			}
 			source, sourceHash, _, version, e := s.stageLargeLog(r.Context(), archive, reqFileClean, j.Owner)
 			if e != nil {
 				diagnosisError(w, e)
@@ -412,7 +432,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			sourceVer = version
 			stagedPath = s.materializationDataPath(diagnosis.ID("window-"))
-			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash})
+			windowResult, stagedHash, stagedSize, err = logdata.MaterializeTimeWindow(r.Context(), source, stagedPath+".matches", stagedPath, logdata.ScanOptions{StartTime: req.Selection.StartTime, EndTime: req.Selection.EndTime, Timezone: req.Selection.Timezone, ExpectedSourceSHA256: sourceHash, SourceFile: reqFileClean})
 			if err != nil {
 				diagnosisError(w, err)
 				return

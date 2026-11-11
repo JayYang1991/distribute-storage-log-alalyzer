@@ -35,6 +35,7 @@ type ScanOptions struct {
 	EndTime              string   `json:"end_time,omitempty"`
 	Timezone             string   `json:"timezone,omitempty"`
 	ExpectedSourceSHA256 string   `json:"expected_source_sha256,omitempty"`
+	SourceFile           string   `json:"source_file,omitempty"`
 }
 type LogMatch struct {
 	ContentTruncated bool   `json:"content_truncated,omitempty"`

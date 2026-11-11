@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -204,6 +205,158 @@ func countNewlines(f *os.File, from, to int64) (int64, error) {
 	return count, nil
 }
 
+// IsStaticSnapshotFile returns true if the filename represents a point-in-time system snapshot,
+// hardware state, or command dump rather than a sequential time-series log stream.
+func IsStaticSnapshotFile(filePath string) bool {
+	base := strings.ToLower(filepath.Base(filePath))
+	patterns := []string{
+		"buddyinfo",
+		"meminfo",
+		"slabinfo",
+		"interrupts",
+		"ipcs",
+		"ibdiagnet",
+		"iblinkinfo",
+		"rdma_sysinfo",
+		"logrotate.status",
+		"cpu-usage",
+		"cpu-stack",
+		"cpu-stat",
+		"iostat",
+		"net-stat",
+		"netstat",
+		"sar-date",
+		"top-data",
+		"vmstat",
+		"xnet-collect",
+		"zoneinfo",
+	}
+	for _, p := range patterns {
+		if strings.Contains(base, p) {
+			return true
+		}
+	}
+	return false
+}
+
+func streamSnapshotDirect(ctx context.Context, f *os.File, fileSize int64, output string, opts ScanOptions) (ScanResult, string, int64, error) {
+	started := time.Now()
+	res := ScanResult{
+		Version:      ScannerVersion,
+		Status:       "running",
+		Options:      opts,
+		TotalBytes:   fileSize,
+		LinesScanned: 0,
+		Levels:       map[string]int64{},
+		Histogram:    map[string]int64{},
+		Traces:       map[string]int64{},
+		Errors:       []string{},
+		Clusters:     []LogCluster{},
+		Preview:      []LogMatch{},
+	}
+
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return res, "", 0, err
+	}
+
+	outPart := output + ".part"
+	mapPart := output + ".map.part"
+	out, err := os.OpenFile(outPart, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		return res, "", 0, err
+	}
+	mapping, err := os.OpenFile(mapPart, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil {
+		out.Close()
+		return res, "", 0, err
+	}
+
+	h := sha256.New()
+	writer := bufio.NewWriter(io.MultiWriter(out, h))
+	mapWriter := bufio.NewWriter(mapping)
+
+	reader := bufio.NewReaderSize(f, 64*1024)
+	var curLine int64 = 1
+	var outSize int64 = 0
+	var procErr error
+
+	for {
+		if e := ctx.Err(); e != nil {
+			procErr = e
+			break
+		}
+		line, n, _, readErr := boundedLine(ctx, reader)
+		if n == 0 && readErr == io.EOF {
+			break
+		}
+		if readErr != nil && readErr != io.EOF {
+			procErr = readErr
+			break
+		}
+		res.LinesScanned++
+		thisLine := curLine
+		curLine++
+
+		text := strings.TrimSuffix(strings.TrimSuffix(string(line), "\n"), "\r")
+		written, err := writer.WriteString(text + "\n")
+		if err != nil {
+			procErr = err
+			break
+		}
+		outSize += int64(written)
+		if err := binary.Write(mapWriter, binary.LittleEndian, thisLine); err != nil {
+			procErr = err
+			break
+		}
+		if readErr == io.EOF {
+			break
+		}
+	}
+
+	if wErr := writer.Flush(); procErr == nil {
+		procErr = wErr
+	}
+	if mErr := mapWriter.Flush(); procErr == nil {
+		procErr = mErr
+	}
+	_ = out.Close()
+	_ = mapping.Close()
+
+	if procErr != nil {
+		_ = os.Remove(outPart)
+		_ = os.Remove(mapPart)
+		res.Status = "failed"
+		res.DurationMS = time.Since(started).Milliseconds()
+		return res, "", 0, procErr
+	}
+
+	if err := os.Rename(mapPart, output+".map"); err != nil {
+		_ = os.Remove(outPart)
+		_ = os.Remove(mapPart)
+		return res, "", 0, err
+	}
+	if err := os.Rename(outPart, output); err != nil {
+		_ = os.Remove(output + ".map")
+		_ = os.Remove(outPart)
+		return res, "", 0, err
+	}
+
+	res.MatchCount = res.LinesScanned
+	res.MatchCountExact = true
+	res.ScanComplete = true
+	res.ResultSetComplete = true
+	res.Status = "completed"
+	res.ResultBytes = outSize
+	res.ResultSHA256 = hex.EncodeToString(h.Sum(nil))
+	res.DurationMS = time.Since(started).Milliseconds()
+	if opts.ExpectedSourceSHA256 != "" {
+		res.SourceSHA256 = opts.ExpectedSourceSHA256
+	} else {
+		res.SourceSHA256 = res.ResultSHA256
+	}
+	return res, res.ResultSHA256, outSize, nil
+}
+
 // MaterializeTimeWindow extracts log lines within the specified time window.
 // It uses directional probing and binary search with checkpoint jumping for fast slicing.
 func MaterializeTimeWindow(ctx context.Context, input, matches, output string, opts ScanOptions) (ScanResult, string, int64, error) {
@@ -212,12 +365,31 @@ func MaterializeTimeWindow(ctx context.Context, input, matches, output string, o
 		return fallbackMaterializeViaScan(ctx, input, matches, output, opts)
 	}
 
+	f, err := os.Open(input)
+	if err != nil {
+		return ScanResult{}, "", 0, err
+	}
+	defer f.Close()
+
+	fi, err := f.Stat()
+	if err != nil {
+		return ScanResult{}, "", 0, err
+	}
+	fileSize := fi.Size()
+
+	if IsStaticSnapshotFile(input) || (opts.SourceFile != "" && IsStaticSnapshotFile(opts.SourceFile)) {
+		// Fast-path for point-in-time system snapshots: snapshots do not have individual line timestamps.
+		// Slicing them by timestamp empties them to 0 bytes and wastes minutes of CPU regex scanning.
+		// Preserve full snapshot content with 1:1 line map.
+		return streamSnapshotDirect(ctx, f, fileSize, output, opts)
+	}
+
 	loc := time.UTC
-	var err error
 	if opts.Timezone != "" {
-		loc, err = time.LoadLocation(opts.Timezone)
-		if err != nil {
-			return ScanResult{}, "", 0, err
+		var locErr error
+		loc, locErr = time.LoadLocation(opts.Timezone)
+		if locErr != nil {
+			return ScanResult{}, "", 0, locErr
 		}
 	}
 
@@ -239,18 +411,6 @@ func MaterializeTimeWindow(ctx context.Context, input, matches, output string, o
 	if !lower.IsZero() && !upper.IsZero() && lower.After(upper) {
 		return ScanResult{}, "", 0, errors.New("reversed time window")
 	}
-
-	f, err := os.Open(input)
-	if err != nil {
-		return ScanResult{}, "", 0, err
-	}
-	defer f.Close()
-
-	fi, err := f.Stat()
-	if err != nil {
-		return ScanResult{}, "", 0, err
-	}
-	fileSize := fi.Size()
 
 	direction := probeDirection(f, fileSize, loc)
 	if direction == DirUnknown {

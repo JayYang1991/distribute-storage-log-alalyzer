@@ -27,6 +27,7 @@ import (
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/aicontext"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -916,8 +917,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	revision := t.Issue.MemoryRevision
 	checkpointMemory := t.Issue.Memory
 	checkpoint := func(memory, phase string, logChunk ...string) error {
+		var payload map[string]interface{}
 		mu.Lock()
-		defer mu.Unlock()
 		if phase != "" {
 			c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 				task.Phase = phase
@@ -929,21 +930,59 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				task.LastOutput = tailSnippet(task.LastOutput, logChunk[0], 300)
 			})
 		}
-		payload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "memory": memory, "phase": phase}
+		currentRevision := revision
+		payload = map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": currentRevision, "memory": memory, "phase": phase}
 		if len(logChunk) > 0 && logChunk[0] != "" {
 			payload["log_chunk"] = logChunk[0]
 		}
+		mu.Unlock()
+
 		err := c.call(ctx, "heartbeat", payload, nil)
 		if err == nil && memory != "" {
+			mu.Lock()
 			revision++
 			checkpointMemory = memory
+			mu.Unlock()
 		}
 		return err
 	}
 
+	var logBufMu sync.Mutex
+	var pendingLogs strings.Builder
+	var lastLogFlush time.Time
+
+	flushPendingLogs := func(force bool) {
+		logBufMu.Lock()
+		if pendingLogs.Len() == 0 {
+			logBufMu.Unlock()
+			return
+		}
+		if !force && time.Since(lastLogFlush) < 1500*time.Millisecond {
+			logBufMu.Unlock()
+			return
+		}
+		chunk := pendingLogs.String()
+		pendingLogs.Reset()
+		lastLogFlush = time.Now()
+		logBufMu.Unlock()
+
+		_ = checkpoint("", "precheck", chunk)
+	}
+
+	defer flushPendingLogs(true)
+
 	echo := func(format string, args ...any) {
 		msg := fmt.Sprintf(format, args...)
-		_ = checkpoint("", "precheck", msg)
+		if c.Logger != nil {
+			c.Logger.Print(msg)
+		}
+		logBufMu.Lock()
+		pendingLogs.WriteString(msg)
+		needFlush := time.Since(lastLogFlush) >= 1500*time.Millisecond
+		logBufMu.Unlock()
+		if needFlush {
+			flushPendingLogs(false)
+		}
 	}
 
 	echo("==================== 诊断任务启动与执行环境初始化 ====================\n")
@@ -1003,6 +1042,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
+				flushPendingLogs(true)
 				if err := checkpoint("", ""); err != nil {
 					consecutiveFailures++
 					c.logf("[AgentClient] heartbeat warning (%d/3) for run %s: %v", consecutiveFailures, t.Run.ID, err)
@@ -1887,7 +1927,8 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			emit("[PRECHECK] 日志准备被取消，未下载文件不能视为本地已就绪。\n")
 			break
 		}
-		if !hasExplicitTimeWindow {
+		isSnapshot := logdata.IsStaticSnapshotFile(file.File)
+		if !hasExplicitTimeWindow || isSnapshot {
 			if singleLimitBytes > 0 && file.Size > singleLimitBytes {
 				emit(fmt.Sprintf("[PRECHECK] %s (%d bytes) 超出单文件预下载上限 (%d MiB)；可由 Agent 使用 run_log_analysis mode=platform 完整扫描。\n", file.File, file.Size, singleLimitMB))
 				skippedItems = append(skippedItems, fmt.Sprintf("%s (%d 字节, 超出 %d MiB 单文件上限)", file.File, file.Size, singleLimitMB))
@@ -1901,7 +1942,7 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 			plannedBudget += file.Size
 		}
 		sel := model.MaterializationSelection{Kind: "full"}
-		if hasExplicitTimeWindow {
+		if hasExplicitTimeWindow && !isSnapshot {
 			sel = model.MaterializationSelection{Kind: "time_window", StartTime: t.WindowStart, EndTime: t.WindowEnd}
 		}
 		toDownload = append(toDownload, candidateToDownload{file: file, sel: sel})
@@ -2093,24 +2134,27 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 	}
 
 	if len(downloadedItems) > 0 {
-		emit(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 已成功预下载 %d 个文件并安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
+		var summary strings.Builder
+		summary.WriteString(fmt.Sprintf("\n[STEP 5/5 下载完成汇总] 已成功预下载 %d 个文件并安全挂载至 inputs/ (累计大小: %d 字节):\n", len(downloadedItems), used))
 		for i, item := range downloadedItems {
 			shaInfo := ""
 			if item.sha != "" {
 				shaInfo = fmt.Sprintf(", SHA256: %s...", item.sha)
 			}
-			emit(fmt.Sprintf("  ✔ [%d/%d] %s (%d 字节%s)\n", i+1, len(downloadedItems), item.localRel, item.size, shaInfo))
+			summary.WriteString(fmt.Sprintf("  ✔ [%d/%d] %s (%d 字节%s)\n", i+1, len(downloadedItems), item.localRel, item.size, shaInfo))
 		}
-		emit("上述已下载日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
+		summary.WriteString("上述已下载日志已进入只读沙箱保护状态，智能体可直接在 inputs/ 目录读取或运行分析脚本。\n")
+		emit(summary.String())
 	} else if len(candidates) > 0 {
-		emit("\n[STEP 5/5 下载完成汇总] 未匹配到需要直接下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n")
-		emit("  • 提示：当前任务未成功预下载本地日志文件。若通过平台工具检索亦无数据，请以 verdict='insufficient' 并将缺失日志记入 unknowns 正常结案，避免盲目重复尝试。\n")
+		emit("\n[STEP 5/5 下载完成汇总] 未匹配到需要直接下载的本地文件 (日志文件将由智能体在推演中按需调用工具检索)。\n  • 提示：当前任务未成功预下载本地日志文件。若通过平台工具检索亦无数据，请以 verdict='insufficient' 并将缺失日志记入 unknowns 正常结案，避免盲目重复尝试。\n")
 	}
 	if len(skippedItems) > 0 {
-		emit(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))
+		var skipSummary strings.Builder
+		skipSummary.WriteString(fmt.Sprintf("[STEP 5/5 待按需读取说明] 共有 %d 个候选文件未作为本地副本预置 (支持智能体按需调取平台工具):\n", len(skippedItems)))
 		for _, s := range skippedItems {
-			emit(fmt.Sprintf("  ⚠ %s\n", s))
+			skipSummary.WriteString(fmt.Sprintf("  ⚠ %s\n", s))
 		}
+		emit(skipSummary.String())
 	}
 	return skippedItems
 }

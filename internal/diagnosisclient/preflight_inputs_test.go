@@ -697,3 +697,194 @@ func TestPreMaterializeMultiComponentAndLegacyDiscovery(t *testing.T) {
 		t.Fatalf("expected '自动检索到 2 个授权日志文件' in logs: %s", logs.String())
 	}
 }
+
+func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
+	var requestedSelections []model.MaterializationSelection
+	var requestedFiles []string
+
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			var body struct {
+				Tool struct {
+					File string `json:"file"`
+				} `json:"tool"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if body.Tool.File != "" {
+				json.NewEncoder(w).Encode(preflightPlan{
+					Entries: []preflightInput{
+						{File: body.Tool.File, Size: 1024},
+					},
+				})
+			} else {
+				json.NewEncoder(w).Encode(preflightPlan{
+					Entries: []preflightInput{
+						{File: "10.8.79.206/sys_data/sys-buddyinfo.log", Size: 1024},
+						{File: "10.8.79.206/cluster/messages", Size: 2048},
+					},
+				})
+			}
+		case strings.HasSuffix(r.URL.Path, "/materializations/bundle"):
+			http.Error(w, "bundle disabled", http.StatusNotImplemented)
+		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			var req struct {
+				FileID    string                         `json:"file_id"`
+				Selection model.MaterializationSelection `json:"selection"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			requestedFiles = append(requestedFiles, req.FileID)
+			requestedSelections = append(requestedSelections, req.Selection)
+
+			h := sha256.Sum256([]byte("dummy content"))
+			json.NewEncoder(w).Encode(model.MaterializationManifest{
+				MaterializationID: "mat-" + filepath.Base(req.FileID),
+				FileID:            req.FileID,
+				LocalRelativePath: "inputs/" + req.FileID,
+				ContentSize:       13,
+				ContentSHA256:     hex.EncodeToString(h[:]),
+				Selection:         req.Selection,
+			})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			w.Write([]byte("dummy content"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+	var logs strings.Builder
+
+	task := diagnosis.Task{
+		JobID: "job",
+		Run:   model.DiagnosisRun{ID: "run"},
+		Issue: model.DiagnosisIssue{
+			ID:        "issue-snapshot",
+			Component: "sys_data",
+		},
+		WindowStart:             "2026-11-09 10:00:00",
+		WindowEnd:               "2026-11-09 10:05:00",
+		ConfiguredFiles:         []string{"10.8.79.206/sys_data/sys-buddyinfo.log", "10.8.79.206/cluster/messages"},
+		MaxPrefetchSingleFileMB: 100,
+		MaxPrefetchTotalMB:      500,
+	}
+
+	c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+
+	if len(requestedSelections) != 2 {
+		t.Fatalf("expected 2 materializations requested, got %d", len(requestedSelections))
+	}
+
+	// sys-buddyinfo.log is a static snapshot and should have Kind="full" despite WindowStart/End
+	// messages is a sequential log and should have Kind="time_window"
+	foundSnapshotFull := false
+	foundMessagesTimeWindow := false
+	for i, f := range requestedFiles {
+		if strings.Contains(f, "sys-buddyinfo.log") {
+			if requestedSelections[i].Kind == "full" {
+				foundSnapshotFull = true
+			} else {
+				t.Fatalf("expected sys-buddyinfo.log to have selection kind 'full', got %s", requestedSelections[i].Kind)
+			}
+		}
+		if strings.Contains(f, "messages") {
+			if requestedSelections[i].Kind == "time_window" {
+				foundMessagesTimeWindow = true
+			} else {
+				t.Fatalf("expected messages to have selection kind 'time_window', got %s", requestedSelections[i].Kind)
+			}
+		}
+	}
+	if !foundSnapshotFull || !foundMessagesTimeWindow {
+		t.Fatalf("snapshot or time window check failed: snapshot=%v, messages=%v", foundSnapshotFull, foundMessagesTimeWindow)
+	}
+
+	// Verify that summary output exists in logs
+	if !strings.Contains(logs.String(), "[STEP 5/5 下载完成汇总]") {
+		t.Fatalf("expected summary in logs, got %s", logs.String())
+	}
+}
+
+func TestPreMaterializeConfiguredInputs_SummaryBatchedChunks(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/tool"):
+			var body struct {
+				Tool struct {
+					File string `json:"file"`
+				} `json:"tool"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			json.NewEncoder(w).Encode(preflightPlan{
+				Entries: []preflightInput{
+					{File: body.Tool.File, Size: 1024},
+				},
+			})
+		case strings.HasSuffix(r.URL.Path, "/materializations/bundle"):
+			http.Error(w, "bundle disabled", http.StatusNotImplemented)
+		case strings.HasSuffix(r.URL.Path, "/materializations"):
+			var req struct {
+				FileID string `json:"file_id"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&req)
+			h := sha256.Sum256([]byte("content"))
+			json.NewEncoder(w).Encode(model.MaterializationManifest{
+				MaterializationID: "mat-" + filepath.Base(req.FileID),
+				FileID:            req.FileID,
+				LocalRelativePath: "inputs/" + req.FileID,
+				ContentSize:       7,
+				ContentSHA256:     hex.EncodeToString(h[:]),
+				Selection:         model.MaterializationSelection{Kind: "full"},
+			})
+		case strings.HasSuffix(r.URL.Path, "/content"):
+			w.Write([]byte("content"))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+
+	ws, err := NewTaskWorkspace(t.TempDir(), "runtime", "job", "issue", "run")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &Client{ManagerURL: server.URL, Token: "token"}
+
+	var emitChunks []string
+	emitFn := func(chunk string) {
+		emitChunks = append(emitChunks, chunk)
+	}
+
+	task := diagnosis.Task{
+		JobID: "job",
+		Run:   model.DiagnosisRun{ID: "run"},
+		Issue: model.DiagnosisIssue{
+			ID:        "issue-batch",
+			Component: "sys_data",
+		},
+		ConfiguredFiles:         []string{"file1.log", "file2.log", "file3.log"},
+		MaxPrefetchSingleFileMB: 100,
+		MaxPrefetchTotalMB:      500,
+	}
+
+	c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), emitFn)
+
+	// Verify that summary chunk contains all downloaded items in a single emit chunk rather than 3 separate emit calls
+	foundSummaryChunk := false
+	for _, chunk := range emitChunks {
+		if strings.Contains(chunk, "[STEP 5/5 下载完成汇总]") {
+			foundSummaryChunk = true
+			if !strings.Contains(chunk, "[1/3]") || !strings.Contains(chunk, "[2/3]") || !strings.Contains(chunk, "[3/3]") {
+				t.Fatalf("expected summary chunk to contain all 3 items batched, got: %s", chunk)
+			}
+		}
+	}
+	if !foundSummaryChunk {
+		t.Fatalf("did not find batched summary chunk in emit calls")
+	}
+}

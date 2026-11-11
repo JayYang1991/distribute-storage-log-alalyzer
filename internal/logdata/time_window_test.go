@@ -254,3 +254,58 @@ func TestMaterializeTimeWindow_WithSparseIndex(t *testing.T) {
 		t.Fatalf("expected lines 10001..10021, got %d..%d", first, last)
 	}
 }
+
+func TestMaterializeTimeWindow_StaticSnapshotPreservesContent(t *testing.T) {
+	root := t.TempDir()
+
+	// Simulate /proc/buddyinfo snapshot dump without timestamps
+	input := filepath.Join(root, "sys-buddyinfo.log")
+	var content bytes.Buffer
+	for i := 0; i < 200; i++ {
+		content.WriteString(fmt.Sprintf("Node 0, zone      DMA      1      0      1      0      2      1      1      0      1      1      %d\n", i))
+		content.WriteString(fmt.Sprintf("Node 0, zone   Normal    100     50     25     12      6      3      1      0      0      0      %d\n", i))
+	}
+	if err := os.WriteFile(input, content.Bytes(), 0600); err != nil {
+		t.Fatalf("failed to write input: %v", err)
+	}
+
+	output := filepath.Join(root, "buddyinfo_slice")
+	opts := ScanOptions{
+		StartTime:  "2026-11-09 10:00:00",
+		EndTime:    "2026-11-09 10:05:00",
+		SourceFile: "10.8.79.206/collect_log/sys_data/sys-buddyinfo.log",
+	}
+
+	res, hash, size, err := MaterializeTimeWindow(context.Background(), input, output+".matches", output, opts)
+	if err != nil {
+		t.Fatalf("MaterializeTimeWindow failed for static snapshot: %v", err)
+	}
+
+	if size != int64(content.Len()) {
+		t.Fatalf("expected size %d to be preserved, got %d (must not be emptied to 0 bytes)", content.Len(), size)
+	}
+	if hash == "" || hash == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+		t.Fatalf("expected valid non-empty hash, got %s", hash)
+	}
+	if res.MatchCount != 400 {
+		t.Fatalf("expected 400 lines preserved, got %d", res.MatchCount)
+	}
+
+	// Verify output file content matches original
+	outBytes, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("failed to read output: %v", err)
+	}
+	if !bytes.Equal(outBytes, content.Bytes()) {
+		t.Fatalf("output content does not match original snapshot content")
+	}
+
+	// Verify line map is 1:1
+	mapBytes, err := os.ReadFile(output + ".map")
+	if err != nil {
+		t.Fatalf("failed to read map: %v", err)
+	}
+	if len(mapBytes) != 400*8 {
+		t.Fatalf("expected map size %d (400 * 8 bytes), got %d", 400*8, len(mapBytes))
+	}
+}
