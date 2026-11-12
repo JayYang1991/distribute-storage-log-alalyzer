@@ -115,6 +115,31 @@
       const contract = job?.kind === "squad" ? job.acceptance : null;
       const card = el("ma-acceptance-card");
       if (card) card.hidden = !contract;
+
+      const quickBtn = el("btn-quick-acceptance");
+      const quickText = el("ma-quick-acceptance-text");
+      if (quickBtn && quickText) {
+        if (contract) {
+          quickBtn.style.display = "inline-flex";
+          const qTotal = (contract.criteria || []).length;
+          const qPassed = (contract.checks || []).filter(item => item.status === "passed").length;
+          quickText.textContent = qTotal > 0 ? `${qPassed}/${qTotal} 通过` : "待生成";
+          if (contract.status === "passed") {
+            quickBtn.style.color = "#10b981";
+            quickBtn.style.borderColor = "rgba(16, 185, 129, 0.4)";
+          } else if (contract.status === "failed") {
+            quickBtn.style.color = "#ef4444";
+            quickBtn.style.borderColor = "rgba(239, 68, 68, 0.4)";
+          } else {
+            quickBtn.style.color = "";
+            quickBtn.style.borderColor = "";
+          }
+        } else {
+          quickBtn.style.display = "none";
+        }
+      }
+
+      this.renderDetailSquadAcceptance(job);
       if (!contract) return;
 
       const total = (contract.criteria || []).length;
@@ -199,6 +224,85 @@
       if (toggleBtn) toggleBtn.textContent = isExpanded ? "收起" : "展开详情";
     },
 
+    scrollToSquadAcceptance() {
+      this.toggleSquadAcceptanceCard(true);
+      const card = el("ma-acceptance-card");
+      if (card) {
+        card.hidden = false;
+        card.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
+    },
+
+    renderDetailSquadAcceptance(job) {
+      const card = el("ma-squad-detail-acceptance-card");
+      if (!card) return;
+      const contract = job?.kind === "squad" ? job.acceptance : null;
+      if (!contract) {
+        card.hidden = true;
+        return;
+      }
+      card.hidden = false;
+      const total = (contract.criteria || []).length;
+      const passed = (contract.checks || []).filter(item => item.status === "passed").length;
+      const failed = (contract.checks || []).filter(item => item.status === "failed").length;
+
+      const labels = { planning: "正在生成标准", pending: "待验收", failed: "存在未通过项", passed: "验收通过" };
+      const statusEl = el("ma-detail-acceptance-status");
+      if (statusEl) {
+        statusEl.textContent = labels[contract.status] || contract.status;
+        if (contract.status === "passed") {
+          statusEl.style.background = "rgba(16, 185, 129, 0.15)";
+          statusEl.style.color = "#059669";
+        } else if (contract.status === "failed") {
+          statusEl.style.background = "rgba(239, 68, 68, 0.15)";
+          statusEl.style.color = "#dc2626";
+        } else {
+          statusEl.style.background = "rgba(245, 158, 11, 0.15)";
+          statusEl.style.color = "#d97706";
+        }
+      }
+
+      const statsEl = el("ma-detail-acceptance-stats");
+      if (statsEl) {
+        if (total > 0) {
+          statsEl.textContent = `${passed}/${total} 项准则通过${failed > 0 ? ` (${failed} 项未通过)` : ""}`;
+        } else {
+          statsEl.textContent = "待队长生成准则";
+        }
+      }
+
+      const list = el("ma-detail-acceptance-items");
+      if (list) {
+        list.replaceChildren();
+        if (!total) {
+          list.append(text("p", "队长首次执行将自动生成验收清单。"));
+        } else {
+          (contract.criteria || []).forEach(criterion => {
+            const check = (contract.checks || []).find(item => item.criterion_id === criterion.id);
+            const status = check?.status === "passed" ? "✅ 通过" : check?.status === "failed" ? "❌ 未通过" : "⏳ 待确认";
+            const itemCard = document.createElement("div");
+            itemCard.className = "card card-body";
+            itemCard.style.cssText = "margin-bottom: 8px; padding: 10px 12px; background: rgba(255, 255, 255, 0.03); border: 1px solid var(--border-color); border-radius: 6px;";
+            itemCard.append(
+              text("strong", `${criterion.id} · ${criterion.description} · ${status}`),
+              text("p", "验证方法：" + criterion.verification)
+            );
+            if (check) itemCard.append(text("p", "验收结论：" + check.reason));
+            list.append(itemCard);
+          });
+        }
+      }
+    },
+
+    toggleDetailSquadAcceptance() {
+      const body = el("ma-detail-acceptance-body");
+      const icon = el("icon-detail-acceptance-toggle");
+      if (!body) return;
+      const isHidden = body.style.display === "none";
+      body.style.display = isHidden ? "block" : "none";
+      if (icon) icon.textContent = isHidden ? "▾" : "▸";
+    },
+
     setMultiAgentWorkbenchMode(isSquad) {
       this.squadWorkbench = Boolean(isSquad);
       this.renderSquadAcceptance(isSquad ? this.multiAgentJob : null);
@@ -227,6 +331,7 @@
 
     async openSquadWorkbench(id, preferredMode) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
+      this.squadTaskID = id;
       this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null; this.multiAgentUserSelectedRun = false;
       this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
       this.multiAgentPreferredView = preferredMode || null;
@@ -862,6 +967,20 @@
       jobs.forEach(job => {
         const tr = document.createElement("tr");
         tr.style.borderBottom = "1px solid var(--border-color)";
+        tr.style.cursor = "pointer";
+        if (this.squadTaskID === job.id) {
+          tr.style.background = "rgba(99, 102, 241, 0.08)";
+        }
+        tr.onclick = (e) => {
+          if (e.target.closest("button, a, select, input, .squad-dropdown-wrap, code")) return;
+          this.squadTaskID = job.id;
+          this.squadTaskJob = job;
+          this.renderSquadTask(job);
+          const detailEl = el("ma-squad-task-detail");
+          if (detailEl) detailEl.scrollIntoView({ behavior: "smooth", block: "start" });
+          document.querySelectorAll("#ma-squad-tasks tr").forEach(r => r.style.background = "");
+          tr.style.background = "rgba(99, 102, 241, 0.08)";
+        };
 
         // 1. Task ID
         const tdId = document.createElement("td");
@@ -1183,8 +1302,9 @@
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
 
-      // 渲染 SRE 实时指挥舱
-      this.renderSquadCockpit(job);
+      // 渲染 SRE 实时指挥舱与验收卡片
+      this.renderSquadCockpit(job, "");
+      this.renderDetailSquadAcceptance(job);
 
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
       const agentName = id => job.config.agents.find(agent => agent.id === id)?.name || id;
@@ -1229,18 +1349,42 @@
       });
     },
 
-    renderSquadCockpit(job) {
-      const cockpit = el("ma-squad-command-cockpit");
+    renderSquadCockpit(job, prefix = "") {
+      const p = prefix || "";
+      const cockpit = el(p + "ma-squad-command-cockpit");
       if (!cockpit) return;
-      const root = job.issues[0];
-      const canManage = this.canManageSquadTask(job) && ["in_progress", "blocked"].includes(root.status);
-      cockpit.hidden = !canManage;
-      if (!canManage) return;
+      const isSquad = job && (job.kind === "squad" || Boolean(job.squad));
+      if (!isSquad) {
+        cockpit.hidden = true;
+        cockpit.style.display = "none";
+        return;
+      }
+      const root = job.issues && job.issues[0];
+      const canManage = this.canManageSquadTask(job) && ["in_progress", "blocked"].includes(root?.status);
+      const directives = job.squad_directives || [];
+      const hasDirectives = directives.length > 0;
+
+      if (!canManage && !hasDirectives) {
+        cockpit.hidden = true;
+        cockpit.style.display = "none";
+        return;
+      }
+      cockpit.hidden = false;
+      cockpit.style.display = "";
+
+      const tabsBar = el(p + "cockpit-tabs-bar");
+      if (tabsBar) tabsBar.style.display = canManage ? "flex" : "none";
+      const paneDir = el(p + "cockpit-pane-directive");
+      const paneInj = el(p + "cockpit-pane-inject");
+      if (!canManage) {
+        if (paneDir) paneDir.hidden = true;
+        if (paneInj) paneInj.hidden = true;
+      }
 
       const memberAgents = (job.config?.agents || []).filter(a => (job.squad?.member_ids || []).includes(a.id));
-      const reqSelect = el("cockpit-require-agents");
-      const excSelect = el("cockpit-exclude-agents");
-      const injSelect = el("cockpit-inject-agent");
+      const reqSelect = el(p + "cockpit-require-agents");
+      const excSelect = el(p + "cockpit-exclude-agents");
+      const injSelect = el(p + "cockpit-inject-agent");
 
       if (reqSelect && excSelect && injSelect) {
         const populate = (sel, filterLeader) => {
@@ -1261,10 +1405,9 @@
       }
 
       // 渲染指令历史
-      const directives = job.squad_directives || [];
-      const badge = el("ma-squad-directives-badge");
-      const historyBox = el("cockpit-directives-history");
-      const list = el("cockpit-directives-list");
+      const badge = el(p + "ma-squad-directives-badge");
+      const historyBox = el(p + "cockpit-directives-history");
+      const list = el(p + "cockpit-directives-list");
       if (badge) {
         badge.hidden = directives.length === 0;
         badge.textContent = `${directives.length} 条指令`;
@@ -1272,6 +1415,7 @@
       if (historyBox && list) {
         historyBox.hidden = directives.length === 0;
         list.replaceChildren();
+        const escapeHTML = str => (typeof this.escapeHtml === "function" ? this.escapeHtml(str) : String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
         directives.forEach(d => {
           const item = document.createElement("div");
           item.style.cssText = "font-size: 11.5px; padding: 4px 8px; border-radius: 4px; background: rgba(15, 23, 42, 0.4); display: flex; justify-content: space-between; align-items: center;";
@@ -1282,26 +1426,30 @@
           if (d.require_agents?.length) constraints.push(`必派: ${d.require_agents.join(",")}`);
           if (d.exclude_agents?.length) constraints.push(`禁派: ${d.exclude_agents.join(",")}`);
           const cStr = constraints.length ? ` [${constraints.join("; ")}]` : "";
-          item.innerHTML = `<span><strong>${escapeHTML(d.directive || "定向分派")}</strong>${cStr} <span style="color:var(--text-muted);font-size:10.5px;">(${d.author || "SRE"} · ${new Date(d.created_at).toLocaleTimeString()})</span></span> ${statusBadge}`;
+          const author = d.author || "SRE";
+          const timeStr = d.created_at ? new Date(d.created_at).toLocaleTimeString() : "";
+          item.innerHTML = `<span><strong>${escapeHTML(d.directive || "定向分派")}</strong>${cStr} <span style="color:var(--text-muted);font-size:10.5px;">(${escapeHTML(author)}${timeStr ? " · " + timeStr : ""})</span></span> ${statusBadge}`;
           list.append(item);
         });
       }
     },
 
-    toggleSquadCockpit() {
-      const body = el("ma-squad-cockpit-body");
-      const icon = el("icon-squad-cockpit-toggle");
+    toggleSquadCockpit(prefix = "") {
+      const p = prefix || "";
+      const body = el(p + "ma-squad-cockpit-body");
+      const icon = el(p + "icon-squad-cockpit-toggle");
       if (!body) return;
       const isHidden = body.hidden;
       body.hidden = !isHidden;
       if (icon) icon.textContent = isHidden ? "收起 ▴" : "展开 ▾";
     },
 
-    switchCockpitTab(tab) {
-      const btnDir = el("btn-cockpit-tab-directive");
-      const btnInj = el("btn-cockpit-tab-inject");
-      const paneDir = el("cockpit-pane-directive");
-      const paneInj = el("cockpit-pane-inject");
+    switchCockpitTab(tab, prefix = "") {
+      const p = prefix || "";
+      const btnDir = el(p + "btn-cockpit-tab-directive");
+      const btnInj = el(p + "btn-cockpit-tab-inject");
+      const paneDir = el(p + "cockpit-pane-directive");
+      const paneInj = el(p + "cockpit-pane-inject");
       if (tab === "directive") {
         btnDir?.classList.add("active");
         btnInj?.classList.remove("active");
@@ -1315,11 +1463,13 @@
       }
     },
 
-    async submitLeaderDirective() {
-      if (!this.squadTaskID) return;
-      const textEl = el("cockpit-directive-text");
-      const reqSelect = el("cockpit-require-agents");
-      const excSelect = el("cockpit-exclude-agents");
+    async submitLeaderDirective(prefix = "") {
+      const p = prefix || "";
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID) return;
+      const textEl = el(p + "cockpit-directive-text");
+      const reqSelect = el(p + "cockpit-require-agents");
+      const excSelect = el(p + "cockpit-exclude-agents");
       const directive = textEl?.value?.trim() || "";
       const requireAgents = reqSelect ? Array.from(reqSelect.selectedOptions).map(o => o.value) : [];
       const excludeAgents = excSelect ? Array.from(excSelect.selectedOptions).map(o => o.value) : [];
@@ -1329,7 +1479,7 @@
         return;
       }
       try {
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/leader-directive`, "POST", {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/leader-directive`, "POST", {
           directive,
           require_agents: requireAgents,
           exclude_agents: excludeAgents,
@@ -1338,18 +1488,23 @@
         if (typeof this.showNotification === "function") {
           this.showNotification("队长调度强指令已下发，下一轮分派将被硬性约束！", "success");
         }
+        if (this.multiAgentJob?.id === taskID) {
+          await this.selectMultiAgentJob(taskID);
+        }
         await this.loadSquadTasks();
       } catch (err) {
         alert("下发强指令失败: " + err.message);
       }
     },
 
-    async submitInjectStage() {
-      if (!this.squadTaskID) return;
-      const agentSel = el("cockpit-inject-agent");
-      const compEl = el("cockpit-inject-component");
-      const titleEl = el("cockpit-inject-title");
-      const instEl = el("cockpit-inject-instructions");
+    async submitInjectStage(prefix = "") {
+      const p = prefix || "";
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID) return;
+      const agentSel = el(p + "cockpit-inject-agent");
+      const compEl = el(p + "cockpit-inject-component");
+      const titleEl = el(p + "cockpit-inject-title");
+      const instEl = el(p + "cockpit-inject-instructions");
 
       const agentID = agentSel?.value;
       const component = compEl?.value?.trim() || "";
@@ -1361,7 +1516,7 @@
         return;
       }
       try {
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/inject-stage`, "POST", {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/inject-stage`, "POST", {
           agent_id: agentID,
           component,
           title,
@@ -1372,6 +1527,9 @@
         if (typeof this.showNotification === "function") {
           this.showNotification(`已直接挂载并派发专家任务 [${title}]！`, "success");
         }
+        if (this.multiAgentJob?.id === taskID) {
+          await this.selectMultiAgentJob(taskID);
+        }
         await this.loadSquadTasks();
       } catch (err) {
         alert("人工插单失败: " + err.message);
@@ -1379,7 +1537,8 @@
     },
 
     async promptSteerStage(stageID, stageTitle, isRunning) {
-      if (!this.squadTaskID || !stageID) return;
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID || !stageID) return;
       const promptMsg = isRunning
         ? `请输入给阶段 [${stageTitle}] 注入的补充/纠偏命令：\n(提示：若需要立即中止当前运行并重跑，请在命令开头输入 !preempt)`
         : `请输入给阶段 [${stageTitle}] 追加的排查命令与指引：`;
@@ -1396,12 +1555,15 @@
       }
 
       try {
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/stages/${encodeURIComponent(stageID)}/steer`, "POST", {
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/stages/${encodeURIComponent(stageID)}/steer`, "POST", {
           guidance,
           preempt,
         });
         if (typeof this.showNotification === "function") {
           this.showNotification(`已成功向阶段注入指令！`, "success");
+        }
+        if (this.multiAgentJob?.id === taskID) {
+          await this.selectMultiAgentJob(taskID);
         }
         await this.loadSquadTasks();
       } catch (err) {
@@ -1410,39 +1572,46 @@
     },
 
     async cancelSquadTask() {
-      if (!this.squadTaskID) return;
-      try { await this.multiAgentRequest(`jobs/${encodeURIComponent(this.squadTaskID)}/cancel`, "POST", {}); await this.loadSquadTasks(); }
-      catch (error) { el("ma-squad-task-message").textContent = error.message; }
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID) return;
+      try {
+        await this.multiAgentRequest(`jobs/${encodeURIComponent(taskID)}/cancel`, "POST", {});
+        await this.loadSquadTasks();
+      } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 
     async retrySquadTask() {
-      if (!this.squadTaskID) return;
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID) return;
       try {
         this.multiAgentSelectedRunID = null;
         this.multiAgentUserSelectedRun = false;
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/retry`, "POST", { guidance: el("ma-squad-resume-guidance")?.value?.trim() || "" });
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/retry`, "POST", { guidance: el("ma-squad-resume-guidance")?.value?.trim() || "" });
         if (el("ma-squad-resume-guidance")) el("ma-squad-resume-guidance").value = "";
         await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 
     async retrySquadStage(stageID) {
-      if (!this.squadTaskID || !stageID) return;
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID || !stageID) return;
       try {
         this.multiAgentSelectedRunID = null;
         this.multiAgentUserSelectedRun = false;
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/stages/${encodeURIComponent(stageID)}/retry`, "POST", {});
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/stages/${encodeURIComponent(stageID)}/retry`, "POST", {});
         await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 
     async resumeSquadTask() {
-      if (!this.squadTaskID) return;
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID) return;
       try {
         this.multiAgentSelectedRunID = null;
         this.multiAgentUserSelectedRun = false;
-        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(this.squadTaskID)}/resume`, "POST", { guidance: el("ma-squad-resume-guidance").value.trim() });
-        el("ma-squad-resume-guidance").value = ""; await this.loadSquadTasks();
+        await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/resume`, "POST", { guidance: el("ma-squad-resume-guidance").value.trim() });
+        el("ma-squad-resume-guidance").value = "";
+        await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
     },
 

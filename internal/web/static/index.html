@@ -1747,10 +1747,10 @@
                   <span id="icon-squad-cockpit-toggle" style="font-size: 12px; color: var(--text-muted);">收起 ▴</span>
                 </div>
                 <div id="ma-squad-cockpit-body" class="card-body" style="padding: 12px;">
-                  <div style="display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
-                    <button type="button" class="btn btn-secondary btn-xs active" id="btn-cockpit-tab-directive" onclick="app.switchCockpitTab('directive')">🎯 干预队长下一轮分配 (强指令)</button>
-                    <button type="button" class="btn btn-secondary btn-xs" id="btn-cockpit-tab-inject" onclick="app.switchCockpitTab('inject')">⚡ 给专家增加命令 / 立即插单</button>
-                  </div>
+                <div id="cockpit-tabs-bar" style="display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs active" id="btn-cockpit-tab-directive" onclick="app.switchCockpitTab('directive')">🎯 干预队长下一轮分配 (强指令)</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-cockpit-tab-inject" onclick="app.switchCockpitTab('inject')">⚡ 给专家增加命令 / 立即插单</button>
+                </div>
 
                   <!-- 队长调度强指令面板 -->
                   <div id="cockpit-pane-directive">
@@ -1805,6 +1805,21 @@
                   </div>
                 </div>
               </div>
+
+              <!-- 任务验收标准卡片 -->
+              <section class="card" id="ma-squad-detail-acceptance-card" style="margin-bottom: 14px; background: rgba(30, 41, 59, 0.35); border: 1px solid var(--border-color);" hidden>
+                <div class="card-header" style="padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;" onclick="app.toggleDetailSquadAcceptance()">
+                  <div style="font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+                    <span id="icon-detail-acceptance-toggle" style="font-size: 12px; color: var(--text-muted);">▸</span>
+                    <span>📋 自动验收标准与核验状态 (Acceptance Criteria)</span>
+                    <span id="ma-detail-acceptance-status" class="ma-badge-pill" style="font-size: 11px; padding: 2px 8px;"></span>
+                  </div>
+                  <span id="ma-detail-acceptance-stats" style="font-size: 11.5px; color: var(--text-dim);"></span>
+                </div>
+                <div id="ma-detail-acceptance-body" class="card-body" style="padding: 12px; display: none;">
+                  <div id="ma-detail-acceptance-items"></div>
+                </div>
+              </section>
 
               <div id="ma-squad-task-stages"></div>
               <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
@@ -3526,6 +3541,75 @@
             <!-- Multica Pipeline Metrics Ribbon -->
             <div id="ma-metrics-ribbon" class="ma-metrics-ribbon"></div>
 
+            <!-- 工作台 SRE 小队协同实时指挥舱 (HITL Command Console) -->
+            <div id="wb-ma-squad-command-cockpit" class="card" style="margin-bottom: 14px; background: rgba(30, 41, 59, 0.45); border: 1px solid var(--border-color); display: none;">
+              <div class="card-header" style="padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;" onclick="app.toggleSquadCockpit('wb-')">
+                <div style="font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
+                  <span>🎮 SRE 实时指挥舱 (HITL Command Console)</span>
+                  <span id="wb-ma-squad-directives-badge" class="badge" style="font-size: 11px; background: rgba(59, 130, 246, 0.2); color: #60a5fa;" hidden>0 条指令</span>
+                </div>
+                <span id="wb-icon-squad-cockpit-toggle" style="font-size: 12px; color: var(--text-muted);">收起 ▴</span>
+              </div>
+              <div id="wb-ma-squad-cockpit-body" class="card-body" style="padding: 12px;">
+                <div id="wb-cockpit-tabs-bar" style="display: flex; gap: 8px; margin-bottom: 12px; border-bottom: 1px solid var(--border-color); padding-bottom: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs active" id="wb-btn-cockpit-tab-directive" onclick="app.switchCockpitTab('directive', 'wb-')">🎯 干预队长下一轮分配 (强指令)</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="wb-btn-cockpit-tab-inject" onclick="app.switchCockpitTab('inject', 'wb-')">⚡ 给专家增加命令 / 立即插单</button>
+                </div>
+
+                <!-- 队长调度强指令面板 -->
+                <div id="wb-cockpit-pane-directive">
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
+                    <div>
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">强制必须派发的智能体 (可多选):</label>
+                      <select id="wb-cockpit-require-agents" class="form-control" multiple style="height: 60px; font-size: 12px;"></select>
+                    </div>
+                    <div>
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">严禁派发的智能体 (可多选):</label>
+                      <select id="wb-cockpit-exclude-agents" class="form-control" multiple style="height: 60px; font-size: 12px;"></select>
+                    </div>
+                  </div>
+                  <div style="margin-bottom: 8px;">
+                    <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">强指令说明与排查方向 (违反将被系统门禁拦截驳回):</label>
+                    <input type="text" id="wb-cockpit-directive-text" class="form-control" placeholder="例如：重点排查网络丢包与链路波动，暂时排除存储介质硬件故障" maxlength="2000" style="font-size: 12px;">
+                  </div>
+                  <div style="display: flex; justify-content: flex-end;">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.submitLeaderDirective('wb-')">🚀 下发队长调度强指令</button>
+                  </div>
+                </div>
+
+                <!-- 人工插单/指派任务面板 -->
+                <div id="wb-cockpit-pane-inject" hidden>
+                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 10px;">
+                    <div>
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">目标专家角色 *:</label>
+                      <select id="wb-cockpit-inject-agent" class="form-control" style="font-size: 12px;"></select>
+                    </div>
+                    <div>
+                      <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">指定排查组件 (可选):</label>
+                      <input type="text" id="wb-cockpit-inject-component" class="form-control" placeholder="例如: network / osd" style="font-size: 12px;">
+                    </div>
+                  </div>
+                  <div style="margin-bottom: 8px;">
+                    <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">任务标题 *:</label>
+                    <input type="text" id="wb-cockpit-inject-title" class="form-control" placeholder="例如: 人工排查网卡 drop 计数与链路波动" maxlength="200" style="font-size: 12px;">
+                  </div>
+                  <div style="margin-bottom: 8px;">
+                    <label style="font-size: 12px; color: var(--text-muted); display: block; margin-bottom: 4px;">具体排查指引与命令 *:</label>
+                    <textarea id="wb-cockpit-inject-instructions" class="form-control" rows="3" placeholder="请输入给该专家的明确排查要求与命令..." maxlength="8000" style="font-size: 12px;"></textarea>
+                  </div>
+                  <div style="display: flex; justify-content: flex-end;">
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.submitInjectStage('wb-')">⚡ 挂载并立即执行插单</button>
+                  </div>
+                </div>
+
+                <!-- 指令历史与状态列表 -->
+                <div id="wb-cockpit-directives-history" style="margin-top: 10px; border-top: 1px dashed var(--border-color); padding-top: 8px;" hidden>
+                  <div style="font-size: 11.5px; font-weight: 600; color: var(--text-muted); margin-bottom: 4px;">📋 已登记的调度强指令:</div>
+                  <div id="wb-cockpit-directives-list" style="display: flex; flex-direction: column; gap: 4px;"></div>
+                </div>
+              </div>
+            </div>
+
             <!-- 置顶：最终诊断结论与交付报告卡片 (诊断完成时自动呈现) -->
             <section class="card ma-final-result-card" id="ma-final-diagnosis-panel" style="display: none; margin-bottom: 14px; border: 1px solid rgba(14, 165, 233, 0.4); background: var(--bg-card); box-shadow: 0 2px 10px rgba(0, 0, 0, 0.04);">
               <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; padding: 10px 14px; background: linear-gradient(135deg, rgba(14, 165, 233, 0.08), rgba(99, 102, 241, 0.08)); border-bottom: 1px solid rgba(14, 165, 233, 0.15);">
@@ -3578,6 +3662,9 @@
                   <span id="ma-dag-flow-summary" style="font-size: 11px; color: var(--text-dim);"></span>
                 </div>
                 <div style="display: flex; align-items: center; gap: 8px;">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-quick-acceptance" onclick="app.scrollToSquadAcceptance()" style="padding: 2px 8px; font-size: 11px; display: none;" title="快速跳转并查看小队自动验收标准详情">
+                    📋 验收标准: <span id="ma-quick-acceptance-text">待生成</span>
+                  </button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-quick-bb-hud" onclick="app.scrollToBlackboard()" style="padding: 2px 8px; font-size: 11px;" title="平滑滚动至故障黑板与实时假设树">
                     📋 故障黑板速览 (<span id="ma-hud-bb-stats">0</span>)
                   </button>

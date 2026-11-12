@@ -2132,6 +2132,7 @@
       }
       try {
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
+        if (!job || !Array.isArray(job.issues)) return;
         if (this.currentUser !== user) return;
         if (select && select.value !== id) return;
         const prevJob = this.multiAgentJob;
@@ -2879,6 +2880,22 @@
       // 1. Squad Cockpit Ribbon & Pipeline Metrics
       this.renderMultiAgentSquadRibbon(job);
       this.renderMultiAgentMetricsRibbon(job);
+
+      // 渲染工作台 SRE 实时指挥舱与验收卡片 (若为小队任务)
+      if (job.kind === "squad") {
+        if (typeof this.renderSquadCockpit === "function") {
+          this.renderSquadCockpit(job, "wb-");
+        }
+        if (typeof this.renderSquadAcceptance === "function") {
+          this.renderSquadAcceptance(job);
+        }
+      } else {
+        const wbCockpit = el("wb-ma-squad-command-cockpit");
+        if (wbCockpit) { wbCockpit.hidden = true; wbCockpit.style.display = "none"; }
+        const quickAcceptance = el("btn-quick-acceptance");
+        if (quickAcceptance) { quickAcceptance.style.display = "none"; }
+      }
+
       this.renderMultiAgentDAGRibbon(job);
       this.renderMultiAgentLogData(job);
 
@@ -3000,6 +3017,14 @@
           if (["context_checkpoint_resume", "context_resuming", "context_recovered", "context_recovery_failed", "context_compaction", "context_recovery", "native_context_recovery"].includes(issue.phase) && issue.status === "in_progress") statusPill.textContent = contextStatus;
         }
         badgesWrap.append(kindBadge, statusPill);
+        if (issue.injected_by) {
+          const injBadge = document.createElement("span");
+          injBadge.className = "ma-badge-pill";
+          injBadge.style.background = "rgba(245, 158, 11, 0.15)";
+          injBadge.style.color = "#d97706";
+          injBadge.textContent = `🏷️ SRE 插单 (${issue.injected_by})`;
+          badgesWrap.append(injBadge);
+        }
         if (contextStatus && issue.status !== "in_progress") {
           const recoveryBadge = document.createElement("span");
           recoveryBadge.className = "ma-badge-pill";
@@ -3054,12 +3079,52 @@
           sub.append(runSpan);
         }
 
+        if (job.kind === "squad" && issue.kind === "squad_member") {
+          if (["in_progress", "todo"].includes(issue.status)) {
+            const steerBtn = document.createElement("button");
+            steerBtn.type = "button";
+            steerBtn.className = "btn btn-secondary btn-xs";
+            steerBtn.style.padding = "1px 6px";
+            steerBtn.style.fontSize = "10.5px";
+            steerBtn.style.marginLeft = "auto";
+            steerBtn.style.marginRight = "4px";
+            steerBtn.title = "对当前阶段输入补充命令或纠偏";
+            steerBtn.textContent = "⚡ 纠偏";
+            steerBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (typeof this.promptSteerStage === "function") {
+                this.promptSteerStage(issue.id, issue.title, issue.status === "in_progress");
+              }
+            };
+            sub.append(steerBtn);
+          } else if (issue.status === "done") {
+            const followBtn = document.createElement("button");
+            followBtn.type = "button";
+            followBtn.className = "btn btn-secondary btn-xs";
+            followBtn.style.padding = "1px 6px";
+            followBtn.style.fontSize = "10.5px";
+            followBtn.style.marginLeft = "auto";
+            followBtn.style.marginRight = "4px";
+            followBtn.title = "对已完成阶段追加追问与排查指令";
+            followBtn.textContent = "➕ 追问";
+            followBtn.onclick = (e) => {
+              e.stopPropagation();
+              if (typeof this.promptSteerStage === "function") {
+                this.promptSteerStage(issue.id, issue.title, false);
+              }
+            };
+            sub.append(followBtn);
+          }
+        }
+
         const injectBtn = document.createElement("button");
         injectBtn.type = "button";
         injectBtn.className = "btn btn-secondary btn-xs";
         injectBtn.style.padding = "1px 6px";
         injectBtn.style.fontSize = "10.5px";
-        injectBtn.style.marginLeft = "auto";
+        if (!(job.kind === "squad" && issue.kind === "squad_member")) {
+          injectBtn.style.marginLeft = "auto";
+        }
         injectBtn.title = job.kind === "squad" ? "针对当前阶段补充讨论" : "针对此任务快速注入专家线索到协同输入框";
         injectBtn.textContent = job.kind === "squad" ? "💬 补充讨论" : "💬 注入线索";
         injectBtn.onclick = (e) => {
@@ -3654,6 +3719,41 @@
         statusPill.style.color = "#6366f1";
         statusPill.textContent = states[issue.status] || issue.status;
         badgesEl.append(statusPill);
+
+        if (issue.injected_by) {
+          const injTag = document.createElement("span");
+          injTag.className = "ma-badge-pill";
+          injTag.style.background = "rgba(245, 158, 11, 0.15)";
+          injTag.style.color = "#d97706";
+          injTag.textContent = `🏷️ SRE 插单 (${issue.injected_by})`;
+          badgesEl.append(injTag);
+        }
+
+        if (job.kind === "squad" && issue.kind === "squad_member") {
+          if (["in_progress", "todo"].includes(issue.status)) {
+            const steerBtn = document.createElement("button");
+            steerBtn.className = "btn btn-secondary btn-xs";
+            steerBtn.style.fontSize = "11px";
+            steerBtn.textContent = "⚡ 补充命令/纠偏";
+            steerBtn.onclick = () => {
+              if (typeof this.promptSteerStage === "function") {
+                this.promptSteerStage(issue.id, issue.title, issue.status === "in_progress");
+              }
+            };
+            badgesEl.append(steerBtn);
+          } else if (issue.status === "done") {
+            const followBtn = document.createElement("button");
+            followBtn.className = "btn btn-secondary btn-xs";
+            followBtn.style.fontSize = "11px";
+            followBtn.textContent = "➕ 追加追问任务";
+            followBtn.onclick = () => {
+              if (typeof this.promptSteerStage === "function") {
+                this.promptSteerStage(issue.id, issue.title, false);
+              }
+            };
+            badgesEl.append(followBtn);
+          }
+        }
 
         if (["blocked", "failed"].includes(issue.status)) {
           const retryBtn = document.createElement("button");

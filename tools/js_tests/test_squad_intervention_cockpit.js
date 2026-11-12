@@ -8,13 +8,20 @@ async function run() {
   const htmlPath = path.resolve(__dirname, '../../internal/web/static/index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');
 
-  // 1. 验证 HTML 结构中指挥舱 DOM 节点
+  // 1. 验证 HTML 结构中指挥舱 DOM 节点 (主页面 + 协同工作台)
   assert.ok(html.includes('id="ma-squad-command-cockpit"'), 'index.html 必须包含 ma-squad-command-cockpit 容器');
   assert.ok(html.includes('id="cockpit-pane-directive"'), 'index.html 必须包含 cockpit-pane-directive 面板');
   assert.ok(html.includes('id="cockpit-pane-inject"'), 'index.html 必须包含 cockpit-pane-inject 面板');
   assert.ok(html.includes('id="cockpit-directives-history"'), 'index.html 必须包含 cockpit-directives-history 指令历史容器');
   assert.ok(html.includes('id="cockpit-require-agents"'), 'index.html 必须包含 cockpit-require-agents 多选框');
   assert.ok(html.includes('id="cockpit-exclude-agents"'), 'index.html 必须包含 cockpit-exclude-agents 多选框');
+
+  // 工作台指挥舱与验收导航按钮
+  assert.ok(html.includes('id="wb-ma-squad-command-cockpit"'), 'index.html 必须包含工作台专用 wb-ma-squad-command-cockpit 容器');
+  assert.ok(html.includes('id="wb-cockpit-pane-directive"'), 'index.html 必须包含工作台专用 wb-cockpit-pane-directive 面板');
+  assert.ok(html.includes('id="wb-cockpit-pane-inject"'), 'index.html 必须包含工作台专用 wb-cockpit-pane-inject 面板');
+  assert.ok(html.includes('id="btn-quick-acceptance"'), 'index.html 必须包含快速跳转验收标准按钮 btn-quick-acceptance');
+  assert.ok(html.includes('id="ma-squad-detail-acceptance-card"'), 'index.html 必须包含主页面详情验收卡片 ma-squad-detail-acceptance-card');
 
   // 2. 模拟 DOM 环境验证 squads.js 交互
   const elements = new Map();
@@ -144,6 +151,41 @@ async function run() {
   app.renderSquadTask(mockJob);
   const stagesContainer = getEl('ma-squad-task-stages');
   assert.equal(stagesContainer.children.length, 1, '应渲染 1 个非 root 阶段');
+
+  // 6. 测试协同工作台指挥舱 (wb- 前缀) 渲染
+  app.renderSquadCockpit(mockJob, 'wb-');
+  const wbCockpit = getEl('wb-ma-squad-command-cockpit');
+  assert.equal(wbCockpit.hidden, false, '协同工作台小队指挥舱应可见');
+  const wbInjSelect = getEl('wb-cockpit-inject-agent');
+  assert.equal(wbInjSelect.children.length, 2, '工作台插单专家选项应正确过滤掉队长');
+
+  // 工作台 tab 切换测试
+  app.switchCockpitTab('inject', 'wb-');
+  assert.equal(getEl('wb-cockpit-pane-directive').hidden, true, '工作台切换至插单后 directive 面板应隐藏');
+  assert.equal(getEl('wb-cockpit-pane-inject').hidden, false, '工作台切换至插单后 inject 面板应显示');
+
+  // 7. 测试验收标准联动渲染
+  mockJob.kind = 'squad';
+  mockJob.acceptance = {
+    version: 1,
+    status: 'pending',
+    criteria: [
+      { id: 'crit-1', description: '验证网络丢包率小于0.1%', verification: '核对 ifconfig 与 netstat' },
+      { id: 'crit-2', description: '存储节点 IOPS 恢复基线', verification: '对比 iostat 指标' }
+    ],
+    checks: [
+      { criterion_id: 'crit-1', status: 'passed', reason: '网卡 drop 计数归零' }
+    ]
+  };
+
+  app.renderSquadAcceptance(mockJob);
+  const quickBtn = getEl('btn-quick-acceptance');
+  assert.equal(quickBtn.style.display, 'inline-flex', '小队任务验收标准快捷按钮应显示');
+  const quickText = getEl('ma-quick-acceptance-text');
+  assert.equal(quickText.textContent, '1/2 通过', '验收通过比例应正确计算');
+
+  const detailAcceptanceCard = getEl('ma-squad-detail-acceptance-card');
+  assert.equal(detailAcceptanceCard.hidden, false, '主页面详情验收标准卡片应可见');
 
   console.log('✔ [test_squad_intervention_cockpit.js] 全部前端指挥舱与交互用例 100% 通过！');
 }
