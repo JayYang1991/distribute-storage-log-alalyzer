@@ -672,15 +672,24 @@ body {
 .ma-canvas-grid {
   display: flex;
   flex-direction: column;
-  gap: 16px;
+  gap: 14px;
   width: 100%;
   margin-bottom: 14px;
+  flex-shrink: 0;
 }
 
 #ma-issues-panel {
   width: 100%;
   flex-shrink: 0;
   transition: all 0.2s ease;
+}
+
+#ma-issues-body {
+  padding: 12px;
+  overflow-y: auto;
+  flex: 0 0 auto;
+  min-height: 180px;
+  max-height: 480px;
 }
 
 #ma-inspector-panel {
@@ -722,6 +731,31 @@ body {
   overflow-y: auto;
   flex: 1;
   min-height: 0;
+}
+
+/* SRE 实时指挥舱单行 HUD 紧凑样式 */
+.squad-command-cockpit {
+  margin-bottom: 10px;
+  background: rgba(30, 41, 59, 0.45);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-md);
+  flex-shrink: 0;
+  transition: all 0.2s ease;
+}
+.squad-command-cockpit .card-header {
+  padding: 6px 12px;
+  background: var(--bg-hover, rgba(0, 0, 0, 0.02));
+  min-height: 38px;
+}
+.squad-cockpit-hud-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 4px;
+  transition: all 0.15s ease;
 }
 
 /* 4. Multica Issue Cards */

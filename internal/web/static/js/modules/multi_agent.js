@@ -2482,7 +2482,8 @@
         finalIssue = withResults.slice(-1)[0];
       }
 
-      const isCompleted = job.status === "done" || (finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis" || finalIssue.kind === "squad_leader" || finalIssue.isSyntheticRoot));
+      const isJobDone = job.status === "done" || (job.issues && job.issues[0]?.status === "done");
+      const isCompleted = isJobDone || (job.kind !== "squad" && finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis" || finalIssue.isSyntheticRoot));
 
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {

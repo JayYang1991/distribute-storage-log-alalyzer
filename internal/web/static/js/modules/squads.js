@@ -1395,7 +1395,7 @@
       cockpit.style.display = "";
 
       const tabsBar = el(p + "cockpit-tabs-bar");
-      if (tabsBar) tabsBar.style.display = canManage ? "flex" : "none";
+      if (tabsBar) tabsBar.style.display = canManage ? "inline-flex" : "none";
       const paneDir = el(p + "cockpit-pane-directive");
       const paneInj = el(p + "cockpit-pane-inject");
       if (!canManage) {
@@ -1476,6 +1476,38 @@
       if (icon) icon.textContent = isHidden ? "收起 ▴" : "展开 ▾";
     },
 
+    activateCockpitAction(tab, prefix = "") {
+      const p = prefix || "";
+      const body = el(p + "ma-squad-cockpit-body");
+      const icon = el(p + "icon-squad-cockpit-toggle");
+      const btnTarget = el(p + (tab === "directive" ? "btn-cockpit-tab-directive" : "btn-cockpit-tab-inject"));
+      const isAlreadyActive = btnTarget && btnTarget.classList.contains("active");
+
+      if (body) {
+        if (!body.hidden && isAlreadyActive) {
+          // 已经展开且就是当前激活Tab，则再次点击视为收起
+          body.hidden = true;
+          if (icon) icon.textContent = "展开 ▾";
+          return;
+        }
+        body.hidden = false;
+        if (icon) icon.textContent = "收起 ▴";
+      }
+
+      this.switchCockpitTab(tab, prefix);
+
+      // 自动聚焦到输入控件
+      setTimeout(() => {
+        if (tab === "directive") {
+          const textEl = el(p + "cockpit-directive-text");
+          if (textEl && typeof textEl.focus === "function") textEl.focus();
+        } else {
+          const titleEl = el(p + "cockpit-inject-title");
+          if (titleEl && typeof titleEl.focus === "function") titleEl.focus();
+        }
+      }, 50);
+    },
+
     switchCockpitTab(tab, prefix = "") {
       const p = prefix || "";
       const btnDir = el(p + "btn-cockpit-tab-directive");
@@ -1517,6 +1549,12 @@
           exclude_agents: excludeAgents,
         });
         if (textEl) textEl.value = "";
+        const body = el(p + "ma-squad-cockpit-body");
+        const icon = el(p + "icon-squad-cockpit-toggle");
+        if (body) {
+          body.hidden = true;
+          if (icon) icon.textContent = "展开 ▾";
+        }
         if (typeof this.showNotification === "function") {
           this.showNotification("队长调度强指令已下发，下一轮分派将被硬性约束！", "success");
         }
@@ -1556,6 +1594,12 @@
         });
         if (titleEl) titleEl.value = "";
         if (instEl) instEl.value = "";
+        const body = el(p + "ma-squad-cockpit-body");
+        const icon = el(p + "icon-squad-cockpit-toggle");
+        if (body) {
+          body.hidden = true;
+          if (icon) icon.textContent = "展开 ▾";
+        }
         if (typeof this.showNotification === "function") {
           this.showNotification(`已直接挂载并派发专家任务 [${title}]！`, "success");
         }

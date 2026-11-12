@@ -23,6 +23,13 @@ async function run() {
   assert.ok(html.includes('id="btn-quick-acceptance"'), 'index.html 必须包含快速跳转验收标准按钮 btn-quick-acceptance');
   assert.ok(html.includes('id="ma-squad-detail-acceptance-card"'), 'index.html 必须包含主页面详情验收卡片 ma-squad-detail-acceptance-card');
 
+  // 1.1 验证 style.css 对任务看板与 HUD 样式的布局防坍塌防护
+  const cssPath = path.resolve(__dirname, '../../internal/web/static/css/style.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.ok(css.includes('#ma-issues-body'), 'style.css 必须包含 #ma-issues-body 样式规则');
+  assert.ok(css.includes('min-height: 180px'), 'style.css 必须为 #ma-issues-body 设置保底 min-height 避免纵向挤压坍塌');
+  assert.ok(css.includes('squad-command-cockpit'), 'style.css 必须定义 squad-command-cockpit HUD 紧凑样式');
+
   // 2. 模拟 DOM 环境验证 squads.js 交互
   const elements = new Map();
   class MockElement {
@@ -42,6 +49,7 @@ async function run() {
       this.children = [];
       this.selectedOptions = [];
     }
+    focus() {}
     append(...nodes) {
       nodes.forEach(n => this.children.push(n));
     }
@@ -102,6 +110,7 @@ async function run() {
 
   // 验证方法导出
   assert.equal(typeof app.toggleSquadCockpit, 'function', 'app 必须导出 toggleSquadCockpit');
+  assert.equal(typeof app.activateCockpitAction, 'function', 'app 必须导出 activateCockpitAction');
   assert.equal(typeof app.switchCockpitTab, 'function', 'app 必须导出 switchCockpitTab');
   assert.equal(typeof app.submitLeaderDirective, 'function', 'app 必须导出 submitLeaderDirective');
   assert.equal(typeof app.submitInjectStage, 'function', 'app 必须导出 submitInjectStage');
@@ -214,7 +223,7 @@ async function run() {
   // 8.3 验证通用任务处于 todo 状态下的指挥舱渲染
   app.renderSquadCockpit(genericJob);
   assert.equal(cockpit.hidden, false, '通用小队任务处于 todo 待执行状态时指挥舱应可见');
-  assert.equal(getEl('cockpit-tabs-bar').style.display, 'flex', '通用小队任务的 Tab 栏必须为 flex 可见');
+  assert.equal(getEl('cockpit-tabs-bar').style.display, 'inline-flex', '通用小队任务的 Tab 栏必须为 inline-flex 可见');
   assert.equal(getEl('cockpit-pane-directive').hidden, false, '干预队长分配面板必须默认可见');
 
   // 8.4 验证通用任务处于 running 状态下的工作台指挥舱渲染
@@ -222,9 +231,59 @@ async function run() {
   genericJob.issues[0].status = 'running';
   app.renderSquadCockpit(genericJob, 'wb-');
   assert.equal(wbCockpit.hidden, false, '通用小队处于 running 状态时工作台指挥舱应可见');
-  assert.equal(getEl('wb-cockpit-tabs-bar').style.display, 'flex', '工作台干预队长与插单按钮栏必须可见');
+  assert.equal(getEl('wb-cockpit-tabs-bar').style.display, 'inline-flex', '工作台干预队长与插单按钮栏必须可见');
 
-  // 8.5 验证 openSquadWorkbench 重置 currentDiagnosisArchiveID
+  // 8.5 验证 activateCockpitAction 与单行 HUD 点击展开/切换/再点收起
+  const cockpitBody = getEl('ma-squad-cockpit-body');
+  cockpitBody.hidden = true; // 初始收起
+  app.activateCockpitAction('directive');
+  assert.equal(cockpitBody.hidden, false, '点击干预队长按钮后，指挥舱主体应自动展开');
+  assert.equal(getEl('cockpit-pane-directive').hidden, false, '干预队长分配面板应展开显示');
+  assert.equal(getEl('btn-cockpit-tab-directive').classList.contains('active'), true, '干预队长按钮应置为 active');
+
+  // 再次点击相同 Tab 触发收起
+  app.activateCockpitAction('directive');
+  assert.equal(cockpitBody.hidden, true, '再次点击当前已激活按钮应自动收起指挥舱主体');
+
+  // 点击插单 Tab 展开并切换
+  app.activateCockpitAction('inject');
+  assert.equal(cockpitBody.hidden, false, '点击插单按钮后应展开主体');
+  assert.equal(getEl('cockpit-pane-inject').hidden, false, '插单面板应展开显示');
+  assert.equal(getEl('btn-cockpit-tab-inject').classList.contains('active'), true, '插单按钮应置为 active');
+
+  // 8.6 验证提交指令后自动收起 Body 避免挤压下方看板
+  app.squadTaskID = 'generic-task-1';
+  getEl('cockpit-directive-text').value = '必须先执行网络排查';
+  let directiveSubmitted = false;
+  app.multiAgentRequest = async (url, method, body) => {
+    if (url.includes('leader-directive')) {
+      directiveSubmitted = true;
+      return { ok: true };
+    }
+    return genericJob;
+  };
+  await app.submitLeaderDirective();
+  assert.equal(directiveSubmitted, true, '指令应已通过 API 提交');
+  assert.equal(cockpitBody.hidden, true, '下发强指令成功后，指挥舱主体必须自动收起以释放垂直空间');
+
+  // 8.7 验证人工插单提交后也自动收起 Body
+  cockpitBody.hidden = false;
+  getEl('cockpit-inject-agent').value = 'worker_1';
+  getEl('cockpit-inject-title').value = '深度排查网卡 drop';
+  getEl('cockpit-inject-instructions').value = '请执行 ethtool -S 和 netstat';
+  let injectSubmitted = false;
+  app.multiAgentRequest = async (url, method, body) => {
+    if (url.includes('inject-stage')) {
+      injectSubmitted = true;
+      return { ok: true };
+    }
+    return genericJob;
+  };
+  await app.submitInjectStage();
+  assert.equal(injectSubmitted, true, '人工插单应已通过 API 提交');
+  assert.equal(cockpitBody.hidden, true, '人工插单派发成功后，指挥舱主体必须自动收起以释放垂直空间');
+
+  // 8.8 验证 openSquadWorkbench 重置 currentDiagnosisArchiveID
   app.currentDiagnosisArchiveID = 'old-archive-123';
   app.openModal = () => {};
   app.switchDiagnosisTab = () => {};
