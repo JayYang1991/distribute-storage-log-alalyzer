@@ -22,6 +22,19 @@ func TestSquadInterventionAPI(t *testing.T) {
 		t.Fatalf("create failed: %d %s", w.Code, w.Body)
 	}
 
+	// 1.1 验证 GET /api/diagnosis/jobs/{id} 下发 can_manage 为 true
+	w = diagnosisRequest(s, "GET", "jobs/"+job.ID, "admin-token", nil)
+	if w.Code != 200 {
+		t.Fatalf("get job failed: %d %s", w.Code, w.Body)
+	}
+	var getResp model.DiagnosisJob
+	if err := json.Unmarshal(w.Body.Bytes(), &getResp); err != nil {
+		t.Fatalf("unmarshal get job failed: %v", err)
+	}
+	if !getResp.CanManage {
+		t.Fatalf("expected CanManage to be true for admin, got false")
+	}
+
 	// 2. 测试 POST /api/diagnosis/squad-tasks/{id}/leader-directive
 	w = diagnosisRequest(s, "POST", "squad-tasks/"+job.ID+"/leader-directive", "admin-token", map[string]interface{}{
 		"directive":      "下一轮优先指派 worker 进行构建",

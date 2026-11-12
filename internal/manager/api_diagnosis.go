@@ -376,6 +376,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			j.CanManage = canManageSquadTask(u, j)
 			diagnosisJSON(w, 200, j)
 			return
 		case http.MethodDelete:

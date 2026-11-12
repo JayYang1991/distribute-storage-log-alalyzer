@@ -13,7 +13,12 @@
     squadSubmission: null,
 
     canManageSquadTask(job) {
-      return Boolean(this.currentUser && (this.currentUser.role === "admin" || this.currentUser.username === job?.owner));
+      if (!job) return false;
+      if (job.can_manage === true) return true;
+      if (!this.currentUser) return true;
+      if (this.currentUser.role === "admin" || this.currentUser.is_admin) return true;
+      if (job.owner && this.currentUser.username === job.owner) return true;
+      return false;
     },
 
     formatTaskDuration(job) {
@@ -332,6 +337,7 @@
     async openSquadWorkbench(id, preferredMode) {
       clearTimeout(this.squadTaskTimer); clearTimeout(this.multiAgentTimer);
       this.squadTaskID = id;
+      this.currentDiagnosisArchiveID = null;
       this.multiAgentJob = null; this.multiAgentFilterAgentID = null; this.multiAgentDetailID = null; this.multiAgentSelectedRunID = null; this.multiAgentUserSelectedRun = false;
       this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
       this.multiAgentPreferredView = preferredMode || null;
@@ -971,15 +977,14 @@
         if (this.squadTaskID === job.id) {
           tr.style.background = "rgba(99, 102, 241, 0.08)";
         }
-        tr.onclick = (e) => {
+        tr.onclick = async (e) => {
           if (e.target.closest("button, a, select, input, .squad-dropdown-wrap, code")) return;
           this.squadTaskID = job.id;
-          this.squadTaskJob = job;
-          this.renderSquadTask(job);
-          const detailEl = el("ma-squad-task-detail");
-          if (detailEl) detailEl.scrollIntoView({ behavior: "smooth", block: "start" });
           document.querySelectorAll("#ma-squad-tasks tr").forEach(r => r.style.background = "");
           tr.style.background = "rgba(99, 102, 241, 0.08)";
+          await this.selectSquadTask(job.id);
+          const detailEl = el("ma-squad-task-detail");
+          if (detailEl) detailEl.scrollIntoView({ behavior: "smooth", block: "start" });
         };
 
         // 1. Task ID
@@ -1257,16 +1262,31 @@
       });
     },
 
+    async selectSquadTask(id) {
+      if (!id) return;
+      this.squadTaskID = id;
+      try {
+        const fullJob = await this.multiAgentRequest(`jobs/${encodeURIComponent(id)}`);
+        if (fullJob) {
+          this.squadTaskJob = fullJob;
+          this.renderSquadTask(fullJob);
+        }
+      } catch (err) {
+        console.error("加载小队任务详情失败:", err);
+      }
+    },
+
     renderSquadTask(job) {
+      if (!job) return;
       this.squadTaskJob = job;
-      const root = job.issues[0];
+      const root = (job.issues && job.issues[0]) || { status: job.status || "in_progress" };
       el("ma-squad-task-detail").hidden = false;
-      el("ma-squad-task-detail-title").textContent = `${job.squad.name} · ${job.symptom}`;
+      el("ma-squad-task-detail-title").textContent = `${job.squad?.name || "专家小队"} · ${job.symptom || job.title || job.id}`;
       const dur = this.formatTaskDuration(job);
       const durStr = dur.text !== "-" ? ` · ⏱️ 耗时 ${dur.text}` : "";
       const meta = this.getArchiveDisplayMeta ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id || "通用任务（无日志归档）" };
       const arcDesc = meta.isGeneric ? "通用任务（无日志归档）" : `关联日志 ${meta.label}`;
-      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config.revision} · ${arcDesc} · ${job.id}`;
+      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config?.revision ?? "-"} · ${arcDesc} · ${job.id}`;
       if (dur.ms > 0 && job.created_at) {
         el("ma-squad-task-status").title = dur.isRunning
           ? `任务开始: ${new Date(job.created_at).toLocaleString()} | 当前耗时: ${dur.rawText}`
@@ -1307,8 +1327,8 @@
       this.renderDetailSquadAcceptance(job);
 
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
-      const agentName = id => job.config.agents.find(agent => agent.id === id)?.name || id;
-      job.issues.filter(issue => issue.kind !== "root").forEach(issue => {
+      const agentName = id => job.config?.agents?.find(agent => agent.id === id)?.name || id;
+      (job.issues || []).filter(issue => issue.kind !== "root").forEach(issue => {
         const card = document.createElement("details"); card.className = "card card-body";
         const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";
         card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}${injectedTag}`));
@@ -1360,7 +1380,9 @@
         return;
       }
       const root = job.issues && job.issues[0];
-      const canManage = this.canManageSquadTask(job) && ["in_progress", "blocked"].includes(root?.status);
+      const taskStatus = root?.status || job.status || "in_progress";
+      const isTerminal = ["done", "failed", "cancelled"].includes(taskStatus);
+      const canManage = this.canManageSquadTask(job) && !isTerminal;
       const directives = job.squad_directives || [];
       const hasDirectives = directives.length > 0;
 
@@ -1379,6 +1401,16 @@
       if (!canManage) {
         if (paneDir) paneDir.hidden = true;
         if (paneInj) paneInj.hidden = true;
+      } else {
+        const btnInj = el(p + "btn-cockpit-tab-inject");
+        const isInjActive = btnInj && btnInj.classList.contains("active");
+        if (isInjActive) {
+          if (paneInj) paneInj.hidden = false;
+          if (paneDir) paneDir.hidden = true;
+        } else {
+          if (paneDir) paneDir.hidden = false;
+          if (paneInj) paneInj.hidden = true;
+        }
       }
 
       const memberAgents = (job.config?.agents || []).filter(a => (job.squad?.member_ids || []).includes(a.id));

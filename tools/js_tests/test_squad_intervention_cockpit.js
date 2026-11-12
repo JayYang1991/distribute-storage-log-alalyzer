@@ -64,6 +64,8 @@ async function run() {
       getElementById: (id) => getEl(id),
       createElement: (tag) => new MockElement(tag),
       createTextNode: (txt) => ({ textContent: txt }),
+      querySelector: () => null,
+      querySelectorAll: () => [],
     }
   };
 
@@ -127,6 +129,7 @@ async function run() {
     ]
   };
 
+  const origCanManage = app.canManageSquadTask;
   app.canManageSquadTask = () => true;
   app.renderSquadCockpit(mockJob);
 
@@ -186,6 +189,49 @@ async function run() {
 
   const detailAcceptanceCard = getEl('ma-squad-detail-acceptance-card');
   assert.equal(detailAcceptanceCard.hidden, false, '主页面详情验收标准卡片应可见');
+
+  // 8. 专项回归：通用小队协作任务 (无 archive_id) 在 todo/running 等状态及不同权限下的指挥舱与按钮可见性
+  const genericJob = {
+    id: 'generic-task-1',
+    kind: 'squad',
+    archive_id: '',
+    status: 'todo',
+    can_manage: true,
+    squad: { id: 'squad-generic', name: '通用小队', leader_agent_id: 'leader', member_ids: ['leader', 'worker_1'] },
+    config: { agents: [{ id: 'leader', name: '队长' }, { id: 'worker_1', name: '专家1' }] },
+    issues: [{ id: 'root', kind: 'root', status: 'todo' }],
+    squad_directives: []
+  };
+
+  // 8.1 验证 canManageSquadTask: 后端下发 can_manage 时权威判定为 true
+  app.canManageSquadTask = origCanManage;
+  assert.equal(app.canManageSquadTask(genericJob), true, '当 job.can_manage === true 时，通用小队任务应判定为具备管理权限');
+
+  // 8.2 验证 currentUser 为 null 时不误杀
+  app.currentUser = null;
+  assert.equal(app.canManageSquadTask(genericJob), true, 'currentUser 为 null 时应放行交由后端校验');
+
+  // 8.3 验证通用任务处于 todo 状态下的指挥舱渲染
+  app.renderSquadCockpit(genericJob);
+  assert.equal(cockpit.hidden, false, '通用小队任务处于 todo 待执行状态时指挥舱应可见');
+  assert.equal(getEl('cockpit-tabs-bar').style.display, 'flex', '通用小队任务的 Tab 栏必须为 flex 可见');
+  assert.equal(getEl('cockpit-pane-directive').hidden, false, '干预队长分配面板必须默认可见');
+
+  // 8.4 验证通用任务处于 running 状态下的工作台指挥舱渲染
+  genericJob.status = 'running';
+  genericJob.issues[0].status = 'running';
+  app.renderSquadCockpit(genericJob, 'wb-');
+  assert.equal(wbCockpit.hidden, false, '通用小队处于 running 状态时工作台指挥舱应可见');
+  assert.equal(getEl('wb-cockpit-tabs-bar').style.display, 'flex', '工作台干预队长与插单按钮栏必须可见');
+
+  // 8.5 验证 openSquadWorkbench 重置 currentDiagnosisArchiveID
+  app.currentDiagnosisArchiveID = 'old-archive-123';
+  app.openModal = () => {};
+  app.switchDiagnosisTab = () => {};
+  app.multiAgentRequest = async () => genericJob;
+  app.selectMultiAgentJob = async () => {};
+  await app.openSquadWorkbench('generic-task-1');
+  assert.equal(app.currentDiagnosisArchiveID, null, '打开通用小队任务时必须将 currentDiagnosisArchiveID 清空为 null');
 
   console.log('✔ [test_squad_intervention_cockpit.js] 全部前端指挥舱与交互用例 100% 通过！');
 }

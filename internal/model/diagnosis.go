@@ -291,6 +291,7 @@ type DiagnosisJob struct {
 	Kind                       string                            `json:"kind,omitempty"`
 	Squad                      *AgentSquad                       `json:"squad,omitempty"`
 	TaskDescription            string                            `json:"task_description,omitempty"`
+	CanManage                  bool                              `json:"can_manage"`
 	ID                         string                            `json:"id"`
 	Owner                      string                            `json:"owner"`
 	ArchiveID                  string                            `json:"archive_id"`
