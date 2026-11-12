@@ -233,6 +233,33 @@ async function run() {
   await app.openSquadWorkbench('generic-task-1');
   assert.equal(app.currentDiagnosisArchiveID, null, '打开通用小队任务时必须将 currentDiagnosisArchiveID 清空为 null');
 
+  // 9. 专项回归：小队任务档案点击行其他区域 (无 issues 的精简 job) 绝不崩溃
+  const summaryOnlyJob = {
+    id: 'task-summary-only',
+    title: '精简小队任务摘要',
+    symptom: '排查网络丢包',
+    status: 'in_progress',
+    squad: { id: 'squad-net', name: '网络专家小队' },
+    created_at: new Date().toISOString()
+  };
+  // 必须能够安全渲染而不抛出 TypeError: Cannot read properties of undefined (reading '0')
+  assert.doesNotThrow(() => {
+    app.renderSquadTask(summaryOnlyJob);
+  }, '精简小队任务 (无 issues) 调用 renderSquadTask 时绝不得崩溃');
+  assert.equal(getEl('ma-squad-task-detail').hidden, false, '任务详情卡片应正常展示');
+
+  // 验证 selectSquadTask 能够异步拉取并渲染
+  let fetchCalled = false;
+  app.multiAgentRequest = async (url) => {
+    if (url.includes('jobs/task-summary-only')) {
+      fetchCalled = true;
+      return genericJob;
+    }
+    return genericJob;
+  };
+  await app.selectSquadTask('task-summary-only');
+  assert.equal(fetchCalled, true, 'selectSquadTask 必须向后端请求完整任务详情');
+
   console.log('✔ [test_squad_intervention_cockpit.js] 全部前端指挥舱与交互用例 100% 通过！');
 }
 

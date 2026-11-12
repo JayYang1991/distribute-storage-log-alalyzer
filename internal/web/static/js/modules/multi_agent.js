@@ -2354,7 +2354,7 @@
 
     renderMultiAgentMetricsRibbon(job) {
       const metricsContainer = el("ma-metrics-ribbon");
-      if (!metricsContainer || !job) return;
+      if (!metricsContainer || !job || !Array.isArray(job.issues)) return;
       if (this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {
         metricsContainer.replaceChildren();
         metricsContainer.style.display = "none";
@@ -2373,8 +2373,10 @@
 
       // 1. Overall Status
       const p1 = document.createElement("div");
-      p1.className = "ma-metric-pill" + (job.issues[0].status === "done" ? " success" : (job.issues[0].status === "in_progress" ? " info" : ""));
-      p1.innerHTML = `<span>📊 ${job.kind === "squad" ? "任务状态" : "诊断状态"}:</span> <strong>${states[job.issues[0].status] || job.issues[0].status}</strong>`;
+      const rootIssue = job.issues[0] || { status: job.status || "todo" };
+      const rootStatus = rootIssue.status || "todo";
+      p1.className = "ma-metric-pill" + (rootStatus === "done" ? " success" : (rootStatus === "in_progress" ? " info" : ""));
+      p1.innerHTML = `<span>📊 ${job.kind === "squad" ? "任务状态" : "诊断状态"}:</span> <strong>${states[rootStatus] || rootStatus}</strong>`;
       metricsContainer.append(p1);
 
       // 2. Component Progress

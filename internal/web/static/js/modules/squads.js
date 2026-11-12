@@ -386,7 +386,7 @@
 
     openSquadDiscussion(issueID, contextText = "") {
       const job = this.multiAgentJob;
-      if (job?.kind !== "squad" || !job.issues.some(issue => issue.id === issueID)) return;
+      if (job?.kind !== "squad" || !Array.isArray(job.issues) || !job.issues.some(issue => issue.id === issueID)) return;
       this.captureSquadDiscussionDraft();
       this.multiAgentDetailID = issueID;
       this.multiAgentSelectedRunID = null;
@@ -413,7 +413,7 @@
         header.append(text("strong", msg.author ? `👤 ${msg.author}` : (agent?.name || msg.agent_id || "平台")));
         header.append(text("span", `${msg.kind === "dispatch" ? "任务分派" : msg.kind === "result" ? "阶段交付" : "讨论"} · ${new Date(msg.at).toLocaleString()}`));
         const body = text("div", msg.body); body.className = "ma-thread-body"; bubble.append(header, body);
-        if (msg.thread_id && msg.thread_id !== issue.id && job.issues.some(item => item.id === msg.thread_id)) bubble.append(button("查看相关阶段", () => { this.multiAgentDetailID = msg.thread_id; this.multiAgentUserTabSelected = true; this.renderMultiAgentDetail(true); }));
+        if (msg.thread_id && msg.thread_id !== issue.id && Array.isArray(job.issues) && job.issues.some(item => item.id === msg.thread_id)) bubble.append(button("查看相关阶段", () => { this.multiAgentDetailID = msg.thread_id; this.multiAgentUserTabSelected = true; this.renderMultiAgentDetail(true); }));
         stream.append(bubble);
       });
       detail.append(stream);
@@ -1279,7 +1279,7 @@
     renderSquadTask(job) {
       if (!job) return;
       this.squadTaskJob = job;
-      const root = (job.issues && job.issues[0]) || { status: job.status || "in_progress" };
+      const root = (Array.isArray(job.issues) && job.issues.length > 0) ? job.issues[0] : { status: job.status || "in_progress" };
       el("ma-squad-task-detail").hidden = false;
       el("ma-squad-task-detail-title").textContent = `${job.squad?.name || "专家小队"} · ${job.symptom || job.title || job.id}`;
       const dur = this.formatTaskDuration(job);
