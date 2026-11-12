@@ -1418,23 +1418,74 @@
       const excSelect = el(p + "cockpit-exclude-agents");
       const injSelect = el(p + "cockpit-inject-agent");
 
-      if (reqSelect && excSelect && injSelect) {
-        const populate = (sel, filterLeader) => {
-          const oldVal = Array.from(sel.selectedOptions).map(o => o.value);
+      // 初始化或更新内部状态存储
+      this._cockpitSelections = this._cockpitSelections || {};
+      if (!this._cockpitSelections[p]) {
+        this._cockpitSelections[p] = {
+          require: new Set(),
+          exclude: new Set(),
+          memberAgents: memberAgents,
+        };
+      } else {
+        this._cockpitSelections[p].memberAgents = memberAgents;
+      }
+      const selections = this._cockpitSelections[p];
+
+      // 如果隐藏 select 已经有选中值（例如测试桩或既有选择），同步至 Set
+      if (reqSelect && reqSelect.selectedOptions && reqSelect.selectedOptions.length) {
+        Array.from(reqSelect.selectedOptions).forEach(o => { if (o && o.value) selections.require.add(o.value); });
+      }
+      if (excSelect && excSelect.selectedOptions && excSelect.selectedOptions.length) {
+        Array.from(excSelect.selectedOptions).forEach(o => { if (o && o.value) selections.exclude.add(o.value); });
+      }
+
+      // 互斥自愈：若有冲突则以 require 优先，剔除 exclude
+      selections.require.forEach(id => {
+        if (selections.exclude.has(id)) selections.exclude.delete(id);
+      });
+
+      // 同步填充隐藏 select options 供兼容调用
+      if (reqSelect && excSelect) {
+        const syncHiddenSelect = (sel, selectedSet) => {
           sel.replaceChildren();
+          const selectedOpts = [];
           memberAgents.forEach(a => {
-            if (filterLeader && a.id === job.squad.leader_agent_id) return;
             const opt = document.createElement("option");
             opt.value = a.id;
             opt.textContent = `${a.name || a.id} (${a.id})`;
-            if (oldVal.includes(a.id)) opt.selected = true;
+            if (selectedSet.has(a.id)) {
+              opt.selected = true;
+              selectedOpts.push(opt);
+            }
             sel.append(opt);
           });
+          sel.selectedOptions = selectedOpts;
         };
-        populate(reqSelect, false);
-        populate(excSelect, false);
-        populate(injSelect, true);
+        syncHiddenSelect(reqSelect, selections.require);
+        syncHiddenSelect(excSelect, selections.exclude);
       }
+
+      // 填充单选插单下拉框 injSelect
+      if (injSelect) {
+        const oldVal = injSelect.value || (injSelect.selectedOptions && injSelect.selectedOptions[0]?.value);
+        injSelect.replaceChildren();
+        const injOpts = [];
+        memberAgents.forEach(a => {
+          if (a.id === job.squad.leader_agent_id) return;
+          const opt = document.createElement("option");
+          opt.value = a.id;
+          opt.textContent = `${a.name || a.id} (${a.id})`;
+          if (oldVal === a.id) {
+            opt.selected = true;
+            injOpts.push(opt);
+          }
+          injSelect.append(opt);
+        });
+        injSelect.selectedOptions = injOpts;
+      }
+
+      // 渲染 Chip 勾选卡片列表
+      this.refreshCockpitChips(p);
 
       // 渲染指令历史
       const badge = el(p + "ma-squad-directives-badge");
@@ -1464,6 +1515,149 @@
           list.append(item);
         });
       }
+    },
+
+    refreshCockpitChips(prefix = "") {
+      const p = prefix || "";
+      const state = this._cockpitSelections && this._cockpitSelections[p];
+      if (!state) return;
+      const { require: requireSet, exclude: excludeSet, memberAgents } = state;
+
+      const reqGroup = el(p + "cockpit-require-agents-group");
+      const excGroup = el(p + "cockpit-exclude-agents-group");
+
+      const renderGroup = (container, type, activeSet, conflictSet) => {
+        if (!container) return;
+        container.replaceChildren();
+        if (!memberAgents || memberAgents.length === 0) {
+          const empty = document.createElement("div");
+          empty.className = "cockpit-empty-hint";
+          empty.textContent = "暂无小队专家成员";
+          container.append(empty);
+          return;
+        }
+        memberAgents.forEach(a => {
+          const isSel = activeSet.has(a.id);
+          const isConflict = conflictSet.has(a.id);
+          const chip = document.createElement("div");
+          chip.className = `cockpit-chip${isSel ? (type === "require" ? " selected-require" : " selected-exclude") : ""}${isConflict ? " disabled-by-conflict" : ""}`;
+          if (typeof chip.setAttribute === "function") {
+            chip.setAttribute("role", "checkbox");
+            chip.setAttribute("aria-checked", isSel ? "true" : "false");
+            chip.setAttribute("data-agent-id", a.id);
+          }
+          if (isConflict) {
+            chip.title = `该专家已在${type === "require" ? "严禁派发" : "强制必选"}中勾选，两项互斥`;
+          } else {
+            chip.title = `${a.name || a.id} (${a.id}) - 点击${isSel ? "取消" : "勾选"}`;
+          }
+
+          const check = document.createElement("span");
+          check.className = "cockpit-chip-check";
+          check.textContent = isSel ? (type === "require" ? "✓" : "🚫") : "☐";
+
+          const name = document.createElement("span");
+          name.className = "cockpit-chip-name";
+          name.textContent = a.name || a.id;
+
+          chip.append(check, name);
+
+          if (a.role || a.component) {
+            const role = document.createElement("span");
+            role.className = "cockpit-chip-role";
+            role.textContent = a.role || a.component;
+            chip.append(role);
+          }
+
+          chip.onclick = (e) => {
+            if (e && typeof e.preventDefault === "function") e.preventDefault();
+            if (e && typeof e.stopPropagation === "function") e.stopPropagation();
+            if (isConflict) return;
+            this.toggleCockpitAgent(p, type, a.id);
+          };
+
+          container.append(chip);
+        });
+      };
+
+      if (reqGroup) renderGroup(reqGroup, "require", requireSet, excludeSet);
+      if (excGroup) renderGroup(excGroup, "exclude", excludeSet, requireSet);
+    },
+
+    toggleCockpitAgent(prefix = "", type, agentId) {
+      const p = prefix || "";
+      if (!this._cockpitSelections || !this._cockpitSelections[p]) return;
+      const { require: requireSet, exclude: excludeSet } = this._cockpitSelections[p];
+      const reqSelect = el(p + "cockpit-require-agents");
+      const excSelect = el(p + "cockpit-exclude-agents");
+
+      if (type === "require") {
+        if (requireSet.has(agentId)) {
+          requireSet.delete(agentId);
+        } else {
+          requireSet.add(agentId);
+          if (excludeSet.has(agentId)) {
+            excludeSet.delete(agentId);
+          }
+        }
+      } else if (type === "exclude") {
+        if (excludeSet.has(agentId)) {
+          excludeSet.delete(agentId);
+        } else {
+          excludeSet.add(agentId);
+          if (requireSet.has(agentId)) {
+            requireSet.delete(agentId);
+          }
+        }
+      }
+
+      // 同步隐藏 select 供原生逻辑和自动化测试访问
+      if (reqSelect) {
+        const opts = [];
+        Array.from(reqSelect.children || []).forEach(opt => {
+          if (opt && opt.value) {
+            opt.selected = requireSet.has(opt.value);
+            if (opt.selected) opts.push(opt);
+          }
+        });
+        reqSelect.selectedOptions = opts;
+      }
+      if (excSelect) {
+        const opts = [];
+        Array.from(excSelect.children || []).forEach(opt => {
+          if (opt && opt.value) {
+            opt.selected = excludeSet.has(opt.value);
+            if (opt.selected) opts.push(opt);
+          }
+        });
+        excSelect.selectedOptions = opts;
+      }
+
+      this.refreshCockpitChips(p);
+    },
+
+    clearCockpitSelections(prefix = "", type) {
+      const p = prefix || "";
+      if (!this._cockpitSelections || !this._cockpitSelections[p]) return;
+      const { require: requireSet, exclude: excludeSet } = this._cockpitSelections[p];
+      const reqSelect = el(p + "cockpit-require-agents");
+      const excSelect = el(p + "cockpit-exclude-agents");
+
+      if (!type || type === "require") {
+        requireSet.clear();
+        if (reqSelect) {
+          Array.from(reqSelect.children || []).forEach(opt => { if (opt) opt.selected = false; });
+          reqSelect.selectedOptions = [];
+        }
+      }
+      if (!type || type === "exclude") {
+        excludeSet.clear();
+        if (excSelect) {
+          Array.from(excSelect.children || []).forEach(opt => { if (opt) opt.selected = false; });
+          excSelect.selectedOptions = [];
+        }
+      }
+      this.refreshCockpitChips(p);
     },
 
     toggleSquadCockpit(prefix = "") {
@@ -1535,8 +1729,9 @@
       const reqSelect = el(p + "cockpit-require-agents");
       const excSelect = el(p + "cockpit-exclude-agents");
       const directive = textEl?.value?.trim() || "";
-      const requireAgents = reqSelect ? Array.from(reqSelect.selectedOptions).map(o => o.value) : [];
-      const excludeAgents = excSelect ? Array.from(excSelect.selectedOptions).map(o => o.value) : [];
+      const state = this._cockpitSelections && this._cockpitSelections[p];
+      const requireAgents = state?.require ? Array.from(state.require) : (reqSelect ? Array.from(reqSelect.selectedOptions || []).map(o => o.value) : []);
+      const excludeAgents = state?.exclude ? Array.from(state.exclude) : (excSelect ? Array.from(excSelect.selectedOptions || []).map(o => o.value) : []);
 
       if (!directive && !requireAgents.length && !excludeAgents.length) {
         alert("请输入指令说明或选择强制/严禁派发的智能体！");
@@ -1549,6 +1744,7 @@
           exclude_agents: excludeAgents,
         });
         if (textEl) textEl.value = "";
+        this.clearCockpitSelections(prefix);
         const body = el(p + "ma-squad-cockpit-body");
         const icon = el(p + "icon-squad-cockpit-toggle");
         if (body) {

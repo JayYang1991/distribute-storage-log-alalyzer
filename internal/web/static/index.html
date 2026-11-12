@@ -1755,14 +1755,22 @@
                 <div id="ma-squad-cockpit-body" class="card-body" style="padding: 12px;" hidden>
                   <!-- 队长调度强指令面板 -->
                   <div id="cockpit-pane-directive">
-                    <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
-                      <div>
-                        <label style="font-size: 11.5px; color: var(--text-muted); display: block; margin-bottom: 2px;">强制必须派发专家 (可多选):</label>
-                        <select id="cockpit-require-agents" class="form-control" multiple style="height: 52px; font-size: 11.5px; padding: 2px 4px;"></select>
+                    <div class="cockpit-expert-selector-grid">
+                      <div class="cockpit-expert-col">
+                        <div class="cockpit-col-header">
+                          <span class="cockpit-col-title">🎯 强制必须派发专家 <span class="cockpit-col-hint">(下一轮必调)</span></span>
+                          <button type="button" class="cockpit-clear-btn" onclick="app.clearCockpitSelections('', 'require')" title="清空强制必派勾选">清空</button>
+                        </div>
+                        <div id="cockpit-require-agents-group" class="cockpit-chip-group" role="group" aria-label="强制必须派发专家"></div>
+                        <select id="cockpit-require-agents" class="form-control" multiple style="display: none;"></select>
                       </div>
-                      <div>
-                        <label style="font-size: 11.5px; color: var(--text-muted); display: block; margin-bottom: 2px;">严禁派发专家 (可多选):</label>
-                        <select id="cockpit-exclude-agents" class="form-control" multiple style="height: 52px; font-size: 11.5px; padding: 2px 4px;"></select>
+                      <div class="cockpit-expert-col">
+                        <div class="cockpit-col-header">
+                          <span class="cockpit-col-title">🚫 严禁派发专家 <span class="cockpit-col-hint">(下一轮严禁调用)</span></span>
+                          <button type="button" class="cockpit-clear-btn" onclick="app.clearCockpitSelections('', 'exclude')" title="清空严禁派发勾选">清空</button>
+                        </div>
+                        <div id="cockpit-exclude-agents-group" class="cockpit-chip-group" role="group" aria-label="严禁派发专家"></div>
+                        <select id="cockpit-exclude-agents" class="form-control" multiple style="display: none;"></select>
                       </div>
                     </div>
                     <div style="display: flex; gap: 8px; align-items: center;">
@@ -3456,7 +3464,6 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
-                <select id="ma-view" class="form-control" style="width: 95px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
                 <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" style="display: none;">停止任务</button>
               </div>
             </div>
@@ -3554,14 +3561,22 @@
               <div id="wb-ma-squad-cockpit-body" class="card-body" style="padding: 12px;" hidden>
                 <!-- 队长调度强指令面板 -->
                 <div id="wb-cockpit-pane-directive">
-                  <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 8px;">
-                    <div>
-                      <label style="font-size: 11.5px; color: var(--text-muted); display: block; margin-bottom: 2px;">强制必须派发专家 (可多选):</label>
-                      <select id="wb-cockpit-require-agents" class="form-control" multiple style="height: 52px; font-size: 11.5px; padding: 2px 4px;"></select>
+                  <div class="cockpit-expert-selector-grid">
+                    <div class="cockpit-expert-col">
+                      <div class="cockpit-col-header">
+                        <span class="cockpit-col-title">🎯 强制必须派发专家 <span class="cockpit-col-hint">(下一轮必调)</span></span>
+                        <button type="button" class="cockpit-clear-btn" onclick="app.clearCockpitSelections('wb-', 'require')" title="清空强制必派勾选">清空</button>
+                      </div>
+                      <div id="wb-cockpit-require-agents-group" class="cockpit-chip-group" role="group" aria-label="强制必须派发专家"></div>
+                      <select id="wb-cockpit-require-agents" class="form-control" multiple style="display: none;"></select>
                     </div>
-                    <div>
-                      <label style="font-size: 11.5px; color: var(--text-muted); display: block; margin-bottom: 2px;">严禁派发专家 (可多选):</label>
-                      <select id="wb-cockpit-exclude-agents" class="form-control" multiple style="height: 52px; font-size: 11.5px; padding: 2px 4px;"></select>
+                    <div class="cockpit-expert-col">
+                      <div class="cockpit-col-header">
+                        <span class="cockpit-col-title">🚫 严禁派发专家 <span class="cockpit-col-hint">(下一轮严禁调用)</span></span>
+                        <button type="button" class="cockpit-clear-btn" onclick="app.clearCockpitSelections('wb-', 'exclude')" title="清空严禁派发勾选">清空</button>
+                      </div>
+                      <div id="wb-cockpit-exclude-agents-group" class="cockpit-chip-group" role="group" aria-label="严禁派发专家"></div>
+                      <select id="wb-cockpit-exclude-agents" class="form-control" multiple style="display: none;"></select>
                     </div>
                   </div>
                   <div style="display: flex; gap: 8px; align-items: center;">
@@ -3673,6 +3688,10 @@
                   <span id="ma-issue-count-badge" class="ma-badge-pill" style="background: rgba(99, 102, 241, 0.1); color: #6366f1;">0 个任务</span>
                 </div>
                 <div style="display: flex; gap: 8px; align-items: center;">
+                  <label style="font-size: 11px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px; margin: 0;" onclick="event.stopPropagation()">
+                    <span>视图:</span>
+                    <select id="ma-view" class="form-control" style="width: 82px; font-size: 11px; padding: 2px 6px; height: 24px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
+                  </label>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-issues-panel" onclick="event.stopPropagation(); app.toggleIssuesPanel()" style="padding: 2px 8px; font-size: 11px;">收起看板</button>
                 </div>
               </div>

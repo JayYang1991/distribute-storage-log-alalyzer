@@ -15,11 +15,15 @@ async function run() {
   assert.ok(html.includes('id="cockpit-directives-history"'), 'index.html 必须包含 cockpit-directives-history 指令历史容器');
   assert.ok(html.includes('id="cockpit-require-agents"'), 'index.html 必须包含 cockpit-require-agents 多选框');
   assert.ok(html.includes('id="cockpit-exclude-agents"'), 'index.html 必须包含 cockpit-exclude-agents 多选框');
+  assert.ok(html.includes('id="cockpit-require-agents-group"'), 'index.html 必须包含 cockpit-require-agents-group 勾选卡片容器');
+  assert.ok(html.includes('id="cockpit-exclude-agents-group"'), 'index.html 必须包含 cockpit-exclude-agents-group 勾选卡片容器');
 
   // 工作台指挥舱与验收导航按钮
   assert.ok(html.includes('id="wb-ma-squad-command-cockpit"'), 'index.html 必须包含工作台专用 wb-ma-squad-command-cockpit 容器');
   assert.ok(html.includes('id="wb-cockpit-pane-directive"'), 'index.html 必须包含工作台专用 wb-cockpit-pane-directive 面板');
   assert.ok(html.includes('id="wb-cockpit-pane-inject"'), 'index.html 必须包含工作台专用 wb-cockpit-pane-inject 面板');
+  assert.ok(html.includes('id="wb-cockpit-require-agents-group"'), 'index.html 必须包含工作台专用 wb-cockpit-require-agents-group 勾选卡片容器');
+  assert.ok(html.includes('id="wb-cockpit-exclude-agents-group"'), 'index.html 必须包含工作台专用 wb-cockpit-exclude-agents-group 勾选卡片容器');
   assert.ok(html.includes('id="btn-quick-acceptance"'), 'index.html 必须包含快速跳转验收标准按钮 btn-quick-acceptance');
   assert.ok(html.includes('id="ma-squad-detail-acceptance-card"'), 'index.html 必须包含主页面详情验收卡片 ma-squad-detail-acceptance-card');
 
@@ -29,6 +33,9 @@ async function run() {
   assert.ok(css.includes('#ma-issues-body'), 'style.css 必须包含 #ma-issues-body 样式规则');
   assert.ok(css.includes('min-height: 180px'), 'style.css 必须为 #ma-issues-body 设置保底 min-height 避免纵向挤压坍塌');
   assert.ok(css.includes('squad-command-cockpit'), 'style.css 必须定义 squad-command-cockpit HUD 紧凑样式');
+  assert.ok(css.includes('cockpit-expert-selector-grid'), 'style.css 必须定义 cockpit-expert-selector-grid 响应式网格样式');
+  assert.ok(css.includes('cockpit-chip-group'), 'style.css 必须定义 cockpit-chip-group 自适应流式容器样式');
+  assert.ok(css.includes('cockpit-chip'), 'style.css 必须定义 cockpit-chip 勾选卡片样式');
 
   // 2. 模拟 DOM 环境验证 squads.js 交互
   const elements = new Map();
@@ -40,16 +47,31 @@ async function run() {
       this.innerHTML = '';
       this.style = {};
       this.hidden = false;
+      this._className = '';
       this.classes = new Set();
       this.classList = {
-        add: (...cls) => cls.forEach(c => this.classes.add(c)),
-        remove: (...cls) => cls.forEach(c => this.classes.delete(c)),
+        add: (...cls) => cls.forEach(c => { this.classes.add(c); this._className = Array.from(this.classes).join(' '); }),
+        remove: (...cls) => cls.forEach(c => { this.classes.delete(c); this._className = Array.from(this.classes).join(' '); }),
         contains: (c) => this.classes.has(c),
       };
       this.children = [];
       this.selectedOptions = [];
+      this.attributes = new Map();
+    }
+    get className() { return this._className; }
+    set className(val) {
+      this._className = val || '';
+      this.classes.clear();
+      (this._className).split(/\s+/).filter(Boolean).forEach(c => this.classes.add(c));
     }
     focus() {}
+    setAttribute(k, v) {
+      this.attributes.set(k, v);
+      this[k] = v;
+    }
+    getAttribute(k) {
+      return this.attributes.get(k);
+    }
     append(...nodes) {
       nodes.forEach(n => this.children.push(n));
     }
@@ -116,6 +138,9 @@ async function run() {
   assert.equal(typeof app.submitInjectStage, 'function', 'app 必须导出 submitInjectStage');
   assert.equal(typeof app.promptSteerStage, 'function', 'app 必须导出 promptSteerStage');
   assert.equal(typeof app.renderSquadCockpit, 'function', 'app 必须导出 renderSquadCockpit');
+  assert.equal(typeof app.refreshCockpitChips, 'function', 'app 必须导出 refreshCockpitChips');
+  assert.equal(typeof app.toggleCockpitAgent, 'function', 'app 必须导出 toggleCockpitAgent');
+  assert.equal(typeof app.clearCockpitSelections, 'function', 'app 必须导出 clearCockpitSelections');
 
   // 3. 测试 renderSquadCockpit
   const mockJob = {
@@ -149,6 +174,40 @@ async function run() {
   // 下拉选项填充测试
   const injSelect = getEl('cockpit-inject-agent');
   assert.equal(injSelect.children.length, 2, '插单专家选项应过滤掉队长，仅保留其余 2 位专家');
+
+  // 3.1 验证专家勾选卡片矩阵 (Chip Checkboxes) 渲染与互斥联动
+  const reqGroup = getEl('cockpit-require-agents-group');
+  const excGroup = getEl('cockpit-exclude-agents-group');
+  assert.equal(reqGroup.children.length, 3, '强制必须派发专家芯片容器应渲染全部 3 位小队成员');
+  assert.equal(excGroup.children.length, 3, '严禁派发专家芯片容器应渲染全部 3 位小队成员');
+
+  // 测试点击必选 worker_net
+  app.toggleCockpitAgent('', 'require', 'worker_net');
+  assert.equal(app._cockpitSelections[''].require.has('worker_net'), true, 'worker_net 应被加入强制必选集合');
+  assert.equal(app._cockpitSelections[''].exclude.has('worker_net'), false, 'worker_net 不应在严禁派发集合中');
+
+  // 检查隐藏 select 同步
+  const reqSel = getEl('cockpit-require-agents');
+  assert.ok(reqSel.selectedOptions.some(o => o.value === 'worker_net'), '隐藏 reqSelect 必须同步选中 worker_net');
+
+  // 验证右侧严禁派发中 worker_net 的互斥禁用状态
+  const excChips = excGroup.children;
+  const excNetChip = excChips.find(c => c.getAttribute('data-agent-id') === 'worker_net');
+  assert.ok(excNetChip, '严禁派发列表中应包含 worker_net 芯片');
+  assert.equal(excNetChip.classList.contains('disabled-by-conflict'), true, '由于已在必选勾选，右侧 worker_net 芯片必须呈现 disabled-by-conflict 禁用态');
+
+  // 测试互斥自愈：如果用户在严禁派发中勾选 worker_net，应自动将其从必选中移除
+  app.toggleCockpitAgent('', 'exclude', 'worker_net');
+  assert.equal(app._cockpitSelections[''].exclude.has('worker_net'), true, 'worker_net 应转入严禁派发集合');
+  assert.equal(app._cockpitSelections[''].require.has('worker_net'), false, 'worker_net 必须从必选集合中互斥移除');
+  const reqNetChip = reqGroup.children.find(c => c.getAttribute('data-agent-id') === 'worker_net');
+  assert.equal(reqNetChip.classList.contains('disabled-by-conflict'), true, '左侧 worker_net 芯片必须呈现 disabled-by-conflict 禁用态');
+
+  // 验证清空功能
+  app.clearCockpitSelections('', 'exclude');
+  assert.equal(app._cockpitSelections[''].exclude.has('worker_net'), false, '清空后 exclude 集合应为空');
+  const reqNetChipAfterClear = reqGroup.children.find(c => c.getAttribute('data-agent-id') === 'worker_net');
+  assert.equal(reqNetChipAfterClear.classList.contains('disabled-by-conflict'), false, '清空冲突项后，左侧禁用态必须自动解除');
 
   // 4. 测试 switchCockpitTab
   app.switchCockpitTab('inject');
@@ -251,19 +310,23 @@ async function run() {
   assert.equal(getEl('cockpit-pane-inject').hidden, false, '插单面板应展开显示');
   assert.equal(getEl('btn-cockpit-tab-inject').classList.contains('active'), true, '插单按钮应置为 active');
 
-  // 8.6 验证提交指令后自动收起 Body 避免挤压下方看板
+  // 8.6 验证提交指令后自动收起 Body 避免挤压下方看板，并自愈清空已选专家
   app.squadTaskID = 'generic-task-1';
   getEl('cockpit-directive-text').value = '必须先执行网络排查';
+  app.toggleCockpitAgent('', 'require', 'worker_1');
+  assert.equal(app._cockpitSelections[''].require.has('worker_1'), true, '提交前应已勾选 worker_1');
   let directiveSubmitted = false;
   app.multiAgentRequest = async (url, method, body) => {
     if (url.includes('leader-directive')) {
       directiveSubmitted = true;
+      assert.ok(body.require_agents && body.require_agents.includes('worker_1'), '提交 payload 应包含 worker_1');
       return { ok: true };
     }
     return genericJob;
   };
   await app.submitLeaderDirective();
   assert.equal(directiveSubmitted, true, '指令应已通过 API 提交');
+  assert.equal(app._cockpitSelections[''].require.has('worker_1'), false, '提交指令成功后，强制必派勾选必须自动清空，杜绝脏状态残留');
   assert.equal(cockpitBody.hidden, true, '下发强指令成功后，指挥舱主体必须自动收起以释放垂直空间');
 
   // 8.7 验证人工插单提交后也自动收起 Body
