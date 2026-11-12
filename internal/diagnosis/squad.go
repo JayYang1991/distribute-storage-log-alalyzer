@@ -1094,8 +1094,8 @@ func AddSquadLeaderDirective(j *model.DiagnosisJob, directive string, requireAge
 	if j.Kind != "squad" {
 		return nil, errors.New("仅小队任务支持添加队长调度指令")
 	}
-	if len(j.Issues) == 0 || (j.Issues[0].Status != "in_progress" && j.Issues[0].Status != "blocked") {
-		return nil, errors.New("小队任务未处于活跃状态，无法添加调度指令")
+	if len(j.Issues) == 0 || j.Issues[0].Status == "cancelled" {
+		return nil, errors.New("小队任务已取消，无法添加调度指令")
 	}
 	directive = strings.TrimSpace(directive)
 	if directive == "" && len(requireAgents) == 0 && len(excludeAgents) == 0 && len(requireComponents) == 0 {
@@ -1162,8 +1162,8 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 	if j.Kind != "squad" {
 		return nil, errors.New("仅小队任务支持人工直接插单")
 	}
-	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
-		return nil, errors.New("小队任务当前未处于运行状态，无法插单")
+	if len(j.Issues) == 0 || j.Issues[0].Status == "cancelled" {
+		return nil, errors.New("小队任务已取消，无法插单")
 	}
 	req.AgentID = strings.TrimSpace(req.AgentID)
 	if req.AgentID == "" || !containsString(j.Squad.MemberIDs, req.AgentID) {
@@ -1185,7 +1185,7 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 		req.WindowStart = j.WindowStart
 		req.WindowEnd = j.WindowEnd
 	}
-	if len(j.Issues)+1 > maxSquadIssues {
+	if len(j.Issues)+2 > maxSquadIssues {
 		return nil, errors.New("小队总阶段数已达系统上限 (96)")
 	}
 	for _, id := range req.ArtifactIssueIDs {
@@ -1215,6 +1215,14 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 		author = "admin"
 	}
 
+	// 若主任务处于非活跃运行态 (如 blocked, done, failed)，自动唤醒为 in_progress
+	if j.Issues[0].Status != "in_progress" {
+		j.Issues[0].Status = "in_progress"
+		j.Issues[0].Phase = "squad_workflow"
+		j.Issues[0].Error = ""
+	}
+	j.CreatedAt = now
+
 	childID := ID("issue-")
 	child := model.DiagnosisIssue{
 		ID:               childID,
@@ -1242,11 +1250,27 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 			break
 		}
 	}
+	j.Issues = append(j.Issues, child)
 	if waitingLeader != nil {
 		waitingLeader.Dependencies = append(waitingLeader.Dependencies, childID)
+	} else {
+		// 当前无等待中的队长（例如流程此前已 blocked 或已 done 结案），自动配套追加后置队长复核阶段
+		reviewLeader := model.DiagnosisIssue{
+			ID:           ID("issue-"),
+			ParentID:     j.Issues[0].ID,
+			Kind:         "squad_leader",
+			Title:        "复核追问/插单阶段结果并继续推进",
+			Question:     fmt.Sprintf("人工专家 [%s] 注入了追问/插单阶段 [%s]，请复核其执行报告并依据验收标准决定继续深入定位或更新最终交付结论。", author, req.Title),
+			AgentID:      j.Squad.LeaderAgentID,
+			Status:       "todo",
+			Phase:        "waiting_members",
+			QueuedAt:     now,
+			Dependencies: []string{childID},
+		}
+		j.Issues = append(j.Issues, reviewLeader)
+		j.Issues[0].Phase = "waiting_members"
 	}
 
-	j.Issues = append(j.Issues, child)
 	squadMessage(j, j.Issues[0].ID, child.ID, child.ID, j.Squad.LeaderAgentID, author, "dispatch", fmt.Sprintf("【人工专家直接指派】%s\n%s", req.Title, req.Instructions), now)
 	Event(j, child.ID, "squad.stage_injected", fmt.Sprintf("人工专家 [%s] 针对 %s 直接插入阶段任务: %s", author, req.AgentID, req.Title))
 	RefreshSquadReportHierarchy(j)
@@ -1258,12 +1282,12 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 	if j.Kind != "squad" {
 		return errors.New("仅小队任务支持阶段纠偏与追加命令")
 	}
+	if len(j.Issues) == 0 || j.Issues[0].Status == "cancelled" {
+		return errors.New("小队任务已取消，无法执行追问或纠偏")
+	}
 	target := Issue(j, stageID)
 	if target == nil {
 		return errors.New("指定阶段未找到")
-	}
-	if target.Kind != "squad_member" {
-		return errors.New("仅支持对专家成员阶段进行指令纠偏")
 	}
 	guidance = strings.TrimSpace(guidance)
 	if guidance == "" {
@@ -1276,6 +1300,58 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 		author = "admin"
 	}
 
+	// 场景 A：针对 root 或 squad_leader 节点发起追问/纠偏
+	if target.Kind == "root" || target.Kind == "squad_leader" {
+		if target.Kind == "squad_leader" && target.Status == "todo" {
+			target.Question += fmt.Sprintf("\n\n【人工专家补充追问/指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+		} else {
+			// 唤醒主任务并追加新一轮队长协调节点（或挂入已有的 waiting_members 队长）
+			if j.Issues[0].Status != "in_progress" {
+				j.Issues[0].Status = "in_progress"
+				j.Issues[0].Phase = "resumed"
+				j.Issues[0].Error = ""
+			}
+			j.CreatedAt = now
+			var waitingLeader *model.DiagnosisIssue
+			for n := len(j.Issues) - 1; n >= 0; n-- {
+				if j.Issues[n].Kind == "squad_leader" && (j.Issues[n].Phase == "waiting_members" || j.Issues[n].Status == "todo") {
+					waitingLeader = &j.Issues[n]
+					break
+				}
+			}
+			if waitingLeader != nil {
+				waitingLeader.Question += fmt.Sprintf("\n\n【人工专家补充追问/指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+			} else {
+				if len(j.Issues)+1 > maxSquadIssues {
+					return errors.New("小队总阶段数已达系统上限 (96)")
+				}
+				j.Issues = append(j.Issues, model.DiagnosisIssue{
+					ID:       ID("issue-"),
+					ParentID: j.Issues[0].ID,
+					Kind:     "squad_leader",
+					Title:    "根据人工追问继续深入排查",
+					Question: guidance,
+					AgentID:  j.Squad.LeaderAgentID,
+					Status:   "todo",
+					Phase:    "queued",
+					QueuedAt: now,
+				})
+			}
+		}
+		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
+			ID:        ID("guidance-"),
+			Author:    author,
+			IssueID:   target.ID,
+			Content:   guidance,
+			CreatedAt: now,
+		})
+		squadMessage(j, j.Issues[0].ID, target.ID, target.ID, "", author, "comment", "追加追问指令："+guidance, now)
+		Event(j, target.ID, "squad.stage_steered", fmt.Sprintf("人工专家 [%s] 针对 [%s] 下达了深入追问指令", author, target.Title))
+		RefreshSquadReportHierarchy(j)
+		return nil
+	}
+
+	// 场景 B：针对 squad_member 专家阶段发起纠偏或追问
 	switch target.Status {
 	case "todo":
 		target.Question += fmt.Sprintf("\n\n【人工专家补充命令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
@@ -1325,8 +1401,8 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 		Event(j, target.ID, "squad.stage_steered", fmt.Sprintf("人工专家 [%s] 向正在执行的阶段 [%s] 注入在航指令", author, target.Title))
 		return nil
 
-	case "done", "failed":
-		// 已完成或失败的阶段：派生一个带有前序报告引用的新专家任务，并挂载到当前 waiting_members
+	case "done", "failed", "blocked":
+		// 已完成、失败或受阻的阶段：派生一个带有前序报告引用的新专家任务，并挂载到当前 waiting_members
 		req := model.SquadInjectStageRequest{
 			AgentID:          target.AgentID,
 			Component:        target.Component,
@@ -1337,7 +1413,7 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 			ArtifactIssueIDs: []string{target.ID},
 			Author:           author,
 		}
-		if target.Status != "done" {
+		if target.Status != "done" || target.Result == nil || target.Result.Report == "" {
 			req.ArtifactIssueIDs = nil
 		}
 		_, err := InjectSquadStage(j, req, now)

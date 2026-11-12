@@ -1347,12 +1347,12 @@
           actionRow.append(button("🔄 重试此阶段", async () => { await this.retrySquadStage(issue.id); }));
           hasAction = true;
         }
-        if (issue.kind === "squad_member" && ["in_progress", "todo"].includes(issue.status)) {
+        if (["in_progress", "todo"].includes(issue.status) && issue.kind !== "root") {
           const btnSteer = button("⚡ 补充命令/纠偏", () => this.promptSteerStage(issue.id, issue.title, issue.status === "in_progress"));
           btnSteer.className = "btn btn-secondary btn-xs";
           actionRow.append(btnSteer);
           hasAction = true;
-        } else if (issue.kind === "squad_member" && issue.status === "done") {
+        } else if (["done", "blocked", "failed"].includes(issue.status)) {
           const btnFollow = button("➕ 追加追问任务", () => this.promptSteerStage(issue.id, issue.title, false));
           btnFollow.className = "btn btn-secondary btn-xs";
           actionRow.append(btnFollow);
@@ -1381,8 +1381,8 @@
       }
       const root = job.issues && job.issues[0];
       const taskStatus = root?.status || job.status || "in_progress";
-      const isTerminal = ["done", "failed", "cancelled"].includes(taskStatus);
-      const canManage = this.canManageSquadTask(job) && !isTerminal;
+      const isCancelled = taskStatus === "cancelled";
+      const canManage = this.canManageSquadTask(job) && !isCancelled;
       const directives = job.squad_directives || [];
       const hasDirectives = directives.length > 0;
 

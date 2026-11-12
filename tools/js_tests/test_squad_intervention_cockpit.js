@@ -47,12 +47,23 @@ async function run() {
       this.innerHTML = '';
       this.style = {};
       this.hidden = false;
+      this.dataset = {};
       this._className = '';
       this.classes = new Set();
       this.classList = {
         add: (...cls) => cls.forEach(c => { this.classes.add(c); this._className = Array.from(this.classes).join(' '); }),
         remove: (...cls) => cls.forEach(c => { this.classes.delete(c); this._className = Array.from(this.classes).join(' '); }),
         contains: (c) => this.classes.has(c),
+        toggle: (c, force) => {
+          const shouldAdd = typeof force === 'boolean' ? force : !this.classes.has(c);
+          if (shouldAdd) {
+            this.classes.add(c);
+          } else {
+            this.classes.delete(c);
+          }
+          this._className = Array.from(this.classes).join(' ');
+          return shouldAdd;
+        },
       };
       this.children = [];
       this.selectedOptions = [];
@@ -381,6 +392,72 @@ async function run() {
   };
   await app.selectSquadTask('task-summary-only');
   assert.equal(fetchCalled, true, 'selectSquadTask 必须向后端请求完整任务详情');
+
+  // 10. 专项回归：小队全状态 (done, blocked, failed) 下指挥舱可见性与任务树/看板追问按钮
+  // 10.1 验证 renderSquadCockpit 在 done, blocked, failed 下保持可见
+  ['done', 'blocked', 'failed'].forEach(status => {
+    const jobWithStatus = {
+      ...genericJob,
+      status: status,
+      issues: [{ id: 'root', kind: 'root', status: status }]
+    };
+    app.renderSquadCockpit(jobWithStatus);
+    assert.equal(cockpit.hidden, false, `小队在 ${status} 状态下指挥舱必须可见，允许 SRE 继续插单或干预`);
+    assert.equal(getEl('cockpit-tabs-bar').style.display, 'inline-flex', `小队在 ${status} 状态下指挥舱操作栏必须为 inline-flex`);
+  });
+
+  // 10.2 验证 renderSquadTask 在 done, blocked, failed 阶段上均渲染 ➕ 追加追问任务
+  const jobWithStages = {
+    ...genericJob,
+    status: 'done',
+    issues: [
+      { id: 'root', kind: 'root', status: 'done' },
+      { id: 'leader-1', kind: 'squad_leader', agent_id: 'leader', title: '首轮总结', status: 'done' },
+      { id: 'worker-blocked', kind: 'squad_member', agent_id: 'worker_1', title: '网络排查', status: 'blocked', error: '采集受阻' },
+      { id: 'worker-failed', kind: 'squad_member', agent_id: 'worker_1', title: '存储排查', status: 'failed', error: '超时' }
+    ]
+  };
+  app.renderSquadTask(jobWithStages);
+  const renderedCards = getEl('ma-squad-task-stages').children;
+  assert.equal(renderedCards.length, 3, '应渲染 3 个非 root 阶段卡片');
+  renderedCards.forEach(card => {
+    const actionRows = card.children.filter(c => c.className === 'ma-actions');
+    assert.ok(actionRows.length > 0, '每个阶段卡片应有操作栏');
+    const followBtns = actionRows[0].children.filter(b => b.textContent && b.textContent.includes('追加追问任务'));
+    assert.ok(followBtns.length > 0, '已完成、受阻或失败的阶段卡片必须包含 ➕ 追加追问任务 按钮');
+  });
+
+  // 10.3 验证 multi_agent.js 任务树与看板卡片渲染 ➕ 追问 按钮
+  const multiAgentJs = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8');
+  vm.runInContext(multiAgentJs, sandbox);
+  app.multiAgentJob = jobWithStages;
+
+  // 测试看板视图下的卡片
+  getEl('ma-view').value = 'board';
+  app.renderMultiAgentJob();
+  const boardEl = getEl('ma-issues');
+  const findButtonsByText = (node, txt) => {
+    let res = [];
+    if (node && typeof node.textContent === 'string' && node.textContent.includes(txt)) res.push(node);
+    (node?.children || []).forEach(child => { res = res.concat(findButtonsByText(child, txt)); });
+    return res;
+  };
+  const boardFollowBtns = findButtonsByText(boardEl, '➕ 追问');
+  assert.ok(boardFollowBtns.length >= 3, `看板中处于 done/blocked/failed 的阶段卡片必须展示 ➕ 追问 按钮 (实际找到: ${boardFollowBtns.length})`);
+
+  // 测试任务树视图下的卡片
+  getEl('ma-view').value = 'tree';
+  app.renderMultiAgentJob();
+  const treeEl = getEl('ma-issues');
+  const treeFollowBtns = findButtonsByText(treeEl, '➕ 追问');
+  assert.ok(treeFollowBtns.length >= 3, `任务树中处于 done/blocked/failed 的阶段卡片必须展示 ➕ 追问 按钮 (实际找到: ${treeFollowBtns.length})`);
+
+  // 10.4 验证检视器头部 ma-selected-issue-badges 渲染 ➕ 追加追问任务
+  app.multiAgentDetailID = 'leader-1';
+  app.renderMultiAgentDetail(true);
+  const inspectorBadges = getEl('ma-selected-issue-badges');
+  const detailFollowBtns = findButtonsByText(inspectorBadges, '➕ 追加追问任务');
+  assert.ok(detailFollowBtns.length > 0, '已完成阶段在检视器头部必须展示 ➕ 追加追问任务 按钮');
 
   console.log('✔ [test_squad_intervention_cockpit.js] 全部前端指挥舱与交互用例 100% 通过！');
 }

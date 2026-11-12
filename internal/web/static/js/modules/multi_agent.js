@@ -3082,8 +3082,9 @@
           sub.append(runSpan);
         }
 
-        if (job.kind === "squad" && issue.kind === "squad_member") {
-          if (["in_progress", "todo"].includes(issue.status)) {
+        const isSquad = job.kind === "squad" || Boolean(job.squad);
+        if (isSquad) {
+          if (["in_progress", "todo"].includes(issue.status) && issue.kind !== "root") {
             const steerBtn = document.createElement("button");
             steerBtn.type = "button";
             steerBtn.className = "btn btn-secondary btn-xs";
@@ -3100,7 +3101,7 @@
               }
             };
             sub.append(steerBtn);
-          } else if (issue.status === "done") {
+          } else if (["done", "blocked", "failed"].includes(issue.status)) {
             const followBtn = document.createElement("button");
             followBtn.type = "button";
             followBtn.className = "btn btn-secondary btn-xs";
@@ -3108,7 +3109,7 @@
             followBtn.style.fontSize = "10.5px";
             followBtn.style.marginLeft = "auto";
             followBtn.style.marginRight = "4px";
-            followBtn.title = "对已完成阶段追加追问与排查指令";
+            followBtn.title = "对当前阶段追加追问与排查指令";
             followBtn.textContent = "➕ 追问";
             followBtn.onclick = (e) => {
               e.stopPropagation();
@@ -3125,7 +3126,7 @@
         injectBtn.className = "btn btn-secondary btn-xs";
         injectBtn.style.padding = "1px 6px";
         injectBtn.style.fontSize = "10.5px";
-        if (!(job.kind === "squad" && issue.kind === "squad_member")) {
+        if (!isSquad) {
           injectBtn.style.marginLeft = "auto";
         }
         injectBtn.title = job.kind === "squad" ? "针对当前阶段补充讨论" : "针对此任务快速注入专家线索到协同输入框";
@@ -3732,8 +3733,9 @@
           badgesEl.append(injTag);
         }
 
-        if (job.kind === "squad" && issue.kind === "squad_member") {
-          if (["in_progress", "todo"].includes(issue.status)) {
+        const isSquad = job.kind === "squad" || Boolean(job.squad);
+        if (isSquad) {
+          if (["in_progress", "todo"].includes(issue.status) && issue.kind !== "root") {
             const steerBtn = document.createElement("button");
             steerBtn.className = "btn btn-secondary btn-xs";
             steerBtn.style.fontSize = "11px";
@@ -3744,7 +3746,7 @@
               }
             };
             badgesEl.append(steerBtn);
-          } else if (issue.status === "done") {
+          } else if (["done", "blocked", "failed"].includes(issue.status)) {
             const followBtn = document.createElement("button");
             followBtn.className = "btn btn-secondary btn-xs";
             followBtn.style.fontSize = "11px";

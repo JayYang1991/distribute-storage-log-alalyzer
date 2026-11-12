@@ -284,3 +284,132 @@ func TestSteerSquadStage_TodoInProgressAndDone(t *testing.T) {
 		t.Fatalf("expected derived stage to inherit artifact issue-done-1, got %v", lastIssue.ArtifactIssueIDs)
 	}
 }
+
+func TestSquadInjectAndSteer_BlockedAndDoneJob(t *testing.T) {
+	now := time.Now().UTC()
+
+	// 1. 测试在小队 blocked (阻塞) 状态下直接向专家插单
+	jobBlocked := newTestInterventionJob()
+	jobBlocked.Issues[0].Status = "blocked"
+	jobBlocked.Issues[0].Phase = "human_input_required"
+	jobBlocked.Issues[0].Error = "缺少关键日志权限，排查受阻"
+	jobBlocked.Issues[1].Status = "done"
+	jobBlocked.Issues[1].Phase = "completed"
+
+	req := model.SquadInjectStageRequest{
+		AgentID:      "network_expert",
+		Component:    "network",
+		Title:        "受阻状态下强制网络深入抓包",
+		Instructions: "请执行抓包并验证丢包情况",
+		Author:       "sre_operator",
+	}
+	injected, err := InjectSquadStage(jobBlocked, req, now)
+	if err != nil {
+		t.Fatalf("InjectSquadStage on blocked job failed: %v", err)
+	}
+	// 验证主任务自动解阻唤醒为 in_progress
+	if jobBlocked.Issues[0].Status != "in_progress" || jobBlocked.Issues[0].Error != "" {
+		t.Fatalf("expected job unblocked to in_progress with cleared error, got status=%s err=%s", jobBlocked.Issues[0].Status, jobBlocked.Issues[0].Error)
+	}
+	if injected.AgentID != "network_expert" || injected.InjectedBy != "sre_operator" {
+		t.Fatalf("unexpected injected stage: %+v", injected)
+	}
+	// 验证由于之前没有 waiting 队长，系统自动配套生成了后续的 squad_leader 复核节点
+	lastLeader := jobBlocked.Issues[len(jobBlocked.Issues)-1]
+	if lastLeader.Kind != "squad_leader" || lastLeader.Phase != "waiting_members" || len(lastLeader.Dependencies) != 1 || lastLeader.Dependencies[0] != injected.ID {
+		t.Fatalf("expected auto-appended review leader depending on injected child, got: %+v", lastLeader)
+	}
+
+	// 2. 测试在小队已交付 (done) 状态下向专家插单
+	jobDone := newTestInterventionJob()
+	jobDone.Issues[0].Status = "done"
+	jobDone.Issues[0].Phase = "delivered"
+	jobDone.Issues[1].Status = "done"
+	jobDone.Issues[1].Phase = "completed"
+
+	req2 := model.SquadInjectStageRequest{
+		AgentID:      "storage_expert",
+		Component:    "storage",
+		Title:        "交付后补充验证存储慢请求",
+		Instructions: "请复查 osd slow requests",
+		Author:       "sre_lead",
+	}
+	injected2, err := InjectSquadStage(jobDone, req2, now)
+	if err != nil {
+		t.Fatalf("InjectSquadStage on done job failed: %v", err)
+	}
+	// 验证主任务从 done 唤醒为 in_progress
+	if jobDone.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected done job awakened to in_progress, got %s", jobDone.Issues[0].Status)
+	}
+	// 验证配套追加了后置队长复核
+	reviewLeaderDone := jobDone.Issues[len(jobDone.Issues)-1]
+	if reviewLeaderDone.Kind != "squad_leader" || len(reviewLeaderDone.Dependencies) != 1 || reviewLeaderDone.Dependencies[0] != injected2.ID {
+		t.Fatalf("expected review leader for done job injection, got: %+v", reviewLeaderDone)
+	}
+
+	// 3. 测试对已完成小队的队长 (squad_leader) 和 root 发起追问 (SteerSquadStage)
+	jobSteerDone := newTestInterventionJob()
+	jobSteerDone.Issues[0].Status = "done"
+	jobSteerDone.Issues[0].Phase = "delivered"
+	jobSteerDone.Issues[1].Status = "done"
+	jobSteerDone.Issues[1].Phase = "completed"
+	// 最后一个队长节点也是 done
+	leaderDone := model.DiagnosisIssue{
+		ID:       "issue-leader-done",
+		ParentID: jobSteerDone.Issues[0].ID,
+		Kind:     "squad_leader",
+		Title:    "首轮交付总结",
+		AgentID:  "leader",
+		Status:   "done",
+		Phase:    "completed",
+	}
+	jobSteerDone.Issues = append(jobSteerDone.Issues, leaderDone)
+
+	// 对已完成队长节点追问
+	if err := SteerSquadStage(jobSteerDone, "issue-leader-done", "交付结论中对网络丢包原因未给出定论，请队长继续深入协调排查", false, now, "sre_admin"); err != nil {
+		t.Fatalf("SteerSquadStage on done leader failed: %v", err)
+	}
+	// 验证主任务唤醒为 in_progress
+	if jobSteerDone.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected job awakened, got %s", jobSteerDone.Issues[0].Status)
+	}
+	// 验证追加了新的队长协调节点
+	steerLeader := jobSteerDone.Issues[len(jobSteerDone.Issues)-1]
+	if steerLeader.Kind != "squad_leader" || !strings.Contains(steerLeader.Title, "深入排查") || steerLeader.Status != "todo" {
+		t.Fatalf("expected new leader continuation stage, got %+v", steerLeader)
+	}
+
+	// 4. 测试对 blocked (受阻) 状态下的 squad_member 专家阶段发起追问派生
+	jobMemberBlocked := newTestInterventionJob()
+	jobMemberBlocked.Issues[0].Status = "blocked"
+	jobMemberBlocked.Issues[1].Status = "done"
+	jobMemberBlocked.Issues[1].Phase = "completed"
+	blockedMember := model.DiagnosisIssue{
+		ID:        "issue-net-blocked",
+		ParentID:  jobMemberBlocked.Issues[0].ID,
+		Kind:      "squad_member",
+		AgentID:   "network_expert",
+		Component: "network",
+		Title:     "排查网络超时",
+		Status:    "blocked",
+		Error:     "网卡数据采集被阻断",
+	}
+	jobMemberBlocked.Issues = append(jobMemberBlocked.Issues, blockedMember)
+
+	if err := SteerSquadStage(jobMemberBlocked, "issue-net-blocked", "改用备用抓包工具继续排查", false, now, "sre_admin"); err != nil {
+		t.Fatalf("SteerSquadStage on blocked member failed: %v", err)
+	}
+	if jobMemberBlocked.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected member blocked job awakened to in_progress, got %s", jobMemberBlocked.Issues[0].Status)
+	}
+	// 验证派生了新专家阶段与后置队长复核阶段
+	derivedMember := jobMemberBlocked.Issues[len(jobMemberBlocked.Issues)-2]
+	if derivedMember.Kind != "squad_member" || !strings.Contains(derivedMember.Title, "追加排查") {
+		t.Fatalf("expected derived member stage, got %+v", derivedMember)
+	}
+	finalLeader := jobMemberBlocked.Issues[len(jobMemberBlocked.Issues)-1]
+	if finalLeader.Kind != "squad_leader" || len(finalLeader.Dependencies) != 1 || finalLeader.Dependencies[0] != derivedMember.ID {
+		t.Fatalf("expected final review leader depending on derived member, got %+v", finalLeader)
+	}
+}
