@@ -699,8 +699,11 @@ func TestPreMaterializeMultiComponentAndLegacyDiscovery(t *testing.T) {
 }
 
 func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
-	var requestedSelections []model.MaterializationSelection
-	var requestedFiles []string
+	var (
+		mu                  sync.Mutex
+		requestedSelections []model.MaterializationSelection
+		requestedFiles      []string
+	)
 
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
@@ -733,8 +736,10 @@ func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
 				Selection model.MaterializationSelection `json:"selection"`
 			}
 			_ = json.NewDecoder(r.Body).Decode(&req)
+			mu.Lock()
 			requestedFiles = append(requestedFiles, req.FileID)
 			requestedSelections = append(requestedSelections, req.Selection)
+			mu.Unlock()
 
 			h := sha256.Sum256([]byte("dummy content"))
 			json.NewEncoder(w).Encode(model.MaterializationManifest{
@@ -758,7 +763,10 @@ func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &Client{ManagerURL: server.URL, Token: "token"}
-	var logs strings.Builder
+	var (
+		logMu sync.Mutex
+		logs  strings.Builder
+	)
 
 	task := diagnosis.Task{
 		JobID: "job",
@@ -774,7 +782,14 @@ func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
 		MaxPrefetchTotalMB:      500,
 	}
 
-	c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), func(s string) { logs.WriteString(s) })
+	c.preMaterializeConfiguredInputs(context.Background(), task, NewTaskBroker(c, ws), func(s string) {
+		logMu.Lock()
+		logs.WriteString(s)
+		logMu.Unlock()
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
 
 	if len(requestedSelections) != 2 {
 		t.Fatalf("expected 2 materializations requested, got %d", len(requestedSelections))
@@ -805,8 +820,11 @@ func TestPreMaterializeConfiguredInputs_PreservesStaticSnapshots(t *testing.T) {
 	}
 
 	// Verify that summary output exists in logs
-	if !strings.Contains(logs.String(), "[STEP 5/5 下载完成汇总]") {
-		t.Fatalf("expected summary in logs, got %s", logs.String())
+	logMu.Lock()
+	logContent := logs.String()
+	logMu.Unlock()
+	if !strings.Contains(logContent, "[STEP 5/5 下载完成汇总]") {
+		t.Fatalf("expected summary in logs, got %s", logContent)
 	}
 }
 
@@ -855,9 +873,14 @@ func TestPreMaterializeConfiguredInputs_SummaryBatchedChunks(t *testing.T) {
 	}
 	c := &Client{ManagerURL: server.URL, Token: "token"}
 
-	var emitChunks []string
+	var (
+		emitMu     sync.Mutex
+		emitChunks []string
+	)
 	emitFn := func(chunk string) {
+		emitMu.Lock()
 		emitChunks = append(emitChunks, chunk)
+		emitMu.Unlock()
 	}
 
 	task := diagnosis.Task{
