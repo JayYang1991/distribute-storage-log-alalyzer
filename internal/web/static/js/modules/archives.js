@@ -61,7 +61,16 @@
       if (!tbody) return;
       tbody.innerHTML = "";
 
-      let list = isRecentOnly ? this.archives.slice(0, 5) : this.archives;
+      let list = isRecentOnly
+        ? [...this.archives]
+            .sort((a, b) => {
+              const ta = Date.parse(a?.upload_time || "") || 0;
+              const tb = Date.parse(b?.upload_time || "") || 0;
+              if (tb !== ta) return tb - ta;
+              return String(b?.id || "").localeCompare(String(a?.id || ""));
+            })
+            .slice(0, 5)
+        : this.archives;
 
       // 按当前选定列执行排序
       if (!isRecentOnly && this.archiveSortCol) {

@@ -76,6 +76,27 @@ func TestStore_ArchiveExtrasAndTagConflict(t *testing.T) {
 	}
 }
 
+func TestStore_ListArchivesSortedNewestFirst(t *testing.T) {
+	s, cleanup := setupTestStore(t)
+	defer cleanup()
+
+	base := time.Date(2026, 11, 14, 1, 0, 0, 0, time.UTC)
+	_ = s.SaveArchive(&model.LogArchive{ID: "arc_001_old", Username: "admin", Filename: "old.tar.gz", UploadTime: base})
+	_ = s.SaveArchive(&model.LogArchive{ID: "arc_002_mid", Username: "admin", Filename: "mid.tar.gz", UploadTime: base.Add(10 * time.Minute)})
+	_ = s.SaveArchive(&model.LogArchive{ID: "arc_003_new", Username: "admin", Filename: "new.tar.gz", UploadTime: base.Add(20 * time.Minute)})
+
+	list, err := s.ListArchives("admin", true)
+	if err != nil {
+		t.Fatalf("ListArchives failed: %v", err)
+	}
+	if len(list) != 3 {
+		t.Fatalf("expected 3 archives, got %d", len(list))
+	}
+	if list[0].ID != "arc_003_new" || list[1].ID != "arc_002_mid" || list[2].ID != "arc_001_old" {
+		t.Fatalf("expected newest-first order [arc_003_new, arc_002_mid, arc_001_old], got [%s, %s, %s]", list[0].ID, list[1].ID, list[2].ID)
+	}
+}
+
 func TestStore_ShareLinkCRUD(t *testing.T) {
 	s, cleanup := setupTestStore(t)
 	defer cleanup()

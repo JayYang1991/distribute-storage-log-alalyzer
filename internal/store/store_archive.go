@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -159,6 +160,14 @@ func (s *Store) ListArchives(username string, isAdmin bool) ([]*model.LogArchive
 			return nil
 		})
 	})
+	if err == nil {
+		sort.Slice(list, func(i, j int) bool {
+			if !list[i].UploadTime.Equal(list[j].UploadTime) {
+				return list[i].UploadTime.After(list[j].UploadTime)
+			}
+			return list[i].ID > list[j].ID
+		})
+	}
 	return list, err
 }
 

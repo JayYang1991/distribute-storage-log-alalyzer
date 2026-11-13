@@ -501,3 +501,17 @@ func TestJavaScript_EmbeddingTEI(t *testing.T) {
 	}
 	t.Logf("✔ Embedding TEI 前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_RecentArchivesOrder 看护概览仪表盘“最近上传的系统日志”按上传时间倒序取最新 5 条
+func TestJavaScript_RecentArchivesOrder(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_recent_archives_order.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 最近上传日志排序前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 最近上传日志排序前端看护测试 100%% 通过:\n%s", string(output))
+}
