@@ -17,11 +17,11 @@ import (
 
 // ContextBundle gathers all relevant surrounding code evidence for a LogSite.
 type ContextBundle struct {
-	Site            extract.LogSite     `json:"site"`
-	Evidence        []card.EvidenceItem `json:"evidence"`
+	Site            extract.LogSite        `json:"site"`
+	Evidence        []card.EvidenceItem    `json:"evidence"`
 	Edges           []card.PropagationEdge `json:"edges"`
-	OmittedEvidence []string            `json:"omitted_evidence"`
-	EstimatedTokens int                 `json:"estimated_tokens"`
+	OmittedEvidence []string               `json:"omitted_evidence"`
+	EstimatedTokens int                    `json:"estimated_tokens"`
 }
 
 type BuilderOptions struct {
@@ -68,7 +68,8 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 
 	var goAstFile *ast.File
 	var goFset *token.FileSet
-	if site.Language == "go" {
+	switch site.Language {
+	case "go":
 		goFset = token.NewFileSet()
 		if f, pErr := parser.ParseFile(goFset, fullPath, content, parser.ParseComments); pErr == nil {
 			goAstFile = f
@@ -83,6 +84,16 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 					}
 				}
 			}
+		}
+	case "python":
+		if sLine, eLine, ok := findPythonFuncBounds(lines, site.StartLine); ok {
+			fnStart = sLine
+			fnEnd = eLine
+		}
+	case "rust", "java", "cpp":
+		if sLine, eLine, ok := findBraceFuncBounds(lines, site.StartLine); ok {
+			fnStart = sLine
+			fnEnd = eLine
 		}
 	}
 
@@ -206,4 +217,102 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 	bundle.EstimatedTokens = totalChars / 4
 
 	return bundle, nil
+}
+
+func indentWidth(line string) int {
+	n := 0
+	for _, ch := range line {
+		if ch == ' ' {
+			n++
+		} else if ch == '\t' {
+			n += 4
+		} else {
+			break
+		}
+	}
+	return n
+}
+
+func findPythonFuncBounds(lines []string, targetLine int) (int, int, bool) {
+	if targetLine < 1 || targetLine > len(lines) {
+		return 0, 0, false
+	}
+	targetIndent := indentWidth(lines[targetLine-1])
+	defIdx := -1
+	defIndent := -1
+	for i := targetLine - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		ind := indentWidth(lines[i])
+		if ind < targetIndent && (strings.HasPrefix(trimmed, "def ") || strings.HasPrefix(trimmed, "async def ")) {
+			defIdx = i
+			defIndent = ind
+			break
+		}
+	}
+	if defIdx < 0 {
+		return 0, 0, false
+	}
+
+	endIdx := defIdx
+	for i := defIdx + 1; i < len(lines); i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if indentWidth(lines[i]) <= defIndent {
+			break
+		}
+		endIdx = i
+	}
+	return defIdx + 1, endIdx + 1, true
+}
+
+func findBraceFuncBounds(lines []string, targetLine int) (int, int, bool) {
+	if targetLine < 1 || targetLine > len(lines) {
+		return 0, 0, false
+	}
+	// Walk backwards from targetLine to find the enclosing function's opening '{'
+	balance := 0
+	openLineIdx := -1
+	for i := targetLine - 1; i >= 0; i-- {
+		line := lines[i]
+		for j := len(line) - 1; j >= 0; j-- {
+			if line[j] == '}' {
+				balance++
+			} else if line[j] == '{' {
+				if balance == 0 {
+					openLineIdx = i
+					break
+				}
+				balance--
+			}
+		}
+		if openLineIdx >= 0 {
+			break
+		}
+	}
+	if openLineIdx < 0 {
+		return 0, 0, false
+	}
+
+	// Walk forward from openLineIdx to find matching '}'
+	depth := 0
+	started := false
+	for i := openLineIdx; i < len(lines); i++ {
+		for j := 0; j < len(lines[i]); j++ {
+			if lines[i][j] == '{' {
+				depth++
+				started = true
+			} else if lines[i][j] == '}' && started {
+				depth--
+				if depth == 0 {
+					return openLineIdx + 1, i + 1, true
+				}
+			}
+		}
+	}
+	return 0, 0, false
 }

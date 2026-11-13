@@ -2,11 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/config"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/state"
 )
 
 func TestCLI_VersionCommand(t *testing.T) {
@@ -286,7 +292,7 @@ func TestCLI_IncrementalUpdate(t *testing.T) {
 		t.Fatalf("initial build failed: %v, output: %s", err, string(out))
 	}
 
-	// 2. Modify b.go, keep a.go untouched
+	// 2. Modify b.go, keep a.go untouched, add c.py, and verify deleted file cleanup
 	_ = os.WriteFile(f2, []byte("package storage\nimport \"log/slog\"\nfunc B() { slog.Error(\"msg from B updated\") }\n"), 0644)
 
 	// 3. Run incremental update run-2 with base-run-id run-1
@@ -300,7 +306,125 @@ func TestCLI_IncrementalUpdate(t *testing.T) {
 	if err := json.Unmarshal(out, &updateRes); err != nil || updateRes["status"] != "succeeded" {
 		t.Fatalf("expected update succeeded, got: %s", string(out))
 	}
-	if succeededCards, ok := updateRes["succeeded_cards"].(float64); !ok || succeededCards < 2 {
-		t.Fatalf("expected at least 2 succeeded cards in run-2, got: %v", updateRes["succeeded_cards"])
+	if succeededCards, ok := updateRes["succeeded_cards"].(float64); !ok || succeededCards != 2 {
+		t.Fatalf("expected 2 succeeded cards in run-2, got: %v", updateRes["succeeded_cards"])
+	}
+
+	// 4. Delete b.go and update to run-3, then export full bundle and verify only a.go card remains
+	_ = os.Remove(f2)
+	updateCmd3 := exec.Command("go", "run", ".", "update", "--config", cfgPath, "--run-id", "run-3", "--base-run-id", "run-2")
+	out, err = updateCmd3.CombinedOutput()
+	if err != nil {
+		t.Fatalf("incremental update run-3 failed: %v, output: %s", err, string(out))
+	}
+	var updateRes3 map[string]interface{}
+	if err := json.Unmarshal(out, &updateRes3); err != nil || updateRes3["status"] != "succeeded" {
+		t.Fatalf("expected run-3 update succeeded, got: %s", string(out))
+	}
+	if succeededCards, ok := updateRes3["succeeded_cards"].(float64); !ok || succeededCards != 1 {
+		t.Fatalf("expected 1 succeeded card in run-3 after deleting b.go, got: %v", updateRes3["succeeded_cards"])
+	}
+
+	bundleOut := filepath.Join(tmpDir, "run3.bundle.tar.gz")
+	exportCmd := exec.Command("go", "run", ".", "export", "--workspace", workspaceDir, "--run-id", "run-3", "--output", bundleOut)
+	if expOut, err := exportCmd.CombinedOutput(); err != nil {
+		t.Fatalf("export run-3 failed: %v, output: %s", err, string(expOut))
+	}
+	verifyCmd := exec.Command("go", "run", ".", "verify", "--bundle", bundleOut, "--json")
+	verOut, err := verifyCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("verify run-3 bundle failed: %v, output: %s", err, string(verOut))
+	}
+	var verRes map[string]interface{}
+	if err := json.Unmarshal(verOut, &verRes); err != nil || verRes["verified"] != true {
+		t.Fatalf("expected verified=true, got: %s", string(verOut))
+	}
+	if cardCnt, ok := verRes["card_count"].(float64); !ok || cardCnt != 1 {
+		t.Fatalf("expected 1 card in re-packed run-3 bundle, got: %v", verRes["card_count"])
+	}
+}
+
+type failingBuildEmbedClient struct{}
+
+func (f *failingBuildEmbedClient) EmbedDocuments(ctx context.Context, texts []string) ([][]float32, error) {
+	return nil, errors.New("mock embedding outage")
+}
+
+func (f *failingBuildEmbedClient) EmbedQuery(ctx context.Context, text string) ([]float32, error) {
+	return nil, errors.New("mock embedding outage")
+}
+
+func (f *failingBuildEmbedClient) Dimensions() int { return 64 }
+
+func TestBuild_EmbeddingFailureDoesNotProduceFakeSuccess(t *testing.T) {
+	tmpDir := t.TempDir()
+	repoDir := filepath.Join(tmpDir, "repo")
+	workspaceDir := filepath.Join(tmpDir, "workspace")
+	_ = os.MkdirAll(repoDir, 0755)
+	_ = os.MkdirAll(workspaceDir, 0755)
+
+	goCode := `package storage
+import "log/slog"
+func WriteBlock() {
+	slog.Error("block write failed")
+}
+`
+	_ = os.WriteFile(filepath.Join(repoDir, "block.go"), []byte(goCode), 0644)
+
+	cfg := &config.Config{
+		SchemaVersion: "logkb.config/v1",
+		Source: config.SourceConfig{
+			RepoPath:        repoDir,
+			RepoID:          "test-storage",
+			Ref:             "main",
+			Languages:       []string{"go"},
+			ProductVersions: []string{"v1.0.0"},
+		},
+		Workspace: workspaceDir,
+		Analysis: config.AnalysisConfig{
+			BaseURL: "mock://llm",
+			Model:   "mock-model",
+		},
+		Embedding: config.EmbeddingConfig{
+			BaseURL:    "mock://embed",
+			Model:      "mock-embed",
+			Dimensions: 64,
+			Distance:   "Cosine",
+		},
+		Limits: config.LimitsConfig{
+			MaxTotalTokens: 100000,
+		},
+	}
+
+	out, err := runBuildWithClients(context.Background(), cfg, "", "run-emb-fail", &llm.MockClient{}, &failingBuildEmbedClient{})
+	if err != nil {
+		t.Fatalf("runBuildWithClients returned unexpected error: %v", err)
+	}
+
+	if out["status"] != "failed" {
+		t.Errorf("expected status 'failed' when all embeddings fail, got %v", out["status"])
+	}
+	if out["succeeded_cards"] != 0 {
+		t.Errorf("expected 0 succeeded_cards, got %v", out["succeeded_cards"])
+	}
+	if out["failed_cards"] != 1 {
+		t.Errorf("expected 1 failed_cards, got %v", out["failed_cards"])
+	}
+
+	st, err := state.OpenStore(workspaceDir, "run-emb-fail")
+	if err != nil {
+		t.Fatalf("failed to reopen store: %v", err)
+	}
+	tasks := st.Tasks()
+	if len(tasks) != 1 {
+		t.Fatalf("expected 1 task in state store, got %d", len(tasks))
+	}
+	for _, tk := range tasks {
+		if tk.Status != state.StatusFailed {
+			t.Errorf("expected task status failed, got %s", tk.Status)
+		}
+		if len(tk.Vectors) != 0 {
+			t.Errorf("expected no fake vectors persisted on embedding failure")
+		}
 	}
 }

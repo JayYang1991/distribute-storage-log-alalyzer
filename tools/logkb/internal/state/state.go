@@ -169,6 +169,13 @@ func (s *Store) GetTask(siteKey string) *TaskItem {
 	return s.tasks[siteKey]
 }
 
+// DeleteTask removes a task by its site key.
+func (s *Store) DeleteTask(siteKey string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.tasks, siteKey)
+}
+
 // Tasks returns a snapshot list of all tasks.
 func (s *Store) Tasks() []*TaskItem {
 	s.mu.Lock()

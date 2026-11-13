@@ -62,14 +62,14 @@ func TestMockClientOperations(t *testing.T) {
 
 func TestBuildPointPayload(t *testing.T) {
 	c := &card.KnowledgeCard{
-		CardID:        "card-123",
-		RepoID:        "storage-engine",
-		SourceCommit:  "abcdef1234567890abcdef1234567890abcdef12",
-		Module:        "storage",
-		Language:      "go",
-		Log:           card.LogInfo{Level: "ERROR"},
-		ParseQuality:  "full_ast",
-		Review:        card.ReviewInfo{Status: "unreviewed"},
+		CardID:       "card-123",
+		RepoID:       "storage-engine",
+		SourceCommit: "abcdef1234567890abcdef1234567890abcdef12",
+		Module:       "storage",
+		Language:     "go",
+		Log:          card.LogInfo{Level: "ERROR"},
+		ParseQuality: "full_ast",
+		Review:       card.ReviewInfo{Status: "unreviewed"},
 	}
 
 	payload := qdrant.BuildPointPayload(c, "gen-001", "p-fingerprint")

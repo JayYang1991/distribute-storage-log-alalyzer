@@ -345,8 +345,14 @@ func GetExtractor(filePath string) Extractor {
 	switch ext {
 	case ".go":
 		return &GoASTExtractor{}
-	case ".cpp", ".cc", ".c", ".h", ".hpp":
+	case ".cpp", ".cc", ".c", ".h", ".hpp", ".cxx":
 		return &CppExtractor{}
+	case ".py":
+		return &PythonExtractor{}
+	case ".rs":
+		return &RustExtractor{}
+	case ".java":
+		return &JavaExtractor{}
 	default:
 		return nil
 	}

@@ -73,4 +73,3 @@ func TestRetrievalEngine_DegradedMode(t *testing.T) {
 		t.Errorf("expected warning message explaining degraded mode")
 	}
 }
-

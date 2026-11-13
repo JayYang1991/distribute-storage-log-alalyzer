@@ -3,6 +3,7 @@ package pipeline_test
 import (
 	"testing"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/extract"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/pipeline"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/source"
@@ -50,5 +51,43 @@ func TestSemanticAnalysisCacheKey_Deterministic(t *testing.T) {
 	}
 	if k1 == k3 {
 		t.Errorf("expected different keys for different evidence hashes")
+	}
+}
+
+func TestComputeSiteInvalidationPlan_DuplicateRawFormatAndDeletes(t *testing.T) {
+	baseFiles := map[string]source.SourceFile{
+		"a.go":       {RelativePath: "a.go", SHA256: "sha_a"},
+		"deleted.go": {RelativePath: "deleted.go", SHA256: "sha_del"},
+	}
+	targetFiles := map[string]source.SourceFile{
+		"a.go":   {RelativePath: "a.go", SHA256: "sha_a"},     // unchanged
+		"new.py": {RelativePath: "new.py", SHA256: "sha_new"}, // added
+	}
+
+	deletedKey := card.ComputeSiteKey("repo1", "deleted.go", "Del", "old log", 0)
+	baseKeys := []string{
+		card.ComputeSiteKey("repo1", "a.go", "Fn", "dup log", 0),
+		card.ComputeSiteKey("repo1", "a.go", "Fn", "dup log", 1),
+		deletedKey,
+	}
+
+	targetSites := []extract.LogSite{
+		{RepoID: "repo1", Path: "a.go", Symbol: "Fn", RawFormat: "dup log"},
+		{RepoID: "repo1", Path: "a.go", Symbol: "Fn", RawFormat: "dup log"},
+		{RepoID: "repo1", Path: "new.py", Symbol: "py_fn", RawFormat: "py err"},
+	}
+
+	plan := pipeline.ComputeSiteInvalidationPlan(baseFiles, targetFiles, baseKeys, targetSites)
+	if len(plan.ReusedSites) != 2 {
+		t.Fatalf("expected 2 distinct reused sites in a.go, got %d", len(plan.ReusedSites))
+	}
+	if plan.ReusedSites[0] == plan.ReusedSites[1] {
+		t.Errorf("expected distinct SiteKeys for duplicate raw_format in same file")
+	}
+	if len(plan.InvalidatedSites) != 1 {
+		t.Errorf("expected 1 invalidated site (new.py), got %d", len(plan.InvalidatedSites))
+	}
+	if len(plan.DeletedSites) != 1 || plan.DeletedSites[0] != deletedKey {
+		t.Errorf("expected deletedKey %s in DeletedSites, got %v", deletedKey, plan.DeletedSites)
 	}
 }

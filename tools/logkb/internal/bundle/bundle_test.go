@@ -29,26 +29,26 @@ func TestBundleRoundTrip(t *testing.T) {
 	}
 
 	manifest := &bundle.Manifest{
-		FormatVersion:              bundle.BundleFormatVersion,
-		SchemaVersion:              card.CardSchemaVersion,
-		ToolVersion:                "1.0.0",
-		GenerationID:               "gen-001",
-		CreatedAt:                  time.Now().UTC().Format(time.RFC3339),
-		Sources:                    []bundle.SourceRef{{RepoID: "storage-engine", Commit: "1234567890abcdef1234567890abcdef12345678"}},
+		FormatVersion:               bundle.BundleFormatVersion,
+		SchemaVersion:               card.CardSchemaVersion,
+		ToolVersion:                 "1.0.0",
+		GenerationID:                "gen-001",
+		CreatedAt:                   time.Now().UTC().Format(time.RFC3339),
+		Sources:                     []bundle.SourceRef{{RepoID: "storage-engine", Commit: "1234567890abcdef1234567890abcdef12345678"}},
 		EmbeddingProfileFingerprint: "p-123456",
-		NormalizationVersion:       "1.0.0",
-		VectorNames:                []string{"log_dense", "cause_dense"},
-		Dimensions:                 2,
-		Distance:                   "Cosine",
-		CardCount:                  1,
-		PointCount:                 1,
-		SelectedSiteCount:          1,
-		ExcludedSiteCount:          0,
-		FailedSiteCount:            0,
-		Partial:                    false,
-		PayloadProjectionVersion:   "1.0.0",
-		RequiredCapabilities:       []string{},
-		Files:                      []bundle.BundleFile{},
+		NormalizationVersion:        "1.0.0",
+		VectorNames:                 []string{"log_dense", "cause_dense"},
+		Dimensions:                  2,
+		Distance:                    "Cosine",
+		CardCount:                   1,
+		PointCount:                  1,
+		SelectedSiteCount:           1,
+		ExcludedSiteCount:           0,
+		FailedSiteCount:             0,
+		Partial:                     false,
+		PayloadProjectionVersion:    "1.0.0",
+		RequiredCapabilities:        []string{},
+		Files:                       []bundle.BundleFile{},
 	}
 
 	points := []bundle.VectorPoint{
@@ -122,4 +122,3 @@ func TestBundleVerification_PathTraversalSecurity(t *testing.T) {
 		t.Fatal("expected security error on path traversal in tar, got nil")
 	}
 }
-

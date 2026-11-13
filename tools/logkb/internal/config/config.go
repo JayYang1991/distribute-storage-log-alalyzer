@@ -28,16 +28,16 @@ type SourceConfig struct {
 }
 
 type AnalysisConfig struct {
-	BaseURL        string  `json:"base_url"`
-	APIKeyEnv      string  `json:"api_key_env,omitempty"`
-	Model          string  `json:"model"`
-	Revision       string  `json:"revision,omitempty"`
-	ContextWindow  int     `json:"context_window"`
-	MaxInputTokens int     `json:"max_input_tokens"`
-	MaxOutputTokens int    `json:"max_output_tokens"`
-	Temperature    float64 `json:"temperature"`
-	TimeoutSeconds int     `json:"timeout_seconds"`
-	Concurrency    int     `json:"concurrency"`
+	BaseURL         string  `json:"base_url"`
+	APIKeyEnv       string  `json:"api_key_env,omitempty"`
+	Model           string  `json:"model"`
+	Revision        string  `json:"revision,omitempty"`
+	ContextWindow   int     `json:"context_window"`
+	MaxInputTokens  int     `json:"max_input_tokens"`
+	MaxOutputTokens int     `json:"max_output_tokens"`
+	Temperature     float64 `json:"temperature"`
+	TimeoutSeconds  int     `json:"timeout_seconds"`
+	Concurrency     int     `json:"concurrency"`
 }
 
 type EmbeddingConfig struct {
@@ -53,13 +53,13 @@ type EmbeddingConfig struct {
 }
 
 type LimitsConfig struct {
-	ParseWorkers       int `json:"parse_workers"`
-	MaxCallDepth       int `json:"max_call_depth"`
-	MaxContextSymbols  int `json:"max_context_symbols"`
-	RequestsPerMinute  int `json:"requests_per_minute"`
-	TokensPerMinute    int `json:"tokens_per_minute"`
-	MaxTotalTokens     int `json:"max_total_tokens"`
-	MaxRetries         int `json:"max_retries"`
+	ParseWorkers      int `json:"parse_workers"`
+	MaxCallDepth      int `json:"max_call_depth"`
+	MaxContextSymbols int `json:"max_context_symbols"`
+	RequestsPerMinute int `json:"requests_per_minute"`
+	TokensPerMinute   int `json:"tokens_per_minute"`
+	MaxTotalTokens    int `json:"max_total_tokens"`
+	MaxRetries        int `json:"max_retries"`
 }
 
 type QdrantConfig struct {

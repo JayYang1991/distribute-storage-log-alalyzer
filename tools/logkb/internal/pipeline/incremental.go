@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/extract"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/source"
 )
@@ -20,7 +21,55 @@ const (
 type InvalidationPlan struct {
 	InvalidatedSites []string `json:"invalidated_sites"`
 	ReusedSites      []string `json:"reused_sites"`
+	DeletedSites     []string `json:"deleted_sites,omitempty"`
 	TotalSites       int      `json:"total_sites"`
+}
+
+// ComputeSiteInvalidationPlan compares base snapshot and base site keys against target snapshot/sites
+// using deterministic SiteKey identity (collision-free even for duplicate raw formats in one file).
+func ComputeSiteInvalidationPlan(baseFiles, targetFiles map[string]source.SourceFile, baseSiteKeys []string, targetSites []extract.LogSite) *InvalidationPlan {
+	changedFiles := make(map[string]FileDiffStatus)
+	for path, targetF := range targetFiles {
+		baseF, exists := baseFiles[path]
+		if !exists {
+			changedFiles[path] = DiffAdded
+		} else if baseF.SHA256 != targetF.SHA256 {
+			changedFiles[path] = DiffModified
+		} else {
+			changedFiles[path] = DiffUnchanged
+		}
+	}
+
+	plan := &InvalidationPlan{
+		InvalidatedSites: make([]string, 0),
+		ReusedSites:      make([]string, 0),
+		DeletedSites:     make([]string, 0),
+		TotalSites:       len(targetSites),
+	}
+
+	targetKeySet := make(map[string]bool, len(targetSites))
+	fileSiteCounts := make(map[string]int)
+	for _, site := range targetSites {
+		fileIdx := fileSiteCounts[site.Path]
+		fileSiteCounts[site.Path]++
+		siteKey := card.ComputeSiteKey(site.RepoID, site.Path, site.Symbol, site.RawFormat, fileIdx)
+		targetKeySet[siteKey] = true
+
+		status := changedFiles[site.Path]
+		if status == DiffModified || status == DiffAdded {
+			plan.InvalidatedSites = append(plan.InvalidatedSites, siteKey)
+		} else {
+			plan.ReusedSites = append(plan.ReusedSites, siteKey)
+		}
+	}
+
+	for _, baseKey := range baseSiteKeys {
+		if !targetKeySet[baseKey] {
+			plan.DeletedSites = append(plan.DeletedSites, baseKey)
+		}
+	}
+
+	return plan
 }
 
 // ComputeIncrementalInvalidation compares base snapshot with target snapshot.

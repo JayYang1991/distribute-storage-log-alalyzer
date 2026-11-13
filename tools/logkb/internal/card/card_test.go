@@ -105,4 +105,3 @@ func TestCanonicalJSON_Determinism(t *testing.T) {
 		t.Errorf("canonical JSON encoding not deterministic: %s vs %s", string(b1), string(b2))
 	}
 }
-

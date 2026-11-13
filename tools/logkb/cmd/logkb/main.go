@@ -305,33 +305,6 @@ func handleBuild(args []string) {
 		exitWithError(ExitConfigError, "INVALID_CONFIG", "build", err.Error(), false)
 	}
 
-	store, err := state.OpenStore(cfg.Workspace, *runID)
-	if err != nil {
-		exitWithError(ExitInputError, "STATE_STORE_ERROR", "build", err.Error(), false)
-	}
-
-	// Scan repository
-	snap, err := source.ScanSourceRepository(
-		cfg.Source.RepoID,
-		cfg.Source.RepoPath,
-		cfg.Source.Ref,
-		cfg.Source.Languages,
-		cfg.Source.Exclude,
-		cfg.Source.ProductVersions,
-	)
-	if err != nil {
-		exitWithError(ExitInputError, "SCAN_FAILED", "build", err.Error(), false)
-	}
-
-	var allSites []extract.LogSite
-	for _, f := range snap.Files {
-		extractor := extract.GetExtractor(f.AbsolutePath)
-		if extractor != nil {
-			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
-			allSites = append(allSites, sites...)
-		}
-	}
-
 	// Initialize LLM and Embedding clients
 	var llmClient llm.Client
 	apiKey := ""
@@ -370,11 +343,49 @@ func handleBuild(args []string) {
 		embClient = &embedding.MockClient{Dim: cfg.Embedding.Dimensions}
 	}
 
+	out, err := runBuildWithClients(context.Background(), cfg, *configPath, *runID, llmClient, embClient)
+	if err != nil {
+		exitWithError(ExitInputError, "BUILD_FAILED", "build", err.Error(), false)
+	}
+	raw, _ := json.Marshal(out)
+	fmt.Println(string(raw))
+}
+
+func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, runID string, llmClient llm.Client, embClient embedding.Client) (map[string]interface{}, error) {
+	store, err := state.OpenStore(cfg.Workspace, runID)
+	if err != nil {
+		return nil, fmt.Errorf("state store error: %w", err)
+	}
+
+	// Scan repository
+	snap, err := source.ScanSourceRepository(
+		cfg.Source.RepoID,
+		cfg.Source.RepoPath,
+		cfg.Source.Ref,
+		cfg.Source.Languages,
+		cfg.Source.Exclude,
+		cfg.Source.ProductVersions,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("scan failed: %w", err)
+	}
+
+	var allSites []extract.LogSite
+	for _, f := range snap.Files {
+		extractor := extract.GetExtractor(f.AbsolutePath)
+		if extractor != nil {
+			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
+			allSites = append(allSites, sites...)
+		}
+	}
+
 	// Load system prompt template
 	systemPrompt := "You are an expert diagnostic engineer analyzing log sites in production source code."
-	promptPath := filepath.Join(filepath.Dir(*configPath), "..", "prompts", "analysis_v1.txt")
-	if promptData, pErr := os.ReadFile(promptPath); pErr == nil {
-		systemPrompt = string(promptData)
+	if configPath != "" {
+		promptPath := filepath.Join(filepath.Dir(configPath), "..", "prompts", "analysis_v1.txt")
+		if promptData, pErr := os.ReadFile(promptPath); pErr == nil {
+			systemPrompt = string(promptData)
+		}
 	}
 
 	budgetMgr := pipeline.NewBudgetManager(cfg.Limits)
@@ -382,7 +393,9 @@ func handleBuild(args []string) {
 	// Process log sites
 	fileSiteCounts := make(map[string]int)
 	succeededCount := 0
-	for _, s := range allSites {
+	failedCount := 0
+	quarantinedCount := 0
+	for idx, s := range allSites {
 		fileIdx := fileSiteCounts[s.Path]
 		fileSiteCounts[s.Path]++
 		siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
@@ -394,6 +407,12 @@ func handleBuild(args []string) {
 
 		ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxt.DefaultBuilderOptions())
 		if bErr != nil {
+			store.PutTask(&state.TaskItem{
+				SiteKey:      siteKey,
+				Status:       state.StatusFailed,
+				ErrorMessage: fmt.Sprintf("context bundle error: %v", bErr),
+			})
+			failedCount++
 			continue
 		}
 
@@ -403,17 +422,22 @@ func handleBuild(args []string) {
 				Status:       state.StatusQuarantined,
 				ErrorMessage: rErr.Error(),
 			})
+			quarantinedCount++
 			continue
 		}
 
 		userContextJSON, _ := json.Marshal(ctxBundle)
-		analysis, _, aErr := llmClient.AnalyzeLogSite(context.Background(), systemPrompt, string(userContextJSON))
+		analysis, usage, aErr := llmClient.AnalyzeLogSite(ctx, systemPrompt, string(userContextJSON))
+		if usage != nil && usage.TotalTokens > 0 {
+			budgetMgr.Settle(ctxBundle.EstimatedTokens, usage.TotalTokens)
+		}
 		if aErr != nil {
 			store.PutTask(&state.TaskItem{
 				SiteKey:      siteKey,
 				Status:       state.StatusFailed,
 				ErrorMessage: aErr.Error(),
 			})
+			failedCount++
 			continue
 		}
 
@@ -476,32 +500,38 @@ func handleBuild(args []string) {
 			causeText = logText
 		}
 
-		vecs, vErr := embClient.EmbedDocuments(context.Background(), []string{logText, causeText})
-		var vectors map[string][]float32
-		if vErr == nil && len(vecs) >= 2 {
-			vectors = map[string][]float32{
-				"log_dense":   vecs[0],
-				"cause_dense": vecs[1],
+		vecs, vErr := embClient.EmbedDocuments(ctx, []string{logText, causeText})
+		if vErr != nil || len(vecs) < 2 {
+			errMsg := "embedding returned fewer than 2 vectors"
+			if vErr != nil {
+				errMsg = vErr.Error()
 			}
-		} else {
-			v1 := make([]float32, cfg.Embedding.Dimensions)
-			v2 := make([]float32, cfg.Embedding.Dimensions)
-			v1[0] = 1.0
-			v2[0] = 1.0
-			vectors = map[string][]float32{
-				"log_dense":   v1,
-				"cause_dense": v2,
-			}
+			store.PutTask(&state.TaskItem{
+				SiteKey:      siteKey,
+				Status:       state.StatusFailed,
+				ErrorMessage: fmt.Sprintf("embedding failed: %s", errMsg),
+			})
+			failedCount++
+			continue
+		}
+
+		vectors := map[string][]float32{
+			"log_dense":   vecs[0],
+			"cause_dense": vecs[1],
 		}
 
 		store.PutTask(&state.TaskItem{
 			SiteKey:       siteKey,
 			Status:        state.StatusSucceeded,
 			Card:          newCard,
-			VectorPointID: fmt.Sprintf("%08x-0000-0000-0000-000000000000", succeededCount+1),
+			VectorPointID: fmt.Sprintf("%s-%s-%s-%s-%s", cardID[0:8], cardID[8:12], cardID[12:16], cardID[16:20], cardID[20:32]),
 			Vectors:       vectors,
 		})
 		succeededCount++
+
+		if (idx+1)%20 == 0 {
+			_ = store.SaveCheckpoint()
+		}
 	}
 
 	fileMap := make(map[string]source.SourceFile)
@@ -510,7 +540,7 @@ func handleBuild(args []string) {
 	}
 
 	_ = store.SaveMetadata(&state.RunMetadata{
-		RunID:             *runID,
+		RunID:             runID,
 		RepoID:            snap.RepoID,
 		ResolvedCommit:    snap.ResolvedCommit,
 		ProductVersions:   cfg.Source.ProductVersions,
@@ -522,14 +552,21 @@ func handleBuild(args []string) {
 	})
 	_ = store.SaveCheckpoint()
 
-	out := map[string]interface{}{
-		"run_id":          *runID,
-		"status":          "succeeded",
-		"total_sites":     len(allSites),
-		"succeeded_cards": succeededCount,
+	status := "succeeded"
+	if failedCount > 0 && succeededCount == 0 && len(allSites) > 0 {
+		status = "failed"
+	} else if failedCount > 0 || quarantinedCount > 0 {
+		status = "partial_success"
 	}
-	raw, _ := json.Marshal(out)
-	fmt.Println(string(raw))
+
+	return map[string]interface{}{
+		"run_id":            runID,
+		"status":            status,
+		"total_sites":       len(allSites),
+		"succeeded_cards":   succeededCount,
+		"failed_cards":      failedCount,
+		"quarantined_cards": quarantinedCount,
+	}, nil
 }
 
 func handleStatus(args []string) {
@@ -651,19 +688,37 @@ func handleUpdate(args []string) {
 		}
 	}
 
-	invalidationPlan := pipeline.ComputeIncrementalInvalidation(baseFiles, currentFiles, allSites)
-	reusedMap := make(map[string]bool)
+	var baseSiteKeys []string
+	for _, oldTask := range baseStore.Tasks() {
+		if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil {
+			baseSiteKeys = append(baseSiteKeys, oldTask.SiteKey)
+		}
+	}
+
+	invalidationPlan := pipeline.ComputeSiteInvalidationPlan(baseFiles, currentFiles, baseSiteKeys, allSites)
+	reusedMap := make(map[string]bool, len(invalidationPlan.ReusedSites))
 	for _, sKey := range invalidationPlan.ReusedSites {
 		reusedMap[sKey] = true
 	}
 
+	if baseID == *runID {
+		for _, delKey := range invalidationPlan.DeletedSites {
+			store.DeleteTask(delKey)
+		}
+		for _, invKey := range invalidationPlan.InvalidatedSites {
+			store.DeleteTask(invKey)
+		}
+	}
+
 	for _, oldTask := range baseStore.Tasks() {
 		if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil {
-			siteKey := oldTask.Card.SourceLocation.File + ":" + oldTask.Card.Log.RawFormat
-			if reusedMap[siteKey] {
+			if reusedMap[oldTask.SiteKey] {
 				store.PutTask(oldTask)
 			}
 		}
+	}
+	if err := store.SaveCheckpoint(); err != nil {
+		exitWithError(ExitInputError, "STATE_STORE_ERROR", "update", err.Error(), false)
 	}
 
 	handleBuild([]string{"--config", *configPath, "--run-id", *runID})
@@ -1099,6 +1154,9 @@ func handleEvaluate(args []string) {
 	bundlePath := fs.String("bundle", "", "Path to bundle tar.gz for offline evaluation")
 	dataset := fs.String("dataset", "", "Path to dataset jsonl")
 	outputPath := fs.String("output", "", "Path to output JSON")
+	minRecall1 := fs.Float64("min-recall-at-1", -1, "Optional minimum Recall@1 gate (0..1)")
+	minRecall5 := fs.Float64("min-recall-at-5", -1, "Optional minimum Recall@5 gate (0..1)")
+	maxFPR := fs.Float64("max-fpr", -1, "Optional maximum false positive rate gate (0..1)")
 	_ = fs.Parse(args)
 
 	if *configPath == "" || *dataset == "" {
@@ -1149,7 +1207,7 @@ func handleEvaluate(args []string) {
 	if cfg.Embedding.APIKeyEnv != "" {
 		embAPIKey = os.Getenv(cfg.Embedding.APIKeyEnv)
 	}
-	if cfg.Embedding.BaseURL != "" && (embAPIKey != "" || cfg.Embedding.APIKeyEnv == "") {
+	if cfg.Embedding.BaseURL != "" && strings.HasPrefix(cfg.Embedding.BaseURL, "http") && (embAPIKey != "" || cfg.Embedding.APIKeyEnv == "") {
 		timeout := 60 * time.Second
 		embClient = embedding.NewHTTPClient(
 			cfg.Embedding.BaseURL,
@@ -1177,6 +1235,16 @@ func handleEvaluate(args []string) {
 		_ = os.WriteFile(*outputPath, raw, 0644)
 	}
 	fmt.Println(string(raw))
+
+	if *minRecall1 >= 0 && report.RecallAt1 < *minRecall1 {
+		os.Exit(ExitEvalFailed)
+	}
+	if *minRecall5 >= 0 && report.RecallAt5 < *minRecall5 {
+		os.Exit(ExitEvalFailed)
+	}
+	if *maxFPR >= 0 && report.FalsePositiveRate > *maxFPR {
+		os.Exit(ExitEvalFailed)
+	}
 }
 
 func loadBundleContents(bundlePath string) ([]card.KnowledgeCard, []bundle.VectorPoint, error) {

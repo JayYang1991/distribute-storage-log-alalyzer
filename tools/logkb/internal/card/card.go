@@ -43,11 +43,11 @@ type KnowledgeCard struct {
 }
 
 type SourceLocation struct {
-	File       string `json:"file"`
-	StartLine  int    `json:"start_line"`
-	EndLine    int    `json:"end_line"`
-	ByteStart  int    `json:"byte_start,omitempty"`
-	ByteEnd    int    `json:"byte_end,omitempty"`
+	File      string `json:"file"`
+	StartLine int    `json:"start_line"`
+	EndLine   int    `json:"end_line"`
+	ByteStart int    `json:"byte_start,omitempty"`
+	ByteEnd   int    `json:"byte_end,omitempty"`
 }
 
 type LogInfo struct {

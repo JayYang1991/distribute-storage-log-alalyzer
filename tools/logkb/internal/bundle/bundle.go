@@ -24,26 +24,26 @@ const (
 )
 
 type Manifest struct {
-	FormatVersion              string       `json:"format_version"`
-	SchemaVersion              string       `json:"schema_version"`
-	ToolVersion                string       `json:"tool_version"`
-	GenerationID               string       `json:"generation_id"`
-	CreatedAt                  string       `json:"created_at"`
-	Sources                    []SourceRef  `json:"sources"`
-	EmbeddingProfileFingerprint string      `json:"embedding_profile_fingerprint"`
-	NormalizationVersion       string       `json:"normalization_version"`
-	VectorNames                []string     `json:"vector_names"`
-	Dimensions                 int          `json:"dimensions"`
-	Distance                   string       `json:"distance"`
-	CardCount                  int          `json:"card_count"`
-	PointCount                 int          `json:"point_count"`
-	SelectedSiteCount          int          `json:"selected_site_count"`
-	ExcludedSiteCount          int          `json:"excluded_site_count"`
-	FailedSiteCount            int          `json:"failed_site_count"`
-	Partial                    bool         `json:"partial"`
-	PayloadProjectionVersion   string       `json:"payload_projection_version"`
-	RequiredCapabilities       []string     `json:"required_capabilities"`
-	Files                      []BundleFile `json:"files"`
+	FormatVersion               string       `json:"format_version"`
+	SchemaVersion               string       `json:"schema_version"`
+	ToolVersion                 string       `json:"tool_version"`
+	GenerationID                string       `json:"generation_id"`
+	CreatedAt                   string       `json:"created_at"`
+	Sources                     []SourceRef  `json:"sources"`
+	EmbeddingProfileFingerprint string       `json:"embedding_profile_fingerprint"`
+	NormalizationVersion        string       `json:"normalization_version"`
+	VectorNames                 []string     `json:"vector_names"`
+	Dimensions                  int          `json:"dimensions"`
+	Distance                    string       `json:"distance"`
+	CardCount                   int          `json:"card_count"`
+	PointCount                  int          `json:"point_count"`
+	SelectedSiteCount           int          `json:"selected_site_count"`
+	ExcludedSiteCount           int          `json:"excluded_site_count"`
+	FailedSiteCount             int          `json:"failed_site_count"`
+	Partial                     bool         `json:"partial"`
+	PayloadProjectionVersion    string       `json:"payload_projection_version"`
+	RequiredCapabilities        []string     `json:"required_capabilities"`
+	Files                       []BundleFile `json:"files"`
 }
 
 type SourceRef struct {

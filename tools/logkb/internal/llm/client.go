@@ -33,12 +33,12 @@ type Message struct {
 }
 
 type AnalysisResponse struct {
-	DirectTrigger    card.DirectTrigger      `json:"direct_trigger"`
-	Propagation      []card.PropagationEdge  `json:"propagation"`
-	CandidateCauses  []card.CandidateCause   `json:"candidate_causes"`
-	Verification     []card.VerificationStep `json:"verification_steps"`
-	RecoverySignals  []string                `json:"recovery_signals"`
-	Limitations      []string                `json:"limitations"`
+	DirectTrigger   card.DirectTrigger      `json:"direct_trigger"`
+	Propagation     []card.PropagationEdge  `json:"propagation"`
+	CandidateCauses []card.CandidateCause   `json:"candidate_causes"`
+	Verification    []card.VerificationStep `json:"verification_steps"`
+	RecoverySignals []string                `json:"recovery_signals"`
+	Limitations     []string                `json:"limitations"`
 }
 
 type UsageInfo struct {

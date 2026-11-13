@@ -21,9 +21,9 @@ type BudgetManager struct {
 	reqsPerMinute  int
 	tokensPerMin   int
 
-	windowStart    time.Time
-	windowReqs     int
-	windowTokens   int
+	windowStart  time.Time
+	windowReqs   int
+	windowTokens int
 }
 
 func NewBudgetManager(limits config.LimitsConfig) *BudgetManager {
