@@ -937,6 +937,8 @@ Linux：
 
 - [归档 Copilot 的动作与隔离说明](ARCHIVE_COPILOT.md)
 - [Agent CLI 安装、命令与配置](AGENT_CLI.md)
+- [LogKB 源码日志向量知识库工具与操作指导](../tools/logkb/docs/USER_GUIDE.md)
+- [LogKB 规范与架构设计](LOGKB_DEVELOPMENT_SPEC.md)
 - [执行客户端代理模型](EXECUTION_CLIENT_MODEL.md)
 - [多 Agent 诊断与权限协议](MULTI_AGENT_DIAGNOSIS.md)
 - [Agent 设计和审核](AGENT_DESIGN.md)
