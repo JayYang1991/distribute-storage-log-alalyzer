@@ -312,7 +312,7 @@ const app = {
     return this.confirmModal(opt);
   },
 
-  // 全局非阻塞 Promise 单行/口令输入对话框 (替代原生 window.prompt)
+  // 全局非阻塞 Promise 单行/口令/多行输入对话框 (替代原生 window.prompt)
   _promptResolver: null,
   promptModal(options = {}) {
     if (typeof options === "string") {
@@ -323,6 +323,7 @@ const app = {
     const defaultValue = options.defaultValue || "";
     const placeholder = options.placeholder || "";
     const isPassword = Boolean(options.isPassword);
+    const multiline = Boolean(options.multiline);
     const desc = options.desc || options.description || "";
     const confirmText = options.confirmText || "确定";
 
@@ -334,19 +335,42 @@ const app = {
     const titleEl = document.getElementById("modal-generic-prompt-title-text");
     const msgEl = document.getElementById("modal-generic-prompt-message");
     const input = document.getElementById("modal-generic-prompt-input");
+    const textarea = document.getElementById("modal-generic-prompt-textarea");
     const descEl = document.getElementById("modal-generic-prompt-desc");
     const btnOk = document.getElementById("btn-generic-prompt-ok");
     const togglePwdBtn = document.getElementById("btn-generic-prompt-toggle-pwd");
 
     if (titleEl) titleEl.textContent = title;
     if (msgEl) msgEl.textContent = message;
-    if (input) {
-      input.type = isPassword ? "password" : "text";
-      input.value = defaultValue;
-      input.placeholder = placeholder;
+
+    if (multiline) {
+      if (input) input.style.display = "none";
+      if (textarea) {
+        textarea.style.display = "block";
+        textarea.value = defaultValue;
+        textarea.placeholder = placeholder;
+        if (!textarea._hasKeydown) {
+          textarea._hasKeydown = true;
+          textarea.addEventListener("keydown", (evt) => {
+            if ((evt.ctrlKey || evt.metaKey) && evt.key === "Enter") {
+              evt.preventDefault();
+              this._submitGenericPrompt(evt);
+            }
+          });
+        }
+      }
+    } else {
+      if (textarea) textarea.style.display = "none";
+      if (input) {
+        input.style.display = "block";
+        input.type = isPassword ? "password" : "text";
+        input.value = defaultValue;
+        input.placeholder = placeholder;
+      }
     }
+
     if (togglePwdBtn) {
-      togglePwdBtn.style.display = isPassword ? "block" : "none";
+      togglePwdBtn.style.display = (!multiline && isPassword) ? "block" : "none";
       togglePwdBtn.textContent = "👁️";
     }
     if (descEl) {
@@ -369,9 +393,10 @@ const app = {
       this._promptResolver = resolve;
       this.openModal("modal-generic-prompt");
       setTimeout(() => {
-        if (input) {
-          input.focus();
-          input.select();
+        const target = multiline ? textarea : input;
+        if (target) {
+          target.focus();
+          if (typeof target.select === "function") target.select();
         }
       }, 60);
     });
@@ -388,8 +413,14 @@ const app = {
 
   _submitGenericPrompt(e) {
     if (e && e.preventDefault) e.preventDefault();
+    const textarea = document.getElementById("modal-generic-prompt-textarea");
     const input = document.getElementById("modal-generic-prompt-input");
-    const val = input ? input.value : "";
+    let val = "";
+    if (textarea && textarea.style.display !== "none") {
+      val = textarea.value;
+    } else if (input) {
+      val = input.value;
+    }
     this._resolveGenericPrompt(val);
   },
 

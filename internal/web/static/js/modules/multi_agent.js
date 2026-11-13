@@ -54,20 +54,29 @@
                       if (!payload) return;
                       body = Object.assign({ key: op.key }, payload);
                     } else {
-                      const reason = window.prompt ? window.prompt("请填写实际核验方法和依据；不要将模型推测作为执行证明。") : "";
+                      const reason = typeof this.promptModal === "function"
+                        ? await this.promptModal({ title: "人工核验", message: "请填写实际核验方法和依据；不要将模型推测作为执行证明。" })
+                        : (window.prompt ? window.prompt("请填写实际核验方法和依据；不要将模型推测作为执行证明。") : "");
                       if (!reason?.trim()) return;
                       body = { key: op.key, outcome, reason: reason.trim() };
                       if (outcome === "completed") {
-                        const ref = window.prompt ? window.prompt("已检查的同阶段结果引用（没有原始回执可留空）", op.result_ref || "") : "";
+                        const ref = typeof this.promptModal === "function"
+                          ? await this.promptModal({ title: "同阶段结果引用", message: "已检查的同阶段结果引用（没有原始回执可留空）：", defaultValue: op.result_ref || "" })
+                          : (window.prompt ? window.prompt("已检查的同阶段结果引用（没有原始回执可留空）", op.result_ref || "") : "");
                         if (ref === null) return;
                         body.result_ref = ref.trim();
                         if (!body.result_ref) {
-                          const observed = window.prompt ? window.prompt("请填写实际观察到的外部执行结果。") : "";
+                          const observed = typeof this.promptModal === "function"
+                            ? await this.promptModal({ title: "观察结果", message: "请填写实际观察到的外部执行结果。" })
+                            : (window.prompt ? window.prompt("请填写实际观察到的外部执行结果。") : "");
                           if (!observed?.trim()) return;
                           body.proof = { source: "administrator inspection", observed_result: observed.trim() };
                         }
                       }
-                      if (window.confirm && !window.confirm("确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。")) return;
+                      const ok = typeof this.confirmModal === "function"
+                        ? await this.confirmModal({ title: "核验确认", message: "确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。", type: "warning" })
+                        : (window.confirm ? window.confirm("确认已核验操作实际结果？此记录会影响后续是否允许重试，并写入审计日志。") : true);
+                      if (!ok) return;
                     }
                     try { await this.multiAgentRequest(`operations/${job.id}`, "POST", body); await load(); }
                     catch (error) { this.showNotification(error.message, "danger"); }

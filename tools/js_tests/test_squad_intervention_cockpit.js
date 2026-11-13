@@ -26,6 +26,7 @@ async function run() {
   assert.ok(html.includes('id="wb-cockpit-exclude-agents-group"'), 'index.html 必须包含工作台专用 wb-cockpit-exclude-agents-group 勾选卡片容器');
   assert.ok(html.includes('id="btn-quick-acceptance"'), 'index.html 必须包含快速跳转验收标准按钮 btn-quick-acceptance');
   assert.ok(html.includes('id="ma-squad-detail-acceptance-card"'), 'index.html 必须包含主页面详情验收卡片 ma-squad-detail-acceptance-card');
+  assert.ok(html.includes('id="modal-generic-prompt-textarea"'), 'index.html 必须包含通用多行输入框 modal-generic-prompt-textarea');
 
   // 1.1 验证 style.css 对任务看板与 HUD 样式的布局防坍塌防护
   const cssPath = path.resolve(__dirname, '../../internal/web/static/css/style.css');
@@ -89,6 +90,21 @@ async function run() {
     replaceChildren(...nodes) {
       this.children = [...nodes];
     }
+    querySelector() {
+      return new MockElement('query-result');
+    }
+    querySelectorAll() {
+      return [];
+    }
+    addEventListener() {}
+    appendChild(n) {
+      this.children.push(n);
+      if (n && typeof n === 'object') n.parentNode = this;
+    }
+    removeChild(n) {
+      this.children = this.children.filter(c => c !== n);
+      if (n && typeof n === 'object') n.parentNode = null;
+    }
   }
 
   const getEl = (id) => {
@@ -102,6 +118,7 @@ async function run() {
     app: {},
     location: { origin: 'http://localhost' },
     document: {
+      body: new MockElement('body'),
       getElementById: (id) => getEl(id),
       createElement: (tag) => new MockElement(tag),
       createTextNode: (txt) => ({ textContent: txt }),
@@ -134,9 +151,13 @@ async function run() {
     alert: () => {},
     prompt: () => '补充排查命令',
     confirm: () => true,
+    localStorage: { getItem: () => '', setItem: () => {}, removeItem: () => {} },
+    navigator: { clipboard: { writeText: async () => {} } },
   };
   vm.createContext(sandbox);
 
+  const coreJs = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/js/modules/core.js'), 'utf8');
+  vm.runInContext(coreJs, sandbox);
   const squadsJs = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/js/modules/squads.js'), 'utf8');
   vm.runInContext(squadsJs, sandbox);
   const app = sandbox.window.app;
@@ -458,6 +479,148 @@ async function run() {
   const inspectorBadges = getEl('ma-selected-issue-badges');
   const detailFollowBtns = findButtonsByText(inspectorBadges, '➕ 追加追问任务');
   assert.ok(detailFollowBtns.length > 0, '已完成阶段在检视器头部必须展示 ➕ 追加追问任务 按钮');
+
+  // 11. 阶段追问与指令纠偏模态框专项回归 (非阻塞 promptModal / confirmModal)
+  // 11.1 验证 promptModal 对 multiline 的支持
+  const promptModalPromise = app.promptModal({
+    title: '阶段追问 [网络排查]',
+    message: '请输入指令：',
+    multiline: true,
+    defaultValue: '初始指令',
+    placeholder: '指引提示',
+  });
+  const promptInput = getEl('modal-generic-prompt-input');
+  const promptTextarea = getEl('modal-generic-prompt-textarea');
+  assert.equal(promptInput.style.display, 'none', 'multiline 模式下 input 必须隐藏');
+  assert.equal(promptTextarea.style.display, 'block', 'multiline 模式下 textarea 必须展示');
+  assert.equal(promptTextarea.value, '初始指令', 'textarea 必须注入默认值');
+  assert.equal(promptTextarea.placeholder, '指引提示', 'textarea 必须注入占位符');
+
+  // 模拟输入并提交
+  promptTextarea.value = '排查 DNS 与丢包率\n关注端口 9092';
+  app._submitGenericPrompt();
+  const promptResult = await promptModalPromise;
+  assert.equal(promptResult, '排查 DNS 与丢包率\n关注端口 9092', 'promptModal 必须返回 textarea 中的多行文本');
+
+  // 验证单行模式
+  const singleLinePromise = app.promptModal({
+    title: '单行输入',
+    message: '单行：',
+    multiline: false,
+    defaultValue: '单行内容',
+  });
+  assert.equal(promptInput.style.display, 'block', '非 multiline 模式下 input 必须展示');
+  assert.equal(promptTextarea.style.display, 'none', '非 multiline 模式下 textarea 必须隐藏');
+  app._submitGenericPrompt();
+  await singleLinePromise;
+
+  // 11.2 验证 promptSteerStage 在已完成阶段 (isRunning = false) 上的追问交互
+  let steerUrl = '';
+  let steerBody = null;
+  let notifications = [];
+  app.showNotification = (msg, type) => {
+    notifications.push({ msg, type });
+  };
+  app.multiAgentRequest = async (url, method, body) => {
+    if (url.includes('/steer')) {
+      steerUrl = url;
+      steerBody = body;
+    }
+    return { ok: true };
+  };
+
+  // 模拟用户在 promptModal 中输入排查追问
+  let promptOptionsPassed = null;
+  let confirmOptionsPassed = null;
+  app.promptModal = async (opts) => {
+    promptOptionsPassed = opts;
+    return '继续分析第 2 轮丢包根因';
+  };
+  app.confirmModal = async (opts) => {
+    confirmOptionsPassed = opts;
+    return false;
+  };
+
+  app.squadTaskID = 'squad-task-steer-test';
+  await app.promptSteerStage('worker-net', '网络排查', false);
+
+  assert.ok(promptOptionsPassed, '必须调用 promptModal 进行非阻塞输入');
+  assert.equal(promptOptionsPassed.multiline, true, '追问输入框必须开启 multiline 多行支持');
+  assert.ok(promptOptionsPassed.title.includes('追加阶段排查任务'), '完成阶段追问标题必须明确为追加任务');
+  assert.equal(confirmOptionsPassed, null, '完成阶段追问不应触发二次运行中抢占确认');
+  assert.equal(steerUrl, 'squad-tasks/squad-task-steer-test/stages/worker-net/steer', '请求路由必须正确编码');
+  assert.equal(steerBody.guidance, '继续分析第 2 轮丢包根因');
+  assert.equal(steerBody.preempt, false, '完成阶段追问参数 preempt 必须为 false');
+  assert.ok(notifications.some(n => n.msg.includes('已成功向阶段注入指令') && n.type === 'success'), '成功后应弹出 success 通知');
+
+  // 11.3 验证 promptSteerStage 在执行中阶段 (isRunning = true) 上的二次确认与抢占选择
+  // 测试 A: 用户选择抢占重跑 (confirmModal -> true)
+  steerUrl = '';
+  steerBody = null;
+  notifications = [];
+  confirmOptionsPassed = null;
+  app.promptModal = async (opts) => {
+    promptOptionsPassed = opts;
+    return '立刻切换为只读探针并分析';
+  };
+  app.confirmModal = async (opts) => {
+    confirmOptionsPassed = opts;
+    return true; // 用户点击【⚡ 抢占重跑】
+  };
+  await app.promptSteerStage('worker-net', '网络排查', true);
+  assert.ok(confirmOptionsPassed, '运行中阶段且非 !preempt 时必须弹出 confirmModal 确认注入模式');
+  assert.equal(confirmOptionsPassed.type, 'warning', '运行中抢占确认必须为 warning 类型');
+  assert.equal(steerBody.guidance, '立刻切换为只读探针并分析');
+  assert.equal(steerBody.preempt, true, '用户确认抢占后 preempt 必须为 true');
+
+  // 测试 B: 用户选择温和在航补充 (confirmModal -> false)
+  steerUrl = '';
+  steerBody = null;
+  confirmOptionsPassed = null;
+  app.confirmModal = async (opts) => {
+    confirmOptionsPassed = opts;
+    return false; // 用户点击【🌱 温和补充】
+  };
+  await app.promptSteerStage('worker-net', '网络排查', true);
+  assert.equal(steerBody.guidance, '立刻切换为只读探针并分析');
+  assert.equal(steerBody.preempt, false, '用户选择温和补充后 preempt 必须为 false 且正常发包');
+
+  // 测试 C: 用户输入带 !preempt 前缀直接识别抢占，无需二次 confirmModal
+  steerUrl = '';
+  steerBody = null;
+  confirmOptionsPassed = null;
+  app.promptModal = async () => '!preempt 强制中止当前网络分析';
+  await app.promptSteerStage('worker-net', '网络排查', true);
+  assert.equal(confirmOptionsPassed, null, '带 !preempt 前缀时不应重复弹窗询问');
+  assert.equal(steerBody.guidance, '强制中止当前网络分析');
+  assert.equal(steerBody.preempt, true, '!preempt 必须自动剥离前缀并设置 preempt: true');
+
+  // 11.4 验证 promptSteerStage 用户取消与错误通知
+  // 测试取消
+  steerUrl = '';
+  steerBody = null;
+  app.promptModal = async () => null; // 用户点击取消
+  await app.promptSteerStage('worker-net', '网络排查', false);
+  assert.equal(steerUrl, '', '用户在 promptModal 中取消后不应发起网络请求');
+
+  // 测试网络异常通知 (showNotification 代替 alert)
+  notifications = [];
+  app.promptModal = async () => '测试错误路径';
+  app.multiAgentRequest = async () => { throw new Error('模拟后端 500'); };
+  await app.promptSteerStage('worker-net', '网络排查', false);
+  assert.ok(notifications.some(n => n.msg.includes('阶段指令纠偏失败: 模拟后端 500') && n.type === 'danger'), '错误时必须使用 showNotification("danger")');
+
+  // 11.5 验证 submitInterventionDirective 和 submitInjectStage 空校验与失败使用 showNotification
+  notifications = [];
+  getEl('cockpit-directive-text').value = '';
+  app._cockpitSelections = {};
+  await app.submitLeaderDirective();
+  assert.ok(notifications.some(n => n.type === 'warning' && n.msg.includes('请输入指令说明')), '空指令下发必须触发 warning 通知而非 alert');
+
+  notifications = [];
+  getEl('cockpit-inject-agent').value = '';
+  await app.submitInjectStage();
+  assert.ok(notifications.some(n => n.type === 'warning' && n.msg.includes('请选择目标专家角色')), '插单信息未填全必须触发 warning 通知而非 alert');
 
   console.log('✔ [test_squad_intervention_cockpit.js] 全部前端指挥舱与交互用例 100% 通过！');
 }

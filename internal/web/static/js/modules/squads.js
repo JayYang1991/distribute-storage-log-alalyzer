@@ -1734,7 +1734,11 @@
       const excludeAgents = state?.exclude ? Array.from(state.exclude) : (excSelect ? Array.from(excSelect.selectedOptions || []).map(o => o.value) : []);
 
       if (!directive && !requireAgents.length && !excludeAgents.length) {
-        alert("请输入指令说明或选择强制/严禁派发的智能体！");
+        if (typeof this.showNotification === "function") {
+          this.showNotification("请输入指令说明或选择强制/严禁派发的智能体！", "warning");
+        } else {
+          alert("请输入指令说明或选择强制/严禁派发的智能体！");
+        }
         return;
       }
       try {
@@ -1759,7 +1763,11 @@
         }
         await this.loadSquadTasks();
       } catch (err) {
-        alert("下发强指令失败: " + err.message);
+        if (typeof this.showNotification === "function") {
+          this.showNotification("下发强指令失败: " + err.message, "danger");
+        } else {
+          alert("下发强指令失败: " + err.message);
+        }
       }
     },
 
@@ -1778,7 +1786,11 @@
       const instructions = instEl?.value?.trim() || "";
 
       if (!agentID || !title || !instructions) {
-        alert("请选择目标专家角色，并输入任务标题和排查指引！");
+        if (typeof this.showNotification === "function") {
+          this.showNotification("请选择目标专家角色，并输入任务标题和排查指引！", "warning");
+        } else {
+          alert("请选择目标专家角色，并输入任务标题和排查指引！");
+        }
         return;
       }
       try {
@@ -1804,26 +1816,63 @@
         }
         await this.loadSquadTasks();
       } catch (err) {
-        alert("人工插单失败: " + err.message);
+        if (typeof this.showNotification === "function") {
+          this.showNotification("人工插单失败: " + err.message, "danger");
+        } else {
+          alert("人工插单失败: " + err.message);
+        }
       }
     },
 
     async promptSteerStage(stageID, stageTitle, isRunning) {
       const taskID = this.squadTaskID || this.multiAgentJob?.id;
       if (!taskID || !stageID) return;
-      const promptMsg = isRunning
-        ? `请输入给阶段 [${stageTitle}] 注入的补充/纠偏命令：\n(提示：若需要立即中止当前运行并重跑，请在命令开头输入 !preempt)`
-        : `请输入给阶段 [${stageTitle}] 追加的排查命令与指引：`;
-      const input = prompt(promptMsg);
-      if (!input || !input.trim()) return;
+
+      const promptTitle = isRunning ? `阶段纠偏与指令注入 [${stageTitle}]` : `追加阶段排查任务 [${stageTitle}]`;
+      const promptMessage = isRunning
+        ? `请向正在运行的阶段 [${stageTitle}] 注入干预指引：`
+        : `请向已完成阶段 [${stageTitle}] 追加新的深入排查指令：`;
+      const desc = isRunning
+        ? `💡 <strong>抢占说明</strong>：若希望立即中止当前执行并强制重跑，可在指令开头输入 <code>!preempt</code>，或在下一步弹窗中选择【⚡ 抢占重跑】。`
+        : `💡 <strong>追问指引</strong>：系统将复用该阶段的上下文，为该专家角色派发追加排查任务并继续跟进。`;
+
+      const input = typeof this.promptModal === "function"
+        ? await this.promptModal({
+            title: promptTitle,
+            message: promptMessage,
+            placeholder: "请输入排查思路、重点关注指标或日志分析方向...\n(支持换行，按 Ctrl+Enter 提交)",
+            multiline: true,
+            desc: desc,
+            confirmText: "下一步 / 注入",
+          })
+        : (typeof prompt === "function" ? prompt(promptMessage) : null);
+
+      if (input === null || !input.trim()) return;
 
       let guidance = input.trim();
       let preempt = false;
+
       if (isRunning && guidance.startsWith("!preempt")) {
         preempt = true;
         guidance = guidance.replace(/^!preempt\s*/, "").trim();
       } else if (isRunning) {
-        preempt = confirm("检测到该阶段当前正在执行中：\n点击【确定】立即中止当前执行并抢占重跑；\n点击【取消】进行温和在航补充注入。");
+        if (typeof this.confirmModal === "function") {
+          preempt = await this.confirmModal({
+            title: "检测到阶段正在运行中",
+            type: "warning",
+            message: `阶段 [${stageTitle}] 当前正在执行中，请选择指令注入模式：`,
+            desc: `<div style="text-align: left; line-height: 1.6;">` +
+                  `• <strong>【⚡ 抢占重跑 (Preempt)】</strong>：立即中止当前执行，重置状态并以新指令重新执行。<br>` +
+                  `• <strong>【🌱 温和补充 (Gentle)】</strong>：不中断当前执行，将指引注入为补充在航上下文。` +
+                  `</div>`,
+            confirmText: "⚡ 抢占重跑",
+            cancelText: "🌱 温和补充",
+          });
+        } else {
+          preempt = typeof confirm === "function"
+            ? confirm("检测到该阶段当前正在执行中：\n点击【确定】立即中止当前执行并抢占重跑；\n点击【取消】进行温和在航补充注入。")
+            : false;
+        }
       }
 
       try {
@@ -1839,7 +1888,11 @@
         }
         await this.loadSquadTasks();
       } catch (err) {
-        alert("阶段指令纠偏失败: " + err.message);
+        if (typeof this.showNotification === "function") {
+          this.showNotification("阶段指令纠偏失败: " + err.message, "danger");
+        } else {
+          alert("阶段指令纠偏失败: " + err.message);
+        }
       }
     },
 
