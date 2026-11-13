@@ -1,8 +1,10 @@
 package logdata
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -68,4 +70,48 @@ func TestReserveBatchAndZeroBytes(t *testing.T) {
 	if err := ReserveBatch(dir, 1024); err != nil {
 		t.Fatalf("ReserveBatch failed: %v", err)
 	}
+}
+
+func TestCacheEntriesIgnoresConcurrentTempFileRenames(t *testing.T) {
+	t.Setenv("DISTLOG_LOG_CACHE_BYTES", "1048576")
+	dir := filepath.Join(t.TempDir(), "log-cache-v2")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	for w := 0; w < 4; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			target := filepath.Join(dir, fmt.Sprintf("refs-%d.json", id))
+			for n := 0; ; n++ {
+				select {
+				case <-stop:
+					return
+				default:
+				}
+				tmp := fmt.Sprintf("%s.%d.tmp", target, n)
+				if err := os.WriteFile(tmp, []byte(`{"ok":true}`), 0600); err == nil {
+					_ = os.Rename(tmp, target)
+				}
+			}
+		}(w)
+	}
+
+	for i := 0; i < 100; i++ {
+		if err := Reserve(dir, 64); err != nil {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("Reserve failed under concurrent temp file renames: %v", err)
+		}
+		if budget := ResultBudget(dir); budget <= 0 {
+			close(stop)
+			wg.Wait()
+			t.Fatalf("ResultBudget returned %d under concurrent temp file renames", budget)
+		}
+	}
+	close(stop)
+	wg.Wait()
 }

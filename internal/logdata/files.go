@@ -67,6 +67,10 @@ func cacheEntries(dir string) ([]cacheEntry, error) {
 			}
 			info, e := entry.Info()
 			if e != nil {
+				if os.IsNotExist(e) {
+					// Transient .tmp/.part files may be renamed or removed between ReadDir and Stat.
+					continue
+				}
 				return nil, e
 			}
 			name := entry.Name()
