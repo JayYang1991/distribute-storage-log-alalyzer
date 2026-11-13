@@ -151,20 +151,64 @@ func (c *HTTPClient) UpsertBatch(ctx context.Context, collectionName string, poi
 	return nil
 }
 
+func (c *HTTPClient) getExistingAliasTarget(ctx context.Context, aliasName string) string {
+	url := fmt.Sprintf("%s/aliases", c.BaseURL)
+	req, err := http.NewRequestWithContext(ctx, "GET", url, nil)
+	if err != nil {
+		return ""
+	}
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return ""
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return ""
+	}
+	var out struct {
+		Result struct {
+			Aliases []struct {
+				AliasName      string `json:"alias_name"`
+				CollectionName string `json:"collection_name"`
+			} `json:"aliases"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
+		return ""
+	}
+	for _, a := range out.Result.Aliases {
+		if a.AliasName == aliasName {
+			return a.CollectionName
+		}
+	}
+	return ""
+}
+
 func (c *HTTPClient) ActivateAlias(ctx context.Context, aliasName, targetCollection string) (string, error) {
-	payload := map[string]interface{}{
-		"actions": []map[string]interface{}{
-			{
-				"create_alias": map[string]string{
-					"collection_name": targetCollection,
-					"alias_name":      aliasName,
-				},
+	prev := c.getExistingAliasTarget(ctx, aliasName)
+	actions := make([]map[string]interface{}, 0, 2)
+	if prev != "" {
+		actions = append(actions, map[string]interface{}{
+			"delete_alias": map[string]string{
+				"alias_name": aliasName,
 			},
+		})
+	}
+	actions = append(actions, map[string]interface{}{
+		"create_alias": map[string]string{
+			"collection_name": targetCollection,
+			"alias_name":      aliasName,
 		},
+	})
+	payload := map[string]interface{}{
+		"actions": actions,
 	}
 	body, _ := json.Marshal(payload)
 
-	url := fmt.Sprintf("%s/aliases", c.BaseURL)
+	url := fmt.Sprintf("%s/collections/aliases", c.BaseURL)
 	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
 	if err != nil {
 		return "", err
@@ -185,7 +229,7 @@ func (c *HTTPClient) ActivateAlias(ctx context.Context, aliasName, targetCollect
 		return "", fmt.Errorf("alias update failed with status %d: %s", resp.StatusCode, string(b))
 	}
 
-	return "", nil
+	return prev, nil
 }
 
 func (c *HTTPClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error) {

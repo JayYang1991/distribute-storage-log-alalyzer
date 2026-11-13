@@ -323,11 +323,24 @@ Object.assign(window.app, {
       if (!resp.ok) throw new Error(await resp.text());
       const cfg = await resp.json();
       const text = JSON.stringify(cfg, null, 2);
+      let copied = false;
       if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
+        try {
+          await navigator.clipboard.writeText(text);
+          copied = true;
+        } catch (clipErr) {
+          copied = false;
+        }
+      }
+      if (copied) {
         this.showToast('已复制 logkb Embedding 配置到剪贴板', 'success');
       } else {
-        alert(text);
+        const box = document.getElementById('tei-logs-box');
+        if (box) {
+          box.style.display = 'block';
+          box.textContent = text;
+        }
+        this.showToast('剪贴板不可用，已在下方日志区展示 logkb Embedding 配置', 'info');
       }
     } catch (e) {
       this.showToast('获取配置失败: ' + e.message, 'error');

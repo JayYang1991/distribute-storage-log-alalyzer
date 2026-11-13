@@ -2,7 +2,11 @@ package qdrant_test
 
 import (
 	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
@@ -94,5 +98,80 @@ func TestCosineSimilarity(t *testing.T) {
 	simOrth := qdrant.CosineSimilarity(v1, v3)
 	if simOrth > 0.0001 {
 		t.Errorf("expected sim 0.0 for orthogonal vectors, got %f", simOrth)
+	}
+}
+
+func TestHTTPClientActivateAlias_UsesCollectionsAliasesEndpoint(t *testing.T) {
+	aliases := map[string]string{}
+	var postPaths []string
+	var lastActions []map[string]interface{}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.Method == http.MethodGet && r.URL.Path == "/aliases" {
+			var list []map[string]string
+			for a, c := range aliases {
+				list = append(list, map[string]string{"alias_name": a, "collection_name": c})
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"result": map[string]interface{}{"aliases": list},
+			})
+			return
+		}
+		if r.Method == http.MethodPost && r.URL.Path == "/collections/aliases" {
+			postPaths = append(postPaths, r.URL.Path)
+			var body struct {
+				Actions []map[string]interface{} `json:"actions"`
+			}
+			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+				t.Fatalf("decode actions: %v", err)
+			}
+			lastActions = body.Actions
+			for _, act := range body.Actions {
+				if del, ok := act["delete_alias"].(map[string]interface{}); ok {
+					delete(aliases, del["alias_name"].(string))
+				}
+				if crt, ok := act["create_alias"].(map[string]interface{}); ok {
+					aliases[crt["alias_name"].(string)] = crt["collection_name"].(string)
+				}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"result": true})
+			return
+		}
+		http.Error(w, "unexpected path: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	client := qdrant.NewHTTPClient(srv.URL, "test-key", 5*time.Second)
+	ctx := context.Background()
+
+	// First activation: create_alias only
+	prev, err := client.ActivateAlias(ctx, "prod_kb", "kb_staging_run1")
+	if err != nil {
+		t.Fatalf("first ActivateAlias failed: %v", err)
+	}
+	if prev != "" {
+		t.Fatalf("expected empty prev on first activation, got %q", prev)
+	}
+	if aliases["prod_kb"] != "kb_staging_run1" {
+		t.Fatalf("expected alias prod_kb -> kb_staging_run1, got %v", aliases)
+	}
+
+	// Second activation: delete_alias + create_alias, returning previous target
+	prev, err = client.ActivateAlias(ctx, "prod_kb", "kb_staging_run2")
+	if err != nil {
+		t.Fatalf("second ActivateAlias failed: %v", err)
+	}
+	if prev != "kb_staging_run1" {
+		t.Fatalf("expected prev kb_staging_run1, got %q", prev)
+	}
+	if len(lastActions) != 2 {
+		t.Fatalf("expected 2 actions (delete_alias + create_alias), got %d", len(lastActions))
+	}
+	if aliases["prod_kb"] != "kb_staging_run2" {
+		t.Fatalf("expected alias prod_kb -> kb_staging_run2, got %v", aliases)
+	}
+	if len(postPaths) != 2 || postPaths[0] != "/collections/aliases" || postPaths[1] != "/collections/aliases" {
+		t.Fatalf("expected POST /collections/aliases, got %v", postPaths)
 	}
 }
