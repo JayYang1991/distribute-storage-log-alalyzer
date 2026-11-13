@@ -319,6 +319,176 @@ sudo rm -rf /data/ollama/models ~/.ollama /usr/share/ollama
 
 ---
 
+### 2.3 使用 HuggingFace TEI (Text Embeddings Inference) CPU 部署 Embedding 向量服务
+
+除了 Ollama 之外，还可以使用 HuggingFace 官方高性能推理引擎 **TEI (`text-embeddings-inference`) CPU 版** 直接加载标准 HuggingFace 模型目录（`.safetensors` / `pytorch_model.bin` / `.onnx`），并通过 OpenAI 兼容接口 (`/v1/embeddings`) 对接 `logkb`。
+
+> **💡 宿主机前置条件**：
+> - **CPU 指令集**：`x86_64 (amd64)` 宿主机需要支持 **AVX2** 指令集（缺少 AVX2 可能触发 `SIGILL` 异常退出）。
+> - **可用内存**：建议至少预留 **1GB ~ 2GB+** 可用内存（视所选模型体积而定）。
+> - **模型目录要求**：本地离线模型目录内必须包含 `config.json`、分词器文件（`tokenizer.json` / `tokenizer_config.json` / `vocab.txt`）以及权重文件（`model.safetensors` / `pytorch_model.bin` / `*.onnx`）。
+
+---
+
+#### 方式 A：通过主平台 Web 界面托管部署（推荐，支持下发至 Manager 或指定 Worker）
+
+如果你同时部署了本分布式日志分析平台，可以直接在 Web 界面完成模型导入与 TEI 生命周期托管：
+
+1. **准备工作**：
+   - 若使用 **Docker 模式**，在目标节点（Manager 或目标 Worker）安装并启动 Docker Daemon；若处于内网离线环境，建议提前在目标节点导入镜像（`docker load -i tei-cpu.tar`），因为默认 `docker run` 仅在本机无镜像时才会尝试联网自动拉取 `ghcr.io/huggingface/text-embeddings-inference:cpu-1.5`。
+   - 若使用 **原生二进制兜底模式**（无 Docker），需提前在目标节点准备好 `text-embeddings-router` 可执行文件（见下方方式 C）。
+2. **界面操作步骤**：
+   - 点击 Web 界面左侧边栏 **`🧬`（Embedding / TEI 部署）** 按钮。
+   - 选择 **目标节点**（`manager` 或任意在线 Worker），查看 **宿主机体检** 结果（确认 `AVX2`、可用内存、Docker 或原生二进制状态）。
+   - **导入模型**（二选一）：
+     - **Web 分片上传**：选择本地 `.zip` / `.tar.gz` / `.tgz` 模型包，系统以 4MB 分片流式上传并安全解压校验（若下发至 Worker 会自动同步并在 SHA256 一致时秒传跳过）。
+     - **本地路径注册**：如果模型目录已存放在 Manager 或目标 Worker 服务器磁盘上，直接输入绝对路径完成注册。
+   - **部署并启动 TEI**：选择模型、确认运行模式（`auto` 自动优先 Docker，无 Docker 时兜底原生二进制）、监听地址（如跨机调用请填节点 IP 或 `0.0.0.0`）与端口（默认 `8081`），点击部署。
+   - **验证与导出配置**：状态变为 `running` 后点击测试确认维度与延迟，随后一键复制生成的 `logkb` 配置片段即可。
+
+---
+
+#### 方式 B：在宿主机直接使用 Docker 容器部署
+
+##### 1. 准备镜像与模型目录
+```bash
+# 联网环境直接拉取镜像（若离线内网，可在有网机执行 docker save 后拷贝至内网 docker load）
+docker pull ghcr.io/huggingface/text-embeddings-inference:cpu-1.5
+```
+将离线下载好的 HuggingFace 模型目录放置在宿主机（例如 `/opt/models/bge-m3`）。
+
+##### 2. 启动 TEI CPU 容器
+```bash
+docker run -d --name logkb-tei \
+  -p 0.0.0.0:8081:80 \
+  -v /opt/models/bge-m3:/data:ro \
+  -e HF_HUB_OFFLINE=1 \
+  -e OMP_NUM_THREADS=8 \
+  ghcr.io/huggingface/text-embeddings-inference:cpu-1.5 \
+  --model-id /data \
+  --max-concurrent-requests 64 \
+  --max-batch-tokens 4096 \
+  --max-client-batch-size 16
+```
+> **说明**：`-e HF_HUB_OFFLINE=1` 强制完全离线加载挂载的 `/data` 目录，不会尝试连接 HuggingFace Hub。
+
+##### 3. 停止与清理
+```bash
+docker stop logkb-tei && docker rm logkb-tei
+```
+
+---
+
+#### 方式 C：直接在宿主机部署原生二进制（免 Docker 环境）
+
+##### 1. 获取 `text-embeddings-router` 二进制
+- **途径 1：从官方 Docker 镜像直接提取（无需 Rust 编译环境）**
+  在任意有 Docker 的机器上提取二进制并拷贝到目标宿主机：
+  ```bash
+  docker create --name tei-extract ghcr.io/huggingface/text-embeddings-inference:cpu-1.5
+  docker cp tei-extract:/usr/local/bin/text-embeddings-router ./text-embeddings-router
+  docker rm tei-extract
+
+  # 拷贝至目标宿主机后安装到标准路径
+  sudo install -m 0755 ./text-embeddings-router /usr/local/bin/text-embeddings-router
+  text-embeddings-router --version
+  ```
+- **途径 2：使用 Cargo 源码编译**
+  ```bash
+  git clone https://github.com/huggingface/text-embeddings-inference.git
+  cd text-embeddings-inference
+  cargo install --path router -F candle -F mkl --no-default-features
+  sudo install -m 0755 ~/.cargo/bin/text-embeddings-router /usr/local/bin/text-embeddings-router
+  ```
+
+##### 2. 命令行直接启动或配置 systemd 服务
+- **临时前台/调试启动**：
+  ```bash
+  HF_HUB_OFFLINE=1 OMP_NUM_THREADS=8 \
+  /usr/local/bin/text-embeddings-router \
+    --model-id /opt/models/bge-m3 \
+    --hostname 0.0.0.0 \
+    --port 8081 \
+    --max-concurrent-requests 64 \
+    --max-batch-tokens 4096 \
+    --max-client-batch-size 16
+  ```
+- **注册为 systemd 常驻服务（生产推荐）**：
+  创建 `/etc/systemd/system/tei-embedding.service`：
+  ```ini
+  [Unit]
+  Description=HuggingFace TEI CPU Embedding Service
+  After=network.target
+
+  [Service]
+  Type=simple
+  User=root
+  Environment="HF_HUB_OFFLINE=1"
+  Environment="OMP_NUM_THREADS=8"
+  ExecStart=/usr/local/bin/text-embeddings-router --model-id /opt/models/bge-m3 --hostname 0.0.0.0 --port 8081 --max-concurrent-requests 64 --max-batch-tokens 4096 --max-client-batch-size 16
+  Restart=always
+  RestartSec=5
+
+  [Install]
+  WantedBy=multi-user.target
+  ```
+  启动并设置开机自启：
+  ```bash
+  sudo systemctl daemon-reload
+  sudo systemctl enable --now tei-embedding
+  sudo systemctl status tei-embedding
+  ```
+
+##### 3. 停止与卸载清理
+```bash
+sudo systemctl stop tei-embedding
+sudo systemctl disable tei-embedding
+sudo rm -f /etc/systemd/system/tei-embedding.service
+sudo systemctl daemon-reload
+sudo rm -f /usr/local/bin/text-embeddings-router
+```
+
+---
+
+#### 4. 验证 TEI 服务可用性
+```bash
+# 1. 健康检查（返回 HTTP 200 即就绪）
+curl -i http://127.0.0.1:8081/health
+
+# 2. 向量推理测试
+curl http://127.0.0.1:8081/v1/embeddings \
+  -H "Content-Type: application/json" \
+  -d '{
+    "input": "replica write failed peer=node-2 err=110"
+  }'
+```
+
+---
+
+#### 5. 在 LogKB 中对接 TEI 的配置写法
+
+在 `configs/config.json` 或 `configs/query.json` 中配置 `embedding` 段（注意 `base_url` 需以 `/v1` 结尾，`dimensions` 与模型 `config.json` 中的 `hidden_size` 一致）：
+
+```json
+{
+  "schema_version": "logkb.config/v1",
+  "workspace": "/var/logkb/work",
+  "embedding": {
+    "base_url": "http://127.0.0.1:8081/v1",
+    "api_key_env": "",
+    "model": "bge-m3",
+    "dimensions": 1024,
+    "distance": "Cosine",
+    "document_prefix": "",
+    "query_prefix": "",
+    "batch_size": 32
+  }
+}
+```
+> **提示**：如果使用 `BAAI/bge-small-zh-v1.5` 或 `BAAI/bge-large-zh-v1.5` 等 `bge-*` 系列（非 `bge-m3`），建议将 `query_prefix` 设为 `"为这个句子生成表示以用于检索相关文章："`（英文版设为 `"Represent this sentence for searching relevant passages: "`）。
+
+---
+
 ## 3. 各平台工具包安装与环境配置
 
 ### 3.1 Linux 平台 (amd64 / arm64)
