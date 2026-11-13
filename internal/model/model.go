@@ -2609,3 +2609,76 @@ func SafeGo(name string, fn func()) {
 		fn()
 	}()
 }
+
+// EmbeddingModelAsset 本地或已同步的 HuggingFace Embedding 模型资产元数据
+type EmbeddingModelAsset struct {
+	ID                     string    `json:"id"`
+	Name                   string    `json:"name"`
+	SourceType             string    `json:"source_type"` // "upload" | "local_path"
+	NodeID                 string    `json:"node_id"`     // "manager" 或目标 Worker NodeID
+	LocalDir               string    `json:"local_dir"`
+	SizeBytes              int64     `json:"size_bytes"`
+	SHA256                 string    `json:"sha256"`
+	Dimensions             int       `json:"dimensions"`
+	MaxSequenceLength      int       `json:"max_sequence_length"`
+	ModelType              string    `json:"model_type"`
+	RecommendedQueryPrefix string    `json:"recommended_query_prefix,omitempty"`
+	Status                 string    `json:"status"` // "validating" | "ready" | "invalid"
+	ErrorMessage           string    `json:"error_message,omitempty"`
+	CreatedAt              time.Time `json:"created_at"`
+	UpdatedAt              time.Time `json:"updated_at"`
+}
+
+// TEIDeployment HuggingFace TEI CPU 部署实例元数据与运行时状态
+type TEIDeployment struct {
+	ID                    string    `json:"id"`
+	ModelID               string    `json:"model_id"`
+	ModelName             string    `json:"model_name,omitempty"`
+	NodeID                string    `json:"node_id"`      // "manager" 或目标 Worker NodeID
+	RuntimeMode           string    `json:"runtime_mode"` // "auto" | "docker" | "native"
+	ActualRuntime         string    `json:"actual_runtime,omitempty"`
+	ImageOrBinary         string    `json:"image_or_binary,omitempty"`
+	BindHost              string    `json:"bind_host"`
+	Port                  int       `json:"port"`
+	OMPNumThreads         int       `json:"omp_num_threads"`
+	MaxConcurrentRequests int       `json:"max_concurrent_requests"`
+	MaxBatchTokens        int       `json:"max_batch_tokens"`
+	MaxClientBatchSize    int       `json:"max_client_batch_size"`
+	Dimensions            int       `json:"dimensions"`
+	Status                string    `json:"status"` // "stopped" | "starting" | "running" | "unhealthy" | "failed"
+	EndpointURL           string    `json:"endpoint_url,omitempty"`
+	ContainerOrPID        string    `json:"container_or_pid,omitempty"`
+	LastError             string    `json:"last_error,omitempty"`
+	CreatedAt             time.Time `json:"created_at"`
+	UpdatedAt             time.Time `json:"updated_at"`
+}
+
+// TEIPreflightResult 宿主机 TEI CPU 部署前硬件与运行时体检报告
+type TEIPreflightResult struct {
+	NodeID           string   `json:"node_id"`
+	OS               string   `json:"os"`
+	Arch             string   `json:"arch"`
+	CPUCores         int      `json:"cpu_cores"`
+	HasAVX2          bool     `json:"has_avx2"`
+	HasAVX512        bool     `json:"has_avx512"`
+	HasFMA           bool     `json:"has_fma"`
+	AvailableMemMB   uint64   `json:"available_mem_mb"`
+	DockerAvailable  bool     `json:"docker_available"`
+	DockerVersion    string   `json:"docker_version,omitempty"`
+	NativeBinaryPath string   `json:"native_binary_path,omitempty"`
+	NativeAvailable  bool     `json:"native_available"`
+	RecommendedMode  string   `json:"recommended_mode"`
+	Warnings         []string `json:"warnings,omitempty"`
+	Ready            bool     `json:"ready"`
+}
+
+// TEITestResult TEI /v1/embeddings 连通性与维度实测结果
+type TEITestResult struct {
+	OK           bool   `json:"ok"`
+	EndpointURL  string `json:"endpoint_url"`
+	LatencyMs    int64  `json:"latency_ms"`
+	Dimensions   int    `json:"dimensions"`
+	ExpectedDim  int    `json:"expected_dim"`
+	DimensionOK  bool   `json:"dimension_ok"`
+	ErrorMessage string `json:"error_message,omitempty"`
+}

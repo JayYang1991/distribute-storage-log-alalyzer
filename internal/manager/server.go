@@ -13,6 +13,7 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/embeddingruntime"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
 	"dist-log-analyzer/internal/store"
@@ -52,6 +53,21 @@ type Server struct {
 	modelProxyRequests   map[string]*modelProxyRequest
 	taskNotifyMu         sync.Mutex
 	taskNotifyCh         chan struct{}
+	teiMu                sync.Mutex
+	teiMgr               *embeddingruntime.Manager
+}
+
+func (s *Server) getTEIManager() *embeddingruntime.Manager {
+	s.teiMu.Lock()
+	defer s.teiMu.Unlock()
+	if s.teiMgr == nil {
+		s.teiMgr = embeddingruntime.NewManager(func(dep *model.TEIDeployment) {
+			if s.store != nil && dep != nil {
+				_ = s.store.SaveTEIDeployment(dep)
+			}
+		})
+	}
+	return s.teiMgr
 }
 
 func (s *Server) notifyTaskAvailable() {
@@ -467,6 +483,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/diff/config-profiles", s.handleConfigDiffProfiles)
 	mux.HandleFunc("/api/diff/config-profiles/", s.handleConfigDiffProfileItem)
 	mux.HandleFunc("/api/diff/config-profiles/test", s.handleConfigDiffProfileTest)
+
+	// Embedding 模型管理与 HuggingFace TEI CPU 分布式部署
+	s.registerEmbeddingTEIRoutes(mux)
 
 	// 管理员文本预处理与变量掩码定制扩展
 	mux.HandleFunc("/api/preprocess/rules", s.handlePreprocessRules)

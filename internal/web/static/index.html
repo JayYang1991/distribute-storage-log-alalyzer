@@ -80,6 +80,7 @@
         </div>
         <div class="sidebar-footer-actions">
           <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-embedding-tei" onclick="app.openEmbeddingTEIModal()" title="导入 Embedding 模型与 HuggingFace TEI CPU 部署">🧬</button>
           <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
           <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
           <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
@@ -6345,12 +6346,98 @@
     </div>
   </div>
 
+  <!-- 模态框: Embedding 模型导入与 HuggingFace TEI CPU 部署 -->
+  <div class="modal-overlay" id="modal-embedding-tei">
+    <div class="modal-content" style="max-width: 860px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3 class="modal-title">🧬 Embedding 模型仓库与 HuggingFace TEI CPU 托管</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-embedding-tei')">&times;</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
+        <!-- 1. 节点选择与宿主机体检 -->
+        <div style="background: rgba(30, 41, 59, 0.55); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <strong style="font-size: 13px;">🖥️ 目标节点硬件与 TEI 运行时体检</strong>
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <select id="tei-target-node" class="form-control" style="height: 28px; padding: 2px 8px; font-size: 12px; width: auto;" onchange="app.refreshTEIPreflight()">
+                <option value="manager">Manager 本机</option>
+              </select>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.refreshTEIPreflight()">🔄 重新体检</button>
+            </div>
+          </div>
+          <div id="tei-preflight-panel" style="font-size: 12px; color: var(--text-secondary);">正在探测宿主机环境...</div>
+        </div>
+
+        <!-- 2. 模型导入（分片上传 / 本地目录注册） -->
+        <div style="background: rgba(30, 41, 59, 0.55); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+          <strong style="font-size: 13px; display: block; margin-bottom: 10px;">📦 导入 HuggingFace Embedding 模型</strong>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <div style="border: 1px dashed rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 10px;">
+              <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px;">方式 A：Web 分片流式上传 (.tar.gz / .zip)</div>
+              <input type="text" id="emb-upload-name" class="form-control" placeholder="模型名称 (如 bge-small-zh-v1.5)" style="margin-bottom: 6px; font-size: 12px;">
+              <input type="file" id="emb-upload-file" accept=".tar.gz,.tgz,.zip" style="font-size: 12px; margin-bottom: 8px; width: 100%;">
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <button type="button" class="btn btn-primary btn-xs" id="btn-emb-upload" onclick="app.uploadEmbeddingModelChunked()">⬆️ 开始分片上传</button>
+                <span id="emb-upload-progress" style="font-size: 11px; color: var(--text-dim);"></span>
+              </div>
+            </div>
+            <div style="border: 1px dashed rgba(16, 185, 129, 0.35); border-radius: var(--radius-sm); padding: 10px;">
+              <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px;">方式 B：服务器本地目录直接注册 (免上传)</div>
+              <input type="text" id="emb-local-name" class="form-control" placeholder="模型名称 (可选)" style="margin-bottom: 6px; font-size: 12px;">
+              <input type="text" id="emb-local-dir" class="form-control" placeholder="目标节点本地模型目录 (如 /data/models/bge-m3)" style="margin-bottom: 8px; font-size: 12px;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.registerLocalEmbeddingModel()">📂 校验并注册目录</button>
+            </div>
+          </div>
+          <div id="emb-models-list" style="margin-top: 10px; display: flex; flex-direction: column; gap: 6px;"></div>
+        </div>
+
+        <!-- 3. 部署 TEI CPU 实例与运行列表 -->
+        <div style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 12px;">
+          <strong style="font-size: 13px; display: block; margin-bottom: 10px;">🚀 部署与托管 TEI CPU 服务</strong>
+          <div style="display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 8px; margin-bottom: 10px;">
+            <div>
+              <label class="form-label" style="font-size: 11px;">选择模型</label>
+              <select id="tei-deploy-model" class="form-control" style="font-size: 12px;"></select>
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 11px;">运行时模式</label>
+              <select id="tei-deploy-runtime" class="form-control" style="font-size: 12px;">
+                <option value="auto">自动 (Docker 优先)</option>
+                <option value="docker">仅 Docker 容器</option>
+                <option value="native">仅原生二进制</option>
+              </select>
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 11px;">监听端口</label>
+              <input type="number" id="tei-deploy-port" class="form-control" value="8081" style="font-size: 12px;">
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 11px;">OMP CPU 线程</label>
+              <input type="number" id="tei-deploy-threads" class="form-control" value="4" style="font-size: 12px;">
+            </div>
+          </div>
+          <div style="display: flex; justify-content: flex-end; margin-bottom: 10px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="app.deployTEIService()">🚀 部署 TEI CPU 实例</button>
+          </div>
+          <div id="tei-deployments-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
+          <pre id="tei-logs-box" style="display: none; margin-top: 8px; max-height: 160px; overflow-y: auto; background: #020617; padding: 8px; border-radius: 4px; font-size: 11px; color: #cbd5e1;"></pre>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-embedding-tei')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框: AI 大模型服务配置 -->
   <div class="modal-overlay" id="modal-ai-config">
     <div class="modal-content" style="max-width: 720px; max-height: 90vh; display: flex; flex-direction: column;">
       <div class="modal-header">
         <h3 class="modal-title">⚙️ AI 大模型服务与推理网关配置</h3>
-        <button class="modal-close" onclick="app.closeModal('modal-ai-config')">&times;</button>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.openEmbeddingTEIModal()" title="管理 Embedding 模型与 TEI CPU 部署">🧬 TEI Embedding 部署</button>
+          <button class="modal-close" onclick="app.closeModal('modal-ai-config')">&times;</button>
+        </div>
       </div>
       <div class="modal-body" style="overflow-y: auto;">
         <form id="form-ai-config" onsubmit="event.preventDefault(); app.saveAIConfig();">
@@ -7567,6 +7654,7 @@
   <script src="/js/modules/rules.js?v=1.1.6"></script>
   <script src="/js/modules/charts.js?v=1.1.6"></script>
   <script src="/js/modules/ai.js?v=1.1.6"></script>
+  <script src="/js/modules/embedding_tei.js?v=1.1.6"></script>
   <script src="/js/modules/multi_agent.js?v=1.1.6"></script>
   <script src="/js/modules/squads.js?v=1.1.6"></script>
   <script src="/js/modules/audit.js?v=1.1.6"></script>

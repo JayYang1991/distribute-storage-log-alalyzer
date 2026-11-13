@@ -487,3 +487,17 @@ func TestJavaScript_SquadInterventionCockpit(t *testing.T) {
 	}
 	t.Logf("✔ SRE 实时指挥舱前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_EmbeddingTEI 看护 Embedding 模型分片上传与 TEI CPU 部署界面逻辑
+func TestJavaScript_EmbeddingTEI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_embedding_tei.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Embedding TEI 前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Embedding TEI 前端看护测试 100%% 通过:\n%s", string(output))
+}

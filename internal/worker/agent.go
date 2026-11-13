@@ -30,6 +30,7 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/embeddingruntime"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
 )
@@ -50,6 +51,7 @@ type Agent struct {
 	searchTasksTotal   uint64
 	searchLatencySumMs uint64
 	processingArchives sync.Map // archiveID/extractDir -> bool 防并发解压覆盖
+	teiMgr             *embeddingruntime.Manager
 }
 
 func NewAgent(cfg *config.Config) *Agent {
@@ -63,6 +65,7 @@ func NewAgent(cfg *config.Config) *Agent {
 		nodeID:        nodeID,
 		alarmCooldown: make(map[string]time.Time),
 		diskReady:     diskReady,
+		teiMgr:        embeddingruntime.NewManager(nil),
 	}
 }
 
@@ -95,6 +98,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/tools/sync", a.handleWorkerToolSync)
 	mux.HandleFunc("/api/worker/tools/", a.handleWorkerToolItem)
 	mux.HandleFunc("/api/worker/tools", a.handleWorkerTools)
+	a.registerEmbeddingRoutes(mux)
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
