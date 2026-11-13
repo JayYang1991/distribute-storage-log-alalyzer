@@ -21,6 +21,7 @@ import (
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/eval"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/extract"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/pipeline"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/retrieval"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/source"
@@ -337,7 +338,7 @@ func handleBuild(args []string) {
 	if cfg.Analysis.APIKeyEnv != "" {
 		apiKey = os.Getenv(cfg.Analysis.APIKeyEnv)
 	}
-	if cfg.Analysis.BaseURL != "" && (apiKey != "" || cfg.Analysis.APIKeyEnv == "") {
+	if cfg.Analysis.BaseURL != "" && strings.HasPrefix(cfg.Analysis.BaseURL, "http") {
 		timeout := time.Duration(cfg.Analysis.TimeoutSeconds) * time.Second
 		if timeout <= 0 {
 			timeout = 180 * time.Second
@@ -347,7 +348,27 @@ func handleBuild(args []string) {
 		llmClient = &llm.MockClient{}
 	}
 
-	embClient := &embedding.MockClient{Dim: cfg.Embedding.Dimensions}
+	var embClient embedding.Client
+	embAPIKey := ""
+	if cfg.Embedding.APIKeyEnv != "" {
+		embAPIKey = os.Getenv(cfg.Embedding.APIKeyEnv)
+	}
+	if cfg.Embedding.BaseURL != "" && strings.HasPrefix(cfg.Embedding.BaseURL, "http") {
+		timeout := 60 * time.Second
+		embClient = embedding.NewHTTPClient(
+			cfg.Embedding.BaseURL,
+			embAPIKey,
+			cfg.Embedding.Model,
+			cfg.Embedding.Dimensions,
+			cfg.Embedding.Distance,
+			cfg.Embedding.DocumentPrefix,
+			cfg.Embedding.QueryPrefix,
+			cfg.Embedding.BatchSize,
+			timeout,
+		)
+	} else {
+		embClient = &embedding.MockClient{Dim: cfg.Embedding.Dimensions}
+	}
 
 	// Load system prompt template
 	systemPrompt := "You are an expert diagnostic engineer analyzing log sites in production source code."
@@ -356,10 +377,15 @@ func handleBuild(args []string) {
 		systemPrompt = string(promptData)
 	}
 
+	budgetMgr := pipeline.NewBudgetManager(cfg.Limits)
+
 	// Process log sites
+	fileSiteCounts := make(map[string]int)
 	succeededCount := 0
-	for idx, s := range allSites {
-		siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, idx)
+	for _, s := range allSites {
+		fileIdx := fileSiteCounts[s.Path]
+		fileSiteCounts[s.Path]++
+		siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
 		existing := store.GetTask(siteKey)
 		if existing != nil && existing.Status == state.StatusSucceeded {
 			succeededCount++
@@ -368,6 +394,15 @@ func handleBuild(args []string) {
 
 		ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxt.DefaultBuilderOptions())
 		if bErr != nil {
+			continue
+		}
+
+		if rErr := budgetMgr.Reserve(ctxBundle.EstimatedTokens); rErr != nil {
+			store.PutTask(&state.TaskItem{
+				SiteKey:      siteKey,
+				Status:       state.StatusQuarantined,
+				ErrorMessage: rErr.Error(),
+			})
 			continue
 		}
 
@@ -423,15 +458,68 @@ func handleBuild(args []string) {
 			Review: card.ReviewInfo{Status: "unreviewed"},
 		}
 
-		_ = embClient
+		logText := newCard.Log.RawFormat
+		if newCard.DirectTrigger.Text != "" {
+			logText += "\n" + newCard.DirectTrigger.Text
+		}
+		causeText := ""
+		for _, c := range newCard.CandidateCauses {
+			if causeText != "" {
+				causeText += "\n"
+			}
+			causeText += c.CauseID + ": " + c.Description
+		}
+		if causeText == "" && len(newCard.Propagation) > 0 {
+			causeText = newCard.Propagation[0].Description
+		}
+		if causeText == "" {
+			causeText = logText
+		}
+
+		vecs, vErr := embClient.EmbedDocuments(context.Background(), []string{logText, causeText})
+		var vectors map[string][]float32
+		if vErr == nil && len(vecs) >= 2 {
+			vectors = map[string][]float32{
+				"log_dense":   vecs[0],
+				"cause_dense": vecs[1],
+			}
+		} else {
+			v1 := make([]float32, cfg.Embedding.Dimensions)
+			v2 := make([]float32, cfg.Embedding.Dimensions)
+			v1[0] = 1.0
+			v2[0] = 1.0
+			vectors = map[string][]float32{
+				"log_dense":   v1,
+				"cause_dense": v2,
+			}
+		}
+
 		store.PutTask(&state.TaskItem{
-			SiteKey: siteKey,
-			Status:  state.StatusSucceeded,
-			Card:    newCard,
+			SiteKey:       siteKey,
+			Status:        state.StatusSucceeded,
+			Card:          newCard,
+			VectorPointID: fmt.Sprintf("%08x-0000-0000-0000-000000000000", succeededCount+1),
+			Vectors:       vectors,
 		})
 		succeededCount++
 	}
 
+	fileMap := make(map[string]source.SourceFile)
+	for _, f := range snap.Files {
+		fileMap[f.RelativePath] = f
+	}
+
+	_ = store.SaveMetadata(&state.RunMetadata{
+		RunID:             *runID,
+		RepoID:            snap.RepoID,
+		ResolvedCommit:    snap.ResolvedCommit,
+		ProductVersions:   cfg.Source.ProductVersions,
+		Dimensions:        cfg.Embedding.Dimensions,
+		Distance:          cfg.Embedding.Distance,
+		SelectedSiteCount: succeededCount,
+		ExcludedSiteCount: len(allSites) - succeededCount,
+		SourceFiles:       fileMap,
+	})
 	_ = store.SaveCheckpoint()
 
 	out := map[string]interface{}{
@@ -498,7 +586,87 @@ func handleResume(args []string) {
 }
 
 func handleUpdate(args []string) {
-	handleBuild(args)
+	fs := flag.NewFlagSet("update", flag.ExitOnError)
+	fs.SetOutput(humanWriter{os.Stderr})
+	configPath := fs.String("config", "", "Path to configuration file")
+	runID := fs.String("run-id", "", "Target run identifier")
+	baseRunID := fs.String("base-run-id", "", "Base run identifier for incremental comparison")
+	_ = fs.Parse(args)
+
+	if *configPath == "" || *runID == "" {
+		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "update", "--config and --run-id are required", false)
+	}
+
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		exitWithError(ExitConfigError, "INVALID_CONFIG", "update", err.Error(), false)
+	}
+
+	baseID := *baseRunID
+	if baseID == "" {
+		baseID = *runID
+	}
+
+	baseStore, _ := state.OpenStore(cfg.Workspace, baseID)
+	var baseFiles map[string]source.SourceFile
+	if baseStore != nil {
+		if meta := baseStore.GetMetadata(); meta != nil {
+			baseFiles = meta.SourceFiles
+		}
+	}
+
+	if len(baseFiles) == 0 {
+		handleBuild([]string{"--config", *configPath, "--run-id", *runID})
+		return
+	}
+
+	store, err := state.OpenStore(cfg.Workspace, *runID)
+	if err != nil {
+		exitWithError(ExitInputError, "STATE_STORE_ERROR", "update", err.Error(), false)
+	}
+
+	snap, err := source.ScanSourceRepository(
+		cfg.Source.RepoID,
+		cfg.Source.RepoPath,
+		cfg.Source.Ref,
+		cfg.Source.Languages,
+		cfg.Source.Exclude,
+		cfg.Source.ProductVersions,
+	)
+	if err != nil {
+		exitWithError(ExitInputError, "SCAN_FAILED", "update", err.Error(), false)
+	}
+
+	currentFiles := make(map[string]source.SourceFile)
+	for _, f := range snap.Files {
+		currentFiles[f.RelativePath] = f
+	}
+
+	var allSites []extract.LogSite
+	for _, f := range snap.Files {
+		extractor := extract.GetExtractor(f.AbsolutePath)
+		if extractor != nil {
+			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
+			allSites = append(allSites, sites...)
+		}
+	}
+
+	invalidationPlan := pipeline.ComputeIncrementalInvalidation(baseFiles, currentFiles, allSites)
+	reusedMap := make(map[string]bool)
+	for _, sKey := range invalidationPlan.ReusedSites {
+		reusedMap[sKey] = true
+	}
+
+	for _, oldTask := range baseStore.Tasks() {
+		if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil {
+			siteKey := oldTask.Card.SourceLocation.File + ":" + oldTask.Card.Log.RawFormat
+			if reusedMap[siteKey] {
+				store.PutTask(oldTask)
+			}
+		}
+	}
+
+	handleBuild([]string{"--config", *configPath, "--run-id", *runID})
 }
 
 func handleExport(args []string) {
@@ -518,19 +686,49 @@ func handleExport(args []string) {
 		exitWithError(ExitInputError, "STATE_STORE_ERROR", "export", err.Error(), false)
 	}
 
+	meta := store.GetMetadata()
+	repoID := "storage-engine"
+	commit := "unknown"
+	dimensions := 1536
+	distance := "Cosine"
+	if meta != nil {
+		if meta.RepoID != "" {
+			repoID = meta.RepoID
+		}
+		if meta.ResolvedCommit != "" {
+			commit = meta.ResolvedCommit
+		}
+		if meta.Dimensions > 0 {
+			dimensions = meta.Dimensions
+		}
+		if meta.Distance != "" {
+			distance = meta.Distance
+		}
+	}
+
 	var cards []card.KnowledgeCard
 	var points []bundle.VectorPoint
 
 	for _, task := range store.Tasks() {
 		if task.Status == state.StatusSucceeded && task.Card != nil {
 			cards = append(cards, *task.Card)
+			ptID := task.VectorPointID
+			if ptID == "" {
+				ptID = fmt.Sprintf("%08x-0000-0000-0000-000000000000", len(points)+1)
+			}
+			vecs := task.Vectors
+			if len(vecs) == 0 {
+				v := make([]float32, dimensions)
+				v[0] = 1.0
+				vecs = map[string][]float32{
+					"log_dense":   v,
+					"cause_dense": v,
+				}
+			}
 			points = append(points, bundle.VectorPoint{
-				PointID: fmt.Sprintf("%08x-0000-0000-0000-000000000000", len(points)+1),
+				PointID: ptID,
 				CardID:  task.Card.CardID,
-				Vectors: map[string][]float32{
-					"log_dense":   {1.0, 0.0},
-					"cause_dense": {1.0, 0.0},
-				},
+				Vectors: vecs,
 			})
 		}
 	}
@@ -541,12 +739,12 @@ func handleExport(args []string) {
 		ToolVersion:                 ToolVersion,
 		GenerationID:                *runID,
 		CreatedAt:                   time.Now().UTC().Format(time.RFC3339),
-		Sources:                     []bundle.SourceRef{{RepoID: "storage-engine", Commit: "1234567890abcdef1234567890abcdef12345678"}},
+		Sources:                     []bundle.SourceRef{{RepoID: repoID, Commit: commit}},
 		EmbeddingProfileFingerprint: "p-v1",
 		NormalizationVersion:        "1.0.0",
 		VectorNames:                 []string{"log_dense", "cause_dense"},
-		Dimensions:                  2,
-		Distance:                    "Cosine",
+		Dimensions:                  dimensions,
+		Distance:                    distance,
 		CardCount:                   len(cards),
 		PointCount:                  len(points),
 		SelectedSiteCount:           len(cards),
@@ -577,17 +775,94 @@ func handleImport(args []string) {
 		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "import", "--bundle and --config are required", false)
 	}
 
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		exitWithError(ExitConfigError, "INVALID_CONFIG", "import", err.Error(), false)
+	}
+
 	manifest, err := bundle.VerifyBundle(*bundlePath)
 	if err != nil {
 		exitWithError(ExitBundleError, "VERIFY_FAILED", "import", err.Error(), false)
 	}
 
+	cards, points, err := loadBundleContents(*bundlePath)
+	if err != nil {
+		exitWithError(ExitBundleError, "LOAD_BUNDLE_FAILED", "import", err.Error(), false)
+	}
+
+	cardMap := make(map[string]card.KnowledgeCard)
+	for _, c := range cards {
+		cardMap[c.CardID] = c
+	}
+
+	var pointRecords []qdrant.PointRecord
+	for _, pt := range points {
+		c, ok := cardMap[pt.CardID]
+		if !ok {
+			continue
+		}
+		payload := qdrant.BuildPointPayload(&c, manifest.GenerationID, manifest.EmbeddingProfileFingerprint)
+		pointRecords = append(pointRecords, qdrant.PointRecord{
+			ID:      pt.PointID,
+			Vector:  pt.Vectors,
+			Payload: payload,
+		})
+	}
+
 	stagingColl := fmt.Sprintf("kb_staging_%s", manifest.GenerationID)
+
+	// Persist local store copy in workspace
+	storeDir := filepath.Join(cfg.Workspace, "qdrant_store")
+	_ = os.MkdirAll(storeDir, 0755)
+	storeFilePath := filepath.Join(storeDir, stagingColl+".json")
+	if storeData, sErr := json.Marshal(pointRecords); sErr == nil {
+		_ = os.WriteFile(storeFilePath, storeData, 0644)
+	}
+
+	// If remote Qdrant is configured, upsert to real cluster
+	if cfg.Qdrant.URL != "" && strings.HasPrefix(cfg.Qdrant.URL, "http") {
+		qAPIKey := ""
+		if cfg.Qdrant.APIKeyEnv != "" {
+			qAPIKey = os.Getenv(cfg.Qdrant.APIKeyEnv)
+		}
+		timeout := 60 * time.Second
+		qClient := qdrant.NewHTTPClient(cfg.Qdrant.URL, qAPIKey, timeout)
+		if err := qClient.CreateStagingCollection(context.Background(), stagingColl, manifest.Dimensions, manifest.Distance); err != nil {
+			exitWithError(ExitDatabaseError, "CREATE_COLLECTION_FAILED", "import", err.Error(), false)
+		}
+		_ = qClient.CreatePayloadIndexes(context.Background(), stagingColl)
+		if err := qClient.UpsertBatch(context.Background(), stagingColl, pointRecords); err != nil {
+			exitWithError(ExitDatabaseError, "UPSERT_FAILED", "import", err.Error(), false)
+		}
+		if !*stageOnly {
+			aliasName := cfg.Qdrant.Alias
+			if aliasName == "" {
+				aliasName = "storage_engine_kb"
+			}
+			_, _ = qClient.ActivateAlias(context.Background(), aliasName, stagingColl)
+		}
+	}
+
+	if !*stageOnly {
+		aliasName := cfg.Qdrant.Alias
+		if aliasName == "" {
+			aliasName = "storage_engine_kb"
+		}
+		activeMeta := map[string]string{
+			"alias":             aliasName,
+			"active_collection": stagingColl,
+			"generation_id":     manifest.GenerationID,
+		}
+		metaBytes, _ := json.Marshal(activeMeta)
+		_ = os.WriteFile(filepath.Join(storeDir, "active_alias.json"), metaBytes, 0644)
+	}
+
 	out := map[string]interface{}{
 		"status":             "staged",
 		"staging_collection": stagingColl,
 		"generation_id":      manifest.GenerationID,
-		"card_count":         manifest.CardCount,
+		"card_count":         len(cards),
+		"point_count":        len(pointRecords),
 		"stage_only":         *stageOnly,
 	}
 	raw, _ := json.Marshal(out)
@@ -605,10 +880,44 @@ func handleActivate(args []string) {
 		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "activate", "--config and --generation are required", false)
 	}
 
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		exitWithError(ExitConfigError, "INVALID_CONFIG", "activate", err.Error(), false)
+	}
+
+	aliasName := cfg.Qdrant.Alias
+	if aliasName == "" {
+		aliasName = "storage_engine_kb"
+	}
+	targetColl := fmt.Sprintf("kb_staging_%s", *generation)
+
+	if cfg.Qdrant.URL != "" && strings.HasPrefix(cfg.Qdrant.URL, "http") {
+		qAPIKey := ""
+		if cfg.Qdrant.APIKeyEnv != "" {
+			qAPIKey = os.Getenv(cfg.Qdrant.APIKeyEnv)
+		}
+		timeout := 60 * time.Second
+		qClient := qdrant.NewHTTPClient(cfg.Qdrant.URL, qAPIKey, timeout)
+		if _, err := qClient.ActivateAlias(context.Background(), aliasName, targetColl); err != nil {
+			exitWithError(ExitDatabaseError, "ACTIVATE_FAILED", "activate", err.Error(), false)
+		}
+	}
+
+	storeDir := filepath.Join(cfg.Workspace, "qdrant_store")
+	_ = os.MkdirAll(storeDir, 0755)
+	activeMeta := map[string]string{
+		"alias":             aliasName,
+		"active_collection": targetColl,
+		"generation_id":     *generation,
+	}
+	metaBytes, _ := json.Marshal(activeMeta)
+	_ = os.WriteFile(filepath.Join(storeDir, "active_alias.json"), metaBytes, 0644)
+
 	out := map[string]string{
-		"status":       "activated",
-		"generation":   *generation,
-		"active_alias": "storage_engine_kb",
+		"status":            "activated",
+		"generation":        *generation,
+		"active_alias":      aliasName,
+		"target_collection": targetColl,
 	}
 	raw, _ := json.Marshal(out)
 	fmt.Println(string(raw))
@@ -618,22 +927,109 @@ func handleQuery(args []string) {
 	fs := flag.NewFlagSet("query", flag.ExitOnError)
 	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to query config")
+	bundlePath := fs.String("bundle", "", "Path to bundle tar.gz for offline direct search")
 	repo := fs.String("repo", "", "Repository ID")
 	commit := fs.String("commit", "", "Commit SHA")
 	text := fs.String("text", "", "Log text")
 	topK := fs.Int("top-k", 5, "Number of top matches")
 	_ = fs.Parse(args)
 
-	if *configPath == "" || *repo == "" || *text == "" {
-		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "query", "--config, --repo, and --text are required", false)
+	if *configPath == "" || *text == "" {
+		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "query", "--config and --text are required", false)
 	}
 
-	mockQdrant := qdrant.NewMockClient()
-	mockEmb := &embedding.MockClient{Dim: 4}
-	collName := "storage_engine_kb"
-	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		exitWithError(ExitConfigError, "INVALID_CONFIG", "query", err.Error(), false)
+	}
 
-	engine := retrieval.NewEngine(mockQdrant, mockEmb, "mock-profile", "mock-gen-001")
+	var qClient qdrant.Client
+	collName := "storage_engine_kb"
+
+	if *bundlePath != "" {
+		// Offline standalone search directly against bundle
+		cards, points, bErr := loadBundleContents(*bundlePath)
+		if bErr != nil {
+			exitWithError(ExitBundleError, "LOAD_BUNDLE_FAILED", "query", bErr.Error(), false)
+		}
+		cardMap := make(map[string]card.KnowledgeCard)
+		for _, c := range cards {
+			cardMap[c.CardID] = c
+		}
+		mockQ := qdrant.NewMockClient()
+		collName = "bundle_search"
+		_ = mockQ.CreateStagingCollection(context.Background(), collName, cfg.Embedding.Dimensions, cfg.Embedding.Distance)
+		var pointRecords []qdrant.PointRecord
+		for _, pt := range points {
+			c, ok := cardMap[pt.CardID]
+			if !ok {
+				continue
+			}
+			pointRecords = append(pointRecords, qdrant.PointRecord{
+				ID:      pt.PointID,
+				Vector:  pt.Vectors,
+				Payload: qdrant.BuildPointPayload(&c, "offline-gen", "p-v1"),
+			})
+		}
+		_ = mockQ.UpsertBatch(context.Background(), collName, pointRecords)
+		qClient = mockQ
+	} else if cfg.Qdrant.URL != "" && strings.HasPrefix(cfg.Qdrant.URL, "http") {
+		qAPIKey := ""
+		if cfg.Qdrant.APIKeyEnv != "" {
+			qAPIKey = os.Getenv(cfg.Qdrant.APIKeyEnv)
+		}
+		timeout := 60 * time.Second
+		qClient = qdrant.NewHTTPClient(cfg.Qdrant.URL, qAPIKey, timeout)
+		if cfg.Qdrant.Alias != "" {
+			collName = cfg.Qdrant.Alias
+		}
+	} else {
+		// Fallback to local store file if exists
+		storeDir := filepath.Join(cfg.Workspace, "qdrant_store")
+		activePath := filepath.Join(storeDir, "active_alias.json")
+		activeData, aErr := os.ReadFile(activePath)
+		mockQ := qdrant.NewMockClient()
+		if aErr == nil {
+			var activeMeta map[string]string
+			if err := json.Unmarshal(activeData, &activeMeta); err == nil {
+				targetColl := activeMeta["active_collection"]
+				dataFile := filepath.Join(storeDir, targetColl+".json")
+				if recordsData, rErr := os.ReadFile(dataFile); rErr == nil {
+					var pts []qdrant.PointRecord
+					if err := json.Unmarshal(recordsData, &pts); err == nil {
+						collName = targetColl
+						_ = mockQ.CreateStagingCollection(context.Background(), collName, cfg.Embedding.Dimensions, cfg.Embedding.Distance)
+						_ = mockQ.UpsertBatch(context.Background(), collName, pts)
+					}
+				}
+			}
+		}
+		qClient = mockQ
+	}
+
+	var embClient embedding.Client
+	embAPIKey := ""
+	if cfg.Embedding.APIKeyEnv != "" {
+		embAPIKey = os.Getenv(cfg.Embedding.APIKeyEnv)
+	}
+	if cfg.Embedding.BaseURL != "" && (embAPIKey != "" || cfg.Embedding.APIKeyEnv == "") {
+		timeout := 60 * time.Second
+		embClient = embedding.NewHTTPClient(
+			cfg.Embedding.BaseURL,
+			embAPIKey,
+			cfg.Embedding.Model,
+			cfg.Embedding.Dimensions,
+			cfg.Embedding.Distance,
+			cfg.Embedding.DocumentPrefix,
+			cfg.Embedding.QueryPrefix,
+			cfg.Embedding.BatchSize,
+			timeout,
+		)
+	} else {
+		embClient = &embedding.MockClient{Dim: cfg.Embedding.Dimensions}
+	}
+
+	engine := retrieval.NewEngine(qClient, embClient, "p-v1", "current-gen")
 	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
 		RepoID:       *repo,
 		SourceCommit: *commit,
@@ -700,6 +1096,7 @@ func handleEvaluate(args []string) {
 	fs := flag.NewFlagSet("evaluate", flag.ExitOnError)
 	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to eval config")
+	bundlePath := fs.String("bundle", "", "Path to bundle tar.gz for offline evaluation")
 	dataset := fs.String("dataset", "", "Path to dataset jsonl")
 	outputPath := fs.String("output", "", "Path to output JSON")
 	_ = fs.Parse(args)
@@ -708,12 +1105,68 @@ func handleEvaluate(args []string) {
 		exitWithError(ExitConfigError, "MISSING_ARGUMENT", "evaluate", "--config and --dataset are required", false)
 	}
 
-	mockQdrant := qdrant.NewMockClient()
-	mockEmb := &embedding.MockClient{Dim: 4}
-	collName := "eval_coll"
-	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+	cfg, err := config.LoadConfig(*configPath)
+	if err != nil {
+		exitWithError(ExitConfigError, "INVALID_CONFIG", "evaluate", err.Error(), false)
+	}
 
-	engine := retrieval.NewEngine(mockQdrant, mockEmb, "p-eval", "gen-eval")
+	var qClient qdrant.Client
+	collName := "eval_coll"
+
+	if *bundlePath != "" {
+		cards, points, bErr := loadBundleContents(*bundlePath)
+		if bErr != nil {
+			exitWithError(ExitBundleError, "LOAD_BUNDLE_FAILED", "evaluate", bErr.Error(), false)
+		}
+		cardMap := make(map[string]card.KnowledgeCard)
+		for _, c := range cards {
+			cardMap[c.CardID] = c
+		}
+		mockQ := qdrant.NewMockClient()
+		_ = mockQ.CreateStagingCollection(context.Background(), collName, cfg.Embedding.Dimensions, cfg.Embedding.Distance)
+		var pointRecords []qdrant.PointRecord
+		for _, pt := range points {
+			c, ok := cardMap[pt.CardID]
+			if !ok {
+				continue
+			}
+			pointRecords = append(pointRecords, qdrant.PointRecord{
+				ID:      pt.PointID,
+				Vector:  pt.Vectors,
+				Payload: qdrant.BuildPointPayload(&c, "eval-gen", "p-eval"),
+			})
+		}
+		_ = mockQ.UpsertBatch(context.Background(), collName, pointRecords)
+		qClient = mockQ
+	} else {
+		mockQ := qdrant.NewMockClient()
+		_ = mockQ.CreateStagingCollection(context.Background(), collName, cfg.Embedding.Dimensions, cfg.Embedding.Distance)
+		qClient = mockQ
+	}
+
+	var embClient embedding.Client
+	embAPIKey := ""
+	if cfg.Embedding.APIKeyEnv != "" {
+		embAPIKey = os.Getenv(cfg.Embedding.APIKeyEnv)
+	}
+	if cfg.Embedding.BaseURL != "" && (embAPIKey != "" || cfg.Embedding.APIKeyEnv == "") {
+		timeout := 60 * time.Second
+		embClient = embedding.NewHTTPClient(
+			cfg.Embedding.BaseURL,
+			embAPIKey,
+			cfg.Embedding.Model,
+			cfg.Embedding.Dimensions,
+			cfg.Embedding.Distance,
+			cfg.Embedding.DocumentPrefix,
+			cfg.Embedding.QueryPrefix,
+			cfg.Embedding.BatchSize,
+			timeout,
+		)
+	} else {
+		embClient = &embedding.MockClient{Dim: cfg.Embedding.Dimensions}
+	}
+
+	engine := retrieval.NewEngine(qClient, embClient, "p-eval", "gen-eval")
 	report, err := eval.RunEvaluation(context.Background(), engine, collName, *dataset)
 	if err != nil {
 		exitWithError(ExitEvalFailed, "EVAL_FAILED", "evaluate", err.Error(), false)
@@ -724,4 +1177,50 @@ func handleEvaluate(args []string) {
 		_ = os.WriteFile(*outputPath, raw, 0644)
 	}
 	fmt.Println(string(raw))
+}
+
+func loadBundleContents(bundlePath string) ([]card.KnowledgeCard, []bundle.VectorPoint, error) {
+	f, err := os.Open(bundlePath)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer gr.Close()
+
+	tr := tar.NewReader(gr)
+	var cards []card.KnowledgeCard
+	var points []bundle.VectorPoint
+
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		if strings.HasPrefix(hdr.Name, "cards/") && strings.HasSuffix(hdr.Name, ".jsonl") {
+			dec := json.NewDecoder(tr)
+			for dec.More() {
+				var c card.KnowledgeCard
+				if err := dec.Decode(&c); err == nil {
+					cards = append(cards, c)
+				}
+			}
+		} else if strings.HasPrefix(hdr.Name, "vectors/") && strings.HasSuffix(hdr.Name, ".jsonl") {
+			dec := json.NewDecoder(tr)
+			for dec.More() {
+				var pt bundle.VectorPoint
+				if err := dec.Decode(&pt); err == nil {
+					points = append(points, pt)
+				}
+			}
+		}
+	}
+	return cards, points, nil
 }

@@ -19,11 +19,13 @@ func TestMockClientOperations(t *testing.T) {
 	}
 
 	// 2. Batch upserting
+	vec1 := make([]float32, 1536)
+	vec1[0] = 1.0
 	pt := qdrant.PointRecord{
 		ID: "pt-001",
 		Vector: map[string][]float32{
-			"log_dense":   make([]float32, 1536),
-			"cause_dense": make([]float32, 1536),
+			"log_dense":   vec1,
+			"cause_dense": vec1,
 		},
 		Payload: map[string]interface{}{
 			"repo_id": "storage-engine",
@@ -35,7 +37,9 @@ func TestMockClientOperations(t *testing.T) {
 	}
 
 	// 3. Query
-	results, err := client.QueryVectors(ctx, "test_staging", "log_dense", make([]float32, 1536), 5)
+	qVec := make([]float32, 1536)
+	qVec[0] = 1.0
+	results, err := client.QueryVectors(ctx, "test_staging", "log_dense", qVec, 5)
 	if err != nil {
 		t.Fatalf("unexpected error querying vectors: %v", err)
 	}
@@ -74,5 +78,21 @@ func TestBuildPointPayload(t *testing.T) {
 	}
 	if payload["generation_id"] != "gen-001" {
 		t.Errorf("expected generation_id gen-001, got %v", payload["generation_id"])
+	}
+}
+
+func TestCosineSimilarity(t *testing.T) {
+	v1 := []float32{1.0, 0.0, 0.0}
+	v2 := []float32{1.0, 0.0, 0.0}
+	v3 := []float32{0.0, 1.0, 0.0}
+
+	simSame := qdrant.CosineSimilarity(v1, v2)
+	if simSame < 0.9999 {
+		t.Errorf("expected sim 1.0 for identical vectors, got %f", simSame)
+	}
+
+	simOrth := qdrant.CosineSimilarity(v1, v3)
+	if simOrth > 0.0001 {
+		t.Errorf("expected sim 0.0 for orthogonal vectors, got %f", simOrth)
 	}
 }

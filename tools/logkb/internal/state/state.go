@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/source"
 )
 
 type TaskStatus string
@@ -22,13 +23,28 @@ const (
 )
 
 type TaskItem struct {
-	SiteKey       string              `json:"site_key"`
-	Status        TaskStatus          `json:"status"`
-	Attempts      int                 `json:"attempts"`
-	ErrorMessage  string              `json:"error_message,omitempty"`
-	Card          *card.KnowledgeCard `json:"card,omitempty"`
-	VectorPointID string              `json:"vector_point_id,omitempty"`
-	UpdatedAt     string              `json:"updated_at"`
+	SiteKey       string               `json:"site_key"`
+	Status        TaskStatus           `json:"status"`
+	Attempts      int                  `json:"attempts"`
+	ErrorMessage  string               `json:"error_message,omitempty"`
+	Card          *card.KnowledgeCard  `json:"card,omitempty"`
+	VectorPointID string               `json:"vector_point_id,omitempty"`
+	Vectors       map[string][]float32 `json:"vectors,omitempty"`
+	UpdatedAt     string               `json:"updated_at"`
+}
+
+type RunMetadata struct {
+	RunID             string                       `json:"run_id"`
+	RepoID            string                       `json:"repo_id"`
+	ResolvedCommit    string                       `json:"resolved_commit"`
+	ProductVersions   []string                     `json:"product_versions,omitempty"`
+	Dimensions        int                          `json:"dimensions"`
+	Distance          string                       `json:"distance"`
+	SelectedSiteCount int                          `json:"selected_site_count"`
+	ExcludedSiteCount int                          `json:"excluded_site_count"`
+	SourceFiles       map[string]source.SourceFile `json:"source_files,omitempty"`
+	CreatedAt         string                       `json:"created_at"`
+	UpdatedAt         string                       `json:"updated_at"`
 }
 
 type Store struct {
@@ -36,6 +52,7 @@ type Store struct {
 	stateDir string
 	runID    string
 	tasks    map[string]*TaskItem
+	metadata *RunMetadata
 }
 
 // OpenStore opens or initializes a state store for a run-id in the workspace.
@@ -66,10 +83,19 @@ func OpenStore(workspace, runID string) (*Store, error) {
 		}
 	}
 
+	// Load metadata if present
+	metaFile := filepath.Join(stateDir, "metadata.json")
+	if mData, err := os.ReadFile(metaFile); err == nil {
+		var meta RunMetadata
+		if err := json.Unmarshal(mData, &meta); err == nil {
+			s.metadata = &meta
+		}
+	}
+
 	return s, nil
 }
 
-// SaveCheckpoint writes the current state to disk atomically.
+// SaveCheckpoint writes the current state and metadata to disk atomically.
 func (s *Store) SaveCheckpoint() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -90,7 +116,42 @@ func (s *Store) SaveCheckpoint() error {
 	}
 
 	targetFile := filepath.Join(s.stateDir, "tasks.json")
-	return os.Rename(tmpFile, targetFile)
+	if err := os.Rename(tmpFile, targetFile); err != nil {
+		return err
+	}
+
+	if s.metadata != nil {
+		s.metadata.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+		mBytes, mErr := json.MarshalIndent(s.metadata, "", "  ")
+		if mErr == nil {
+			tmpMeta := filepath.Join(s.stateDir, "metadata.json.tmp")
+			if err := os.WriteFile(tmpMeta, mBytes, 0644); err == nil {
+				_ = os.Rename(tmpMeta, filepath.Join(s.stateDir, "metadata.json"))
+			}
+		}
+	}
+
+	return nil
+}
+
+// SaveMetadata updates the run metadata and persists it.
+func (s *Store) SaveMetadata(meta *RunMetadata) error {
+	s.mu.Lock()
+	if meta.CreatedAt == "" {
+		meta.CreatedAt = time.Now().UTC().Format(time.RFC3339)
+	}
+	meta.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
+	s.metadata = meta
+	s.mu.Unlock()
+
+	return s.SaveCheckpoint()
+}
+
+// GetMetadata returns the associated run metadata if any.
+func (s *Store) GetMetadata() *RunMetadata {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.metadata
 }
 
 // PutTask records or updates a task status.

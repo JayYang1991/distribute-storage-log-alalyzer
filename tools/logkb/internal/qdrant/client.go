@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
@@ -267,18 +269,55 @@ func (m *MockClient) QueryVectors(ctx context.Context, collectionName, vectorNam
 		return nil, ErrCollectionNotFound
 	}
 
-	var scored []ScoredPoint
-	for i, p := range points {
-		if i >= topK {
-			break
+	if topK <= 0 {
+		topK = 5
+	}
+
+	type scoredItem struct {
+		pt    PointRecord
+		score float32
+	}
+	var ranked []scoredItem
+
+	for _, p := range points {
+		vec, exists := p.Vector[vectorName]
+		if !exists || len(vec) == 0 {
+			continue
 		}
+		sim := CosineSimilarity(vector, vec)
+		ranked = append(ranked, scoredItem{pt: p, score: sim})
+	}
+
+	sort.Slice(ranked, func(i, j int) bool {
+		return ranked[i].score > ranked[j].score
+	})
+
+	var scored []ScoredPoint
+	for i := 0; i < len(ranked) && i < topK; i++ {
 		scored = append(scored, ScoredPoint{
-			ID:      p.ID,
-			Score:   0.95 - float32(i)*0.05,
-			Payload: p.Payload,
+			ID:      ranked[i].pt.ID,
+			Score:   ranked[i].score,
+			Payload: ranked[i].pt.Payload,
 		})
 	}
 	return scored, nil
+}
+
+// CosineSimilarity computes cosine similarity between two float32 slices.
+func CosineSimilarity(a, b []float32) float32 {
+	if len(a) == 0 || len(b) == 0 || len(a) != len(b) {
+		return 0
+	}
+	var dot, normA, normB float32
+	for i := 0; i < len(a); i++ {
+		dot += a[i] * b[i]
+		normA += a[i] * a[i]
+		normB += b[i] * b[i]
+	}
+	if normA <= 0 || normB <= 0 {
+		return 0
+	}
+	return dot / (float32(math.Sqrt(float64(normA))) * float32(math.Sqrt(float64(normB))))
 }
 
 // BuildPointPayload builds the standard KnowledgeCard projection payload.

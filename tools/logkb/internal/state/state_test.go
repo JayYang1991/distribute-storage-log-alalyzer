@@ -21,10 +21,20 @@ func TestStatePersistenceAndRecovery(t *testing.T) {
 	store1.PutTask(&state.TaskItem{
 		SiteKey: "site-def",
 		Status:  state.StatusSucceeded,
+		Vectors: map[string][]float32{
+			"log_dense": {0.1, 0.9},
+		},
 	})
 
-	if err := store1.SaveCheckpoint(); err != nil {
-		t.Fatalf("failed to save checkpoint: %v", err)
+	meta := &state.RunMetadata{
+		RunID:          "run-101",
+		RepoID:         "repo-xyz",
+		ResolvedCommit: "deadbeef1234",
+		Dimensions:     2,
+		Distance:       "Cosine",
+	}
+	if err := store1.SaveMetadata(meta); err != nil {
+		t.Fatalf("failed to save metadata: %v", err)
 	}
 
 	// Reopen store to test recovery
@@ -44,5 +54,13 @@ func TestStatePersistenceAndRecovery(t *testing.T) {
 	task2 := store2.GetTask("site-def")
 	if task2 == nil || task2.Status != state.StatusSucceeded {
 		t.Errorf("expected succeeded task to remain succeeded")
+	}
+	if len(task2.Vectors["log_dense"]) != 2 {
+		t.Errorf("expected 2-dim log_dense vector preserved, got %v", task2.Vectors)
+	}
+
+	meta2 := store2.GetMetadata()
+	if meta2 == nil || meta2.ResolvedCommit != "deadbeef1234" {
+		t.Errorf("expected metadata recovered with commit deadbeef1234, got %+v", meta2)
 	}
 }

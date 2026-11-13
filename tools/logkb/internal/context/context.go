@@ -56,7 +56,7 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 
 	lines := strings.Split(string(content), "\n")
 
-	// 1. Enclosing function evidence
+	// 1. Determine function boundaries (AST-based for Go, line-based fallback for others)
 	fnStart := site.StartLine - 10
 	if fnStart < 1 {
 		fnStart = 1
@@ -65,6 +65,27 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 	if fnEnd > len(lines) {
 		fnEnd = len(lines)
 	}
+
+	var goAstFile *ast.File
+	var goFset *token.FileSet
+	if site.Language == "go" {
+		goFset = token.NewFileSet()
+		if f, pErr := parser.ParseFile(goFset, fullPath, content, parser.ParseComments); pErr == nil {
+			goAstFile = f
+			for _, decl := range f.Decls {
+				if fn, ok := decl.(*ast.FuncDecl); ok {
+					sPos := goFset.Position(fn.Pos()).Line
+					ePos := goFset.Position(fn.End()).Line
+					if site.StartLine >= sPos && site.EndLine <= ePos {
+						fnStart = sPos
+						fnEnd = ePos
+						break
+					}
+				}
+			}
+		}
+	}
+
 	snippet := strings.Join(lines[fnStart-1:fnEnd], "\n")
 	if len(snippet) > card.MaxSnippetBytes {
 		snippet = snippet[:card.MaxSnippetBytes]
@@ -86,46 +107,94 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 		EvidenceType: "enclosing_function",
 	})
 
-	// 2. Branch condition evidence (for Go AST)
-	if site.Language == "go" {
-		fset := token.NewFileSet()
-		node, pErr := parser.ParseFile(fset, fullPath, content, parser.ParseComments)
-		if pErr == nil {
-			ast.Inspect(node, func(n ast.Node) bool {
-				if ifStmt, ok := n.(*ast.IfStmt); ok {
-					ifPos := fset.Position(ifStmt.Pos())
-					ifEnd := fset.Position(ifStmt.End())
-					// Check if log site is inside this if-statement
-					if site.StartLine >= ifPos.Line && site.EndLine <= ifEnd.Line {
-						condPos := fset.Position(ifStmt.Cond.Pos())
-						condEnd := fset.Position(ifStmt.Cond.End())
-						condSnippet := string(content[condPos.Offset:condEnd.Offset])
-						condHash := sha256.Sum256([]byte(condSnippet))
-						evID2 := fmt.Sprintf("ev-branch-%s-%d", filepath.Base(site.Path), ifPos.Line)
+	// 2. Branch condition & Callee evidence (for Go AST)
+	if site.Language == "go" && goAstFile != nil && goFset != nil {
+		calleeNames := make(map[string]bool)
 
-						bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
-							EvidenceID:   evID2,
-							RepoID:       site.RepoID,
-							Commit:       site.Commit,
-							Path:         site.Path,
-							Symbol:       site.Symbol,
-							LineStart:    ifPos.Line,
-							LineEnd:      ifPos.Line,
-							Snippet:      condSnippet,
-							SnippetSHA:   hex.EncodeToString(condHash[:]),
-							EvidenceType: "branch_condition",
-						})
+		ast.Inspect(goAstFile, func(n ast.Node) bool {
+			if ifStmt, ok := n.(*ast.IfStmt); ok {
+				ifPos := goFset.Position(ifStmt.Pos())
+				ifEnd := goFset.Position(ifStmt.End())
+				// Check if log site is inside this if-statement
+				if site.StartLine >= ifPos.Line && site.EndLine <= ifEnd.Line {
+					condPos := goFset.Position(ifStmt.Cond.Pos())
+					condEnd := goFset.Position(ifStmt.Cond.End())
+					condSnippet := string(content[condPos.Offset:condEnd.Offset])
 
-						bundle.Edges = append(bundle.Edges, card.PropagationEdge{
-							FromEvidenceID: evID2,
-							ToEvidenceID:   evID1,
-							RelationType:   "returns_error_from",
-							Description:    fmt.Sprintf("Branch condition [%s] triggers log invocation", condSnippet),
+					// Collect callees in the init statement or condition (e.g., err := writeToDisk(...))
+					if ifStmt.Init != nil {
+						initPos := goFset.Position(ifStmt.Init.Pos())
+						initEnd := goFset.Position(ifStmt.Init.End())
+						condSnippet = string(content[initPos.Offset:initEnd.Offset]) + "; " + condSnippet
+						ast.Inspect(ifStmt.Init, func(initN ast.Node) bool {
+							if call, ok := initN.(*ast.CallExpr); ok {
+								if ident, ok := call.Fun.(*ast.Ident); ok {
+									calleeNames[ident.Name] = true
+								}
+							}
+							return true
 						})
 					}
+
+					condHash := sha256.Sum256([]byte(condSnippet))
+					evID2 := fmt.Sprintf("ev-branch-%s-%d", filepath.Base(site.Path), ifPos.Line)
+
+					bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+						EvidenceID:   evID2,
+						RepoID:       site.RepoID,
+						Commit:       site.Commit,
+						Path:         site.Path,
+						Symbol:       site.Symbol,
+						LineStart:    ifPos.Line,
+						LineEnd:      ifPos.Line,
+						Snippet:      condSnippet,
+						SnippetSHA:   hex.EncodeToString(condHash[:]),
+						EvidenceType: "branch_condition",
+					})
+
+					bundle.Edges = append(bundle.Edges, card.PropagationEdge{
+						FromEvidenceID: evID2,
+						ToEvidenceID:   evID1,
+						RelationType:   "returns_error_from",
+						Description:    fmt.Sprintf("Branch condition [%s] triggers log invocation", condSnippet),
+					})
 				}
-				return true
-			})
+			}
+			return true
+		})
+
+		// Find callee function definitions within the same file if any
+		for _, decl := range goAstFile.Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok && calleeNames[fn.Name.Name] {
+				calleeStart := goFset.Position(fn.Pos()).Line
+				calleeEnd := goFset.Position(fn.End()).Line
+				calleeSnippet := strings.Join(lines[calleeStart-1:calleeEnd], "\n")
+				if len(calleeSnippet) > card.MaxSnippetBytes {
+					calleeSnippet = calleeSnippet[:card.MaxSnippetBytes]
+				}
+				calleeHash := sha256.Sum256([]byte(calleeSnippet))
+				calleeEvID := fmt.Sprintf("ev-callee-%s-%d", filepath.Base(site.Path), calleeStart)
+
+				bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+					EvidenceID:   calleeEvID,
+					RepoID:       site.RepoID,
+					Commit:       site.Commit,
+					Path:         site.Path,
+					Symbol:       fn.Name.Name,
+					LineStart:    calleeStart,
+					LineEnd:      calleeEnd,
+					Snippet:      calleeSnippet,
+					SnippetSHA:   hex.EncodeToString(calleeHash[:]),
+					EvidenceType: "callee_function",
+				})
+
+				bundle.Edges = append(bundle.Edges, card.PropagationEdge{
+					FromEvidenceID: calleeEvID,
+					ToEvidenceID:   evID1,
+					RelationType:   "calls",
+					Description:    fmt.Sprintf("Direct callee [%s] called in error branch", fn.Name.Name),
+				})
+			}
 		}
 	}
 

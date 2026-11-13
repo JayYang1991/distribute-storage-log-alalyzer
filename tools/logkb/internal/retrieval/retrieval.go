@@ -2,8 +2,11 @@ package retrieval
 
 import (
 	"context"
+	"encoding/json"
 	"sort"
+	"strings"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
 )
@@ -79,6 +82,52 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	if embErr != nil || queryVec == nil {
 		result.Degraded = true
 		result.Warnings = append(result.Warnings, "Embedding service unavailable; downgraded to keyword/template only")
+		// Fallback to lexical search if supported by local client
+		if mockC, ok := e.qdrantClient.(*qdrant.MockClient); ok {
+			points := mockC.Collections[collectionName]
+			lowerLog := strings.ToLower(input.LogText)
+			for _, pt := range points {
+				match := false
+				if sText, ok := pt.Payload["search_text"].(string); ok && sText != "" && strings.Contains(lowerLog, strings.ToLower(sText)) {
+					match = true
+				}
+				if !match {
+					switch cVal := pt.Payload["card"].(type) {
+					case *card.KnowledgeCard:
+						if strings.Contains(lowerLog, strings.ToLower(cVal.Log.RawFormat)) {
+							match = true
+						}
+					case card.KnowledgeCard:
+						if strings.Contains(lowerLog, strings.ToLower(cVal.Log.RawFormat)) {
+							match = true
+						}
+					case map[string]interface{}:
+						if logInfo, ok := cVal["log"].(map[string]interface{}); ok {
+							if rawFmt, ok := logInfo["raw_format"].(string); ok && strings.Contains(lowerLog, strings.ToLower(rawFmt)) {
+								match = true
+							}
+						}
+					}
+				}
+				if match {
+					cardObj := toCardMap(pt.Payload["card"])
+					cardID, _ := pt.Payload["card_id"].(string)
+					result.Matches = append(result.Matches, QueryMatch{
+						CardID:          cardID,
+						MatchedBy:       []string{"lexical_fallback"},
+						MatchConfidence: "medium",
+						Score:           0.85,
+						Card:            cardObj,
+					})
+					if len(result.Matches) >= input.TopK {
+						break
+					}
+				}
+			}
+			if len(result.Matches) > 0 {
+				result.Status = "matched"
+			}
+		}
 		return result, nil
 	}
 
@@ -134,7 +183,7 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	// 4. Build top-K matches
 	for i := 0; i < len(candidates) && i < input.TopK; i++ {
 		cand := candidates[i]
-		cardObj, _ := cand.point.Payload["card"].(map[string]interface{})
+		cardObj := toCardMap(cand.point.Payload["card"])
 		cardID, _ := cand.point.Payload["card_id"].(string)
 
 		result.Matches = append(result.Matches, QueryMatch{
@@ -152,4 +201,20 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	}
 
 	return result, nil
+}
+
+func toCardMap(v interface{}) map[string]interface{} {
+	if v == nil {
+		return nil
+	}
+	if m, ok := v.(map[string]interface{}); ok {
+		return m
+	}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var res map[string]interface{}
+	_ = json.Unmarshal(b, &res)
+	return res
 }
