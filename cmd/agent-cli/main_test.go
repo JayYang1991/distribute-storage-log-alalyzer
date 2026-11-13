@@ -136,6 +136,16 @@ func TestCLITasksFormatting(t *testing.T) {
 	if !strings.Contains(out.String(), "当前无正在执行的诊断任务 (空闲待命)") {
 		t.Fatalf("expected idle message on empty tasks: %s", out.String())
 	}
+
+	// Test LastError surfaced in daemon status output
+	out.Reset()
+	errSt := st
+	errSt.State = "disconnected"
+	errSt.LastError = "manager register returned HTTP 400: registration_key required"
+	printActiveTasks(&out, errSt, nil)
+	if !strings.Contains(out.String(), "最近注册/连接异常: manager register returned HTTP 400") {
+		t.Fatalf("expected LastError in daemon status output: %s", out.String())
+	}
 }
 
 func TestCLITasksCommandWithDaemon(t *testing.T) {
@@ -489,4 +499,3 @@ func TestCLI_StorageCommand_HumanAndJSON(t *testing.T) {
 		t.Fatalf("taskDir was not removed by clean: %v", err)
 	}
 }
-

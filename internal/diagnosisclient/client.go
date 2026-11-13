@@ -107,6 +107,7 @@ type Client struct {
 	OnUpgrade              func(context.Context, *model.ClientUpgrade) error
 	UpgradeReport          func() *model.ClientUpgradeReport
 	OnRegistered           func(model.DiagnosisRuntime)
+	OnRegistrationError    func(error)
 
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
@@ -685,6 +686,9 @@ func (c *Client) Run(ctx context.Context) error {
 			rt, err := c.Register(ctx)
 			if err != nil {
 				c.state("disconnected")
+				if c.OnRegistrationError != nil {
+					c.OnRegistrationError(err)
+				}
 				c.logf("[AgentClient] registration unavailable; retrying: %v", err)
 				select {
 				case <-ctx.Done():
@@ -697,6 +701,9 @@ func (c *Client) Run(ctx context.Context) error {
 				continue
 			}
 			lastRegistration = time.Now()
+			if c.OnRegistrationError != nil {
+				c.OnRegistrationError(nil)
+			}
 			if rt.Upgrade != nil {
 				acknowledgedUpgradeStatus = rt.Upgrade.Status
 			}

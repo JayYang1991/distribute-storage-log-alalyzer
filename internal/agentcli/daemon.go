@@ -40,6 +40,7 @@ type Status struct {
 	Started     time.Time                    `json:"started"`
 	State       string                       `json:"state"`
 	Version     string                       `json:"version"`
+	LastError   string                       `json:"last_error,omitempty"`
 	ActiveTasks []diagnosisclient.ActiveTask `json:"active_tasks,omitempty"`
 
 	ForwardingActive bool          `json:"forwarding_active,omitempty"`
@@ -272,6 +273,15 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	stoppedByControl := false
 	status := Status{PID: os.Getpid(), Started: time.Now().UTC(), State: "starting", Version: version}
 	client.OnState = func(state string) { mu.Lock(); status.State = state; mu.Unlock() }
+	client.OnRegistrationError = func(regErr error) {
+		mu.Lock()
+		if regErr != nil {
+			status.LastError = regErr.Error()
+		} else {
+			status.LastError = ""
+		}
+		mu.Unlock()
+	}
 	var relaySrv *RelayServer
 	if cfg.EnableForwarding {
 		listenAddr := fmt.Sprintf("%s:%d", cfg.GetForwardListen(), cfg.GetForwardPort())

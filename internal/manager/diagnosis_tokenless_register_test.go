@@ -141,3 +141,19 @@ func TestTokenlessExecutorRegistrationWorkflow(t *testing.T) {
 		t.Fatal("expected final runtime to remain approved")
 	}
 }
+
+func TestTokenlessRegisterWithoutRegistrationKeyReturnsActionableError(t *testing.T) {
+	srv, _ := diagnosisServer(t)
+	w := diagnosisRequest(srv, "POST", "client/register", "", map[string]interface{}{
+		"platform":       "windows/amd64",
+		"client_version": "v1.0.0-old",
+		"agents":         []model.DiagnosisCapability{},
+	})
+	if w.Code != http.StatusBadRequest {
+		t.Fatalf("expected HTTP 400 when both token and registration_key are missing, got %d: %s", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, "registration_key") || !strings.Contains(body, "runtime_token") {
+		t.Fatalf("expected actionable error mentioning registration_key and runtime_token, got: %s", body)
+	}
+}

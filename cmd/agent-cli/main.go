@@ -402,6 +402,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 func printActiveTasks(out io.Writer, st agentcli.Status, tasks []diagnosisclient.ActiveTask) {
 	uptime := time.Since(st.Started).Round(time.Second)
 	fmt.Fprintf(out, "Agent Daemon: 运行中 (PID: %d, 状态: %s, 运行时间: %v, 版本: %s)\n", st.PID, st.State, uptime, st.Version)
+	if st.LastError != "" {
+		fmt.Fprintf(out, "最近注册/连接异常: %s\n", st.LastError)
+	}
 	if len(tasks) == 0 {
 		fmt.Fprintln(out, "当前无正在执行的诊断任务 (空闲待命)。")
 		return

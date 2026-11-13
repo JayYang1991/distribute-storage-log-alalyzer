@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -111,4 +112,58 @@ func TestConfigEnvironmentSecretsAreNotPersisted(t *testing.T) {
 	if client.Token != "old-runtime" || client.Executors[0].Model.APIKey != "old-model" {
 		t.Fatal("inline credentials without env references were ignored")
 	}
+}
+
+func TestDaemonStatusCapturesAndClearsRegistrationError(t *testing.T) {
+	var failReg atomic.Bool
+	failReg.Store(true)
+	manager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "register") {
+			if failReg.Load() {
+				http.Error(w, "registration_key required", http.StatusBadRequest)
+				return
+			}
+			fmt.Fprint(w, `{"id":"test-runtime","approved":true}`)
+			return
+		}
+		fmt.Fprint(w, "null")
+	}))
+	defer manager.Close()
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := Config{ManagerURL: manager.URL, Token: "test-token", Executors: []diagnosisclient.Executor{{ID: "api", Kind: "api", Model: model.AIConfig{BaseURL: manager.URL, Model: "unused"}}}}
+	if err := SaveConfig(path, cfg); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- RunDaemon(ctx, path, "test") }()
+
+	var gotErrStatus Status
+	for n := 0; n < 200; n++ {
+		if st, e := Control(path, "status"); e == nil && st.LastError != "" {
+			gotErrStatus = st
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if !strings.Contains(gotErrStatus.LastError, "HTTP 400") {
+		t.Fatalf("expected Status.LastError to capture HTTP 400 registration failure, got %q", gotErrStatus.LastError)
+	}
+
+	failReg.Store(false)
+	var cleared bool
+	for n := 0; n < 400; n++ {
+		if st, e := Control(path, "status"); e == nil && (st.State == "registered" || st.State == "idle") && st.LastError == "" {
+			cleared = true
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !cleared {
+		st, _ := Control(path, "status")
+		t.Fatalf("expected Status.LastError to clear after successful registration, got state=%q last_error=%q", st.State, st.LastError)
+	}
+	_, _ = Control(path, "stop")
+	<-done
 }

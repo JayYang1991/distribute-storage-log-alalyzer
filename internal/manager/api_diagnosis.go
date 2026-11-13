@@ -998,7 +998,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		regKey := strings.TrimSpace(registration.RegistrationKey)
 		if regKey == "" {
 			s.diagnosisMu.Unlock()
-			http.Error(w, "未携带 Token 的执行器必须提供 registration_key", 400)
+			http.Error(w, "未携带 Token 的执行器必须提供 registration_key（若为旧版客户端，请升级到最新版 agent-cli 或在配置中填写有效的 runtime_token）", 400)
 			return
 		}
 

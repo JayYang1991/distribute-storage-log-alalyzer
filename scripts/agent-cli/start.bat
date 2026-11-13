@@ -43,7 +43,8 @@ rem 启动后台守护进程
 call echo [%date% %time%] [Agent-CLI] Starting background daemon...
 agent-cli.exe daemon start
 if %ERRORLEVEL% NEQ 0 goto daemon_failed
-call echo [%date% %time%] [Agent-CLI] Daemon started successfully.
+call echo [%date% %time%] [Agent-CLI] Daemon process started. Checking registration status...
+ping -n 3 127.0.0.1 >nul
 call echo.
 agent-cli.exe daemon status
 goto finish
