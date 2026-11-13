@@ -464,3 +464,64 @@ func TestSquadAcceptanceCheckCorrectionGuidance(t *testing.T) {
 		t.Errorf("turn 2 must not inject false complete blocker guidance, got: %s", turn2Body)
 	}
 }
+
+func TestSquadMemberMemoryRecordValidationCorrectionGuidance(t *testing.T) {
+	var submissions, modelCalls atomic.Int32
+	var capturedBodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			call := submissions.Add(1)
+			if call == 1 {
+				http.Error(w, "invalid memory record size", http.StatusBadRequest)
+			} else {
+				fmt.Fprint(w, `{"ok":true}`)
+			}
+		case strings.HasSuffix(r.URL.Path, "/heartbeat"):
+			fmt.Fprint(w, `{}`)
+		default:
+			if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+				fmt.Fprint(w, `{}`)
+				return
+			}
+			body, _ := io.ReadAll(r.Body)
+			capturedBodies = append(capturedBodies, string(body))
+			callIdx := modelCalls.Add(1)
+			var answer string
+			if callIdx == 1 {
+				answer = `{"result":{"summary":"阶段分析","workflow_action":"complete","memory":"ok","report":"details"}}`
+			} else {
+				answer = `{"result":{"summary":"阶段分析","workflow_action":"complete","memory":"ok","memory_records":[{"id":"D1","kind":"decision","content":"concise summary"}],"report":"details"}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []map[string]any{{"delta": map[string]string{"content": answer}}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{ManagerURL: srv.URL, Token: "runtime", WorkDir: t.TempDir(),
+		Executors: []Executor{{ID: "api", Kind: "api", Model: model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: srv.URL, Model: "mock", ContextWindow: 32768}}}}
+	task := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-mem-guidance",
+		Issue: model.DiagnosisIssue{ID: "issue-mem-1", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-mem-1", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "worker-1", Executor: "remote", ExecutorID: "api"},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	c.execute(ctx, task)
+
+	if submissions.Load() != 2 || modelCalls.Load() != 2 {
+		t.Fatalf("expected 2 submissions and model calls, got sub=%d models=%d", submissions.Load(), modelCalls.Load())
+	}
+	turn2Body := capturedBodies[1]
+	if !strings.Contains(turn2Body, "【结构化记忆字段与长度整改引导】") {
+		t.Errorf("turn 2 should contain memory record correction guide, got: %s", turn2Body)
+	}
+	if strings.Contains(turn2Body, "【队员整改引导】：你是小队队员，无权制定验收标准") {
+		t.Errorf("turn 2 must not fall back to generic squad member dispatch rejection guide, got: %s", turn2Body)
+	}
+}

@@ -1713,6 +1713,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【证据登记原地纠偏引导】：你提交的 register_evidences 存在行号越界、文件不存在或内容不匹配。请仔细核实日志文件的实际行数与物理行号，修正 register_evidences 字段中的 start_line 和 end_line 后重新提交结果，严禁放弃取证或直接忽略证据！"
 				_ = checkpoint("", "证据登记校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[原地纠偏引导] 证据登记参数未通过校验，请修正行号后重新提交。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "invalid memory record") || strings.Contains(validation.detail, "too many delivery memory records") || strings.Contains(validation.detail, "fact requires registered evidence") || strings.Contains(validation.detail, "invalid memory kind") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【结构化记忆字段与长度整改引导】：你提交的 result.memory_records 未通过平台校验。请确保：\n" +
+					"1) memory_records 总数 <= 32；\n" +
+					"2) 每条记录必须包含非空 id（<= 160 字节）、合法 kind（fact|hypothesis|excluded|decision|todo|unknown，其中 fact 必须提供已登记的 evidence_ids）、非空 content（<= 8000 字节）；\n" +
+					"3) evidence_ids <= 32，source_issue_ids <= 64，memory_references <= 64；\n" +
+					"4) 若分析内容较长，请将详尽说明放入 result.report，memory_records 仅保留精炼结构化条目后重新提交。"
+				_ = checkpoint("", "结构化记忆校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] result.memory_records 字段或长度超限（id<=160B, content<=8000B, records<=32），请精简或修正后重新提交。\n", validation.detail))
 			} else if t.Issue.Kind != "squad_leader" || strings.Contains(validation.detail, "只有队长") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"

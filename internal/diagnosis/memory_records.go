@@ -83,17 +83,59 @@ func memoryRecordView(j *model.DiagnosisJob, record model.DiagnosisMemoryRecord,
 	return record
 }
 
-func prepareMemoryRecord(j *model.DiagnosisJob, run *model.DiagnosisRun, i *model.DiagnosisIssue, record model.DiagnosisMemoryRecord, now time.Time) ([]model.DiagnosisMemoryRecord, error) {
+// ValidateDeliveryMemoryInput validates the structural and size constraints of
+// memory_records and memory_references on a finding before delivery.
+func ValidateDeliveryMemoryInput(f *model.DiagnosisFinding) error {
+	if f == nil {
+		return nil
+	}
+	if len(f.MemoryRecords) > 32 || len(f.MemoryReferences) > 64 {
+		return errors.New("too many delivery memory records or references")
+	}
+	for _, record := range f.MemoryRecords {
+		if err := validateMemoryRecordFields(record); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateMemoryRecordFields(record model.DiagnosisMemoryRecord) error {
 	switch record.Kind {
 	case "fact", "hypothesis", "excluded", "decision", "todo", "unknown", "legacy":
 	default:
-		return nil, errors.New("invalid memory kind")
+		return errors.New("invalid memory kind")
 	}
-	if strings.TrimSpace(record.ID) == "" || len(record.ID) > 160 || strings.TrimSpace(record.Content) == "" || len(record.Content) > 8000 || len(record.EvidenceIDs) > 32 || len(record.SourceIssueIDs) > 64 || len(record.MemoryReferences) > 64 {
-		return nil, errors.New("invalid memory record size")
+	if strings.TrimSpace(record.ID) == "" {
+		return errors.New("invalid memory record: id is required")
+	}
+	if len(record.ID) > 160 {
+		return fmt.Errorf("invalid memory record %q: id exceeds 160 bytes (got %d)", record.ID, len(record.ID))
+	}
+	if strings.TrimSpace(record.Content) == "" {
+		return fmt.Errorf("invalid memory record %q: content is required", record.ID)
+	}
+	if len(record.Content) > 8000 {
+		return fmt.Errorf("invalid memory record %q: content exceeds 8000 bytes (got %d)", record.ID, len(record.Content))
+	}
+	if len(record.EvidenceIDs) > 32 {
+		return fmt.Errorf("invalid memory record %q: evidence_ids exceeds 32 (got %d)", record.ID, len(record.EvidenceIDs))
+	}
+	if len(record.SourceIssueIDs) > 64 {
+		return fmt.Errorf("invalid memory record %q: source_issue_ids exceeds 64 (got %d)", record.ID, len(record.SourceIssueIDs))
+	}
+	if len(record.MemoryReferences) > 64 {
+		return fmt.Errorf("invalid memory record %q: memory_references exceeds 64 (got %d)", record.ID, len(record.MemoryReferences))
 	}
 	if record.Kind == "fact" && len(record.EvidenceIDs) == 0 {
-		return nil, errors.New("fact requires registered evidence")
+		return errors.New("fact requires registered evidence")
+	}
+	return nil
+}
+
+func prepareMemoryRecord(j *model.DiagnosisJob, run *model.DiagnosisRun, i *model.DiagnosisIssue, record model.DiagnosisMemoryRecord, now time.Time) ([]model.DiagnosisMemoryRecord, error) {
+	if err := validateMemoryRecordFields(record); err != nil {
+		return nil, err
 	}
 	// Manager stamps all provenance and validity metadata; callers cannot bless stale memory.
 	record.Version = 1
@@ -267,13 +309,36 @@ func prepareDeliveryMemory(j *model.DiagnosisJob, run *model.DiagnosisRun, f mod
 		remaining := f.Memory
 		for part := 0; remaining != ""; part++ {
 			text := boundedText(remaining, 8000)
+			if len(text) == 0 {
+				break
+			}
 			remaining = remaining[len(text):]
+			if strings.TrimSpace(text) == "" {
+				continue
+			}
 			updates = append(updates, model.DiagnosisMemoryRecord{ID: fmt.Sprintf("legacy-%s-%d", run.ID, part), Kind: "legacy", Content: text})
 		}
 	}
 	for _, record := range updates {
-		// Remember every declared delivery dependency, even when it is not a DAG edge.
-		record.MemoryReferences = append(append([]model.DiagnosisMemoryReference{}, record.MemoryReferences...), f.MemoryReferences...)
+		// Remember every declared delivery dependency, even when it is not a DAG edge,
+		// deduplicating references already present on the record.
+		seenRefs := make(map[string]bool, len(record.MemoryReferences)+len(f.MemoryReferences))
+		mergedRefs := make([]model.DiagnosisMemoryReference, 0, len(record.MemoryReferences)+len(f.MemoryReferences))
+		for _, ref := range record.MemoryReferences {
+			key := ref.IssueID + "\x00" + ref.RecordID
+			if !seenRefs[key] {
+				seenRefs[key] = true
+				mergedRefs = append(mergedRefs, ref)
+			}
+		}
+		for _, ref := range f.MemoryReferences {
+			key := ref.IssueID + "\x00" + ref.RecordID
+			if !seenRefs[key] {
+				seenRefs[key] = true
+				mergedRefs = append(mergedRefs, ref)
+			}
+		}
+		record.MemoryReferences = mergedRefs
 		record.SourceIssueIDs = append([]string{}, record.SourceIssueIDs...)
 		for _, ref := range f.MemoryReferences {
 			if !containsString(record.SourceIssueIDs, ref.IssueID) {

@@ -32,41 +32,41 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 }
 
 type Task struct {
-	InferenceBudgetPolicy *model.InferenceBudgetPolicy       `json:"inference_budget_policy,omitempty"`
-	InferenceBudget       *model.InferenceBudgetState        `json:"inference_budget,omitempty"`
-	ExecutionCapabilities TaskExecutionCapabilities          `json:"execution_capabilities"`
-	ArchiveID             string                             `json:"archive_id,omitempty"`
-	LogAnalyses           []model.LogAnalysisRecord          `json:"log_analyses,omitempty"`
-	ModelRequest          *model.ExecutionModelRequest       `json:"model_request,omitempty"`
-	Kind                  string                             `json:"kind,omitempty"`
-	Squad                 *SquadContext                      `json:"squad,omitempty"`
-	Skills                []model.DiagnosisSkill             `json:"skills,omitempty"`
-	JobID                 string                             `json:"job_id"`
-	Run                   model.DiagnosisRun                 `json:"run"`
-	Issue                 model.DiagnosisIssue               `json:"issue"`
-	Agent                 model.DiagnosisAgent               `json:"agent"`
-	Symptom               string                             `json:"symptom"`
-	Workflow              string                             `json:"workflow,omitempty"`
-	WindowStart           string                             `json:"window_start,omitempty"`
-	WindowEnd             string                             `json:"window_end,omitempty"`
-	Reports               []IssueReport                      `json:"reports"`
-	Evidence              []model.DiagnosisEvidence          `json:"evidence"`
-	Problems              []model.DiagnosisProblem           `json:"problems,omitempty"`
-	Collaborators         []Collaborator                     `json:"collaborators"`
-	Collaboration         CollaborationPage                  `json:"collaboration"`
-	Tools                 []ToolDefinition                   `json:"tools,omitempty"`
-	ReActPolicy           *model.ReActEnginePolicy           `json:"react_policy,omitempty"`
-	ValidateResult        func(model.DiagnosisFinding) error `json:"-"`
-	Blackboard            model.IncidentBlackboard           `json:"blackboard"`
-	HumanGuidance         []model.DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
+	InferenceBudgetPolicy   *model.InferenceBudgetPolicy       `json:"inference_budget_policy,omitempty"`
+	InferenceBudget         *model.InferenceBudgetState        `json:"inference_budget,omitempty"`
+	ExecutionCapabilities   TaskExecutionCapabilities          `json:"execution_capabilities"`
+	ArchiveID               string                             `json:"archive_id,omitempty"`
+	LogAnalyses             []model.LogAnalysisRecord          `json:"log_analyses,omitempty"`
+	ModelRequest            *model.ExecutionModelRequest       `json:"model_request,omitempty"`
+	Kind                    string                             `json:"kind,omitempty"`
+	Squad                   *SquadContext                      `json:"squad,omitempty"`
+	Skills                  []model.DiagnosisSkill             `json:"skills,omitempty"`
+	JobID                   string                             `json:"job_id"`
+	Run                     model.DiagnosisRun                 `json:"run"`
+	Issue                   model.DiagnosisIssue               `json:"issue"`
+	Agent                   model.DiagnosisAgent               `json:"agent"`
+	Symptom                 string                             `json:"symptom"`
+	Workflow                string                             `json:"workflow,omitempty"`
+	WindowStart             string                             `json:"window_start,omitempty"`
+	WindowEnd               string                             `json:"window_end,omitempty"`
+	Reports                 []IssueReport                      `json:"reports"`
+	Evidence                []model.DiagnosisEvidence          `json:"evidence"`
+	Problems                []model.DiagnosisProblem           `json:"problems,omitempty"`
+	Collaborators           []Collaborator                     `json:"collaborators"`
+	Collaboration           CollaborationPage                  `json:"collaboration"`
+	Tools                   []ToolDefinition                   `json:"tools,omitempty"`
+	ReActPolicy             *model.ReActEnginePolicy           `json:"react_policy,omitempty"`
+	ValidateResult          func(model.DiagnosisFinding) error `json:"-"`
+	Blackboard              model.IncidentBlackboard           `json:"blackboard"`
+	HumanGuidance           []model.DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
 	MaxRetries              int                                `json:"max_retries,omitempty"`
 	MaxPrefetchSingleFileMB int                                `json:"max_prefetch_single_file_mb,omitempty"`
 	MaxPrefetchTotalMB      int                                `json:"max_prefetch_total_mb,omitempty"`
 	FileAccess              *model.ComponentFileAccess         `json:"file_access,omitempty"`
-	ConfiguredFiles       []string                           `json:"configured_files,omitempty"`
-	LocalInputs           []model.MaterializationManifest    `json:"local_inputs,omitempty"`
-	UnmaterializedFiles   []string                           `json:"unmaterialized_files,omitempty"`
-	NativeLocalShell      bool                               `json:"-"`
+	ConfiguredFiles         []string                           `json:"configured_files,omitempty"`
+	LocalInputs             []model.MaterializationManifest    `json:"local_inputs,omitempty"`
+	UnmaterializedFiles     []string                           `json:"unmaterialized_files,omitempty"`
+	NativeLocalShell        bool                               `json:"-"`
 }
 
 type IssueReport struct {
@@ -391,6 +391,9 @@ func checkIncompleteResult(t Task, f *model.DiagnosisFinding, wasTruncated ...bo
 				}
 			}
 		}
+		if err := ValidateDeliveryMemoryInput(f); err != nil {
+			return fmt.Sprintf("结构化记忆 memory_records 校验失败: %v（每条必须包含非空 id<=160B、合法 kind、非空 content<=8000B，总数<=32，长篇分析请放入 report）", err)
+		}
 	}
 	return ""
 }
@@ -477,7 +480,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 	}
 	if FindTool(t.Tools, "append_memory") != nil {
-		instructions += "\n\n【结构化记忆协议】\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组，记录事实、决策、未知项与待办；使用 source_issue_ids 声明额外来源，memory_references:[{issue_id,record_id}] 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"
+		instructions += "\n\n【结构化记忆协议】\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组（最多 32 条），每条结构为 {\"id\":\"唯一短ID(<=160B)\",\"kind\":\"fact|hypothesis|excluded|decision|todo|unknown\",\"content\":\"精炼内容(非空且<=8000B，长篇详述请放入 report)\",\"evidence_ids\":[...](<=32)}；使用 source_issue_ids(<=64) 声明额外来源，memory_references:[{issue_id,record_id}](<=64) 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"
 	}
 	instructions += "\n\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
 
