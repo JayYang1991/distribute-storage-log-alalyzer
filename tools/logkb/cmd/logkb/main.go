@@ -4,13 +4,18 @@ import (
 	"archive/tar"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/bundle"
@@ -26,6 +31,7 @@ import (
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/retrieval"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/source"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/state"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/prompts"
 )
 
 var (
@@ -175,10 +181,36 @@ func handleVersion(args []string) {
 	}
 }
 
+func computeAnalysisProfileFingerprint(cfg *config.Config, promptVersion string) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%s", cfg.Analysis.Model, cfg.Analysis.Revision, promptVersion)))
+	return "a-" + hex.EncodeToString(h[:6])
+}
+
+func computeEmbeddingProfileFingerprint(cfg *config.Config) string {
+	h := sha256.Sum256([]byte(fmt.Sprintf("%s|%s|%d|%s|%s|%s",
+		cfg.Embedding.Model, cfg.Embedding.Revision, cfg.Embedding.Dimensions,
+		cfg.Embedding.Distance, cfg.Embedding.DocumentPrefix, cfg.Embedding.QueryPrefix)))
+	return "e-" + hex.EncodeToString(h[:6])
+}
+
+func probeHTTPReachable(rawURL string) (bool, string) {
+	if rawURL == "" || !strings.HasPrefix(rawURL, "http") {
+		return false, "not an http(s) URL"
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(strings.TrimRight(rawURL, "/") + "/health")
+	if err != nil {
+		return false, err.Error()
+	}
+	defer resp.Body.Close()
+	return resp.StatusCode < 500, fmt.Sprintf("HTTP %d", resp.StatusCode)
+}
+
 func handleDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	fs.SetOutput(humanWriter{os.Stderr})
 	configPath := fs.String("config", "", "Path to configuration file")
+	checkEndpoints := fs.Bool("check-endpoints", false, "Probe HTTP reachability of configured Qdrant/LLM/Embedding URLs")
 	_ = fs.Parse(args)
 
 	if *configPath == "" {
@@ -190,6 +222,51 @@ func handleDoctor(args []string) {
 		exitWithError(ExitConfigError, "INVALID_CONFIG", "config", err.Error(), false)
 	}
 
+	var warnings []string
+	repoExists := false
+	if info, statErr := os.Stat(cfg.Source.RepoPath); statErr == nil && info.IsDir() {
+		repoExists = true
+	} else {
+		warnings = append(warnings, fmt.Sprintf("source.repo_path %q does not exist or is not a directory", cfg.Source.RepoPath))
+	}
+
+	workspaceWritable := false
+	if mkErr := os.MkdirAll(cfg.Workspace, 0755); mkErr == nil {
+		if tmpFile, crErr := os.CreateTemp(cfg.Workspace, ".doctor-write-*"); crErr == nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpFile.Name())
+			workspaceWritable = true
+		}
+	}
+	if !workspaceWritable {
+		warnings = append(warnings, fmt.Sprintf("workspace %q is not writable", cfg.Workspace))
+	}
+
+	analysisKeySet := cfg.Analysis.APIKeyEnv == "" || os.Getenv(cfg.Analysis.APIKeyEnv) != ""
+	if !analysisKeySet {
+		warnings = append(warnings, fmt.Sprintf("env %s (analysis.api_key_env) is empty", cfg.Analysis.APIKeyEnv))
+	}
+	embeddingKeySet := cfg.Embedding.APIKeyEnv == "" || os.Getenv(cfg.Embedding.APIKeyEnv) != ""
+	if !embeddingKeySet {
+		warnings = append(warnings, fmt.Sprintf("env %s (embedding.api_key_env) is empty", cfg.Embedding.APIKeyEnv))
+	}
+	qdrantKeySet := cfg.Qdrant.APIKeyEnv == "" || os.Getenv(cfg.Qdrant.APIKeyEnv) != ""
+
+	envChecks := map[string]interface{}{
+		"repo_path_exists":   repoExists,
+		"workspace_writable": workspaceWritable,
+		"analysis_key_set":   analysisKeySet,
+		"embedding_key_set":  embeddingKeySet,
+		"qdrant_key_set":     qdrantKeySet,
+		"embedded_prompt":    len(prompts.DefaultAnalysisPrompt) > 0,
+	}
+
+	if *checkEndpoints {
+		qOK, qDetail := probeHTTPReachable(cfg.Qdrant.URL)
+		envChecks["qdrant_reachable"] = qOK
+		envChecks["qdrant_detail"] = qDetail
+	}
+
 	out := map[string]interface{}{
 		"status":          "ok",
 		"config_valid":    true,
@@ -197,6 +274,8 @@ func handleDoctor(args []string) {
 		"source_repo_id":  cfg.Source.RepoID,
 		"embedding_model": cfg.Embedding.Model,
 		"analysis_model":  cfg.Analysis.Model,
+		"environment":     envChecks,
+		"warnings":        warnings,
 	}
 	raw, _ := json.Marshal(out)
 	fmt.Println(string(raw))
@@ -379,160 +458,226 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		}
 	}
 
-	// Load system prompt template
-	systemPrompt := "You are an expert diagnostic engineer analyzing log sites in production source code."
+	// Load system prompt template (allow local override next to config, otherwise use compiled-in prompt)
+	systemPrompt := prompts.DefaultAnalysisPrompt
+	if systemPrompt == "" {
+		systemPrompt = "You are an expert diagnostic engineer analyzing log sites in production source code."
+	}
 	if configPath != "" {
 		promptPath := filepath.Join(filepath.Dir(configPath), "..", "prompts", "analysis_v1.txt")
-		if promptData, pErr := os.ReadFile(promptPath); pErr == nil {
+		if promptData, pErr := os.ReadFile(promptPath); pErr == nil && len(strings.TrimSpace(string(promptData))) > 0 {
 			systemPrompt = string(promptData)
 		}
 	}
 
+	const promptVersion = "1.0.0"
+	analysisProfileFP := computeAnalysisProfileFingerprint(cfg, promptVersion)
+	embeddingProfileFP := computeEmbeddingProfileFingerprint(cfg)
+	_, isMockLLM := llmClient.(*llm.MockClient)
+
 	budgetMgr := pipeline.NewBudgetManager(cfg.Limits)
 
-	// Process log sites
+	type siteJob struct {
+		site    extract.LogSite
+		siteKey string
+	}
+
 	fileSiteCounts := make(map[string]int)
-	succeededCount := 0
-	failedCount := 0
-	quarantinedCount := 0
-	for idx, s := range allSites {
+	var pendingJobs []siteJob
+	var succeededCount int64
+	var failedCount int64
+	var quarantinedCount int64
+
+	for _, s := range allSites {
 		fileIdx := fileSiteCounts[s.Path]
 		fileSiteCounts[s.Path]++
 		siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
 		existing := store.GetTask(siteKey)
 		if existing != nil && existing.Status == state.StatusSucceeded {
-			succeededCount++
+			atomic.AddInt64(&succeededCount, 1)
 			continue
 		}
-
-		ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxt.DefaultBuilderOptions())
-		if bErr != nil {
-			store.PutTask(&state.TaskItem{
-				SiteKey:      siteKey,
-				Status:       state.StatusFailed,
-				ErrorMessage: fmt.Sprintf("context bundle error: %v", bErr),
-			})
-			failedCount++
-			continue
-		}
-
-		if rErr := budgetMgr.Reserve(ctxBundle.EstimatedTokens); rErr != nil {
-			store.PutTask(&state.TaskItem{
-				SiteKey:      siteKey,
-				Status:       state.StatusQuarantined,
-				ErrorMessage: rErr.Error(),
-			})
-			quarantinedCount++
-			continue
-		}
-
-		userContextJSON, _ := json.Marshal(ctxBundle)
-		analysis, usage, aErr := llmClient.AnalyzeLogSite(ctx, systemPrompt, string(userContextJSON))
-		if usage != nil && usage.TotalTokens > 0 {
-			budgetMgr.Settle(ctxBundle.EstimatedTokens, usage.TotalTokens)
-		}
-		if aErr != nil {
-			store.PutTask(&state.TaskItem{
-				SiteKey:      siteKey,
-				Status:       state.StatusFailed,
-				ErrorMessage: aErr.Error(),
-			})
-			failedCount++
-			continue
-		}
-
-		evHash, _ := card.ComputeEvidenceHash(ctxBundle.Evidence)
-		cardID := card.ComputeCardID(siteKey, evHash, "profile-fingerprint", card.CardSchemaVersion)
-		templateID := card.ComputeTemplateID(s.Language, s.RawFormat)
-
-		newCard := &card.KnowledgeCard{
-			SchemaVersion:   card.CardSchemaVersion,
-			CardID:          cardID,
-			SiteKey:         siteKey,
-			TemplateID:      templateID,
-			RepoID:          s.RepoID,
-			SourceCommit:    s.Commit,
-			ProductVersions: cfg.Source.ProductVersions,
-			Language:        s.Language,
-			Module:          filepath.Dir(s.Path),
-			Symbol:          s.Symbol,
-			SourceLocation: card.SourceLocation{
-				File:      s.Path,
-				StartLine: s.StartLine,
-				EndLine:   s.EndLine,
-			},
-			Log: card.LogInfo{
-				RawFormat:     s.RawFormat,
-				TemplateParts: s.TemplateParts,
-				Level:         s.Level,
-			},
-			DirectTrigger:   analysis.DirectTrigger,
-			Propagation:     analysis.Propagation,
-			CandidateCauses: analysis.CandidateCauses,
-			Verification:    analysis.Verification,
-			Evidence:        ctxBundle.Evidence,
-			ParseQuality:    s.ParseQuality,
-			Provenance: card.Provenance{
-				AnalysisProfileFingerprint: "p-v1",
-				ModelName:                  cfg.Analysis.Model,
-				PromptVersion:              "1.0.0",
-				ExtractorVersion:           "1.0.0",
-				EvidenceHash:               evHash,
-			},
-			Review: card.ReviewInfo{Status: "unreviewed"},
-		}
-
-		logText := newCard.Log.RawFormat
-		if newCard.DirectTrigger.Text != "" {
-			logText += "\n" + newCard.DirectTrigger.Text
-		}
-		causeText := ""
-		for _, c := range newCard.CandidateCauses {
-			if causeText != "" {
-				causeText += "\n"
-			}
-			causeText += c.CauseID + ": " + c.Description
-		}
-		if causeText == "" && len(newCard.Propagation) > 0 {
-			causeText = newCard.Propagation[0].Description
-		}
-		if causeText == "" {
-			causeText = logText
-		}
-
-		vecs, vErr := embClient.EmbedDocuments(ctx, []string{logText, causeText})
-		if vErr != nil || len(vecs) < 2 {
-			errMsg := "embedding returned fewer than 2 vectors"
-			if vErr != nil {
-				errMsg = vErr.Error()
-			}
-			store.PutTask(&state.TaskItem{
-				SiteKey:      siteKey,
-				Status:       state.StatusFailed,
-				ErrorMessage: fmt.Sprintf("embedding failed: %s", errMsg),
-			})
-			failedCount++
-			continue
-		}
-
-		vectors := map[string][]float32{
-			"log_dense":   vecs[0],
-			"cause_dense": vecs[1],
-		}
-
-		store.PutTask(&state.TaskItem{
-			SiteKey:       siteKey,
-			Status:        state.StatusSucceeded,
-			Card:          newCard,
-			VectorPointID: fmt.Sprintf("%s-%s-%s-%s-%s", cardID[0:8], cardID[8:12], cardID[12:16], cardID[16:20], cardID[20:32]),
-			Vectors:       vectors,
-		})
-		succeededCount++
-
-		if (idx+1)%20 == 0 {
-			_ = store.SaveCheckpoint()
-		}
+		pendingJobs = append(pendingJobs, siteJob{site: s, siteKey: siteKey})
 	}
+
+	workers := cfg.Analysis.Concurrency
+	if workers <= 0 {
+		workers = 1
+	}
+	if len(pendingJobs) > 0 && workers > len(pendingJobs) {
+		workers = len(pendingJobs)
+	}
+
+	jobCh := make(chan siteJob, len(pendingJobs))
+	for _, j := range pendingJobs {
+		jobCh <- j
+	}
+	close(jobCh)
+
+	var processedCount int64
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobCh {
+				s := job.site
+				siteKey := job.siteKey
+
+				ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxt.DefaultBuilderOptions())
+				if bErr != nil {
+					store.PutTask(&state.TaskItem{
+						SiteKey:      siteKey,
+						Status:       state.StatusFailed,
+						ErrorMessage: fmt.Sprintf("context bundle error: %v", bErr),
+					})
+					atomic.AddInt64(&failedCount, 1)
+					continue
+				}
+
+				if rErr := budgetMgr.Reserve(ctxBundle.EstimatedTokens); rErr != nil {
+					store.PutTask(&state.TaskItem{
+						SiteKey:      siteKey,
+						Status:       state.StatusQuarantined,
+						ErrorMessage: rErr.Error(),
+					})
+					atomic.AddInt64(&quarantinedCount, 1)
+					continue
+				}
+
+				userContextJSON, _ := json.Marshal(ctxBundle)
+				analysis, usage, aErr := llmClient.AnalyzeLogSite(ctx, systemPrompt, string(userContextJSON))
+				if usage != nil && usage.TotalTokens > 0 {
+					budgetMgr.Settle(ctxBundle.EstimatedTokens, usage.TotalTokens)
+				}
+				if aErr != nil {
+					store.PutTask(&state.TaskItem{
+						SiteKey:      siteKey,
+						Status:       state.StatusFailed,
+						ErrorMessage: aErr.Error(),
+					})
+					atomic.AddInt64(&failedCount, 1)
+					continue
+				}
+
+				var validEvidenceIDs map[string]bool
+				if !isMockLLM {
+					validEvidenceIDs = make(map[string]bool, len(ctxBundle.Evidence))
+					for _, ev := range ctxBundle.Evidence {
+						validEvidenceIDs[ev.EvidenceID] = true
+					}
+				}
+				if vErr := llm.ValidateAnalysisResponse(analysis, validEvidenceIDs); vErr != nil {
+					store.PutTask(&state.TaskItem{
+						SiteKey:      siteKey,
+						Status:       state.StatusFailed,
+						ErrorMessage: fmt.Sprintf("invalid llm analysis: %v", vErr),
+					})
+					atomic.AddInt64(&failedCount, 1)
+					continue
+				}
+
+				evHash, _ := card.ComputeEvidenceHash(ctxBundle.Evidence)
+				cardID := card.ComputeCardID(siteKey, evHash, analysisProfileFP, card.CardSchemaVersion)
+				templateID := card.ComputeTemplateID(s.Language, s.RawFormat)
+
+				newCard := &card.KnowledgeCard{
+					SchemaVersion:   card.CardSchemaVersion,
+					CardID:          cardID,
+					SiteKey:         siteKey,
+					TemplateID:      templateID,
+					RepoID:          s.RepoID,
+					SourceCommit:    s.Commit,
+					ProductVersions: cfg.Source.ProductVersions,
+					Language:        s.Language,
+					Module:          filepath.Dir(s.Path),
+					Symbol:          s.Symbol,
+					SourceLocation: card.SourceLocation{
+						File:      s.Path,
+						StartLine: s.StartLine,
+						EndLine:   s.EndLine,
+					},
+					Log: card.LogInfo{
+						RawFormat:     s.RawFormat,
+						TemplateParts: s.TemplateParts,
+						Level:         s.Level,
+					},
+					DirectTrigger:   analysis.DirectTrigger,
+					Propagation:     analysis.Propagation,
+					CandidateCauses: analysis.CandidateCauses,
+					Verification:    analysis.Verification,
+					RecoverySignals: analysis.RecoverySignals,
+					Limitations:     analysis.Limitations,
+					Evidence:        ctxBundle.Evidence,
+					ParseQuality:    s.ParseQuality,
+					Provenance: card.Provenance{
+						AnalysisProfileFingerprint: analysisProfileFP,
+						ModelName:                  cfg.Analysis.Model,
+						PromptVersion:              promptVersion,
+						ExtractorVersion:           ToolVersion,
+						EvidenceHash:               evHash,
+					},
+					Review: card.ReviewInfo{Status: "unreviewed"},
+				}
+
+				logText := newCard.Log.RawFormat
+				if newCard.DirectTrigger.Text != "" {
+					logText += "\n" + newCard.DirectTrigger.Text
+				}
+				causeText := ""
+				for _, c := range newCard.CandidateCauses {
+					if causeText != "" {
+						causeText += "\n"
+					}
+					causeText += c.CauseID + ": " + c.Description
+				}
+				if causeText == "" && len(newCard.Propagation) > 0 {
+					causeText = newCard.Propagation[0].Description
+				}
+				if causeText == "" {
+					causeText = logText
+				}
+
+				vecs, vErr := embClient.EmbedDocuments(ctx, []string{logText, causeText})
+				if vErr != nil || len(vecs) < 2 {
+					errMsg := "embedding returned fewer than 2 vectors"
+					if vErr != nil {
+						errMsg = vErr.Error()
+					}
+					store.PutTask(&state.TaskItem{
+						SiteKey:      siteKey,
+						Status:       state.StatusFailed,
+						ErrorMessage: fmt.Sprintf("embedding failed: %s", errMsg),
+					})
+					atomic.AddInt64(&failedCount, 1)
+					continue
+				}
+
+				vectors := map[string][]float32{
+					"log_dense":   vecs[0],
+					"cause_dense": vecs[1],
+				}
+
+				store.PutTask(&state.TaskItem{
+					SiteKey:       siteKey,
+					Status:        state.StatusSucceeded,
+					Card:          newCard,
+					VectorPointID: fmt.Sprintf("%s-%s-%s-%s-%s", cardID[0:8], cardID[8:12], cardID[12:16], cardID[16:20], cardID[20:32]),
+					Vectors:       vectors,
+				})
+				atomic.AddInt64(&succeededCount, 1)
+
+				if atomic.AddInt64(&processedCount, 1)%20 == 0 {
+					_ = store.SaveCheckpoint()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+
+	finalSucceeded := int(succeededCount)
+	finalFailed := int(failedCount)
+	finalQuarantined := int(quarantinedCount)
 
 	fileMap := make(map[string]source.SourceFile)
 	for _, f := range snap.Files {
@@ -540,22 +685,23 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 	}
 
 	_ = store.SaveMetadata(&state.RunMetadata{
-		RunID:             runID,
-		RepoID:            snap.RepoID,
-		ResolvedCommit:    snap.ResolvedCommit,
-		ProductVersions:   cfg.Source.ProductVersions,
-		Dimensions:        cfg.Embedding.Dimensions,
-		Distance:          cfg.Embedding.Distance,
-		SelectedSiteCount: succeededCount,
-		ExcludedSiteCount: len(allSites) - succeededCount,
-		SourceFiles:       fileMap,
+		RunID:                       runID,
+		RepoID:                      snap.RepoID,
+		ResolvedCommit:              snap.ResolvedCommit,
+		ProductVersions:             cfg.Source.ProductVersions,
+		Dimensions:                  cfg.Embedding.Dimensions,
+		Distance:                    cfg.Embedding.Distance,
+		SelectedSiteCount:           finalSucceeded,
+		ExcludedSiteCount:           len(allSites) - finalSucceeded,
+		EmbeddingProfileFingerprint: embeddingProfileFP,
+		SourceFiles:                 fileMap,
 	})
 	_ = store.SaveCheckpoint()
 
 	status := "succeeded"
-	if failedCount > 0 && succeededCount == 0 && len(allSites) > 0 {
+	if finalFailed > 0 && finalSucceeded == 0 && len(allSites) > 0 {
 		status = "failed"
-	} else if failedCount > 0 || quarantinedCount > 0 {
+	} else if finalFailed > 0 || finalQuarantined > 0 {
 		status = "partial_success"
 	}
 
@@ -563,9 +709,9 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		"run_id":            runID,
 		"status":            status,
 		"total_sites":       len(allSites),
-		"succeeded_cards":   succeededCount,
-		"failed_cards":      failedCount,
-		"quarantined_cards": quarantinedCount,
+		"succeeded_cards":   finalSucceeded,
+		"failed_cards":      finalFailed,
+		"quarantined_cards": finalQuarantined,
 	}, nil
 }
 
@@ -746,6 +892,7 @@ func handleExport(args []string) {
 	commit := "unknown"
 	dimensions := 1536
 	distance := "Cosine"
+	embProfileFP := "p-v1"
 	if meta != nil {
 		if meta.RepoID != "" {
 			repoID = meta.RepoID
@@ -758,6 +905,9 @@ func handleExport(args []string) {
 		}
 		if meta.Distance != "" {
 			distance = meta.Distance
+		}
+		if meta.EmbeddingProfileFingerprint != "" {
+			embProfileFP = meta.EmbeddingProfileFingerprint
 		}
 	}
 
@@ -795,7 +945,7 @@ func handleExport(args []string) {
 		GenerationID:                *runID,
 		CreatedAt:                   time.Now().UTC().Format(time.RFC3339),
 		Sources:                     []bundle.SourceRef{{RepoID: repoID, Commit: commit}},
-		EmbeddingProfileFingerprint: "p-v1",
+		EmbeddingProfileFingerprint: embProfileFP,
 		NormalizationVersion:        "1.0.0",
 		VectorNames:                 []string{"log_dense", "cause_dense"},
 		Dimensions:                  dimensions,

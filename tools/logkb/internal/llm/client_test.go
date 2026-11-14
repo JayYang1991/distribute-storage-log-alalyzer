@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
 )
 
@@ -39,5 +40,30 @@ func TestMockClient_QuotaExceeded(t *testing.T) {
 	_, _, err := mock.AnalyzeLogSite(context.Background(), "sys", "user")
 	if !errors.Is(err, llm.ErrQuotaExceeded) {
 		t.Errorf("expected ErrQuotaExceeded, got %v", err)
+	}
+}
+
+func TestValidateAnalysisResponse(t *testing.T) {
+	validIDs := map[string]bool{"ev-func-1": true, "ev-branch-2": true}
+
+	if err := llm.ValidateAnalysisResponse(&llm.AnalysisResponse{}, validIDs); !errors.Is(err, llm.ErrEmptyAnalysis) {
+		t.Errorf("expected ErrEmptyAnalysis for empty response, got %v", err)
+	}
+
+	badEvidence := &llm.AnalysisResponse{
+		DirectTrigger: card.DirectTrigger{Text: "err != nil", EvidenceIDs: []string{"ev-hallucinated"}},
+	}
+	if err := llm.ValidateAnalysisResponse(badEvidence, validIDs); err == nil {
+		t.Error("expected error for unknown evidence_id")
+	}
+
+	good := &llm.AnalysisResponse{
+		DirectTrigger: card.DirectTrigger{Text: "err != nil", EvidenceIDs: []string{"ev-func-1"}},
+		CandidateCauses: []card.CandidateCause{
+			{CauseID: "c1", Description: "disk full", EvidenceLevel: "source_supported", EvidenceIDs: []string{"ev-branch-2"}},
+		},
+	}
+	if err := llm.ValidateAnalysisResponse(good, validIDs); err != nil {
+		t.Errorf("expected valid response to pass, got %v", err)
 	}
 }

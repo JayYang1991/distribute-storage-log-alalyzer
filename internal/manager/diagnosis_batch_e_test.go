@@ -1,6 +1,9 @@
 package manager
 
 import (
+	"archive/tar"
+	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -371,5 +374,39 @@ main;handle;readDisk 30
 	}
 	if !foundLogKB {
 		t.Fatalf("expected logkb item to be found from sample_card.json, got total=%d", kbOut.Total)
+	}
+}
+
+func TestLoadLogKBCardsFromDir_BundleTarGzAndJSONL(t *testing.T) {
+	dir := t.TempDir()
+
+	cardLine := `{"card_id":"card-bundle-1","repo_id":"ceph-core","module":"osd","source_commit":"abc123","log":{"raw_format":"heartbeat timeout to osd.%d","level":"ERROR"},"direct_trigger":{"text":"missed 3 heartbeats"},"candidate_causes":[{"description":"network congestion"}],"recovery_signals":["osd heartbeat restored"]}` + "\n"
+
+	// 1. Write a .tar.gz bundle containing cards/cards-000001.jsonl
+	var buf bytes.Buffer
+	gz := gzip.NewWriter(&buf)
+	tw := tar.NewWriter(gz)
+	hdr := &tar.Header{Name: "cards/cards-000001.jsonl", Mode: 0644, Size: int64(len(cardLine))}
+	if err := tw.WriteHeader(hdr); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := tw.Write([]byte(cardLine)); err != nil {
+		t.Fatal(err)
+	}
+	_ = tw.Close()
+	_ = gz.Close()
+	if err := os.WriteFile(filepath.Join(dir, "kb-bundle.tar.gz"), buf.Bytes(), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	items := loadLogKBCardsFromDir(dir)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 card loaded from bundle tar.gz, got %d", len(items))
+	}
+	if items[0].Key != "card-bundle-1" {
+		t.Errorf("unexpected card key: %s", items[0].Key)
+	}
+	if !strings.Contains(items[0].Suggestion, "osd heartbeat restored") {
+		t.Errorf("expected recovery_signals in suggestion, got %q", items[0].Suggestion)
 	}
 }

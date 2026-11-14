@@ -34,17 +34,18 @@ type TaskItem struct {
 }
 
 type RunMetadata struct {
-	RunID             string                       `json:"run_id"`
-	RepoID            string                       `json:"repo_id"`
-	ResolvedCommit    string                       `json:"resolved_commit"`
-	ProductVersions   []string                     `json:"product_versions,omitempty"`
-	Dimensions        int                          `json:"dimensions"`
-	Distance          string                       `json:"distance"`
-	SelectedSiteCount int                          `json:"selected_site_count"`
-	ExcludedSiteCount int                          `json:"excluded_site_count"`
-	SourceFiles       map[string]source.SourceFile `json:"source_files,omitempty"`
-	CreatedAt         string                       `json:"created_at"`
-	UpdatedAt         string                       `json:"updated_at"`
+	RunID                       string                       `json:"run_id"`
+	RepoID                      string                       `json:"repo_id"`
+	ResolvedCommit              string                       `json:"resolved_commit"`
+	ProductVersions             []string                     `json:"product_versions,omitempty"`
+	Dimensions                  int                          `json:"dimensions"`
+	Distance                    string                       `json:"distance"`
+	SelectedSiteCount           int                          `json:"selected_site_count"`
+	ExcludedSiteCount           int                          `json:"excluded_site_count"`
+	EmbeddingProfileFingerprint string                       `json:"embedding_profile_fingerprint,omitempty"`
+	SourceFiles                 map[string]source.SourceFile `json:"source_files,omitempty"`
+	CreatedAt                   string                       `json:"created_at"`
+	UpdatedAt                   string                       `json:"updated_at"`
 }
 
 type Store struct {

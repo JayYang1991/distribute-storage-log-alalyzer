@@ -1,7 +1,10 @@
 package manager
 
 import (
+	"archive/tar"
+	"bufio"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/logdata"
@@ -351,55 +354,7 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 			"../../tools/logkb/testdata",
 		}
 		for _, dir := range kbPaths {
-			entries, _ := os.ReadDir(dir)
-			for _, e := range entries {
-				if strings.HasSuffix(e.Name(), ".json") && strings.Contains(e.Name(), "card") {
-					data, err := os.ReadFile(filepath.Join(dir, e.Name()))
-					if err == nil {
-						var card struct {
-							CardID          string   `json:"card_id"`
-							RepoID          string   `json:"repo_id"`
-							Module          string   `json:"module"`
-							SourceCommit    string   `json:"source_commit"`
-							ProductVersions []string `json:"product_versions"`
-							Log             struct {
-								RawFormat string `json:"raw_format"`
-								Level     string `json:"level"`
-							} `json:"log"`
-							DirectTrigger struct {
-								Text string `json:"text"`
-							} `json:"direct_trigger"`
-							CandidateCauses []struct {
-								Description string `json:"description"`
-							} `json:"candidate_causes"`
-							RecoverySuggestions []string `json:"recovery_suggestions"`
-						}
-						if json.Unmarshal(data, &card) == nil && card.CardID != "" {
-							suggestion := ""
-							if len(card.CandidateCauses) > 0 {
-								suggestion = card.CandidateCauses[0].Description
-							}
-							if len(card.RecoverySuggestions) > 0 {
-								if suggestion != "" {
-									suggestion += "; 建议: " + strings.Join(card.RecoverySuggestions, ", ")
-								} else {
-									suggestion = strings.Join(card.RecoverySuggestions, ", ")
-								}
-							}
-							extraKB = append(extraKB, model.DiagnosticKnowledgeItem{
-								Source:             "logkb",
-								Key:                card.CardID,
-								Title:              card.Log.RawFormat,
-								Content:            fmt.Sprintf("[%s/%s] %s: %s", card.RepoID, card.Module, card.Log.RawFormat, card.DirectTrigger.Text),
-								ApplicableServices: []string{card.RepoID, card.Module},
-								ApplicableVersion:  card.SourceCommit,
-								KnowledgeVersion:   "logkb.card/v1",
-								Suggestion:         suggestion,
-							})
-						}
-					}
-				}
-			}
+			extraKB = append(extraKB, loadLogKBCardsFromDir(dir)...)
 		}
 		items, err := diagnosis.SearchDiagnosticKnowledge(rules, glossary, noiseRules, agentKnowledge, req.Query, req.Component, req.SoftwareVersion, req.ErrorCode, req.ConfigKey, req.Limit, extraKB...)
 		if err != nil {
@@ -417,6 +372,118 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 		return json.Marshal(res)
 	}
 	return nil, errors.New("unsupported structured archive tool")
+}
+
+func parseLogKBCardJSON(data []byte) (model.DiagnosticKnowledgeItem, bool) {
+	var card struct {
+		CardID          string   `json:"card_id"`
+		RepoID          string   `json:"repo_id"`
+		Module          string   `json:"module"`
+		SourceCommit    string   `json:"source_commit"`
+		ProductVersions []string `json:"product_versions"`
+		Log             struct {
+			RawFormat string `json:"raw_format"`
+			Level     string `json:"level"`
+		} `json:"log"`
+		DirectTrigger struct {
+			Text string `json:"text"`
+		} `json:"direct_trigger"`
+		CandidateCauses []struct {
+			Description string `json:"description"`
+		} `json:"candidate_causes"`
+		RecoverySignals     []string `json:"recovery_signals"`
+		RecoverySuggestions []string `json:"recovery_suggestions"`
+	}
+	if json.Unmarshal(data, &card) != nil || card.CardID == "" {
+		return model.DiagnosticKnowledgeItem{}, false
+	}
+	suggestion := ""
+	if len(card.CandidateCauses) > 0 {
+		suggestion = card.CandidateCauses[0].Description
+	}
+	recovery := card.RecoverySignals
+	if len(recovery) == 0 {
+		recovery = card.RecoverySuggestions
+	}
+	if len(recovery) > 0 {
+		if suggestion != "" {
+			suggestion += "; 建议: " + strings.Join(recovery, ", ")
+		} else {
+			suggestion = strings.Join(recovery, ", ")
+		}
+	}
+	return model.DiagnosticKnowledgeItem{
+		Source:             "logkb",
+		Key:                card.CardID,
+		Title:              card.Log.RawFormat,
+		Content:            fmt.Sprintf("[%s/%s] %s: %s", card.RepoID, card.Module, card.Log.RawFormat, card.DirectTrigger.Text),
+		ApplicableServices: []string{card.RepoID, card.Module},
+		ApplicableVersion:  card.SourceCommit,
+		KnowledgeVersion:   "logkb.card/v1",
+		Suggestion:         suggestion,
+	}, true
+}
+
+func loadLogKBCardsFromJSONL(r io.Reader) []model.DiagnosticKnowledgeItem {
+	var items []model.DiagnosticKnowledgeItem
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for scanner.Scan() {
+		line := bytes.TrimSpace(scanner.Bytes())
+		if len(line) == 0 {
+			continue
+		}
+		if item, ok := parseLogKBCardJSON(line); ok {
+			items = append(items, item)
+		}
+	}
+	return items
+}
+
+func loadLogKBCardsFromDir(dir string) []model.DiagnosticKnowledgeItem {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil
+	}
+	var items []model.DiagnosticKnowledgeItem
+	for _, e := range entries {
+		if e.IsDir() {
+			continue
+		}
+		name := e.Name()
+		fullPath := filepath.Join(dir, name)
+		switch {
+		case strings.HasSuffix(name, ".json") && strings.Contains(name, "card"):
+			if data, err := os.ReadFile(fullPath); err == nil {
+				if item, ok := parseLogKBCardJSON(data); ok {
+					items = append(items, item)
+				}
+			}
+		case strings.HasSuffix(name, ".jsonl"):
+			if f, err := os.Open(fullPath); err == nil {
+				items = append(items, loadLogKBCardsFromJSONL(f)...)
+				_ = f.Close()
+			}
+		case strings.HasSuffix(name, ".tar.gz"):
+			if f, err := os.Open(fullPath); err == nil {
+				if gz, gErr := gzip.NewReader(f); gErr == nil {
+					tr := tar.NewReader(gz)
+					for {
+						hdr, tErr := tr.Next()
+						if tErr != nil {
+							break
+						}
+						if hdr.Typeflag == tar.TypeReg && strings.HasPrefix(hdr.Name, "cards/") && strings.HasSuffix(hdr.Name, ".jsonl") {
+							items = append(items, loadLogKBCardsFromJSONL(tr)...)
+						}
+					}
+					_ = gz.Close()
+				}
+				_ = f.Close()
+			}
+		}
+	}
+	return items
 }
 
 func isStructuredArchiveTool(name string) bool {

@@ -8,9 +8,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
+	"sync"
 	"testing"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/config"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/state"
 )
@@ -425,6 +429,118 @@ func WriteBlock() {
 		}
 		if len(tk.Vectors) != 0 {
 			t.Errorf("expected no fake vectors persisted on embedding failure")
+		}
+	}
+}
+
+type capturePromptMockLLM struct {
+	mu      sync.Mutex
+	prompts []string
+}
+
+func (m *capturePromptMockLLM) AnalyzeLogSite(ctx context.Context, systemPrompt, userContext string) (*llm.AnalysisResponse, *llm.UsageInfo, error) {
+	m.mu.Lock()
+	m.prompts = append(m.prompts, systemPrompt)
+	m.mu.Unlock()
+
+	var bundle struct {
+		Evidence []struct {
+			EvidenceID string `json:"evidence_id"`
+		} `json:"evidence"`
+	}
+	_ = json.Unmarshal([]byte(userContext), &bundle)
+	var evIDs []string
+	if len(bundle.Evidence) > 0 {
+		evIDs = []string{bundle.Evidence[0].EvidenceID}
+	}
+	return &llm.AnalysisResponse{
+		DirectTrigger: card.DirectTrigger{Text: "triggered by err != nil", EvidenceIDs: evIDs},
+		CandidateCauses: []card.CandidateCause{
+			{CauseID: "cause-1", Description: "peer unreachable", EvidenceLevel: "source_supported", EvidenceIDs: evIDs},
+		},
+		RecoverySignals: []string{"replica sync resumed"},
+		Limitations:     []string{"peer timeout threshold is dynamic"},
+	}, &llm.UsageInfo{PromptTokens: 100, CompletionTokens: 50, TotalTokens: 150}, nil
+}
+
+func TestRunBuild_EmbeddedPromptRecoverySignalsAndConcurrency(t *testing.T) {
+	tmpDir := t.TempDir()
+	repoDir := filepath.Join(tmpDir, "repo")
+	workspaceDir := filepath.Join(tmpDir, "workspace")
+	_ = os.MkdirAll(repoDir, 0755)
+	_ = os.MkdirAll(workspaceDir, 0755)
+
+	goCode := `package storage
+import "log/slog"
+func Op1() { slog.Error("op1 failed") }
+func Op2() { slog.Error("op2 failed") }
+func Op3() { slog.Error("op3 failed") }
+`
+	if err := os.WriteFile(filepath.Join(repoDir, "ops.go"), []byte(goCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := &config.Config{
+		SchemaVersion: "logkb.config/v1",
+		Source: config.SourceConfig{
+			RepoPath:        repoDir,
+			RepoID:          "test-repo",
+			Ref:             "main",
+			Languages:       []string{"go"},
+			ProductVersions: []string{"1.0.0"},
+		},
+		Workspace: workspaceDir,
+		Analysis: config.AnalysisConfig{
+			BaseURL:     "mock://llm",
+			Model:       "gpt-4o",
+			Revision:    "2026-01",
+			Concurrency: 3,
+		},
+		Embedding: config.EmbeddingConfig{
+			BaseURL:    "mock://embed",
+			Model:      "bge-m3",
+			Revision:   "v1",
+			Dimensions: 16,
+			Distance:   "Cosine",
+		},
+		Limits: config.LimitsConfig{MaxTotalTokens: 100000},
+	}
+
+	llmSpy := &capturePromptMockLLM{}
+	embMock := &embedding.MockClient{Dim: 16}
+	out, err := runBuildWithClients(context.Background(), cfg, filepath.Join(tmpDir, "isolated.json"), "run-conc", llmSpy, embMock)
+	if err != nil {
+		t.Fatalf("runBuildWithClients failed: %v", err)
+	}
+	if out["succeeded_cards"] != 3 {
+		t.Fatalf("expected 3 succeeded cards, got %v", out["succeeded_cards"])
+	}
+	for _, p := range llmSpy.prompts {
+		if !strings.Contains(p, "OUTPUT SPECIFICATION") {
+			t.Fatalf("expected compiled-in embedded prompt with OUTPUT SPECIFICATION, got: %q", p)
+		}
+	}
+
+	st, err := state.OpenStore(workspaceDir, "run-conc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta := st.GetMetadata()
+	if meta == nil || meta.EmbeddingProfileFingerprint == "" || meta.EmbeddingProfileFingerprint == "p-v1" {
+		t.Errorf("expected computed embedding profile fingerprint, got %+v", meta)
+	}
+	for _, tk := range st.Tasks() {
+		if tk.Card == nil {
+			t.Fatalf("expected card on task %s", tk.SiteKey)
+		}
+		if len(tk.Card.RecoverySignals) != 1 || tk.Card.RecoverySignals[0] != "replica sync resumed" {
+			t.Errorf("expected recovery_signals preserved, got %+v", tk.Card.RecoverySignals)
+		}
+		if len(tk.Card.Limitations) != 1 || tk.Card.Limitations[0] != "peer timeout threshold is dynamic" {
+			t.Errorf("expected limitations preserved, got %+v", tk.Card.Limitations)
+		}
+		if tk.Card.Provenance.AnalysisProfileFingerprint == "p-v1" {
+			t.Errorf("expected computed analysis profile fingerprint, got p-v1")
 		}
 	}
 }

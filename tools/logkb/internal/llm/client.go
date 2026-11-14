@@ -18,7 +18,46 @@ var (
 	ErrQuotaExceeded = errors.New("rate limit or quota exceeded (429)")
 	ErrAuthFailed    = errors.New("authentication failed (401/403)")
 	ErrInvalidJSON   = errors.New("model returned invalid JSON")
+	ErrEmptyAnalysis = errors.New("model returned empty analysis (missing direct_trigger and candidate_causes)")
 )
+
+// ValidateAnalysisResponse verifies structural completeness and optional evidence_id grounding.
+func ValidateAnalysisResponse(resp *AnalysisResponse, validEvidenceIDs map[string]bool) error {
+	if resp == nil {
+		return ErrEmptyAnalysis
+	}
+	if strings.TrimSpace(resp.DirectTrigger.Text) == "" && len(resp.CandidateCauses) == 0 {
+		return ErrEmptyAnalysis
+	}
+	for _, cause := range resp.CandidateCauses {
+		if cause.EvidenceLevel == "human_verified" {
+			return fmt.Errorf("model illegally produced 'human_verified' cause %s", cause.CauseID)
+		}
+	}
+	if len(validEvidenceIDs) > 0 {
+		for _, id := range resp.DirectTrigger.EvidenceIDs {
+			if id != "" && !validEvidenceIDs[id] {
+				return fmt.Errorf("direct_trigger references unknown evidence_id %q", id)
+			}
+		}
+		for _, cause := range resp.CandidateCauses {
+			for _, id := range cause.EvidenceIDs {
+				if id != "" && !validEvidenceIDs[id] {
+					return fmt.Errorf("candidate_cause %q references unknown evidence_id %q", cause.CauseID, id)
+				}
+			}
+		}
+		for _, edge := range resp.Propagation {
+			if edge.FromEvidenceID != "" && !validEvidenceIDs[edge.FromEvidenceID] {
+				return fmt.Errorf("propagation from_evidence_id %q not found in bundle", edge.FromEvidenceID)
+			}
+			if edge.ToEvidenceID != "" && !validEvidenceIDs[edge.ToEvidenceID] {
+				return fmt.Errorf("propagation to_evidence_id %q not found in bundle", edge.ToEvidenceID)
+			}
+		}
+	}
+	return nil
+}
 
 // AnalysisRequest represents the payload for the LLM analysis call.
 type AnalysisRequest struct {
