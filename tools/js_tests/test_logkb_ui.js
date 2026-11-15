@@ -8,10 +8,11 @@ const indexPath = path.resolve(__dirname, '../../internal/web/static/index.html'
 const logkbCode = fs.readFileSync(logkbPath, 'utf8');
 const indexHtml = fs.readFileSync(indexPath, 'utf8');
 
-// Verify index.html wiring
+// Verify index.html wiring and non-shrinking pretriage card layout
 ['modal-logkb', 'btn-sidebar-logkb', 'ma-squad-task-logkb-pretriage', 'ma-squad-logkb-pretriage-card', '/js/modules/logkb.js'].forEach((id) => {
   assert(indexHtml.includes(id), `index.html missing required LogKB UI element: ${id}`);
 });
+assert(indexHtml.includes('id="ma-squad-logkb-pretriage-card"') && indexHtml.includes('flex-shrink: 0; overflow: visible;'), 'ma-squad-logkb-pretriage-card must set flex-shrink: 0 and overflow: visible to prevent flex clipping');
 
 const elements = {
   'logkb-bundle-list': { innerHTML: '' },
