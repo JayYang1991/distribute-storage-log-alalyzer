@@ -131,7 +131,7 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	}
 	if j.Kind == "squad" {
 		issue := diagnosis.Issue(j, r.IssueID)
-		if req.Name == "list_tools" || diagnosis.FindTool(diagnosis.SquadToolCatalog(), req.Name) != nil {
+		if req.Name == "list_tools" || (req.Name != "search_diagnostic_knowledge" && diagnosis.FindTool(diagnosis.SquadToolCatalog(), req.Name) != nil) {
 			return s.squadTool(j, runID, runtime, req)
 		}
 		if diagnosis.FindTool(diagnosis.SquadTaskToolCatalog(j, issue), req.Name) == nil {
@@ -156,6 +156,9 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	})
 	if err != nil {
 		return nil, err
+	}
+	if req.Name == "search_diagnostic_knowledge" {
+		return s.structuredArchiveTool(ctx, j, i, nil, nil, req, budgetWarning)
 	}
 	if req.Name == "list_tools" {
 		if req.Query != "" {

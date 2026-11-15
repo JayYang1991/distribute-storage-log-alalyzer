@@ -1,6 +1,7 @@
 package manager
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -75,14 +76,16 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				SquadID      string `json:"squad_id"`
-				ArchiveID    string `json:"archive_id,omitempty"`
-				Title        string `json:"title"`
-				Description  string `json:"description"`
-				WorkflowType string `json:"workflow_type,omitempty"`
-				Priority     int    `json:"priority"`
-				WindowStart  string `json:"window_start,omitempty"`
-				WindowEnd    string `json:"window_end,omitempty"`
+				SquadID              string `json:"squad_id"`
+				ArchiveID            string `json:"archive_id,omitempty"`
+				Title                string `json:"title"`
+				Description          string `json:"description"`
+				WorkflowType         string `json:"workflow_type,omitempty"`
+				Priority             int    `json:"priority"`
+				WindowStart          string `json:"window_start,omitempty"`
+				WindowEnd            string `json:"window_end,omitempty"`
+				EnableLogKBPreTriage *bool  `json:"enable_logkb_pre_triage,omitempty"`
+				LogKBTopK            int    `json:"logkb_top_k,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -139,6 +142,21 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			job.Priority = body.Priority
 			job.WindowStart = strings.TrimSpace(body.WindowStart)
 			job.WindowEnd = strings.TrimSpace(body.WindowEnd)
+			enablePreTriage := job.Squad != nil && job.Squad.EffectiveDiagnosticConfig().EnableLogKBPreTriage
+			if body.EnableLogKBPreTriage != nil {
+				enablePreTriage = *body.EnableLogKBPreTriage
+			}
+			job.EnableLogKBPreTriage = enablePreTriage
+			if enablePreTriage {
+				topK := body.LogKBTopK
+				if topK <= 0 && job.Squad != nil {
+					topK = job.Squad.EffectiveDiagnosticConfig().LogKBTopK
+				}
+				if topK <= 0 {
+					topK = 8
+				}
+				s.runSquadLogKBPreTriage(r.Context(), job, body.ArchiveID, body.Title, body.Description, topK)
+			}
 			if job.WindowStart == "" && job.WindowEnd == "" {
 				anchorTime := time.Now().UTC()
 				if body.ArchiveID != "" {
@@ -476,5 +494,53 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 		return json.Marshal(map[string]interface{}{"tasks": items, "total": len(task.Squad.Tasks), "next_offset": offset + len(items), "has_more": offset+len(items) < len(task.Squad.Tasks)})
 	default:
 		return nil, errors.New("通用小队不支持此平台工具；仅允许查询成员和任务状态")
+	}
+}
+
+func (s *Server) runSquadLogKBPreTriage(ctx context.Context, job *model.DiagnosisJob, archiveID, title, desc string, topK int) {
+	if job == nil {
+		return
+	}
+	var seedParts []string
+	if t := strings.TrimSpace(title); t != "" {
+		seedParts = append(seedParts, t)
+	}
+	if d := strings.TrimSpace(desc); d != "" {
+		seedParts = append(seedParts, d)
+	}
+	if archiveID != "" {
+		if rep, err := s.store.GetReport(archiveID); err == nil && rep != nil {
+			if strings.TrimSpace(rep.SummaryText) != "" {
+				seedParts = append(seedParts, rep.SummaryText)
+			}
+			for i, pat := range rep.ObservedPatterns {
+				if i >= 5 {
+					break
+				}
+				if strings.TrimSpace(pat.Pattern) != "" {
+					seedParts = append(seedParts, pat.Pattern)
+				}
+			}
+		}
+	}
+	querySeeds := strings.Join(seedParts, "\n")
+	if strings.TrimSpace(querySeeds) == "" {
+		return
+	}
+	var allowedComps []string
+	if job.Squad != nil && len(job.Squad.EffectiveDiagnosticConfig().TargetComponents) > 0 {
+		allowedComps = append(allowedComps, job.Squad.EffectiveDiagnosticConfig().TargetComponents...)
+	} else {
+		for _, b := range job.Config.Bindings {
+			if strings.TrimSpace(b.Component) != "" {
+				allowedComps = append(allowedComps, strings.TrimSpace(b.Component))
+			}
+		}
+	}
+	hits := s.searchLogKBBundles(ctx, querySeeds, "", allowedComps, topK)
+	candidates := aggregateLogKBScopeCandidates(hits)
+	job.LogKBPreTriage = candidates
+	if len(job.Issues) > 0 {
+		diagnosis.Event(job, job.Issues[0].ID, "squad.logkb_pretriage", fmt.Sprintf("LogKB 预检索定界完成：命中 %d 条知识卡，定位 %d 个疑似组件", len(hits), len(candidates)))
 	}
 }

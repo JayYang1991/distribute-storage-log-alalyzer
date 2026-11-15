@@ -183,22 +183,23 @@ type SquadTaskView struct {
 }
 
 type SquadContext struct {
-	ReportGroups      []model.SquadReportGroup `json:"report_groups,omitempty"`
-	ReportRoots       []string                 `json:"report_roots,omitempty"`
-	MemoryHasMore     bool                     `json:"memory_has_more,omitempty"`
-	PendingOperations int                      `json:"pending_operations,omitempty"`
-	Memory            []model.SquadMemoryEntry `json:"memory,omitempty"`
-	Acceptance        *model.SquadAcceptance   `json:"acceptance,omitempty"`
-	Discussion        []model.DiagnosisMessage `json:"discussion,omitempty"`
-	ID                string                   `json:"id"`
-	Name              string                   `json:"name"`
-	LeaderAgentID     string                   `json:"leader_agent_id"`
-	WorkflowType      string                   `json:"workflow_type,omitempty"`
-	Instructions      string                   `json:"instructions,omitempty"`
-	TaskDescription   string                   `json:"task_description"`
-	Members           []model.DiagnosisAgent   `json:"members"`
-	Tasks             []SquadTaskView          `json:"tasks"`
-	RoundLimit        int                      `json:"round_limit"`
+	ReportGroups      []model.SquadReportGroup    `json:"report_groups,omitempty"`
+	ReportRoots       []string                    `json:"report_roots,omitempty"`
+	MemoryHasMore     bool                        `json:"memory_has_more,omitempty"`
+	PendingOperations int                         `json:"pending_operations,omitempty"`
+	Memory            []model.SquadMemoryEntry    `json:"memory,omitempty"`
+	Acceptance        *model.SquadAcceptance      `json:"acceptance,omitempty"`
+	Discussion        []model.DiagnosisMessage    `json:"discussion,omitempty"`
+	ID                string                      `json:"id"`
+	Name              string                      `json:"name"`
+	LeaderAgentID     string                      `json:"leader_agent_id"`
+	WorkflowType      string                      `json:"workflow_type,omitempty"`
+	Instructions      string                      `json:"instructions,omitempty"`
+	TaskDescription   string                      `json:"task_description"`
+	Members           []model.DiagnosisAgent      `json:"members"`
+	Tasks             []SquadTaskView             `json:"tasks"`
+	RoundLimit        int                         `json:"round_limit"`
+	LogKBPreTriage    []model.LogKBScopeCandidate `json:"logkb_pre_triage,omitempty"`
 }
 
 func SquadToolCatalog() []ToolDefinition {
@@ -212,6 +213,7 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "post_squad_message", Description: "向当前阶段讨论区发布进展通报或技术疑问。不会自动派发任务或改变工作流状态。", Parameters: map[string]string{"summary": "必填消息正文，最多 4000 字节"}},
 		{Name: "read_squad_report_group", Description: "读取平台分层报告索引；只提供摘要、状态、来源哈希与未知项数量，不是独立验证。由 report_roots 向下读取，叶节点按 read_squad_tasks 原始偏移分页核验。", Parameters: map[string]string{"id": "report group ID", "query": "可选期望 hash，版本不一致须重载索引"}},
 		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"source_hash": "后续分页传入第一页返回的 source_hash，内容变化时拒绝混合版本", "query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
+		{Name: "search_diagnostic_knowledge", Description: "检索平台已配置的故障规则、术语表、误报消噪白名单及组件映射的 LogKB 源码知识库。", Parameters: map[string]string{"query": "检索关键词或原始日志报错行", "component": "可选组件名过滤（队员默认限定为自身负责组件）", "limit": "可选返回条数，默认5"}},
 	}
 }
 
@@ -286,12 +288,22 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	if i.Kind == "squad_leader" {
 		squadAcceptance = j.Acceptance
 	}
-	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds}
+	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds, LogKBPreTriage: j.LogKBPreTriage}
 	if i.Kind == "squad_leader" {
 		for _, stage := range j.Issues {
 			sc.PendingOperations += stage.UnverifiedOperations
 		}
 		sc.Instructions = j.Squad.Instructions
+		if kbHint := formatLogKBPreTriageGuidance(j.LogKBPreTriage, ""); kbHint != "" {
+			if strings.TrimSpace(sc.Instructions) != "" {
+				sc.Instructions += "\n\n"
+			}
+			sc.Instructions += kbHint
+		}
+	} else if i.Kind == "squad_member" && strings.TrimSpace(i.Component) != "" {
+		if kbHint := formatLogKBPreTriageGuidance(j.LogKBPreTriage, i.Component); kbHint != "" {
+			sc.Instructions = kbHint
+		}
 	}
 	hierarchy := reportHierarchy(j)
 	if hierarchy != nil && i.Kind == "squad_leader" {
@@ -388,6 +400,43 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	sc.Discussion = SquadDiscussion(j, i)
 	t.Squad = sc
 	return t
+}
+
+func formatLogKBPreTriageGuidance(candidates []model.LogKBScopeCandidate, component string) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	target := strings.ToLower(strings.TrimSpace(component))
+	var b strings.Builder
+	if target == "" {
+		b.WriteString("【LogKB 预检索定界线索 (Stage 0 Pre-Triage)】\n平台已基于关联组件知识库完成初步定界，优先分派以下高置信度候选组件进行物理日志核验（仍须以实际物理日志证据为准，可继续调用 search_diagnostic_knowledge 深入检索）：")
+	} else {
+		b.WriteString("【本组件 LogKB 预检索线索】\n平台已为你负责的组件匹配到以下源码知识库线索，请结合物理日志重点核验（可调用 search_diagnostic_knowledge 检索更多详情）：")
+	}
+	matched := 0
+	for _, c := range candidates {
+		if target != "" && strings.ToLower(strings.TrimSpace(c.Component)) != target {
+			continue
+		}
+		matched++
+		fmt.Fprintf(&b, "\n- 组件: %s (置信度=%.3f, 知识库=%s, 命中卡=%s)", c.Component, c.ConfidenceScore, c.BundleName, strings.Join(c.MatchedCards, ","))
+		if len(c.TopTriggers) > 0 {
+			fmt.Fprintf(&b, "\n  触发特征: %s", strings.Join(c.TopTriggers, " | "))
+		}
+		if len(c.CandidateCauses) > 0 {
+			fmt.Fprintf(&b, "\n  候选根因: %s", strings.Join(c.CandidateCauses, " | "))
+		}
+		if len(c.VerifySteps) > 0 {
+			fmt.Fprintf(&b, "\n  建议核验步骤: %s", strings.Join(c.VerifySteps, " | "))
+		}
+		if matched >= 5 {
+			break
+		}
+	}
+	if matched == 0 {
+		return ""
+	}
+	return b.String()
 }
 
 const squadLeaderExecutorInstructions = `【小队工作流定位与执行真实性】
