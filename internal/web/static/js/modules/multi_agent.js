@@ -980,6 +980,9 @@
     },
 
     renderMultiAgentDAGRibbon(job) {
+      if (typeof this.renderSquadLogKBPreTriage === "function") {
+        this.renderSquadLogKBPreTriage(job);
+      }
       const ribbon = el("ma-dag-ribbon");
       if (!ribbon) return;
       if (!job || !job.issues || !job.issues.length || this.multiAgentWorkbenchView === "report" || this.multiAgentWorkbenchView === "console") {

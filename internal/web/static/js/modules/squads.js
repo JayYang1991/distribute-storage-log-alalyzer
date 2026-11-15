@@ -836,7 +836,8 @@
         title: el("ma-squad-task-title").value.trim(),
         description: el("ma-squad-task-description").value.trim(),
         window_start: winStart,
-        window_end: winEnd
+        window_end: winEnd,
+        enable_logkb_pre_triage: Boolean(el("ma-squad-task-logkb-pretriage")?.checked)
       };
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === body.squad_id);

@@ -81,6 +81,7 @@
         <div class="sidebar-footer-actions">
           <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
           <button class="btn btn-secondary btn-sm" id="btn-sidebar-embedding-tei" onclick="app.openEmbeddingTEIModal()" title="导入 Embedding 模型与 HuggingFace TEI CPU 部署">🧬</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-logkb" onclick="app.openLogKBModal()" title="组件映射 LogKB 知识库管理与检索测试">📚</button>
           <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
           <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
           <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
@@ -3658,6 +3659,15 @@
 
             <div id="ma-progress" style="display: none;"></div>
 
+            <!-- 小队 Stage 0 LogKB 预检索定界线索卡片 -->
+            <div class="card" id="ma-squad-logkb-pretriage-card" hidden style="margin-bottom: 12px; padding: 10px 14px; border: 1px solid rgba(56, 189, 248, 0.35);">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+                <strong style="font-size: 12.5px;">📚 Stage 0 LogKB 预检索定界候选组件</strong>
+                <span style="font-size: 11px; color: var(--text-muted);">队长将优先分派以下组件进行深度物理日志核验</span>
+              </div>
+              <div id="ma-squad-logkb-pretriage-body"></div>
+            </div>
+
             <!-- SRE 动态因果依赖拓扑走廊 (DAG Pipeline Flow Ribbon) -->
             <div id="ma-dag-ribbon" class="ma-dag-ribbon" style="display: none;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; flex-wrap: wrap; gap: 6px;">
@@ -6429,6 +6439,64 @@
     </div>
   </div>
 
+  <!-- 模态框: 组件映射 LogKB 知识库管理与检索测试 -->
+  <div class="modal-overlay" id="modal-logkb">
+    <div class="modal-content" style="max-width: 820px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>📚</span> <span>组件映射 LogKB 知识库管理</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeModal('modal-logkb')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px; overflow-y: auto;">
+        <div class="card" style="padding: 12px 14px; margin-bottom: 14px; border: 1px solid var(--border-color); border-radius: 6px;">
+          <div style="font-weight: 600; font-size: 13px; margin-bottom: 8px;">⬆️ 导入 LogKB 知识库包并映射组件</div>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-bottom: 8px;">
+            <div>
+              <label class="form-label" style="font-size: 12px;">知识库包 (.tar.gz / .jsonl)</label>
+              <input type="file" id="logkb-upload-file" class="form-control" accept=".tar.gz,.tgz,.jsonl,.json" style="font-size: 12px;" />
+            </div>
+            <div>
+              <label class="form-label" style="font-size: 12px;">知识库名称 (可选)</label>
+              <input type="text" id="logkb-upload-name" class="form-control" placeholder="例如：Ceph OSD 源码知识库" style="font-size: 12px;" />
+            </div>
+          </div>
+          <div style="margin-bottom: 8px;">
+            <label class="form-label" style="font-size: 12px;">映射诊断组件 (逗号分隔，留空则全局匹配)</label>
+            <input type="text" id="logkb-upload-components" class="form-control" placeholder="例如: osd, bluestore" style="font-size: 12px;" />
+            <div id="logkb-component-chips" style="margin-top: 6px; display: flex; gap: 4px; flex-wrap: wrap;"></div>
+          </div>
+          <div style="display: flex; gap: 10px; align-items: center;">
+            <input type="text" id="logkb-upload-desc" class="form-control" placeholder="备注说明 (可选)" style="flex: 1; font-size: 12px;" />
+            <button type="button" id="btn-logkb-upload" class="btn btn-primary btn-sm" onclick="app.uploadLogKBBundle()">导入知识库</button>
+          </div>
+          <div id="logkb-upload-status" style="margin-top: 6px; font-size: 12px; color: var(--accent-color, #38bdf8);"></div>
+        </div>
+
+        <div style="margin-bottom: 14px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
+            <strong style="font-size: 13px;">📦 已导入知识库列表</strong>
+            <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadLogKBBundles()">刷新</button>
+          </div>
+          <div id="logkb-bundle-list"></div>
+        </div>
+
+        <div class="card" style="padding: 12px 14px; border: 1px solid var(--border-color); border-radius: 6px;">
+          <div style="font-weight: 600; font-size: 13px; margin-bottom: 8px;">🔍 在线混合检索与组件定界预览</div>
+          <div style="display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+            <input type="text" id="logkb-search-query" class="form-control" placeholder="输入原始日志报错行或故障描述..." style="flex: 2; min-width: 220px; font-size: 12px;" />
+            <input type="text" id="logkb-search-component" class="form-control" placeholder="限定组件 (可选，如 osd)" style="flex: 1; min-width: 120px; font-size: 12px;" />
+            <button type="button" id="btn-logkb-search" class="btn btn-primary btn-sm" onclick="app.searchLogKBPreview()">执行检索</button>
+          </div>
+          <div id="logkb-search-results"></div>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-logkb')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框: AI 大模型服务配置 -->
   <div class="modal-overlay" id="modal-ai-config">
     <div class="modal-content" style="max-width: 720px; max-height: 90vh; display: flex; flex-direction: column;">
@@ -7062,6 +7130,12 @@
           </div>
 
           <!-- 智能时间感知与高级折叠设置 -->
+          <div class="form-group" style="margin-bottom: 14px;">
+            <label style="display: flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12.5px; padding: 8px 12px; background: rgba(16, 185, 129, 0.08); border: 1px solid rgba(16, 185, 129, 0.25); border-radius: 6px;">
+              <input type="checkbox" id="ma-squad-task-logkb-pretriage" />
+              <span>📚 先执行 LogKB 知识库预检索定界，再在目标组件深度诊断</span>
+            </label>
+          </div>
           <div class="form-group" style="margin-bottom: 16px;">
             <!-- 实时时间推导感知栏 -->
             <div id="ma-squad-task-time-badge" style="font-size: 12px; padding: 8px 12px; background: rgba(56, 189, 248, 0.08); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 6px; color: var(--accent-color, #38bdf8); display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px;">
@@ -7655,6 +7729,7 @@
   <script src="/js/modules/charts.js?v=1.1.6"></script>
   <script src="/js/modules/ai.js?v=1.1.6"></script>
   <script src="/js/modules/embedding_tei.js?v=1.1.6"></script>
+  <script src="/js/modules/logkb.js?v=1.1.6"></script>
   <script src="/js/modules/multi_agent.js?v=1.1.6"></script>
   <script src="/js/modules/squads.js?v=1.1.6"></script>
   <script src="/js/modules/audit.js?v=1.1.6"></script>
