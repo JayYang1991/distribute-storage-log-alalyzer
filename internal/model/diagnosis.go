@@ -266,6 +266,7 @@ type DiagnosisBinding struct {
 	AgentID         string               `json:"agent_id"`
 	FallbackAgentID string               `json:"fallback_agent_id,omitempty"`
 	FileAccess      *ComponentFileAccess `json:"file_access,omitempty"`
+	LogKBBundleIDs  []string             `json:"logkb_bundle_ids,omitempty"`
 }
 
 type SquadMemoryEntry struct {
@@ -283,6 +284,8 @@ type SquadMemoryEntry struct {
 
 type DiagnosisJob struct {
 	WorkContinuations          int                               `json:"work_continuations,omitempty"`
+	EnableLogKBPreTriage       bool                              `json:"enable_logkb_pre_triage,omitempty"`
+	LogKBPreTriage             []LogKBScopeCandidate             `json:"logkb_pre_triage,omitempty"`
 	ReportHierarchy            *SquadReportHierarchy             `json:"report_hierarchy,omitempty"`
 	InferenceBudget            *InferenceBudgetState             `json:"inference_budget,omitempty"`
 	SquadMemory                []SquadMemoryEntry                `json:"squad_memory,omitempty"`

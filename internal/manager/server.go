@@ -486,6 +486,7 @@ func (s *Server) buildMux() *http.ServeMux {
 
 	// Embedding 模型管理与 HuggingFace TEI CPU 分布式部署
 	s.registerEmbeddingTEIRoutes(mux)
+	s.registerLogKBRoutes(mux)
 
 	// 管理员文本预处理与变量掩码定制扩展
 	mux.HandleFunc("/api/preprocess/rules", s.handlePreprocessRules)

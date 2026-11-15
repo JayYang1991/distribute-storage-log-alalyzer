@@ -347,6 +347,57 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 				break
 			}
 		}
+		var bundleKBItems []model.DiagnosticKnowledgeItem
+		// 1. 优先从已注册并映射组件的 LogKB Bundle 资产执行混合检索（支持模板正则 + 词法 + TEI 向量 RRF）
+		var squadAllowedComps []string
+		targetComp := req.Component
+		if j.Kind == "squad" && targetComp == "" {
+			if i.Kind == "squad_member" && strings.TrimSpace(i.Component) != "" {
+				targetComp = strings.TrimSpace(i.Component)
+			} else {
+				for _, b := range j.Config.Bindings {
+					if b.Component != "" {
+						squadAllowedComps = append(squadAllowedComps, b.Component)
+					}
+				}
+			}
+		}
+		bundleHits := s.searchLogKBBundles(ctx, req.Query, targetComp, squadAllowedComps, req.Limit)
+		for _, h := range bundleHits {
+			suggestion := strings.Join(h.CandidateCauses, "; ")
+			if len(h.VerifySteps) > 0 {
+				if suggestion != "" {
+					suggestion += " | 排查步骤: " + strings.Join(h.VerifySteps, "; ")
+				} else {
+					suggestion = "排查步骤: " + strings.Join(h.VerifySteps, "; ")
+				}
+			}
+			if len(h.RecoverySignals) > 0 {
+				if suggestion != "" {
+					suggestion += " | 恢复信号: " + strings.Join(h.RecoverySignals, ", ")
+				} else {
+					suggestion = "恢复信号: " + strings.Join(h.RecoverySignals, ", ")
+				}
+			}
+			services := append([]string{}, h.Components...)
+			if h.RepoID != "" {
+				services = append(services, h.RepoID)
+			}
+			if h.Module != "" {
+				services = append(services, h.Module)
+			}
+			bundleKBItems = append(bundleKBItems, model.DiagnosticKnowledgeItem{
+				Source:             "logkb",
+				Key:                h.CardID,
+				Title:              fmt.Sprintf("[%s] %s", h.BundleName, h.RawFormat),
+				Content:            fmt.Sprintf("组件: %s | 源码: %s:%d (%s) | 触发条件: %s", strings.Join(h.Components, ","), h.SourceFile, h.StartLine, h.Symbol, h.DirectTrigger),
+				ApplicableServices: services,
+				KnowledgeVersion:   "logkb.card/v1",
+				Suggestion:         suggestion,
+			})
+		}
+
+		// 2. 兼容目录级静态 LogKB 卡片/包扫描
 		var extraKB []model.DiagnosticKnowledgeItem
 		kbPaths := []string{
 			filepath.Join(s.cfg.DataDir, "logkb"),
@@ -359,6 +410,27 @@ func (s *Server) structuredArchiveTool(ctx context.Context, j *model.DiagnosisJo
 		items, err := diagnosis.SearchDiagnosticKnowledge(rules, glossary, noiseRules, agentKnowledge, req.Query, req.Component, req.SoftwareVersion, req.ErrorCode, req.ConfigKey, req.Limit, extraKB...)
 		if err != nil {
 			return nil, err
+		}
+		if len(bundleKBItems) > 0 {
+			seenKey := make(map[string]bool, len(bundleKBItems))
+			merged := make([]model.DiagnosticKnowledgeItem, 0, len(bundleKBItems)+len(items))
+			for _, it := range bundleKBItems {
+				seenKey[it.Key] = true
+				merged = append(merged, it)
+			}
+			for _, it := range items {
+				if !seenKey[it.Key] {
+					merged = append(merged, it)
+				}
+			}
+			limit := req.Limit
+			if limit <= 0 {
+				limit = 10
+			}
+			if len(merged) > limit {
+				merged = merged[:limit]
+			}
+			items = merged
 		}
 		res := map[string]any{
 			"total":      len(items),

@@ -2,11 +2,14 @@ package model
 
 // SquadDiagnosticConfig defines quality gates and execution policies for diagnostic squad workflows.
 type SquadDiagnosticConfig struct {
-	EnableAutoTriage         bool `json:"enable_auto_triage"`
-	EnableEvidenceGate       bool `json:"enable_evidence_gate"`
-	EnableTemporalCausalGate bool `json:"enable_temporal_causal_gate"`
-	ClockSkewToleranceSec    int  `json:"clock_skew_tolerance_sec"`
-	RequireStructuredReport  bool `json:"require_structured_report"`
+	EnableAutoTriage         bool     `json:"enable_auto_triage"`
+	EnableEvidenceGate       bool     `json:"enable_evidence_gate"`
+	EnableTemporalCausalGate bool     `json:"enable_temporal_causal_gate"`
+	ClockSkewToleranceSec    int      `json:"clock_skew_tolerance_sec"`
+	RequireStructuredReport  bool     `json:"require_structured_report"`
+	EnableLogKBPreTriage     bool     `json:"enable_logkb_pre_triage"`
+	LogKBTopK                int      `json:"logkb_top_k,omitempty"`
+	TargetComponents         []string `json:"target_components,omitempty"`
 }
 
 func DefaultSquadDiagnosticConfig() SquadDiagnosticConfig {
