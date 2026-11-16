@@ -68,6 +68,7 @@ type AnalysisConfig struct {
 	Temperature     float64 `json:"temperature"`
 	TimeoutSeconds  int     `json:"timeout_seconds"`
 	Concurrency     int     `json:"concurrency"`
+	Stream          bool    `json:"stream,omitempty"`
 }
 
 type EmbeddingConfig struct {

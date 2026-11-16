@@ -411,7 +411,9 @@ func handleBuild(args []string) {
 		if timeout <= 0 {
 			timeout = 180 * time.Second
 		}
-		llmClient = llm.NewHTTPClient(cfg.Analysis.BaseURL, apiKey, cfg.Analysis.Model, timeout)
+		client := llm.NewHTTPClient(cfg.Analysis.BaseURL, apiKey, cfg.Analysis.Model, timeout)
+		client.Stream = cfg.Analysis.Stream
+		llmClient = client
 	} else {
 		llmClient = &llm.MockClient{}
 	}

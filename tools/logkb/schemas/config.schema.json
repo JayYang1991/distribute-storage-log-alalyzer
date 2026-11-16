@@ -113,7 +113,8 @@
         "max_output_tokens": { "type": "integer", "minimum": 1 },
         "temperature": { "type": "number", "minimum": 0, "maximum": 2 },
         "timeout_seconds": { "type": "integer", "minimum": 1 },
-        "concurrency": { "type": "integer", "minimum": 1 }
+        "concurrency": { "type": "integer", "minimum": 1 },
+        "stream": { "type": "boolean" }
       }
     },
     "embedding": {

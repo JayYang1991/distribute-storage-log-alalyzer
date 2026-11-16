@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -63,6 +64,7 @@ func ValidateAnalysisResponse(resp *AnalysisResponse, validEvidenceIDs map[strin
 type AnalysisRequest struct {
 	Model       string    `json:"model"`
 	Temperature float64   `json:"temperature"`
+	Stream      bool      `json:"stream"`
 	Messages    []Message `json:"messages"`
 }
 
@@ -96,6 +98,7 @@ type HTTPClient struct {
 	BaseURL    string
 	APIKey     string
 	Model      string
+	Stream     bool
 	HTTPClient *http.Client
 }
 
@@ -114,6 +117,7 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 	reqBody := AnalysisRequest{
 		Model:       c.Model,
 		Temperature: 0,
+		Stream:      c.Stream,
 		Messages: []Message{
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userContext},
@@ -132,6 +136,9 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 	}
 
 	req.Header.Set("Content-Type", "application/json")
+	if c.Stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	if c.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.APIKey)
 	}
@@ -153,6 +160,14 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 		return nil, nil, fmt.Errorf("llm server returned HTTP %d: %s", resp.StatusCode, string(respBytes))
 	}
 
+	if c.Stream {
+		content, usage, err := decodeStreamResponse(resp.Body)
+		if err != nil {
+			return nil, nil, err
+		}
+		return parseAnalysisContent(content, usage)
+	}
+
 	var chatResp struct {
 		Choices []struct {
 			Message struct {
@@ -170,7 +185,68 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 		return nil, nil, errors.New("empty choices from llm response")
 	}
 
-	content := strings.TrimSpace(chatResp.Choices[0].Message.Content)
+	return parseAnalysisContent(chatResp.Choices[0].Message.Content, chatResp.Usage)
+}
+
+func decodeStreamResponse(r io.Reader) (string, UsageInfo, error) {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 64*1024), 2*1024*1024)
+
+	var contentBuilder strings.Builder
+	var usage UsageInfo
+	sawChunk := false
+
+	for scanner.Scan() {
+		line := strings.TrimSpace(scanner.Text())
+		if line == "" || strings.HasPrefix(line, ":") {
+			continue
+		}
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		payload := strings.TrimSpace(strings.TrimPrefix(line, "data:"))
+		if payload == "[DONE]" {
+			break
+		}
+
+		var chunk struct {
+			Choices []struct {
+				Delta struct {
+					Content string `json:"content"`
+				} `json:"delta"`
+				Message struct {
+					Content string `json:"content"`
+				} `json:"message"`
+			} `json:"choices"`
+			Usage *UsageInfo `json:"usage"`
+		}
+		if err := json.Unmarshal([]byte(payload), &chunk); err != nil {
+			return "", usage, fmt.Errorf("failed to decode stream chunk: %w", err)
+		}
+		sawChunk = true
+		if len(chunk.Choices) > 0 {
+			if chunk.Choices[0].Delta.Content != "" {
+				contentBuilder.WriteString(chunk.Choices[0].Delta.Content)
+			} else if chunk.Choices[0].Message.Content != "" {
+				contentBuilder.WriteString(chunk.Choices[0].Message.Content)
+			}
+		}
+		if chunk.Usage != nil && (chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0) {
+			usage = *chunk.Usage
+		}
+	}
+
+	if err := scanner.Err(); err != nil {
+		return "", usage, fmt.Errorf("failed to read stream response: %w", err)
+	}
+	if !sawChunk || strings.TrimSpace(contentBuilder.String()) == "" {
+		return "", usage, errors.New("empty choices from llm stream response")
+	}
+	return contentBuilder.String(), usage, nil
+}
+
+func parseAnalysisContent(rawContent string, usage UsageInfo) (*AnalysisResponse, *UsageInfo, error) {
+	content := strings.TrimSpace(rawContent)
 	// Strip markdown code fences if present
 	if strings.HasPrefix(content, "```") {
 		lines := strings.Split(content, "\n")
@@ -181,17 +257,17 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 
 	var parsed AnalysisResponse
 	if err := json.Unmarshal([]byte(content), &parsed); err != nil {
-		return nil, &chatResp.Usage, fmt.Errorf("%w: %v", ErrInvalidJSON, err)
+		return nil, &usage, fmt.Errorf("%w: %v", ErrInvalidJSON, err)
 	}
 
 	// Validate semantics: no human_verified allowed from model
 	for _, cause := range parsed.CandidateCauses {
 		if cause.EvidenceLevel == "human_verified" {
-			return nil, &chatResp.Usage, fmt.Errorf("model illegally produced 'human_verified' cause %s", cause.CauseID)
+			return nil, &usage, fmt.Errorf("model illegally produced 'human_verified' cause %s", cause.CauseID)
 		}
 	}
 
-	return &parsed, &chatResp.Usage, nil
+	return &parsed, &usage, nil
 }
 
 // MockClient is a deterministic mock for unit and integration tests.

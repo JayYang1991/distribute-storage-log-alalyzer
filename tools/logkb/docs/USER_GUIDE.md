@@ -627,6 +627,7 @@ xattr -d com.apple.quarantine bin/logkb 2>/dev/null || true
 | `analysis.temperature` | `float` | 否 | `0` | 采样温度（范围 `0 ~ 2`）。推荐设为 `0` 或 `0.1`，以保证根因分析结果稳定、可复现且符合结构化 JSON 约束。 |
 | `analysis.timeout_seconds` | `int` | 否 | `180` | 单次 LLM HTTP 请求超时时间（秒）。未配置或 `<= 0` 时默认 `180` 秒；内网推理较慢时可适当调大。 |
 | `analysis.concurrency` | `int` | 否 | `4` | 构建期并发执行日志点分析的 Worker 协程数量（`<= 0` 时自动降为 `1`）。调大可提升构建吞吐，但需结合服务商并发限制与 `limits` 配额权衡。 |
+| `analysis.stream` | `bool` | 否 | `false` | 控制调用大模型 `/chat/completions` 时是否使用 SSE 流式响应。**无论配置为 `true` 还是 `false`，客户端都会在请求体中显式携带 `"stream": true/false`**，以避免不同模型服务/网关默认行为不一致导致解析失败；当内网代理存在首包/空闲超时或模型强制流式时可设为 `true`。 |
 
 ---
 

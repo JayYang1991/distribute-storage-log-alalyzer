@@ -19,7 +19,8 @@
     "max_output_tokens": 4096,
     "temperature": 0,
     "timeout_seconds": 180,
-    "concurrency": 4
+    "concurrency": 4,
+    "stream": false
   },
   "embedding": {
     "base_url": "https://api.openai.com/v1",
