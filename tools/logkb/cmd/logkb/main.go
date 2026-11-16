@@ -206,6 +206,26 @@ func probeHTTPReachable(rawURL string) (bool, string) {
 	return resp.StatusCode < 500, fmt.Sprintf("HTTP %d", resp.StatusCode)
 }
 
+func extractSnapshotSites(snap *source.Snapshot, cfg *config.Config) ([]extract.LogSite, error) {
+	var ruleSet *extract.CompiledRuleSet
+	if len(cfg.Source.LogRules) > 0 || cfg.Source.LogRuleMode != "" {
+		var err error
+		ruleSet, err = extract.CompileRules(cfg.Source.LogRuleMode, cfg.Source.LogRules)
+		if err != nil {
+			return nil, err
+		}
+	}
+	var allSites []extract.LogSite
+	for _, f := range snap.Files {
+		extractor := extract.GetExtractorWithRules(f.AbsolutePath, ruleSet)
+		if extractor != nil {
+			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
+			allSites = append(allSites, sites...)
+		}
+	}
+	return allSites, nil
+}
+
 func handleDoctor(args []string) {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
 	fs.SetOutput(humanWriter{os.Stderr})
@@ -309,13 +329,9 @@ func handleScan(args []string) {
 		exitWithError(ExitInputError, "SCAN_FAILED", "scan", err.Error(), false)
 	}
 
-	var allSites []extract.LogSite
-	for _, f := range snap.Files {
-		extractor := extract.GetExtractor(f.AbsolutePath)
-		if extractor != nil {
-			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
-			allSites = append(allSites, sites...)
-		}
+	allSites, ruleErr := extractSnapshotSites(snap, cfg)
+	if ruleErr != nil {
+		exitWithError(ExitConfigError, "INVALID_LOG_RULES", "scan", ruleErr.Error(), false)
 	}
 
 	result := map[string]interface{}{
@@ -449,13 +465,9 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		return nil, fmt.Errorf("scan failed: %w", err)
 	}
 
-	var allSites []extract.LogSite
-	for _, f := range snap.Files {
-		extractor := extract.GetExtractor(f.AbsolutePath)
-		if extractor != nil {
-			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
-			allSites = append(allSites, sites...)
-		}
+	allSites, ruleErr := extractSnapshotSites(snap, cfg)
+	if ruleErr != nil {
+		return nil, fmt.Errorf("invalid log_rules: %w", ruleErr)
 	}
 
 	// Load system prompt template (allow local override next to config, otherwise use compiled-in prompt)
@@ -825,13 +837,9 @@ func handleUpdate(args []string) {
 		currentFiles[f.RelativePath] = f
 	}
 
-	var allSites []extract.LogSite
-	for _, f := range snap.Files {
-		extractor := extract.GetExtractor(f.AbsolutePath)
-		if extractor != nil {
-			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
-			allSites = append(allSites, sites...)
-		}
+	allSites, ruleErr := extractSnapshotSites(snap, cfg)
+	if ruleErr != nil {
+		exitWithError(ExitConfigError, "INVALID_LOG_RULES", "update", ruleErr.Error(), false)
 	}
 
 	var baseSiteKeys []string

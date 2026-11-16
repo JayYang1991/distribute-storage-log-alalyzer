@@ -38,6 +38,61 @@
         "product_versions": {
           "type": "array",
           "items": { "type": "string" }
+        },
+        "log_rule_mode": {
+          "type": "string",
+          "enum": ["merge", "override"]
+        },
+        "log_rules": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["languages", "format"],
+            "additionalProperties": false,
+            "properties": {
+              "id": { "type": "string" },
+              "languages": {
+                "type": "array",
+                "items": { "type": "string" },
+                "minItems": 1
+              },
+              "style": {
+                "type": "string",
+                "enum": ["call", "stream"]
+              },
+              "names": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "name_regex": { "type": "string" },
+              "level": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "fixed": { "type": "string" },
+                  "from_name_group": { "type": "integer", "minimum": 0 },
+                  "arg_index": { "type": "integer", "minimum": 0 },
+                  "map": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  },
+                  "default": { "type": "string" }
+                }
+              },
+              "format": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "arg_index": { "type": "integer", "minimum": -1 },
+                  "template_style": {
+                    "type": "string",
+                    "enum": ["auto", "printf", "brace", "literal"]
+                  }
+                }
+              },
+              "params_from": { "type": "integer", "minimum": 0 }
+            }
+          }
         }
       }
     },

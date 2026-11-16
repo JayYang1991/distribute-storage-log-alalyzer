@@ -40,7 +40,9 @@ type Extractor interface {
 }
 
 // GoASTExtractor extracts log invocations using Go's official AST parser.
-type GoASTExtractor struct{}
+type GoASTExtractor struct {
+	RuleSet *CompiledRuleSet
+}
 
 type funcRange struct {
 	symbol    string
@@ -101,66 +103,131 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 		return fallback
 	}
 
+	goRules := g.RuleSet.RulesForLanguage("go")
+	overrideBuiltin := g.RuleSet.IsOverride()
+
 	ast.Inspect(node, func(n ast.Node) bool {
 		call, ok := n.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 
-		sel, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok {
+		fnName := ""
+		pkgName := ""
+		switch fun := call.Fun.(type) {
+		case *ast.SelectorExpr:
+			fnName = fun.Sel.Name
+			if pkgIdent, ok := fun.X.(*ast.Ident); ok {
+				pkgName = pkgIdent.Name
+			} else if innerSel, ok := fun.X.(*ast.SelectorExpr); ok {
+				pkgName = innerSel.Sel.Name
+			} else if _, ok := fun.X.(*ast.CallExpr); ok {
+				// e.g. zap.L().Error(...)
+				pkgName = "logger"
+			}
+		case *ast.Ident:
+			fnName = fun.Name
+		default:
 			return true
 		}
 
-		fnName := sel.Sel.Name
-		upperFn := strings.ToUpper(fnName)
-
-		pkgName := ""
-		if pkgIdent, ok := sel.X.(*ast.Ident); ok {
-			pkgName = pkgIdent.Name
-		} else if innerSel, ok := sel.X.(*ast.SelectorExpr); ok {
-			pkgName = innerSel.Sel.Name
-		} else if _, ok := sel.X.(*ast.CallExpr); ok {
-			// e.g. zap.L().Error(...)
-			pkgName = "logger"
+		var matchedRule *CompiledRule
+		var matchedGroups []string
+		if len(goRules) > 0 {
+			qualName := ""
+			if pkgName != "" {
+				qualName = pkgName + "." + fnName
+			}
+			for _, r := range goRules {
+				if ok, groups := r.MatchesName(qualName, fnName); ok {
+					matchedRule = r
+					matchedGroups = groups
+					break
+				}
+			}
 		}
 
-		lowerPkg := strings.ToLower(pkgName)
 		isLog := false
 		level := "INFO"
+		rawFmt := ""
+		var templateParts []card.TemplatePart
+		var params []string
+		fields := make(map[string]string)
+		parseQuality := "full_ast"
 
-		isLoggerPkg := lowerPkg == "log" || lowerPkg == "slog" ||
-			strings.Contains(lowerPkg, "log") || strings.Contains(lowerPkg, "console") ||
-			strings.Contains(lowerPkg, "zap")
+		if matchedRule != nil {
+			rawArgs := make([]string, 0, len(call.Args))
+			for _, arg := range call.Args {
+				argPos := fset.Position(arg.Pos())
+				argEnd := fset.Position(arg.End())
+				if argPos.Offset < len(content) && argEnd.Offset <= len(content) {
+					rawArgs = append(rawArgs, string(content[argPos.Offset:argEnd.Offset]))
+				} else {
+					rawArgs = append(rawArgs, "")
+				}
+			}
+			level = matchedRule.ResolveLevel(rawArgs, matchedGroups)
+			var isLit bool
+			rawFmt, templateParts, params, isLit = matchedRule.ExtractFormatAndParams(rawArgs)
+			if rawFmt == "" {
+				return true
+			}
+			if !isLit {
+				parseQuality = "partial_ast"
+			}
+			isLog = true
+		} else if !overrideBuiltin && pkgName != "" {
+			upperFn := strings.ToUpper(fnName)
+			lowerPkg := strings.ToLower(pkgName)
 
-		isLogMethod := strings.HasPrefix(upperFn, "ERROR") ||
-			strings.HasPrefix(upperFn, "WARN") ||
-			strings.HasPrefix(upperFn, "DEBUG") ||
-			strings.HasPrefix(upperFn, "INFO") ||
-			strings.HasPrefix(upperFn, "FATAL") ||
-			strings.HasPrefix(upperFn, "PANIC") ||
-			strings.HasPrefix(upperFn, "PRINT")
+			isLoggerPkg := lowerPkg == "log" || lowerPkg == "slog" ||
+				strings.Contains(lowerPkg, "log") || strings.Contains(lowerPkg, "console") ||
+				strings.Contains(lowerPkg, "zap")
 
-		if isLoggerPkg || isLogMethod {
-			switch {
-			case strings.HasPrefix(upperFn, "ERROR"):
-				level = "ERROR"
-				isLog = true
-			case strings.HasPrefix(upperFn, "WARN"):
-				level = "WARN"
-				isLog = true
-			case strings.HasPrefix(upperFn, "DEBUG"):
-				level = "DEBUG"
-				isLog = true
-			case strings.HasPrefix(upperFn, "FATAL") || strings.HasPrefix(upperFn, "PANIC"):
-				level = "FATAL"
-				isLog = true
-			case strings.HasPrefix(upperFn, "INFO"):
-				level = "INFO"
-				isLog = true
-			case isLoggerPkg && (strings.HasPrefix(upperFn, "PRINT")):
-				level = "INFO"
-				isLog = true
+			isLogMethod := strings.HasPrefix(upperFn, "ERROR") ||
+				strings.HasPrefix(upperFn, "WARN") ||
+				strings.HasPrefix(upperFn, "DEBUG") ||
+				strings.HasPrefix(upperFn, "INFO") ||
+				strings.HasPrefix(upperFn, "FATAL") ||
+				strings.HasPrefix(upperFn, "PANIC") ||
+				strings.HasPrefix(upperFn, "PRINT")
+
+			if isLoggerPkg || isLogMethod {
+				switch {
+				case strings.HasPrefix(upperFn, "ERROR"):
+					level = "ERROR"
+					isLog = true
+				case strings.HasPrefix(upperFn, "WARN"):
+					level = "WARN"
+					isLog = true
+				case strings.HasPrefix(upperFn, "DEBUG"):
+					level = "DEBUG"
+					isLog = true
+				case strings.HasPrefix(upperFn, "FATAL") || strings.HasPrefix(upperFn, "PANIC"):
+					level = "FATAL"
+					isLog = true
+				case strings.HasPrefix(upperFn, "INFO"):
+					level = "INFO"
+					isLog = true
+				case isLoggerPkg && strings.HasPrefix(upperFn, "PRINT"):
+					level = "INFO"
+					isLog = true
+				}
+			}
+
+			if isLog && len(call.Args) > 0 {
+				if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
+					strVal, _ := strconv.Unquote(lit.Value)
+					rawFmt = strVal
+					templateParts = parsePrintfTemplate(strVal)
+				}
+				for i := 1; i < len(call.Args); i++ {
+					argPos := fset.Position(call.Args[i].Pos())
+					argEnd := fset.Position(call.Args[i].End())
+					if argPos.Offset < len(content) && argEnd.Offset <= len(content) {
+						params = append(params, string(content[argPos.Offset:argEnd.Offset]))
+					}
+				}
 			}
 		}
 
@@ -170,26 +237,6 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 
 		startPos := fset.Position(call.Pos())
 		endPos := fset.Position(call.End())
-
-		rawFmt := ""
-		var templateParts []card.TemplatePart
-		var params []string
-		fields := make(map[string]string)
-
-		if len(call.Args) > 0 {
-			if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
-				strVal, _ := strconv.Unquote(lit.Value)
-				rawFmt = strVal
-				templateParts = parsePrintfTemplate(strVal)
-			}
-			for i := 1; i < len(call.Args); i++ {
-				argPos := fset.Position(call.Args[i].Pos())
-				argEnd := fset.Position(call.Args[i].End())
-				if argPos.Offset < len(content) && argEnd.Offset <= len(content) {
-					params = append(params, string(content[argPos.Offset:argEnd.Offset]))
-				}
-			}
-		}
 
 		// Enclosing function snippet
 		snipStart := startPos.Line - 5
@@ -219,7 +266,7 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 			TemplateParts:    templateParts,
 			Parameters:       params,
 			StructuredFields: fields,
-			ParseQuality:     "full_ast",
+			ParseQuality:     parseQuality,
 			EnclosingSnippet: snippet,
 		})
 
@@ -230,7 +277,9 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 }
 
 // CppExtractor handles C/C++ log extraction using pattern parsing with fallback.
-type CppExtractor struct{}
+type CppExtractor struct {
+	RuleSet *CompiledRuleSet
+}
 
 var (
 	cppMacroRegex  = regexp.MustCompile(`(STORAGE_LOG|LOG)\s*\(\s*([A-Za-z0-9_]+)\s*,\s*"([^"]+)"`)
@@ -249,10 +298,13 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 
 	currentFunc := ""
 	braceDepth := 0
+	cppRules := c.RuleSet.RulesForLanguage("cpp")
+	overrideBuiltin := c.RuleSet.IsOverride()
 
 	for idx := 0; idx < len(lines); idx++ {
 		line := lines[idx]
 		lineNum := idx + 1
+		trimmed := strings.TrimSpace(line)
 
 		// Track C++ function scope
 		if fMatch := cppFuncDecl.FindStringSubmatch(line); len(fMatch) > 1 && braceDepth == 0 {
@@ -268,6 +320,56 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 					currentFunc = ""
 				}
 			}
+		}
+
+		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") {
+			continue
+		}
+
+		// Try user-configured rules first
+		if len(cppRules) > 0 {
+			ruleMatched := false
+			for _, r := range cppRules {
+				if matched, lvl, rawFmt, parts, params, endLine, combined, pq := r.MatchTextLine(lines, idx); matched {
+					sym := "LOG"
+					if len(r.Raw.Names) > 0 {
+						sym = r.Raw.Names[0]
+					}
+					if currentFunc != "" {
+						sym = currentFunc
+					}
+					sites = append(sites, LogSite{
+						RepoID:           repoID,
+						Commit:           commit,
+						Path:             relPath,
+						Language:         "cpp",
+						Symbol:           sym,
+						StartLine:        lineNum,
+						EndLine:          endLine,
+						Level:            lvl,
+						RawFormat:        rawFmt,
+						TemplateParts:    parts,
+						Parameters:       params,
+						ParseQuality:     pq,
+						EnclosingSnippet: combined,
+					})
+					if endLine > lineNum {
+						for k := idx + 1; k < endLine; k++ {
+							braceDepth = updateBraceDepth(lines[k], braceDepth)
+						}
+						idx = endLine - 1
+					}
+					ruleMatched = true
+					break
+				}
+			}
+			if ruleMatched {
+				continue
+			}
+		}
+
+		if overrideBuiltin {
+			continue
 		}
 
 		// Support multi-line accumulation if a log invocation opens on this line
@@ -339,20 +441,25 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 	return sites, nil
 }
 
-// GetExtractor returns an Extractor suitable for the given file extension.
+// GetExtractor returns an Extractor suitable for the given file extension with default built-in rules.
 func GetExtractor(filePath string) Extractor {
+	return GetExtractorWithRules(filePath, nil)
+}
+
+// GetExtractorWithRules returns an Extractor configured with custom user log rules.
+func GetExtractorWithRules(filePath string, ruleSet *CompiledRuleSet) Extractor {
 	ext := strings.ToLower(filepath.Ext(filePath))
 	switch ext {
 	case ".go":
-		return &GoASTExtractor{}
+		return &GoASTExtractor{RuleSet: ruleSet}
 	case ".cpp", ".cc", ".c", ".h", ".hpp", ".cxx":
-		return &CppExtractor{}
+		return &CppExtractor{RuleSet: ruleSet}
 	case ".py":
-		return &PythonExtractor{}
+		return &PythonExtractor{RuleSet: ruleSet}
 	case ".rs":
-		return &RustExtractor{}
+		return &RustExtractor{RuleSet: ruleSet}
 	case ".java":
-		return &JavaExtractor{}
+		return &JavaExtractor{RuleSet: ruleSet}
 	default:
 		return nil
 	}

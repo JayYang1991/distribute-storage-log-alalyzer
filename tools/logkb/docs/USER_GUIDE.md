@@ -590,6 +590,24 @@ xattr -d com.apple.quarantine bin/logkb 2>/dev/null || true
 | `source.languages` | `string[]` | **是** | `["cpp", "go"]` | 需要扫描提取日志点的编程语言列表（至少 1 项）。支持 `"go"`、`"cpp"`、`"python"`、`"java"`、`"rust"` 或 `"all"`，决定哪些扩展名的文件会被纳入扫描范围。 |
 | `source.exclude` | `string[]` | 否 | `["vendor/**", "third_party/**", "build/**"]` | 排除扫描的路径模式列表（支持 glob 通配符与 `dir/**` 前缀）。用于跳过第三方依赖、编译产物与测试桩目录，减少无关扫描并节省 LLM Token。（隐藏目录如 `.git` 与符号链接会自动跳过。） |
 | `source.product_versions` | `string[]` | 否 | `["1.0.0"]` | 当前源码对应的产品发布版本号列表。会写入生成的知识卡片与 Manifest 元数据中，便于线上按产品版本追踪和排查。 |
+| `source.log_rule_mode` | `string` | 否 | `"merge"` | 自定义日志规则与内置规则的结合模式：`"merge"`（默认，用户规则优先，未命中时回退内置规则）或 `"override"`（仅使用 `log_rules`，屏蔽内置规则）。 |
+| `source.log_rules` | `object[]` | 否 | `[]` | 自定义日志函数/宏识别规则列表，适配老旧代码库中不同命名与参数顺序（支持 `languages`、`style`、`names`/`name_regex`、`level`、`format.arg_index`/`template_style`、`params_from`）。 |
+
+> **自定义老项目日志规则示例**（当参数顺序与内置规则不同时，如 `TRACE_LOG(MOD_IO, level, file, line, "fmt %d", arg)`）：
+> ```json
+> "log_rule_mode": "merge",
+> "log_rules": [
+>   {
+>     "id": "cpp-trace",
+>     "languages": ["cpp"],
+>     "style": "call",
+>     "names": ["TRACE_LOG"],
+>     "level": { "arg_index": 1, "map": { "3": "ERROR" }, "default": "INFO" },
+>     "format": { "arg_index": 4, "template_style": "printf" },
+>     "params_from": 5
+>   }
+> ]
+> ```
 
 ---
 

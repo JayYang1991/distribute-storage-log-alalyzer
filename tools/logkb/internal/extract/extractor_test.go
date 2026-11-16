@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/config"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/extract"
 )
 
@@ -209,5 +210,149 @@ class ReplicaClient:
 	}
 	if len(jSites[0].Parameters) != 2 {
 		t.Errorf("expected 2 java params, got %v", jSites[0].Parameters)
+	}
+}
+
+func intPtr(v int) *int { return &v }
+
+func TestCustomLogRules_CppReorderedNestedAndStream(t *testing.T) {
+	tmpDir := t.TempDir()
+	cppCode := `
+int WriteChunk(int node, const char* path, int rc) {
+	TRACE_LOG(MOD_IO, 3, get_peer_id(node, "primary"), __LINE__,
+		"chunk " "write failed %s err=%d",
+		path, rc);
+	OLD_WARN_LOG("retry %d", rc);
+	MY_STREAM_LOG(WARN) << "slow io detected" << rc;
+	LOG(INFO, "builtin ignored in override");
+	OLD_ERR_LOG(dynamicErrMsg);
+	return rc;
+}
+`
+	cppFile := filepath.Join(tmpDir, "legacy.cpp")
+	if err := os.WriteFile(cppFile, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rules := []config.LogRule{
+		{
+			ID:        "trace-log",
+			Languages: []string{"cpp"},
+			Style:     "call",
+			Names:     []string{"TRACE_LOG"},
+			Level: config.LevelRule{
+				ArgIndex: intPtr(1),
+				Map:      map[string]string{"3": "ERROR"},
+			},
+			Format:     config.FormatRule{ArgIndex: intPtr(4), TemplateStyle: "printf"},
+			ParamsFrom: intPtr(5),
+		},
+		{
+			ID:        "old-family",
+			Languages: []string{"cpp"},
+			Style:     "call",
+			NameRegex: `^OLD_(ERR|WARN|INFO)_LOG$`,
+			Level: config.LevelRule{
+				FromNameGroup: 1,
+				Map:           map[string]string{"ERR": "ERROR", "WARN": "WARN", "INFO": "INFO"},
+			},
+			Format: config.FormatRule{ArgIndex: intPtr(0), TemplateStyle: "printf"},
+		},
+		{
+			ID:        "custom-stream",
+			Languages: []string{"cpp"},
+			Style:     "stream",
+			Names:     []string{"MY_STREAM_LOG"},
+			Level:     config.LevelRule{ArgIndex: intPtr(0)},
+			Format:    config.FormatRule{TemplateStyle: "literal"},
+		},
+	}
+
+	rs, err := extract.CompileRules("override", rules)
+	if err != nil {
+		t.Fatalf("CompileRules failed: %v", err)
+	}
+	ext := extract.GetExtractorWithRules(cppFile, rs)
+	sites, err := ext.ExtractFile("legacy", "c1", "legacy.cpp", cppFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+
+	if len(sites) != 4 {
+		t.Fatalf("expected 4 custom cpp sites (override should skip builtin LOG), got %d: %+v", len(sites), sites)
+	}
+
+	// 1. TRACE_LOG with reordered args, nested call in arg 2, adjacent string concat in arg 4
+	if sites[0].Level != "ERROR" || sites[0].RawFormat != "chunk write failed %s err=%d" {
+		t.Errorf("unexpected site[0]: level=%s raw=%q", sites[0].Level, sites[0].RawFormat)
+	}
+	if len(sites[0].Parameters) != 2 || sites[0].Parameters[0] != "path" || sites[0].Parameters[1] != "rc" {
+		t.Errorf("unexpected site[0] params: %v", sites[0].Parameters)
+	}
+
+	// 2. OLD_WARN_LOG via name_regex + from_name_group
+	if sites[1].Level != "WARN" || sites[1].RawFormat != "retry %d" {
+		t.Errorf("unexpected site[1]: %+v", sites[1])
+	}
+
+	// 3. MY_STREAM_LOG via stream style
+	if sites[2].Level != "WARN" || sites[2].RawFormat != "slow io detected" || len(sites[2].Parameters) != 1 {
+		t.Errorf("unexpected site[2]: %+v", sites[2])
+	}
+
+	// 4. Dynamic non-literal format fallback
+	if sites[3].Level != "ERROR" || sites[3].RawFormat != "<dynamic:dynamicErrMsg>" || sites[3].ParseQuality != "lexical_only" {
+		t.Errorf("unexpected site[3]: %+v", sites[3])
+	}
+}
+
+func TestCustomLogRules_GoBareFuncAndReorderedArgs(t *testing.T) {
+	tmpDir := t.TempDir()
+	goCode := `package storage
+
+import "log"
+
+func SyncPeer(ctx any, peer string) {
+	LogError(ctx, "sync failed peer=%s", peer)
+	log.Printf("builtin merge still works: %s", peer)
+}
+`
+	goFile := filepath.Join(tmpDir, "sync.go")
+	if err := os.WriteFile(goFile, []byte(goCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rules := []config.LogRule{
+		{
+			ID:         "go-bare-ctx",
+			Languages:  []string{"go"},
+			Names:      []string{"LogError"},
+			Level:      config.LevelRule{Fixed: "ERROR"},
+			Format:     config.FormatRule{ArgIndex: intPtr(1), TemplateStyle: "printf"},
+			ParamsFrom: intPtr(2),
+		},
+	}
+
+	rs, err := extract.CompileRules("merge", rules)
+	if err != nil {
+		t.Fatalf("CompileRules failed: %v", err)
+	}
+	ext := extract.GetExtractorWithRules(goFile, rs)
+	sites, err := ext.ExtractFile("legacy", "c1", "sync.go", goFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+
+	if len(sites) != 2 {
+		t.Fatalf("expected 2 go sites in merge mode, got %d: %+v", len(sites), sites)
+	}
+	if sites[0].Symbol != "SyncPeer" || sites[0].Level != "ERROR" || sites[0].RawFormat != "sync failed peer=%s" {
+		t.Errorf("unexpected site[0]: %+v", sites[0])
+	}
+	if len(sites[0].Parameters) != 1 || sites[0].Parameters[0] != "peer" {
+		t.Errorf("unexpected site[0] params: %v", sites[0].Parameters)
+	}
+	if sites[1].RawFormat != "builtin merge still works: %s" {
+		t.Errorf("expected builtin log.Printf in merge mode, got %+v", sites[1])
 	}
 }

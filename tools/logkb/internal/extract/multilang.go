@@ -27,7 +27,9 @@ var (
 )
 
 // PythonExtractor extracts log invocations from Python source files.
-type PythonExtractor struct{}
+type PythonExtractor struct {
+	RuleSet *CompiledRuleSet
+}
 
 type pyScope struct {
 	indent int
@@ -44,6 +46,8 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 	lines := strings.Split(string(content), "\n")
 	var sites []LogSite
 	var scopeStack []pyScope
+	pyRules := p.RuleSet.RulesForLanguage("python")
+	overrideBuiltin := p.RuleSet.IsOverride()
 
 	for idx := 0; idx < len(lines); idx++ {
 		line := lines[idx]
@@ -64,6 +68,40 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 		}
 		if m := pyFuncRegex.FindStringSubmatch(line); len(m) > 2 {
 			scopeStack = append(scopeStack, pyScope{indent: indent, name: m[2], isCls: false})
+			continue
+		}
+
+		if len(pyRules) > 0 {
+			ruleMatched := false
+			for _, r := range pyRules {
+				if matched, lvl, rawFmt, parts, params, endLine, _, pq := r.MatchTextLine(lines, idx); matched {
+					sites = append(sites, LogSite{
+						RepoID:           repoID,
+						Commit:           commit,
+						Path:             relPath,
+						Language:         "python",
+						Symbol:           resolvePythonSymbol(scopeStack),
+						StartLine:        lineNum,
+						EndLine:          endLine,
+						Level:            lvl,
+						RawFormat:        rawFmt,
+						TemplateParts:    parts,
+						Parameters:       params,
+						ParseQuality:     pq,
+						EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+					})
+					if endLine > lineNum {
+						idx = endLine - 1
+					}
+					ruleMatched = true
+					break
+				}
+			}
+			if ruleMatched {
+				continue
+			}
+		}
+		if overrideBuiltin {
 			continue
 		}
 
@@ -129,7 +167,9 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 }
 
 // RustExtractor extracts log invocations from Rust source files (tracing / log macros).
-type RustExtractor struct{}
+type RustExtractor struct {
+	RuleSet *CompiledRuleSet
+}
 
 func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]LogSite, error) {
 	content, err := os.ReadFile(fullPath)
@@ -145,6 +185,8 @@ func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 	currentFn := ""
 	fnDepth := -1
 	braceDepth := 0
+	rsRules := r.RuleSet.RulesForLanguage("rust")
+	overrideBuiltin := r.RuleSet.IsOverride()
 
 	for idx := 0; idx < len(lines); idx++ {
 		line := lines[idx]
@@ -162,50 +204,17 @@ func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 			}
 		}
 
-		if m := rustLogRegex.FindStringSubmatch(line); len(m) >= 3 && !strings.HasPrefix(trimmed, "//") {
-			level := normalizeLogLevel(m[1])
-			combined, endLine := collectBalancedCall(lines, idx, '(', ')')
-			if endLine > lineNum {
-				for k := idx; k < endLine; k++ {
-					braceDepth = updateBraceDepth(lines[k], braceDepth)
-				}
-				idx = endLine - 1
-			} else {
-				braceDepth = updateBraceDepth(line, braceDepth)
-			}
-
-			callMatch := rustLogRegex.FindStringSubmatch(combined)
-			if len(callMatch) >= 3 {
-				argText := strings.TrimSpace(callMatch[2])
-				if last := strings.LastIndex(argText, ")"); last >= 0 {
-					argText = strings.TrimSpace(argText[:last])
-				}
-
-				fields := make(map[string]string)
-				rawFmt, _, restArgs := extractFirstStringLiteral(argText, false)
-				if rawFmt == "" {
-					// Handle structured-only tracing macro: error!(err = %e, "msg")
-					for _, kv := range rustKVRegex.FindAllStringSubmatch(argText, -1) {
-						if len(kv) > 2 {
-							fields[kv[1]] = kv[2]
+		if len(rsRules) > 0 && !strings.HasPrefix(trimmed, "//") {
+			ruleMatched := false
+			for _, cr := range rsRules {
+				if matched, lvl, rawFmt, parts, params, endLine, _, pq := cr.MatchTextLine(lines, idx); matched {
+					if endLine > lineNum {
+						for k := idx; k < endLine; k++ {
+							braceDepth = updateBraceDepth(lines[k], braceDepth)
 						}
-					}
-					if qIdx := strings.Index(argText, "\""); qIdx >= 0 {
-						rawFmt, _, restArgs = extractFirstStringLiteral(argText[qIdx:], false)
-					}
-				} else if restArgs != "" {
-					for _, kv := range rustKVRegex.FindAllStringSubmatch(restArgs, -1) {
-						if len(kv) > 2 {
-							fields[kv[1]] = kv[2]
-						}
-					}
-				}
-
-				if rawFmt != "" {
-					parts, _ := parseBraceTemplate(rawFmt)
-					var params []string
-					if restArgs != "" {
-						params = splitTopLevelArgs(restArgs)
+						idx = endLine - 1
+					} else {
+						braceDepth = updateBraceDepth(line, braceDepth)
 					}
 					sym := currentFn
 					if sym == "" {
@@ -221,15 +230,102 @@ func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 						Symbol:           sym,
 						StartLine:        lineNum,
 						EndLine:          endLine,
-						Level:            level,
+						Level:            lvl,
 						RawFormat:        rawFmt,
 						TemplateParts:    parts,
 						Parameters:       params,
-						StructuredFields: fields,
-						ParseQuality:     "partial_ast",
+						ParseQuality:     pq,
 						EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
 					})
+					ruleMatched = true
+					break
 				}
+			}
+			if ruleMatched {
+				if currentFn != "" && braceDepth <= fnDepth {
+					currentFn = ""
+					fnDepth = -1
+				}
+				if currentImpl != "" && braceDepth <= implDepth {
+					currentImpl = ""
+					implDepth = -1
+				}
+				continue
+			}
+		}
+
+		if !overrideBuiltin {
+			if m := rustLogRegex.FindStringSubmatch(line); len(m) >= 3 && !strings.HasPrefix(trimmed, "//") {
+				level := normalizeLogLevel(m[1])
+				combined, endLine := collectBalancedCall(lines, idx, '(', ')')
+				if endLine > lineNum {
+					for k := idx; k < endLine; k++ {
+						braceDepth = updateBraceDepth(lines[k], braceDepth)
+					}
+					idx = endLine - 1
+				} else {
+					braceDepth = updateBraceDepth(line, braceDepth)
+				}
+
+				callMatch := rustLogRegex.FindStringSubmatch(combined)
+				if len(callMatch) >= 3 {
+					argText := strings.TrimSpace(callMatch[2])
+					if last := strings.LastIndex(argText, ")"); last >= 0 {
+						argText = strings.TrimSpace(argText[:last])
+					}
+
+					fields := make(map[string]string)
+					rawFmt, _, restArgs := extractFirstStringLiteral(argText, false)
+					if rawFmt == "" {
+						// Handle structured-only tracing macro: error!(err = %e, "msg")
+						for _, kv := range rustKVRegex.FindAllStringSubmatch(argText, -1) {
+							if len(kv) > 2 {
+								fields[kv[1]] = kv[2]
+							}
+						}
+						if qIdx := strings.Index(argText, "\""); qIdx >= 0 {
+							rawFmt, _, restArgs = extractFirstStringLiteral(argText[qIdx:], false)
+						}
+					} else if restArgs != "" {
+						for _, kv := range rustKVRegex.FindAllStringSubmatch(restArgs, -1) {
+							if len(kv) > 2 {
+								fields[kv[1]] = kv[2]
+							}
+						}
+					}
+
+					if rawFmt != "" {
+						parts, _ := parseBraceTemplate(rawFmt)
+						var params []string
+						if restArgs != "" {
+							params = splitTopLevelArgs(restArgs)
+						}
+						sym := currentFn
+						if sym == "" {
+							sym = "unknown"
+						} else if currentImpl != "" {
+							sym = currentImpl + "::" + sym
+						}
+						sites = append(sites, LogSite{
+							RepoID:           repoID,
+							Commit:           commit,
+							Path:             relPath,
+							Language:         "rust",
+							Symbol:           sym,
+							StartLine:        lineNum,
+							EndLine:          endLine,
+							Level:            level,
+							RawFormat:        rawFmt,
+							TemplateParts:    parts,
+							Parameters:       params,
+							StructuredFields: fields,
+							ParseQuality:     "partial_ast",
+							EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+						})
+					}
+				}
+			} else {
+				braceDepth = updateBraceDepth(line, braceDepth)
 			}
 		} else {
 			braceDepth = updateBraceDepth(line, braceDepth)
@@ -249,7 +345,9 @@ func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 }
 
 // JavaExtractor extracts log invocations from Java source files (SLF4J / Log4j2 / JUL).
-type JavaExtractor struct{}
+type JavaExtractor struct {
+	RuleSet *CompiledRuleSet
+}
 
 func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]LogSite, error) {
 	content, err := os.ReadFile(fullPath)
@@ -265,6 +363,8 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 	currentMethod := ""
 	methodDepth := -1
 	braceDepth := 0
+	javaRules := j.RuleSet.RulesForLanguage("java")
+	overrideBuiltin := j.RuleSet.IsOverride()
 
 	for idx := 0; idx < len(lines); idx++ {
 		line := lines[idx]
@@ -281,38 +381,17 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 			}
 		}
 
-		if m := javaLogRegex.FindStringSubmatch(line); len(m) >= 3 && !strings.HasPrefix(trimmed, "//") {
-			level := normalizeLogLevel(m[1])
-			combined, endLine := collectBalancedCall(lines, idx, '(', ')')
-			if endLine > lineNum {
-				for k := idx; k < endLine; k++ {
-					braceDepth = updateBraceDepth(lines[k], braceDepth)
-				}
-				idx = endLine - 1
-			} else {
-				braceDepth = updateBraceDepth(line, braceDepth)
-			}
-
-			callMatch := javaLogRegex.FindStringSubmatch(combined)
-			if len(callMatch) >= 3 {
-				argText := strings.TrimSpace(callMatch[2])
-				if last := strings.LastIndex(argText, ")"); last >= 0 {
-					argText = strings.TrimSpace(argText[:last])
-				}
-
-				rawFmt, _, restArgs := extractFirstStringLiteral(argText, false)
-				if rawFmt != "" {
-					var parts []card.TemplatePart
-					if strings.Contains(rawFmt, "{}") {
-						parts, _ = parseBraceTemplate(rawFmt)
-					} else if strings.Contains(rawFmt, "%") {
-						parts = parsePrintfTemplate(rawFmt)
+		if len(javaRules) > 0 && !strings.HasPrefix(trimmed, "//") {
+			ruleMatched := false
+			for _, cr := range javaRules {
+				if matched, lvl, rawFmt, parts, params, endLine, _, pq := cr.MatchTextLine(lines, idx); matched {
+					if endLine > lineNum {
+						for k := idx; k < endLine; k++ {
+							braceDepth = updateBraceDepth(lines[k], braceDepth)
+						}
+						idx = endLine - 1
 					} else {
-						parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
-					}
-					var params []string
-					if restArgs != "" {
-						params = splitTopLevelArgs(restArgs)
+						braceDepth = updateBraceDepth(line, braceDepth)
 					}
 					sym := currentMethod
 					if sym == "" {
@@ -320,7 +399,6 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 					} else if currentClass != "" {
 						sym = currentClass + "." + sym
 					}
-
 					sites = append(sites, LogSite{
 						RepoID:           repoID,
 						Commit:           commit,
@@ -329,14 +407,90 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 						Symbol:           sym,
 						StartLine:        lineNum,
 						EndLine:          endLine,
-						Level:            level,
+						Level:            lvl,
 						RawFormat:        rawFmt,
 						TemplateParts:    parts,
 						Parameters:       params,
-						ParseQuality:     "partial_ast",
+						ParseQuality:     pq,
 						EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
 					})
+					ruleMatched = true
+					break
 				}
+			}
+			if ruleMatched {
+				if currentMethod != "" && braceDepth <= methodDepth {
+					currentMethod = ""
+					methodDepth = -1
+				}
+				if currentClass != "" && braceDepth <= classDepth {
+					currentClass = ""
+					classDepth = -1
+				}
+				continue
+			}
+		}
+
+		if !overrideBuiltin {
+			if m := javaLogRegex.FindStringSubmatch(line); len(m) >= 3 && !strings.HasPrefix(trimmed, "//") {
+				level := normalizeLogLevel(m[1])
+				combined, endLine := collectBalancedCall(lines, idx, '(', ')')
+				if endLine > lineNum {
+					for k := idx; k < endLine; k++ {
+						braceDepth = updateBraceDepth(lines[k], braceDepth)
+					}
+					idx = endLine - 1
+				} else {
+					braceDepth = updateBraceDepth(line, braceDepth)
+				}
+
+				callMatch := javaLogRegex.FindStringSubmatch(combined)
+				if len(callMatch) >= 3 {
+					argText := strings.TrimSpace(callMatch[2])
+					if last := strings.LastIndex(argText, ")"); last >= 0 {
+						argText = strings.TrimSpace(argText[:last])
+					}
+
+					rawFmt, _, restArgs := extractFirstStringLiteral(argText, false)
+					if rawFmt != "" {
+						var parts []card.TemplatePart
+						if strings.Contains(rawFmt, "{}") {
+							parts, _ = parseBraceTemplate(rawFmt)
+						} else if strings.Contains(rawFmt, "%") {
+							parts = parsePrintfTemplate(rawFmt)
+						} else {
+							parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+						}
+						var params []string
+						if restArgs != "" {
+							params = splitTopLevelArgs(restArgs)
+						}
+						sym := currentMethod
+						if sym == "" {
+							sym = "unknown"
+						} else if currentClass != "" {
+							sym = currentClass + "." + sym
+						}
+
+						sites = append(sites, LogSite{
+							RepoID:           repoID,
+							Commit:           commit,
+							Path:             relPath,
+							Language:         "java",
+							Symbol:           sym,
+							StartLine:        lineNum,
+							EndLine:          endLine,
+							Level:            level,
+							RawFormat:        rawFmt,
+							TemplateParts:    parts,
+							Parameters:       params,
+							ParseQuality:     "partial_ast",
+							EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+						})
+					}
+				}
+			} else {
+				braceDepth = updateBraceDepth(line, braceDepth)
 			}
 		} else {
 			braceDepth = updateBraceDepth(line, braceDepth)
