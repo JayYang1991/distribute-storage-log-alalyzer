@@ -11,7 +11,16 @@
 1. [前置依赖清单与说明 (Qdrant 什么时候是必须的？)](#1-前置依赖清单与说明)
 2. [外部依赖的安装、启动、验证与卸载 (Qdrant & 模型)](#2-外部依赖的安装启动验证与卸载)
 3. [各平台工具包安装与环境配置](#3-各平台工具包安装与环境配置)
-4. [按顺序逐步操作指导 (Step-by-Step)](#4-按顺序逐步操作指导-step-by-step)
+4. [配置文件详解与配置项说明 (`config.json`)](#4-配置文件详解与配置项说明-configjson)
+   - [4.1 配置文件结构与模板说明](#41-配置文件结构与模板说明)
+   - [4.2 顶层字段说明](#42-顶层字段说明)
+   - [4.3 `source`：源码仓库与扫描范围配置](#43-source源码仓库与扫描范围配置)
+   - [4.4 `analysis`：LLM 根因分析模型配置](#44-analysisllm-根因分析模型配置)
+   - [4.5 `embedding`：向量化模型与距离度量配置](#45-embedding向量化模型与距离度量配置)
+   - [4.6 `limits`：解析、限流与 Token 预算配置](#46-limits解析限流与-token-预算配置)
+   - [4.7 `qdrant`：向量数据库与别名配置](#47-qdrant向量数据库与别名配置)
+   - [4.8 不同场景快速配置速查](#48-不同场景快速配置速查)
+5. [按顺序逐步操作指导 (Step-by-Step)](#5-按顺序逐步操作指导-step-by-step)
    - [步骤一：环境与配置文件自检 (`doctor`)](#步骤一环境与配置文件自检-doctor)
    - [步骤二：源码日志点盘点 (`scan`)](#步骤二源码日志点盘点-scan)
    - [步骤三：执行知识库构建 (`build` / `status` / `resume`)](#步骤三执行知识库构建-build--status--resume)
@@ -22,9 +31,9 @@
    - [步骤八：原子切换 Alias 激活生效 (`activate`)](#步骤八原子切换-alias-激活生效-activate)
    - [步骤九：故障日志检索与证据排查 (`query`)](#步骤九故障日志检索与证据排查-query)
    - [步骤十：标注数据集评测 (`evaluate`)](#步骤十标注数据集评测-evaluate)
-5. [独立测试知识库是否可用指南 (零外部依赖闭环验证)](#5-独立测试知识库是否可用指南-零外部依赖闭环验证)
-6. [离线/内网隔离机房 (Air-Gapped) 操作流程](#6-离线内网隔离机房-air-gapped-操作流程)
-7. [退出码规范与排错指南](#7-退出码规范与排错指南)
+6. [独立测试知识库是否可用指南 (零外部依赖闭环验证)](#6-独立测试知识库是否可用指南-零外部依赖闭环验证)
+7. [离线/内网隔离机房 (Air-Gapped) 操作流程](#7-离线内网隔离机房-air-gapped-操作流程)
+8. [退出码规范与排错指南](#8-退出码规范与排错指南)
 
 ---
 
@@ -532,7 +541,135 @@ xattr -d com.apple.quarantine bin/logkb 2>/dev/null || true
 
 ---
 
-## 4. 按顺序逐步操作指导 (Step-by-Step)
+## 4. 配置文件详解与配置项说明 (`config.json`)
+
+`logkb` 使用 JSON 格式的配置文件（遵循 `logkb.config/v1` Schema）统一驱动扫描、构建、增量更新、导入激活与检索评测全流程。仓库在 `configs/` 目录下提供了两份模板：
+- `configs/config.template.json`：完整全量配置模板，适用于 `doctor`、`scan`、`build`、`update` 等全部命令。
+- `configs/query.template.json`：查询侧精简参考模板，突出运行检索时真正需要关注的 `workspace`、`embedding` 与 `qdrant` 字段。
+
+> **⚠️ 配置校验提示**：`logkb` 解析配置文件时启用了严格模式（禁止未知字段 `DisallowUnknownFields`），并且 `LoadConfig` 会校验 `schema_version`、`source.*`、`workspace`、`analysis.base_url/model`、`embedding.base_url/model/dimensions` 与 `qdrant.url/alias` 等必填项。若现场查询环境不涉及源码扫描与 LLM 分析，建议以 `configs/config.template.json` 为基础保留上述字段的占位值（例如 `analysis.base_url` 填 `"mock://llm"`、`source.repo_path` 填 `"."`），仅按需修改 `workspace`、`embedding` 与 `qdrant`。
+
+---
+
+### 4.1 配置文件结构与模板说明
+
+完整配置文件由 2 个顶层字段和 5 个功能配置块组成：
+
+```json
+{
+  "schema_version": "logkb.config/v1",
+  "workspace": "/tmp/logkb-workspace",
+  "source": { ... },
+  "analysis": { ... },
+  "embedding": { ... },
+  "limits": { ... },
+  "qdrant": { ... }
+}
+```
+
+---
+
+### 4.2 顶层字段说明
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `schema_version` | `string` | **是** | `"logkb.config/v1"` | 配置文件格式版本标识。加载时严格校验必须为 `"logkb.config/v1"`，不匹配将直接报错并退出（退出码 `2`）。 |
+| `workspace` | `string` | **是** | `"/tmp/logkb-workspace"` | 本地工作区根目录。用于持久化构建任务状态（`runs/<run_id>/`，支撑 `status`/`resume`/`update` 断点续建与增量继承）、产物导出源数据，以及未连接在线 Qdrant 时的本地向量快照（`qdrant_store/`）。 |
+
+---
+
+### 4.3 `source`：源码仓库与扫描范围配置
+
+用于指定 `scan`、`build`、`update` 阶段需要分析的源码仓库位置、版本标识与过滤规则。
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `source.repo_path` | `string` | **是** | `"/path/to/source/repo"` | 待扫描的目标源码仓库本地目录路径。`doctor` 会校验该目录是否存在；`scan`、`build`、`update` 会遍历此目录提取日志点与函数上下文。 |
+| `source.repo_id` | `string` | **是** | `"storage-engine"` | 仓库的逻辑名称标识。会写入每张知识卡片、归档 Manifest 以及 Qdrant Payload 中，用于多仓库知识隔离及 `query --repo` 过滤检索。 |
+| `source.ref` | `string` | **是** | `"main"` | 目标 Git 分支、Tag 或 40 位 Commit SHA。扫描时自动解析为精确 Commit Hash（非 Git 目录或无法解析时基于 `repo_path:ref` 生成确定性指纹），写入卡片 `source_commit` 字段用于代码版本匹配。 |
+| `source.languages` | `string[]` | **是** | `["cpp", "go"]` | 需要扫描提取日志点的编程语言列表（至少 1 项）。支持 `"go"`、`"cpp"`、`"python"`、`"java"`、`"rust"` 或 `"all"`，决定哪些扩展名的文件会被纳入扫描范围。 |
+| `source.exclude` | `string[]` | 否 | `["vendor/**", "third_party/**", "build/**"]` | 排除扫描的路径模式列表（支持 glob 通配符与 `dir/**` 前缀）。用于跳过第三方依赖、编译产物与测试桩目录，减少无关扫描并节省 LLM Token。（隐藏目录如 `.git` 与符号链接会自动跳过。） |
+| `source.product_versions` | `string[]` | 否 | `["1.0.0"]` | 当前源码对应的产品发布版本号列表。会写入生成的知识卡片与 Manifest 元数据中，便于线上按产品版本追踪和排查。 |
+
+---
+
+### 4.4 `analysis`：LLM 根因分析模型配置
+
+用于配置 `build`、`update`、`resume` 阶段调用大模型进行日志触发条件与候选原因推演的参数。**`query`、`import`、`activate`、`verify`、`evaluate` 等现场阶段不会调用此模型。**
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `analysis.base_url` | `string` | **是** | `"https://api.openai.com/v1"` | OpenAI 兼容的 Chat Completions API 基础地址。设为 `"mock://llm"`（或非 `http` 开头）时启用内置 Mock LLM，无需网络和密钥即可完成 CI 闭环自测。 |
+| `analysis.api_key_env` | `string` | 否 | `"LOGKB_ANALYSIS_KEY"` | 存放 LLM API Key 的**环境变量名**（非明文密钥本身），避免凭据泄露。`doctor` 会检查该环境变量是否非空；本地免鉴权模型可留空 `""`。 |
+| `analysis.model` | `string` | **是** | `"gpt-4o"` | 用于分析代码上下文并生成知识卡片的大模型名称。参与计算 `analysis_profile` 指纹，直接影响生成卡片的 `card_id` 唯一标识。 |
+| `analysis.revision` | `string` | 否 | `"unverified"` | 模型权重或服务版本修订标识（如 `"2026-01"`）。与 `model`、Prompt 版本共同参与 `analysis_profile` 指纹计算，用于区分同名模型的不同版本。 |
+| `analysis.context_window` | `int` | 否 | `32768` | 模型上下文窗口容量上限（Schema 要求 `>= 1`），用于记录和约束模型可用上下文能力。 |
+| `analysis.max_input_tokens` | `int` | 否 | `12000` | 单次分析请求允许的输入 Token 上限（Schema 要求 `>= 1`），防止超长上下文触发模型接口截断或报错。 |
+| `analysis.max_output_tokens` | `int` | 否 | `4096` | 单次分析请求允许的最大输出 Token 数（Schema 要求 `>= 1`），用于预留结构化 JSON 卡片生成的输出空间。 |
+| `analysis.temperature` | `float` | 否 | `0` | 采样温度（范围 `0 ~ 2`）。推荐设为 `0` 或 `0.1`，以保证根因分析结果稳定、可复现且符合结构化 JSON 约束。 |
+| `analysis.timeout_seconds` | `int` | 否 | `180` | 单次 LLM HTTP 请求超时时间（秒）。未配置或 `<= 0` 时默认 `180` 秒；内网推理较慢时可适当调大。 |
+| `analysis.concurrency` | `int` | 否 | `4` | 构建期并发执行日志点分析的 Worker 协程数量（`<= 0` 时自动降为 `1`）。调大可提升构建吞吐，但需结合服务商并发限制与 `limits` 配额权衡。 |
+
+---
+
+### 4.5 `embedding`：向量化模型与距离度量配置
+
+用于将知识卡片（`log_dense` 日志向量与 `cause_dense` 原因向量）以及现场告警日志转化为稠密向量。**构建端与查询端必须使用完全一致的 `embedding` 配置（模型、维度、距离、前缀），否则会导致检索精度严重下降或维度校验失败。**
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `embedding.base_url` | `string` | **是** | `"https://api.openai.com/v1"` | OpenAI 兼容的 `/v1/embeddings` 接口基础地址（须以 `/v1` 结尾，如 Ollama 为 `http://127.0.0.1:11434/v1`，TEI 为 `http://127.0.0.1:8081/v1`）。设为 `"mock://embed"` 时启用内置 Mock Embedding。 |
+| `embedding.api_key_env` | `string` | 否 | `"LOGKB_EMBEDDING_KEY"` | 存放 Embedding 服务 API Key 的**环境变量名**；使用本地 Ollama / TEI 无鉴权服务时留空 `""`。 |
+| `embedding.model` | `string` | **是** | `"text-embedding-3-small"` | Embedding 模型名称（如 `"bge-m3"`、`"nomic-embed-text"`）。参与 `embedding_profile` 指纹计算，用于校验构建与查询侧模型一致性。 |
+| `embedding.revision` | `string` | 否 | `"unverified"` | Embedding 模型版本标识，参与 `embedding_profile` 指纹计算。 |
+| `embedding.dimensions` | `int` | **是** | `1536` | 模型输出向量维度（正整数）。用于校验接口返回的向量长度、创建 Qdrant 集合的向量空间以及初始化离线内存索引。**必须与模型实际输出维度严格一致**（如 `bge-m3` 为 `1024`，`nomic-embed-text` 为 `768`）。 |
+| `embedding.distance` | `string` | **是** | `"Cosine"` | 向量相似度度量方式，支持 `"Cosine"`（余弦，默认且推荐）、`"Dot"`（点积）、`"Euclid"`（欧氏距离）。选择 `"Cosine"` 时会对输入/输出向量执行 L2 归一化校验。 |
+| `embedding.document_prefix` | `string` | 否 | `""` | 构建阶段对文档文本向量化时自动拼接的前缀（部分模型如 `e5` 系列要求 `"passage: "`，`bge-m3` 留空即可）。 |
+| `embedding.query_prefix` | `string` | 否 | `""` | 查询阶段对告警日志文本向量化时自动拼接的前缀（如 `bge-large-zh-v1.5` 建议设为 `"为这个句子生成表示以用于检索相关文章："`，`bge-m3` 留空即可）。 |
+| `embedding.batch_size` | `int` | 否 | `32` | 单次批量调用 `/v1/embeddings` 接口的文本条数（默认 `32`），用于控制构建阶段向量化的请求批次大小。 |
+
+---
+
+### 4.6 `limits`：解析、限流与 Token 预算配置
+
+用于约束源码上下文提取规模与 LLM 调用配额，防止超大仓库或异常循环导致成本失控或触发 API 限流。
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `limits.parse_workers` | `int` | Schema 必填 | `4` | 源码解析阶段的工作协程数配置（`>= 1`），用于控制本地 AST 解析并行度。 |
+| `limits.max_call_depth` | `int` | Schema 必填 | `2` | 从日志点所在函数向上/向下追溯调用链上下文的最大深度（`>= 0`）。调大可获取更深层的跨函数证据，但会增加输入 Token 消耗。 |
+| `limits.max_context_symbols` | `int` | Schema 必填 | `20` | 单个日志点上下文打包时允许收集的最大关联符号数（`>= 1`），避免庞大函数引入过多无关代码干扰 LLM 判断。 |
+| `limits.requests_per_minute` | `int` | Schema 必填 | `60` | `BudgetManager` 滑动窗口内的每分钟最大 LLM 请求数配额（RPM，`>= 1`），用于匹配上游模型服务商速率限制。 |
+| `limits.tokens_per_minute` | `int` | Schema 必填 | `120000` | `BudgetManager` 滑动窗口内的每分钟最大 Token 消耗配额（TPM，`>= 1`），防止短时间突发流量触发 429 限流。 |
+| `limits.max_total_tokens` | `int` | Schema 必填 | `20000000` | 单次构建任务允许消耗的总 Token 预算上限（`>= 1`）。一旦累计消耗触及上限，后续待处理日志点将被自动标记为 `quarantined`（隔离）并停止扣费。 |
+| `limits.max_retries` | `int` | Schema 必填 | `3` | 模型或外部请求失败时的最大重试次数配置（`>= 0`）。 |
+
+---
+
+### 4.7 `qdrant`：向量数据库与别名配置
+
+用于配置生产阶段集中式向量存储与零停机切换机制。
+
+| 配置项 | 类型 | 是否必填 | 默认值 / 示例 | 在项目中的作用 |
+|---|---|:---:|---|---|
+| `qdrant.url` | `string` | **是** | `"http://127.0.0.1:6333"` | Qdrant HTTP 服务地址。仅做源码构建、`--bundle` 离线免库查询或使用本地 `workspace/qdrant_store` 快照时，可填 `"mock://qdrant"`（不可留空）。 |
+| `qdrant.api_key_env` | `string` | 否 | `"LOGKB_QDRANT_KEY"` | 存放 Qdrant 访问密钥的**环境变量名**；未开启鉴权的本地或内网 Qdrant 实例留空 `""`。 |
+| `qdrant.alias` | `string` | **是** | `"storage_engine_kb"` | 线上检索使用的 Qdrant 集合别名（Alias）。`import --stage-only` 会将数据导入临时集合 `kb_staging_<generation_id>`，随后 `activate` 将该 `alias` 原子切换至新集合，实现无中断发布与秒级回滚。 |
+
+---
+
+### 4.8 不同场景快速配置速查
+
+| 使用场景 | `source` | `analysis` | `embedding` | `qdrant` |
+|---|---|---|---|---|
+| **1. 纯离线 / CI 闭环测试** | 指向测试源码目录 | `base_url: "mock://llm"` | `base_url: "mock://embed"`，`dimensions: 128` | `url: "mock://qdrant"` |
+| **2. 构建机源码建库 (`build`/`export`)** | 填写真实仓库路径、`languages` 与 `exclude` | 填写真实 LLM 服务地址与 `api_key_env` | 填写与现场一致的模型、`dimensions` 与前缀 | 可填 `"mock://qdrant"`（构建不依赖库） |
+| **3. 现场免库直接排查 (`query --bundle`)** | 保留占位配置 | `base_url: "mock://llm"` | 填写与建库一致的本地 Ollama/TEI（无服务时自动词法降级） | `url: "mock://qdrant"` |
+| **4. 现场生产 Qdrant 服务 (`import`/`activate`/`query`)** | 保留占位配置 | `base_url: "mock://llm"` | 填写与建库一致的本地 Ollama/TEI 或云端服务 | 填写生产 `http://<ip>:6333` 与目标 `alias` |
+
+---
+
+## 5. 按顺序逐步操作指导 (Step-by-Step)
 
 完整生命周期包含从源码到生产排查的 10 个标准步骤：
 
@@ -887,15 +1024,15 @@ logkb evaluate \
 
 ---
 
-## 5. 独立测试知识库是否可用指南 (零外部依赖闭环验证)
+## 6. 独立测试知识库是否可用指南 (零外部依赖闭环验证)
 
 在开发阶段、CI/CD 自动化流水线，或者没有网络访问外网大模型及数据库的隔离测试环境中，你可以按照以下步骤在 **1 分钟内完成知识库全流程的独立闭环验证**。
 
-### 5.1 零外部依赖测试原理解析
+### 6.1 零外部依赖测试原理解析
 1. **Mock 模型支持**：`logkb` 内置了 Mock LLM 与 Mock Embedding 引擎。在配置中设置 `base_url` 为 `mock://llm` 与 `mock://embed`，即可在无需任何 API Key 与网络连接的情况下完成构建。
 2. **免库向量计算**：`logkb` 内置了基于单指令优化的纯 Go 余弦相似度计算与内存向量索引。通过 `--bundle` 参数，可以直接加载 `tar.gz` 内的向量并进行 RRF 融合排序与降级词法检索。
 
-### 5.2 独立端到端验证五步法
+### 6.2 独立端到端验证五步法
 
 ```bash
 # 步骤 1：准备测试配置 test_config.json
@@ -960,7 +1097,7 @@ EOF
 
 ---
 
-## 6. 离线/内网隔离机房 (Air-Gapped) 操作流程
+## 7. 离线/内网隔离机房 (Air-Gapped) 操作流程
 
 针对金融专网、物理隔离涉密机房，建议的操作流转方案：
 
@@ -989,7 +1126,7 @@ EOF
 
 ---
 
-## 7. 退出码规范与排错指南
+## 8. 退出码规范与排错指南
 
 当命令在脚本或 CI/CD 中执行失败时，根据退出码快速定位问题：
 
