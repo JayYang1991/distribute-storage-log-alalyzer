@@ -2,6 +2,7 @@ package main
 
 import (
 	"archive/tar"
+	"bufio"
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
@@ -206,14 +207,17 @@ func probeHTTPReachable(rawURL string) (bool, string) {
 	return resp.StatusCode < 500, fmt.Sprintf("HTTP %d", resp.StatusCode)
 }
 
+func compileRuleSet(cfg *config.Config) (*extract.CompiledRuleSet, error) {
+	if len(cfg.Source.LogRules) == 0 && cfg.Source.LogRuleMode == "" {
+		return nil, nil
+	}
+	return extract.CompileRules(cfg.Source.LogRuleMode, cfg.Source.LogRules)
+}
+
 func extractSnapshotSites(snap *source.Snapshot, cfg *config.Config) ([]extract.LogSite, error) {
-	var ruleSet *extract.CompiledRuleSet
-	if len(cfg.Source.LogRules) > 0 || cfg.Source.LogRuleMode != "" {
-		var err error
-		ruleSet, err = extract.CompileRules(cfg.Source.LogRuleMode, cfg.Source.LogRules)
-		if err != nil {
-			return nil, err
-		}
+	ruleSet, err := compileRuleSet(cfg)
+	if err != nil {
+		return nil, err
 	}
 	var allSites []extract.LogSite
 	for _, f := range snap.Files {
@@ -342,14 +346,36 @@ func handleScan(args []string) {
 		"total_sites":     len(allSites),
 		"sites":           allSites,
 	}
-	raw, _ := json.MarshalIndent(result, "", "  ")
 
 	if *outputPath != "" {
-		if err := os.WriteFile(*outputPath, raw, 0644); err != nil {
-			exitWithError(ExitInputError, "FILE_WRITE_ERROR", "scan", err.Error(), false)
+		f, fErr := os.Create(*outputPath)
+		if fErr != nil {
+			exitWithError(ExitInputError, "FILE_WRITE_ERROR", "scan", fErr.Error(), false)
+		}
+		bw := bufio.NewWriterSize(f, 256*1024)
+		enc := json.NewEncoder(bw)
+		enc.SetIndent("", "  ")
+		encErr := enc.Encode(result)
+		flushErr := bw.Flush()
+		closeErr := f.Close()
+		if encErr != nil || flushErr != nil || closeErr != nil {
+			errMsg := ""
+			switch {
+			case encErr != nil:
+				errMsg = encErr.Error()
+			case flushErr != nil:
+				errMsg = flushErr.Error()
+			default:
+				errMsg = closeErr.Error()
+			}
+			exitWithError(ExitInputError, "FILE_WRITE_ERROR", "scan", errMsg, false)
 		}
 	} else {
-		fmt.Println(string(raw))
+		bw := bufio.NewWriterSize(os.Stdout, 256*1024)
+		enc := json.NewEncoder(bw)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(result)
+		_ = bw.Flush()
 	}
 }
 
@@ -467,7 +493,7 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		return nil, fmt.Errorf("scan failed: %w", err)
 	}
 
-	allSites, ruleErr := extractSnapshotSites(snap, cfg)
+	ruleSet, ruleErr := compileRuleSet(cfg)
 	if ruleErr != nil {
 		return nil, fmt.Errorf("invalid log_rules: %w", ruleErr)
 	}
@@ -496,37 +522,47 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		siteKey string
 	}
 
-	fileSiteCounts := make(map[string]int)
-	var pendingJobs []siteJob
-	var succeededCount int64
-	var failedCount int64
-	var quarantinedCount int64
-
-	for _, s := range allSites {
-		fileIdx := fileSiteCounts[s.Path]
-		fileSiteCounts[s.Path]++
-		siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
-		existing := store.GetTask(siteKey)
-		if existing != nil && existing.Status == state.StatusSucceeded {
-			atomic.AddInt64(&succeededCount, 1)
-			continue
-		}
-		pendingJobs = append(pendingJobs, siteJob{site: s, siteKey: siteKey})
-	}
-
 	workers := cfg.Analysis.Concurrency
 	if workers <= 0 {
 		workers = 1
 	}
-	if len(pendingJobs) > 0 && workers > len(pendingJobs) {
-		workers = len(pendingJobs)
+	bufCap := workers * 4
+	if bufCap < 32 {
+		bufCap = 32
 	}
+	jobCh := make(chan siteJob, bufCap)
 
-	jobCh := make(chan siteJob, len(pendingJobs))
-	for _, j := range pendingJobs {
-		jobCh <- j
-	}
-	close(jobCh)
+	var totalSites int64
+	var succeededCount int64
+	var failedCount int64
+	var quarantinedCount int64
+
+	go func() {
+		defer close(jobCh)
+		fileSiteCounts := make(map[string]int)
+		for _, f := range snap.Files {
+			extractor := extract.GetExtractorWithRules(f.AbsolutePath, ruleSet)
+			if extractor == nil {
+				continue
+			}
+			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
+			for _, s := range sites {
+				atomic.AddInt64(&totalSites, 1)
+				fileIdx := fileSiteCounts[s.Path]
+				fileSiteCounts[s.Path]++
+				siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
+				if st, ok := store.GetTaskStatus(siteKey); ok && st == state.StatusSucceeded {
+					atomic.AddInt64(&succeededCount, 1)
+					continue
+				}
+				select {
+				case jobCh <- siteJob{site: s, siteKey: siteKey}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
 
 	var processedCount int64
 	var wg sync.WaitGroup
@@ -689,6 +725,7 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 	}
 	wg.Wait()
 
+	finalTotal := int(atomic.LoadInt64(&totalSites))
 	finalSucceeded := int(succeededCount)
 	finalFailed := int(failedCount)
 	finalQuarantined := int(quarantinedCount)
@@ -706,14 +743,14 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 		Dimensions:                  cfg.Embedding.Dimensions,
 		Distance:                    cfg.Embedding.Distance,
 		SelectedSiteCount:           finalSucceeded,
-		ExcludedSiteCount:           len(allSites) - finalSucceeded,
+		ExcludedSiteCount:           finalTotal - finalSucceeded,
 		EmbeddingProfileFingerprint: embeddingProfileFP,
 		SourceFiles:                 fileMap,
 	})
 	_ = store.SaveCheckpoint()
 
 	status := "succeeded"
-	if finalFailed > 0 && finalSucceeded == 0 && len(allSites) > 0 {
+	if finalFailed > 0 && finalSucceeded == 0 && finalTotal > 0 {
 		status = "failed"
 	} else if finalFailed > 0 || finalQuarantined > 0 {
 		status = "partial_success"
@@ -722,7 +759,7 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 	return map[string]interface{}{
 		"run_id":            runID,
 		"status":            status,
-		"total_sites":       len(allSites),
+		"total_sites":       finalTotal,
 		"succeeded_cards":   finalSucceeded,
 		"failed_cards":      finalFailed,
 		"quarantined_cards": finalQuarantined,
@@ -746,25 +783,11 @@ func handleStatus(args []string) {
 		exitWithError(ExitInputError, "STORE_READ_ERROR", "status", err.Error(), false)
 	}
 
-	tasks := store.Tasks()
-	succeeded := 0
-	failed := 0
-	pending := 0
-
-	for _, t := range tasks {
-		switch t.Status {
-		case state.StatusSucceeded:
-			succeeded++
-		case state.StatusFailed:
-			failed++
-		case state.StatusPending:
-			pending++
-		}
-	}
+	total, succeeded, failed, pending, _ := store.TaskSummary()
 
 	out := map[string]interface{}{
 		"run_id":    *runID,
-		"total":     len(tasks),
+		"total":     total,
 		"succeeded": succeeded,
 		"failed":    failed,
 		"pending":   pending,
@@ -773,7 +796,7 @@ func handleStatus(args []string) {
 	if *jsonOutput {
 		fmt.Println(string(raw))
 	} else {
-		printHuman(os.Stdout, "Run %s: %d total, %d succeeded, %d failed, %d pending\n", *runID, len(tasks), succeeded, failed, pending)
+		printHuman(os.Stdout, "Run %s: %d total, %d succeeded, %d failed, %d pending\n", *runID, total, succeeded, failed, pending)
 	}
 }
 
@@ -817,11 +840,6 @@ func handleUpdate(args []string) {
 		return
 	}
 
-	store, err := state.OpenStore(cfg.Workspace, *runID)
-	if err != nil {
-		exitWithError(ExitInputError, "STATE_STORE_ERROR", "update", err.Error(), false)
-	}
-
 	snap, err := source.ScanSourceRepository(
 		cfg.Source.RepoID,
 		cfg.Source.RepoPath,
@@ -844,33 +862,34 @@ func handleUpdate(args []string) {
 		exitWithError(ExitConfigError, "INVALID_LOG_RULES", "update", ruleErr.Error(), false)
 	}
 
-	var baseSiteKeys []string
-	for _, oldTask := range baseStore.Tasks() {
-		if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil {
-			baseSiteKeys = append(baseSiteKeys, oldTask.SiteKey)
-		}
-	}
-
+	baseSiteKeys := baseStore.SucceededSiteKeys()
 	invalidationPlan := pipeline.ComputeSiteInvalidationPlan(baseFiles, currentFiles, baseSiteKeys, allSites)
 	reusedMap := make(map[string]bool, len(invalidationPlan.ReusedSites))
 	for _, sKey := range invalidationPlan.ReusedSites {
 		reusedMap[sKey] = true
 	}
 
+	var store *state.Store
 	if baseID == *runID {
+		store = baseStore
 		for _, delKey := range invalidationPlan.DeletedSites {
 			store.DeleteTask(delKey)
 		}
 		for _, invKey := range invalidationPlan.InvalidatedSites {
 			store.DeleteTask(invKey)
 		}
-	}
-
-	for _, oldTask := range baseStore.Tasks() {
-		if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil {
-			if reusedMap[oldTask.SiteKey] {
+	} else {
+		store, err = state.OpenStore(cfg.Workspace, *runID)
+		if err != nil {
+			exitWithError(ExitInputError, "STATE_STORE_ERROR", "update", err.Error(), false)
+		}
+		if fErr := baseStore.ForEachTask(func(oldTask *state.TaskItem) error {
+			if oldTask.Status == state.StatusSucceeded && oldTask.Card != nil && reusedMap[oldTask.SiteKey] {
 				store.PutTask(oldTask)
 			}
+			return nil
+		}); fErr != nil {
+			exitWithError(ExitInputError, "STATE_STORE_ERROR", "update", fErr.Error(), false)
 		}
 	}
 	if err := store.SaveCheckpoint(); err != nil {
@@ -921,33 +940,6 @@ func handleExport(args []string) {
 		}
 	}
 
-	var cards []card.KnowledgeCard
-	var points []bundle.VectorPoint
-
-	for _, task := range store.Tasks() {
-		if task.Status == state.StatusSucceeded && task.Card != nil {
-			cards = append(cards, *task.Card)
-			ptID := task.VectorPointID
-			if ptID == "" {
-				ptID = fmt.Sprintf("%08x-0000-0000-0000-000000000000", len(points)+1)
-			}
-			vecs := task.Vectors
-			if len(vecs) == 0 {
-				v := make([]float32, dimensions)
-				v[0] = 1.0
-				vecs = map[string][]float32{
-					"log_dense":   v,
-					"cause_dense": v,
-				}
-			}
-			points = append(points, bundle.VectorPoint{
-				PointID: ptID,
-				CardID:  task.Card.CardID,
-				Vectors: vecs,
-			})
-		}
-	}
-
 	manifest := &bundle.Manifest{
 		FormatVersion:               bundle.BundleFormatVersion,
 		SchemaVersion:               card.CardSchemaVersion,
@@ -960,22 +952,42 @@ func handleExport(args []string) {
 		VectorNames:                 []string{"log_dense", "cause_dense"},
 		Dimensions:                  dimensions,
 		Distance:                    distance,
-		CardCount:                   len(cards),
-		PointCount:                  len(points),
-		SelectedSiteCount:           len(cards),
-		ExcludedSiteCount:           0,
-		FailedSiteCount:             0,
-		Partial:                     false,
 		PayloadProjectionVersion:    "1.0.0",
 		RequiredCapabilities:        []string{},
 		Files:                       []bundle.BundleFile{},
 	}
 
-	if err := bundle.CreateBundle(*outputPath, manifest, cards, points); err != nil {
+	var fallbackIdx int
+	if err := bundle.CreateBundleStream(*outputPath, manifest, func(emit func(card.KnowledgeCard, bundle.VectorPoint) error) error {
+		return store.ForEachTask(func(task *state.TaskItem) error {
+			if task.Status != state.StatusSucceeded || task.Card == nil {
+				return nil
+			}
+			fallbackIdx++
+			ptID := task.VectorPointID
+			if ptID == "" {
+				ptID = fmt.Sprintf("%08x-0000-0000-0000-000000000000", fallbackIdx)
+			}
+			vecs := task.Vectors
+			if len(vecs) == 0 {
+				v := make([]float32, dimensions)
+				v[0] = 1.0
+				vecs = map[string][]float32{
+					"log_dense":   v,
+					"cause_dense": v,
+				}
+			}
+			return emit(*task.Card, bundle.VectorPoint{
+				PointID: ptID,
+				CardID:  task.Card.CardID,
+				Vectors: vecs,
+			})
+		})
+	}); err != nil {
 		exitWithError(ExitBundleError, "EXPORT_FAILED", "export", err.Error(), false)
 	}
 
-	printHuman(os.Stdout, "Bundle exported to %s with %d cards\n", *outputPath, len(cards))
+	printHuman(os.Stdout, "Bundle exported to %s with %d cards\n", *outputPath, manifest.CardCount)
 }
 
 func handleImport(args []string) {
@@ -1000,62 +1012,40 @@ func handleImport(args []string) {
 		exitWithError(ExitBundleError, "VERIFY_FAILED", "import", err.Error(), false)
 	}
 
-	cards, points, err := loadBundleContents(*bundlePath)
-	if err != nil {
-		exitWithError(ExitBundleError, "LOAD_BUNDLE_FAILED", "import", err.Error(), false)
-	}
-
-	cardMap := make(map[string]card.KnowledgeCard)
-	for _, c := range cards {
-		cardMap[c.CardID] = c
-	}
-
-	var pointRecords []qdrant.PointRecord
-	for _, pt := range points {
-		c, ok := cardMap[pt.CardID]
-		if !ok {
-			continue
-		}
-		payload := qdrant.BuildPointPayload(&c, manifest.GenerationID, manifest.EmbeddingProfileFingerprint)
-		pointRecords = append(pointRecords, qdrant.PointRecord{
-			ID:      pt.PointID,
-			Vector:  pt.Vectors,
-			Payload: payload,
-		})
-	}
-
 	stagingColl := fmt.Sprintf("kb_staging_%s", manifest.GenerationID)
-
-	// Persist local store copy in workspace
 	storeDir := filepath.Join(cfg.Workspace, "qdrant_store")
 	_ = os.MkdirAll(storeDir, 0755)
 	storeFilePath := filepath.Join(storeDir, stagingColl+".json")
-	if storeData, sErr := json.Marshal(pointRecords); sErr == nil {
-		_ = os.WriteFile(storeFilePath, storeData, 0644)
-	}
 
-	// If remote Qdrant is configured, upsert to real cluster
+	var qClient qdrant.Client
 	if cfg.Qdrant.URL != "" && strings.HasPrefix(cfg.Qdrant.URL, "http") {
 		qAPIKey := ""
 		if cfg.Qdrant.APIKeyEnv != "" {
 			qAPIKey = os.Getenv(cfg.Qdrant.APIKeyEnv)
 		}
 		timeout := 60 * time.Second
-		qClient := qdrant.NewHTTPClient(cfg.Qdrant.URL, qAPIKey, timeout)
-		if err := qClient.CreateStagingCollection(context.Background(), stagingColl, manifest.Dimensions, manifest.Distance); err != nil {
+		qc := qdrant.NewHTTPClient(cfg.Qdrant.URL, qAPIKey, timeout)
+		if err := qc.CreateStagingCollection(context.Background(), stagingColl, manifest.Dimensions, manifest.Distance); err != nil {
 			exitWithError(ExitDatabaseError, "CREATE_COLLECTION_FAILED", "import", err.Error(), false)
 		}
-		_ = qClient.CreatePayloadIndexes(context.Background(), stagingColl)
-		if err := qClient.UpsertBatch(context.Background(), stagingColl, pointRecords); err != nil {
-			exitWithError(ExitDatabaseError, "UPSERT_FAILED", "import", err.Error(), false)
+		_ = qc.CreatePayloadIndexes(context.Background(), stagingColl)
+		qClient = qc
+	}
+
+	cardCount, pointCount, impErr := importBundleStream(context.Background(), *bundlePath, manifest, stagingColl, storeFilePath, qClient)
+	if impErr != nil {
+		if qClient != nil && strings.Contains(impErr.Error(), "qdrant upsert") {
+			exitWithError(ExitDatabaseError, "UPSERT_FAILED", "import", impErr.Error(), false)
 		}
-		if !*stageOnly {
-			aliasName := cfg.Qdrant.Alias
-			if aliasName == "" {
-				aliasName = "storage_engine_kb"
-			}
-			_, _ = qClient.ActivateAlias(context.Background(), aliasName, stagingColl)
+		exitWithError(ExitBundleError, "LOAD_BUNDLE_FAILED", "import", impErr.Error(), false)
+	}
+
+	if qClient != nil && !*stageOnly {
+		aliasName := cfg.Qdrant.Alias
+		if aliasName == "" {
+			aliasName = "storage_engine_kb"
 		}
+		_, _ = qClient.ActivateAlias(context.Background(), aliasName, stagingColl)
 	}
 
 	if !*stageOnly {
@@ -1076,12 +1066,151 @@ func handleImport(args []string) {
 		"status":             "staged",
 		"staging_collection": stagingColl,
 		"generation_id":      manifest.GenerationID,
-		"card_count":         len(cards),
-		"point_count":        len(pointRecords),
+		"card_count":         cardCount,
+		"point_count":        pointCount,
 		"stage_only":         *stageOnly,
 	}
 	raw, _ := json.Marshal(out)
 	fmt.Println(string(raw))
+}
+
+const qdrantUpsertBatchSize = 200
+
+func iterateTarJSONL(tarGzPath, prefix string, onEntry func(dec *json.Decoder) error) error {
+	f, err := os.Open(tarGzPath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	gr, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gr.Close()
+
+	tr := tar.NewReader(gr)
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if strings.HasPrefix(hdr.Name, prefix) && strings.HasSuffix(hdr.Name, ".jsonl") {
+			dec := json.NewDecoder(tr)
+			if err := onEntry(dec); err != nil {
+				return err
+			}
+		}
+	}
+}
+
+func importBundleStream(ctx context.Context, bundlePath string, manifest *bundle.Manifest, stagingColl, localStorePath string, qClient qdrant.Client) (int, int, error) {
+	cardMap := make(map[string]*card.KnowledgeCard)
+	if err := iterateTarJSONL(bundlePath, "cards/", func(dec *json.Decoder) error {
+		for dec.More() {
+			var c card.KnowledgeCard
+			if err := dec.Decode(&c); err == nil {
+				cc := c
+				cardMap[cc.CardID] = &cc
+			}
+		}
+		return nil
+	}); err != nil {
+		return 0, 0, err
+	}
+
+	if err := os.MkdirAll(filepath.Dir(localStorePath), 0755); err != nil {
+		return 0, 0, err
+	}
+	outFile, err := os.Create(localStorePath)
+	if err != nil {
+		return 0, 0, err
+	}
+	bw := bufio.NewWriterSize(outFile, 256*1024)
+	cleanupFile := func() {
+		_ = bw.Flush()
+		_ = outFile.Close()
+	}
+
+	if err := bw.WriteByte('['); err != nil {
+		cleanupFile()
+		return 0, 0, err
+	}
+
+	pointCount := 0
+	var batch []qdrant.PointRecord
+	if qClient != nil {
+		batch = make([]qdrant.PointRecord, 0, qdrantUpsertBatchSize)
+	}
+
+	if err := iterateTarJSONL(bundlePath, "vectors/", func(dec *json.Decoder) error {
+		for dec.More() {
+			var pt bundle.VectorPoint
+			if err := dec.Decode(&pt); err != nil {
+				continue
+			}
+			c, ok := cardMap[pt.CardID]
+			if !ok {
+				continue
+			}
+			rec := qdrant.PointRecord{
+				ID:      pt.PointID,
+				Vector:  pt.Vectors,
+				Payload: qdrant.BuildPointPayload(c, manifest.GenerationID, manifest.EmbeddingProfileFingerprint),
+			}
+			rawRec, mErr := json.Marshal(rec)
+			if mErr != nil {
+				return mErr
+			}
+			if pointCount > 0 {
+				if err := bw.WriteByte(','); err != nil {
+					return err
+				}
+			}
+			if _, err := bw.Write(rawRec); err != nil {
+				return err
+			}
+			pointCount++
+
+			if qClient != nil {
+				batch = append(batch, rec)
+				if len(batch) >= qdrantUpsertBatchSize {
+					if uErr := qClient.UpsertBatch(ctx, stagingColl, batch); uErr != nil {
+						return fmt.Errorf("qdrant upsert failed: %w", uErr)
+					}
+					batch = batch[:0]
+				}
+			}
+		}
+		return nil
+	}); err != nil {
+		cleanupFile()
+		return 0, 0, err
+	}
+
+	if qClient != nil && len(batch) > 0 {
+		if uErr := qClient.UpsertBatch(ctx, stagingColl, batch); uErr != nil {
+			cleanupFile()
+			return 0, 0, fmt.Errorf("qdrant upsert failed: %w", uErr)
+		}
+	}
+
+	if err := bw.WriteByte(']'); err != nil {
+		cleanupFile()
+		return 0, 0, err
+	}
+	if err := bw.Flush(); err != nil {
+		_ = outFile.Close()
+		return 0, 0, err
+	}
+	if err := outFile.Close(); err != nil {
+		return 0, 0, err
+	}
+
+	return len(cardMap), pointCount, nil
 }
 
 func handleActivate(args []string) {

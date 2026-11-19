@@ -2,12 +2,14 @@ package bundle
 
 import (
 	"archive/tar"
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path/filepath"
@@ -21,7 +23,11 @@ const (
 	BundleFormatVersion = "logkb.bundle/v1"
 	MaxArchiveBytes     = 20 * 1024 * 1024 * 1024 // 20 GiB
 	MaxFileBytes        = 512 * 1024 * 1024       // 512 MiB
+	streamBufferBytes   = 64 * 1024               // 64 KiB
 )
+
+// MaxShardBytes controls the maximum uncompressed byte size of each JSONL shard inside a bundle.
+var MaxShardBytes int64 = 256 * 1024 * 1024 // 256 MiB
 
 type Manifest struct {
 	FormatVersion               string       `json:"format_version"`
@@ -64,72 +70,231 @@ type VectorPoint struct {
 	Vectors map[string][]float32 `json:"vectors"`
 }
 
-// CreateBundle builds a valid logkb.bundle/v1 tar.gz archive.
-func CreateBundle(outputPath string, manifest *Manifest, cards []card.KnowledgeCard, points []VectorPoint) error {
-	f, err := os.Create(outputPath)
+type stagedShard struct {
+	tarPath       string
+	localTempPath string
+	bytesWritten  int64
+	sha256Hex     string
+}
+
+type shardWriter struct {
+	tmpDir      string
+	dirName     string
+	filePrefix  string
+	shardNum    int
+	currentFile *os.File
+	bufWriter   *bufio.Writer
+	hasher      hash.Hash
+	currentSize int64
+	shards      []stagedShard
+}
+
+func newShardWriter(tmpDir, dirName, filePrefix string) (*shardWriter, error) {
+	sw := &shardWriter{
+		tmpDir:     tmpDir,
+		dirName:    dirName,
+		filePrefix: filePrefix,
+	}
+	if err := sw.openNextShard(); err != nil {
+		return nil, err
+	}
+	return sw, nil
+}
+
+func (sw *shardWriter) openNextShard() error {
+	sw.shardNum++
+	name := fmt.Sprintf("%s-%06d.jsonl", sw.filePrefix, sw.shardNum)
+	localPath := filepath.Join(sw.tmpDir, name)
+	f, err := os.Create(localPath)
 	if err != nil {
 		return err
 	}
-	defer f.Close()
+	sw.currentFile = f
+	sw.bufWriter = bufio.NewWriterSize(f, streamBufferBytes)
+	sw.hasher = sha256.New()
+	sw.currentSize = 0
+	sw.shards = append(sw.shards, stagedShard{
+		tarPath:       sw.dirName + "/" + name,
+		localTempPath: localPath,
+	})
+	return nil
+}
 
-	gw := gzip.NewWriter(f)
-	defer gw.Close()
+func (sw *shardWriter) closeCurrentShard() error {
+	if sw.currentFile == nil {
+		return nil
+	}
+	if err := sw.bufWriter.Flush(); err != nil {
+		_ = sw.currentFile.Close()
+		sw.currentFile = nil
+		return err
+	}
+	if err := sw.currentFile.Close(); err != nil {
+		sw.currentFile = nil
+		return err
+	}
+	idx := len(sw.shards) - 1
+	sw.shards[idx].bytesWritten = sw.currentSize
+	sw.shards[idx].sha256Hex = hex.EncodeToString(sw.hasher.Sum(nil))
+	sw.currentFile = nil
+	sw.bufWriter = nil
+	sw.hasher = nil
+	return nil
+}
 
-	tw := tar.NewWriter(gw)
-	defer tw.Close()
-
-	// 1. Write cards JSONL
-	var cardsBuf bytes.Buffer
-	for _, c := range cards {
-		raw, err := json.Marshal(c)
-		if err != nil {
+func (sw *shardWriter) writeLine(line []byte) error {
+	limit := MaxShardBytes
+	if limit <= 0 {
+		limit = 256 * 1024 * 1024
+	}
+	if sw.currentSize > 0 && sw.currentSize+int64(len(line)) > limit {
+		if err := sw.closeCurrentShard(); err != nil {
 			return err
 		}
-		cardsBuf.Write(raw)
-		cardsBuf.WriteByte('\n')
-	}
-	cardsSHA := sha256.Sum256(cardsBuf.Bytes())
-	cardsPath := "cards/cards-000001.jsonl"
-	manifest.Files = append(manifest.Files, BundleFile{
-		Path:   cardsPath,
-		Bytes:  int64(cardsBuf.Len()),
-		SHA256: hex.EncodeToString(cardsSHA[:]),
-	})
-
-	// 2. Write vectors JSONL
-	var vectorsBuf bytes.Buffer
-	for _, p := range points {
-		raw, err := json.Marshal(p)
-		if err != nil {
+		if err := sw.openNextShard(); err != nil {
 			return err
 		}
-		vectorsBuf.Write(raw)
-		vectorsBuf.WriteByte('\n')
 	}
-	vectorsSHA := sha256.Sum256(vectorsBuf.Bytes())
-	vectorsPath := "vectors/vectors-000001.jsonl"
-	manifest.Files = append(manifest.Files, BundleFile{
-		Path:   vectorsPath,
-		Bytes:  int64(vectorsBuf.Len()),
-		SHA256: hex.EncodeToString(vectorsSHA[:]),
-	})
+	if _, err := sw.bufWriter.Write(line); err != nil {
+		return err
+	}
+	_, _ = sw.hasher.Write(line)
+	sw.currentSize += int64(len(line))
+	return nil
+}
 
-	// 3. Write manifest.json
+// CreateBundle builds a valid logkb.bundle/v1 tar.gz archive from in-memory slices.
+func CreateBundle(outputPath string, manifest *Manifest, cards []card.KnowledgeCard, points []VectorPoint) error {
+	return createBundleWithEmitters(outputPath, manifest, func(emitCard func(card.KnowledgeCard) error, emitPoint func(VectorPoint) error) error {
+		for _, c := range cards {
+			if err := emitCard(c); err != nil {
+				return err
+			}
+		}
+		for _, p := range points {
+			if err := emitPoint(p); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// CreateBundleStream builds a sharded logkb.bundle/v1 tar.gz archive by streaming cards and vector points
+// through temporary JSONL shards without retaining all serialized payloads in memory.
+func CreateBundleStream(outputPath string, manifest *Manifest, iterate func(emit func(card.KnowledgeCard, VectorPoint) error) error) error {
+	return createBundleWithEmitters(outputPath, manifest, func(emitCard func(card.KnowledgeCard) error, emitPoint func(VectorPoint) error) error {
+		return iterate(func(c card.KnowledgeCard, pt VectorPoint) error {
+			if err := emitCard(c); err != nil {
+				return err
+			}
+			return emitPoint(pt)
+		})
+	})
+}
+
+func createBundleWithEmitters(outputPath string, manifest *Manifest, run func(emitCard func(card.KnowledgeCard) error, emitPoint func(VectorPoint) error) error) error {
+	tmpDir, err := os.MkdirTemp("", "logkb-bundle-*")
+	if err != nil {
+		return fmt.Errorf("failed to create staging dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cardWriter, err := newShardWriter(tmpDir, "cards", "cards")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = cardWriter.closeCurrentShard() }()
+
+	vectorWriter, err := newShardWriter(tmpDir, "vectors", "vectors")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = vectorWriter.closeCurrentShard() }()
+
+	cardCount := 0
+	pointCount := 0
+
+	emitCard := func(c card.KnowledgeCard) error {
+		raw, mErr := json.Marshal(c)
+		if mErr != nil {
+			return mErr
+		}
+		raw = append(raw, '\n')
+		if wErr := cardWriter.writeLine(raw); wErr != nil {
+			return wErr
+		}
+		cardCount++
+		return nil
+	}
+
+	emitPoint := func(pt VectorPoint) error {
+		raw, mErr := json.Marshal(pt)
+		if mErr != nil {
+			return mErr
+		}
+		raw = append(raw, '\n')
+		if wErr := vectorWriter.writeLine(raw); wErr != nil {
+			return wErr
+		}
+		pointCount++
+		return nil
+	}
+
+	if err := run(emitCard, emitPoint); err != nil {
+		return err
+	}
+
+	if err := cardWriter.closeCurrentShard(); err != nil {
+		return err
+	}
+	if err := vectorWriter.closeCurrentShard(); err != nil {
+		return err
+	}
+
+	manifest.CardCount = cardCount
+	manifest.PointCount = pointCount
+	for _, s := range cardWriter.shards {
+		manifest.Files = append(manifest.Files, BundleFile{
+			Path:   s.tarPath,
+			Bytes:  s.bytesWritten,
+			SHA256: s.sha256Hex,
+		})
+	}
+	for _, s := range vectorWriter.shards {
+		manifest.Files = append(manifest.Files, BundleFile{
+			Path:   s.tarPath,
+			Bytes:  s.bytesWritten,
+			SHA256: s.sha256Hex,
+		})
+	}
+
 	manifestJSON, err := json.MarshalIndent(manifest, "", "  ")
 	if err != nil {
 		return err
 	}
 	manifestSHA := sha256.Sum256(manifestJSON)
 
-	// 4. Write checksums.sha256
 	var checksumsBuf bytes.Buffer
 	checksumsBuf.WriteString(fmt.Sprintf("%s  manifest.json\n", hex.EncodeToString(manifestSHA[:])))
 	for _, bf := range manifest.Files {
 		checksumsBuf.WriteString(fmt.Sprintf("%s  %s\n", bf.SHA256, bf.Path))
 	}
 
-	// Write entries into tar
-	writeFileToTar := func(name string, content []byte) error {
+	f, err := os.Create(outputPath)
+	if err != nil {
+		return err
+	}
+
+	gw := gzip.NewWriter(f)
+	tw := tar.NewWriter(gw)
+	cleanupOnErr := func() {
+		_ = tw.Close()
+		_ = gw.Close()
+		_ = f.Close()
+	}
+
+	writeBytesToTar := func(name string, content []byte) error {
 		hdr := &tar.Header{
 			Name:     name,
 			Mode:     0644,
@@ -144,23 +309,61 @@ func CreateBundle(outputPath string, manifest *Manifest, cards []card.KnowledgeC
 		return err
 	}
 
-	if err := writeFileToTar("manifest.json", manifestJSON); err != nil {
-		return err
-	}
-	if err := writeFileToTar(cardsPath, cardsBuf.Bytes()); err != nil {
-		return err
-	}
-	if err := writeFileToTar(vectorsPath, vectorsBuf.Bytes()); err != nil {
-		return err
-	}
-	if err := writeFileToTar("checksums.sha256", checksumsBuf.Bytes()); err != nil {
+	copyBuf := make([]byte, streamBufferBytes)
+	writeShardToTar := func(s stagedShard) error {
+		hdr := &tar.Header{
+			Name:     s.tarPath,
+			Mode:     0644,
+			Size:     s.bytesWritten,
+			ModTime:  time.Now().UTC(),
+			Typeflag: tar.TypeReg,
+		}
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		sf, err := os.Open(s.localTempPath)
+		if err != nil {
+			return err
+		}
+		defer sf.Close()
+		_, err = io.CopyBuffer(tw, sf, copyBuf)
 		return err
 	}
 
-	return nil
+	if err := writeBytesToTar("manifest.json", manifestJSON); err != nil {
+		cleanupOnErr()
+		return err
+	}
+	for _, s := range cardWriter.shards {
+		if err := writeShardToTar(s); err != nil {
+			cleanupOnErr()
+			return err
+		}
+	}
+	for _, s := range vectorWriter.shards {
+		if err := writeShardToTar(s); err != nil {
+			cleanupOnErr()
+			return err
+		}
+	}
+	if err := writeBytesToTar("checksums.sha256", checksumsBuf.Bytes()); err != nil {
+		cleanupOnErr()
+		return err
+	}
+
+	if err := tw.Close(); err != nil {
+		_ = gw.Close()
+		_ = f.Close()
+		return err
+	}
+	if err := gw.Close(); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
 }
 
-// VerifyBundle reads and strictly verifies a tar.gz bundle offline.
+// VerifyBundle reads and strictly verifies a tar.gz bundle offline using streaming SHA256 hashing.
 func VerifyBundle(tarGzPath string) (*Manifest, error) {
 	f, err := os.Open(tarGzPath)
 	if err != nil {
@@ -175,8 +378,10 @@ func VerifyBundle(tarGzPath string) (*Manifest, error) {
 	defer gr.Close()
 
 	tr := tar.NewReader(gr)
-	fileContents := make(map[string][]byte)
+	var manifestData []byte
+	fileHashes := make(map[string]string)
 	var totalBytes int64
+	copyBuf := make([]byte, streamBufferBytes)
 
 	for {
 		hdr, err := tr.Next()
@@ -197,21 +402,38 @@ func VerifyBundle(tarGzPath string) (*Manifest, error) {
 			return nil, fmt.Errorf("file %q exceeds max allowed size of %d bytes", hdr.Name, MaxFileBytes)
 		}
 
-		totalBytes += hdr.Size
+		if cleanName == "manifest.json" {
+			data, rErr := io.ReadAll(io.LimitReader(tr, MaxFileBytes+1))
+			if rErr != nil {
+				return nil, fmt.Errorf("failed to read entry %q: %w", hdr.Name, rErr)
+			}
+			if int64(len(data)) > MaxFileBytes {
+				return nil, fmt.Errorf("file %q exceeds max allowed size of %d bytes", hdr.Name, MaxFileBytes)
+			}
+			totalBytes += int64(len(data))
+			if totalBytes > MaxArchiveBytes {
+				return nil, fmt.Errorf("bundle extracted size exceeds %d bytes", MaxArchiveBytes)
+			}
+			manifestData = data
+			continue
+		}
+
+		h := sha256.New()
+		n, cErr := io.CopyBuffer(h, io.LimitReader(tr, MaxFileBytes+1), copyBuf)
+		if cErr != nil {
+			return nil, fmt.Errorf("failed to hash entry %q: %w", hdr.Name, cErr)
+		}
+		if n > MaxFileBytes {
+			return nil, fmt.Errorf("file %q exceeds max allowed size of %d bytes", hdr.Name, MaxFileBytes)
+		}
+		totalBytes += n
 		if totalBytes > MaxArchiveBytes {
 			return nil, fmt.Errorf("bundle extracted size exceeds %d bytes", MaxArchiveBytes)
 		}
-
-		data, err := io.ReadAll(tr)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read entry %q: %w", hdr.Name, err)
-		}
-		fileContents[hdr.Name] = data
+		fileHashes[hdr.Name] = hex.EncodeToString(h.Sum(nil))
 	}
 
-	// Verify manifest presence
-	manifestData, ok := fileContents["manifest.json"]
-	if !ok {
+	if len(manifestData) == 0 {
 		return nil, fmt.Errorf("missing manifest.json in bundle")
 	}
 
@@ -224,14 +446,11 @@ func VerifyBundle(tarGzPath string) (*Manifest, error) {
 		return nil, fmt.Errorf("unsupported bundle format_version %q, expected %q", manifest.FormatVersion, BundleFormatVersion)
 	}
 
-	// Verify checksums
 	for _, bf := range manifest.Files {
-		content, exists := fileContents[bf.Path]
+		actualHex, exists := fileHashes[bf.Path]
 		if !exists {
 			return nil, fmt.Errorf("declared file %q missing from bundle", bf.Path)
 		}
-		actualSHA := sha256.Sum256(content)
-		actualHex := hex.EncodeToString(actualSHA[:])
 		if actualHex != bf.SHA256 {
 			return nil, fmt.Errorf("checksum mismatch for %q: declared %s, computed %s", bf.Path, bf.SHA256, actualHex)
 		}

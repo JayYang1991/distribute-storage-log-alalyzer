@@ -5,17 +5,21 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/bundle"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/config"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/llm"
+	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/state"
 )
 
@@ -542,5 +546,175 @@ func Op3() { slog.Error("op3 failed") }
 		if tk.Card.Provenance.AnalysisProfileFingerprint == "p-v1" {
 			t.Errorf("expected computed analysis profile fingerprint, got p-v1")
 		}
+	}
+}
+
+type spyBatchQdrantClient struct {
+	batchSizes []int
+}
+
+func (s *spyBatchQdrantClient) CreateStagingCollection(ctx context.Context, collectionName string, dim int, distance string) error {
+	return nil
+}
+func (s *spyBatchQdrantClient) CreatePayloadIndexes(ctx context.Context, collectionName string) error {
+	return nil
+}
+func (s *spyBatchQdrantClient) UpsertBatch(ctx context.Context, collectionName string, points []qdrant.PointRecord) error {
+	s.batchSizes = append(s.batchSizes, len(points))
+	return nil
+}
+func (s *spyBatchQdrantClient) ActivateAlias(ctx context.Context, aliasName, targetCollection string) (string, error) {
+	return "", nil
+}
+func (s *spyBatchQdrantClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]qdrant.ScoredPoint, error) {
+	return nil, nil
+}
+
+func TestImportBundleStream_BatchedUpsertAndLocalStore(t *testing.T) {
+	tmpDir := t.TempDir()
+	bundlePath := filepath.Join(tmpDir, "batch.tar.gz")
+	localStorePath := filepath.Join(tmpDir, "qdrant_store", "kb_staging_gen-batch.json")
+
+	manifest := &bundle.Manifest{
+		FormatVersion:               bundle.BundleFormatVersion,
+		SchemaVersion:               card.CardSchemaVersion,
+		ToolVersion:                 ToolVersion,
+		GenerationID:                "gen-batch",
+		CreatedAt:                   time.Now().UTC().Format(time.RFC3339),
+		Sources:                     []bundle.SourceRef{{RepoID: "repo", Commit: "abc"}},
+		EmbeddingProfileFingerprint: "e-batch",
+		NormalizationVersion:        "1.0.0",
+		VectorNames:                 []string{"log_dense", "cause_dense"},
+		Dimensions:                  4,
+		Distance:                    "Cosine",
+		PayloadProjectionVersion:    "1.0.0",
+		RequiredCapabilities:        []string{},
+		Files:                       []bundle.BundleFile{},
+	}
+
+	const total = 450
+	if err := bundle.CreateBundleStream(bundlePath, manifest, func(emit func(card.KnowledgeCard, bundle.VectorPoint) error) error {
+		for i := 0; i < total; i++ {
+			c := card.KnowledgeCard{
+				SchemaVersion: card.CardSchemaVersion,
+				CardID:        fmt.Sprintf("card-%04d", i),
+				RepoID:        "repo",
+				SourceCommit:  "abc",
+				Symbol:        "Write",
+				Log:           card.LogInfo{RawFormat: fmt.Sprintf("err %d", i), Level: "ERROR"},
+			}
+			pt := bundle.VectorPoint{
+				PointID: fmt.Sprintf("%08x-0000-0000-0000-000000000000", i+1),
+				CardID:  c.CardID,
+				Vectors: map[string][]float32{
+					"log_dense":   {0.1, 0.2, 0.3, 0.4},
+					"cause_dense": {0.4, 0.3, 0.2, 0.1},
+				},
+			}
+			if err := emit(c, pt); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("CreateBundleStream failed: %v", err)
+	}
+
+	spy := &spyBatchQdrantClient{}
+	cardCnt, ptCnt, err := importBundleStream(context.Background(), bundlePath, manifest, "kb_staging_gen-batch", localStorePath, spy)
+	if err != nil {
+		t.Fatalf("importBundleStream failed: %v", err)
+	}
+	if cardCnt != total || ptCnt != total {
+		t.Fatalf("expected %d cards/points, got %d/%d", total, cardCnt, ptCnt)
+	}
+	if len(spy.batchSizes) != 3 || spy.batchSizes[0] != 200 || spy.batchSizes[1] != 200 || spy.batchSizes[2] != 50 {
+		t.Fatalf("expected UpsertBatch sizes [200 200 50], got %v", spy.batchSizes)
+	}
+
+	localBytes, err := os.ReadFile(localStorePath)
+	if err != nil {
+		t.Fatalf("failed to read local store JSON: %v", err)
+	}
+	var records []qdrant.PointRecord
+	if err := json.Unmarshal(localBytes, &records); err != nil {
+		t.Fatalf("expected valid JSON array in local store: %v", err)
+	}
+	if len(records) != total {
+		t.Fatalf("expected %d records in local store, got %d", total, len(records))
+	}
+}
+
+func TestCLI_InPlaceIncrementalUpdate(t *testing.T) {
+	tmpDir := t.TempDir()
+	repoDir := filepath.Join(tmpDir, "repo")
+	workspaceDir := filepath.Join(tmpDir, "workspace")
+	_ = os.MkdirAll(repoDir, 0755)
+	_ = os.MkdirAll(workspaceDir, 0755)
+
+	f1 := filepath.Join(repoDir, "a.go")
+	_ = os.WriteFile(f1, []byte("package storage\nimport \"log/slog\"\nfunc A() { slog.Error(\"msg A\") }\n"), 0644)
+
+	cfg := map[string]interface{}{
+		"schema_version": "logkb.config/v1",
+		"source": map[string]interface{}{
+			"repo_path":        repoDir,
+			"repo_id":          "test-storage",
+			"ref":              "main",
+			"languages":        []string{"go"},
+			"exclude":          []string{},
+			"product_versions": []string{"v1.0.0"},
+		},
+		"workspace": workspaceDir,
+		"analysis": map[string]interface{}{
+			"base_url": "mock://llm",
+			"model":    "mock-model",
+		},
+		"embedding": map[string]interface{}{
+			"base_url":   "mock://embed",
+			"model":      "mock-embed",
+			"dimensions": 32,
+			"distance":   "Cosine",
+		},
+		"limits": map[string]interface{}{
+			"parse_workers":       1,
+			"max_call_depth":      1,
+			"max_context_symbols": 5,
+			"requests_per_minute": 60,
+			"tokens_per_minute":   100000,
+			"max_total_tokens":    100000,
+			"max_retries":         1,
+		},
+		"qdrant": map[string]interface{}{
+			"url":   "mock://qdrant",
+			"alias": "test_kb",
+		},
+	}
+	cfgData, _ := json.MarshalIndent(cfg, "", "  ")
+	cfgPath := filepath.Join(tmpDir, "config.json")
+	_ = os.WriteFile(cfgPath, cfgData, 0644)
+
+	if out, err := exec.Command("go", "run", ".", "build", "--config", cfgPath, "--run-id", "same-run").CombinedOutput(); err != nil {
+		t.Fatalf("build failed: %v, output: %s", err, string(out))
+	}
+
+	// Update in-place using same run-id and verify status counts remain accurate (no duplication)
+	_ = os.WriteFile(filepath.Join(repoDir, "b.go"), []byte("package storage\nimport \"log/slog\"\nfunc B() { slog.Error(\"msg B\") }\n"), 0644)
+	out, err := exec.Command("go", "run", ".", "update", "--config", cfgPath, "--run-id", "same-run", "--base-run-id", "same-run").CombinedOutput()
+	if err != nil {
+		t.Fatalf("in-place update failed: %v, output: %s", err, string(out))
+	}
+	var res map[string]interface{}
+	if err := json.Unmarshal(out, &res); err != nil || res["succeeded_cards"] != float64(2) {
+		t.Fatalf("expected 2 succeeded_cards after in-place update, got: %s", string(out))
+	}
+
+	statusOut, err := exec.Command("go", "run", ".", "status", "--workspace", workspaceDir, "--run-id", "same-run", "--json").CombinedOutput()
+	if err != nil {
+		t.Fatalf("status failed: %v, output: %s", err, string(statusOut))
+	}
+	var stRes map[string]interface{}
+	if err := json.Unmarshal(statusOut, &stRes); err != nil || stRes["total"] != float64(2) || stRes["succeeded"] != float64(2) {
+		t.Fatalf("expected total=2, succeeded=2 from status, got: %s", string(statusOut))
 	}
 }
