@@ -232,3 +232,36 @@ func TestBuildContextBundle_NonGoCalleeLookup(t *testing.T) {
 		t.Errorf("expected non-Go callee_function 'validate_block' in Evidence, got %+v", b.Evidence)
 	}
 }
+
+func TestBuildContextBundle_CrossDirErrorCodeAndCallee(t *testing.T) {
+	tmpDir := t.TempDir()
+	_ = os.MkdirAll(filepath.Join(tmpDir, "include"), 0755)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "common"), 0755)
+	_ = os.MkdirAll(filepath.Join(tmpDir, "storage"), 0755)
+
+	_ = os.WriteFile(filepath.Join(tmpDir, "include", "errcodes.h"), []byte("#define ERR_IO_TIMEOUT 5001\n"), 0644)
+	_ = os.WriteFile(filepath.Join(tmpDir, "common", "io_helper.cpp"), []byte("int flush_io(int fd) {\n    return fd >= 0 ? 0 : -1;\n}\n"), 0644)
+	writerPath := filepath.Join(tmpDir, "storage", "writer.cpp")
+	_ = os.WriteFile(writerPath, []byte("int WriteData(int fd) {\n    if (flush_io(fd) < 0) {\n        STORAGE_LOG(ERROR, \"io timeout rc=%d\", ERR_IO_TIMEOUT);\n    }\n    return 0;\n}\n"), 0644)
+
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "storage/writer.cpp", writerPath)
+	if err != nil || len(sites) != 1 {
+		t.Fatalf("expected 1 site, err=%v len=%d", err, len(sites))
+	}
+	b, err := context.BuildContextBundle(sites[0], tmpDir, context.DefaultBuilderOptions())
+	if err != nil {
+		t.Fatalf("BuildContextBundle failed: %v", err)
+	}
+	var gotErrCode, gotCallee bool
+	for _, ev := range b.Evidence {
+		if ev.EvidenceType == "error_code_definition" && ev.Symbol == "ERR_IO_TIMEOUT" && ev.Path == "include/errcodes.h" {
+			gotErrCode = true
+		}
+		if ev.EvidenceType == "callee_function" && ev.Symbol == "flush_io" && ev.Path == "common/io_helper.cpp" {
+			gotCallee = true
+		}
+	}
+	if !gotErrCode || !gotCallee {
+		t.Errorf("expected cross-dir error_code and callee, gotErrCode=%v gotCallee=%v evidence=%+v", gotErrCode, gotCallee, b.Evidence)
+	}
+}

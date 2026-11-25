@@ -43,6 +43,9 @@
           "type": "string",
           "enum": ["merge", "override"]
         },
+        "enable_clang_preprocess": {
+          "type": "boolean"
+        },
         "log_rules": {
           "type": "array",
           "items": {

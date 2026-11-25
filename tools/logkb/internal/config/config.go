@@ -20,14 +20,15 @@ type Config struct {
 }
 
 type SourceConfig struct {
-	RepoPath        string    `json:"repo_path"`
-	RepoID          string    `json:"repo_id"`
-	Ref             string    `json:"ref"`
-	Languages       []string  `json:"languages"`
-	Exclude         []string  `json:"exclude"`
-	ProductVersions []string  `json:"product_versions"`
-	LogRuleMode     string    `json:"log_rule_mode,omitempty"`
-	LogRules        []LogRule `json:"log_rules,omitempty"`
+	RepoPath              string    `json:"repo_path"`
+	RepoID                string    `json:"repo_id"`
+	Ref                   string    `json:"ref"`
+	Languages             []string  `json:"languages"`
+	Exclude               []string  `json:"exclude"`
+	ProductVersions       []string  `json:"product_versions"`
+	LogRuleMode           string    `json:"log_rule_mode,omitempty"`
+	LogRules              []LogRule `json:"log_rules,omitempty"`
+	EnableClangPreprocess bool      `json:"enable_clang_preprocess,omitempty"`
 }
 
 // LogRule defines a user-configurable log function or macro extraction rule.

@@ -460,10 +460,59 @@ func findEnclosingBranchCond(lines []string, fnStart, targetLine int) (string, i
 	return "", 0, false
 }
 
+func collectCandidateFiles(repoRoot, priorityRelDir string, exts map[string]bool) []string {
+	seen := make(map[string]bool)
+	var files []string
+
+	priorityAbs := filepath.Join(repoRoot, priorityRelDir)
+	if entries, err := os.ReadDir(priorityAbs); err == nil {
+		for _, ent := range entries {
+			if ent.IsDir() {
+				continue
+			}
+			if exts[strings.ToLower(filepath.Ext(ent.Name()))] {
+				rel := filepath.ToSlash(filepath.Join(priorityRelDir, ent.Name()))
+				if !seen[rel] {
+					seen[rel] = true
+					files = append(files, rel)
+				}
+			}
+		}
+	}
+
+	_ = filepath.WalkDir(repoRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "third_party" || name == "build" || name == "node_modules" || name == ".test-artifacts" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if len(files) >= 500 {
+			return filepath.SkipAll
+		}
+		if !exts[strings.ToLower(filepath.Ext(d.Name()))] {
+			return nil
+		}
+		if rel, rErr := filepath.Rel(repoRoot, path); rErr == nil {
+			rel = filepath.ToSlash(rel)
+			if !seen[rel] {
+				seen[rel] = true
+				files = append(files, rel)
+			}
+		}
+		return nil
+	})
+	return files
+}
+
 func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, repoRoot, targetEvID string) {
-	dir := filepath.Join(repoRoot, filepath.Dir(site.Path))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
+	exts := map[string]bool{".h": true, ".hpp": true, ".hh": true, ".go": true, ".rs": true, ".c": true, ".cpp": true}
+	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts)
+	if len(relFiles) == 0 {
 		return
 	}
 	codePatterns := make(map[string]*regexp.Regexp, len(site.ErrorCodes))
@@ -479,23 +528,16 @@ func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, rep
 	}
 
 	found := make(map[string]bool)
-	for _, ent := range entries {
-		if ent.IsDir() {
-			continue
+	for _, relFile := range relFiles {
+		if len(found) == len(codePatterns) {
+			break
 		}
-		ext := strings.ToLower(filepath.Ext(ent.Name()))
-		switch ext {
-		case ".h", ".hpp", ".hh", ".go", ".rs", ".c", ".cpp":
-		default:
-			continue
-		}
-		p := filepath.Join(dir, ent.Name())
+		p := filepath.Join(repoRoot, filepath.FromSlash(relFile))
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		fileLines := strings.Split(string(data), "\n")
-		relFile := filepath.ToSlash(filepath.Join(filepath.Dir(site.Path), ent.Name()))
 		for code, re := range codePatterns {
 			if found[code] {
 				continue
@@ -562,29 +604,19 @@ func attachNonGoCalleeFunctions(bundle *ContextBundle, site extract.LogSite, sit
 		return
 	}
 
-	dir := filepath.Join(repoRoot, filepath.Dir(site.Path))
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return
-	}
+	exts := map[string]bool{".cpp": true, ".cc": true, ".c": true, ".h": true, ".hpp": true, ".rs": true, ".java": true, ".py": true}
+	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts)
 	attached := 0
-	for _, ent := range entries {
-		if ent.IsDir() || attached >= 3 {
-			continue
+	for _, relFile := range relFiles {
+		if attached >= 3 || len(callees) == 0 {
+			break
 		}
-		ext := strings.ToLower(filepath.Ext(ent.Name()))
-		switch ext {
-		case ".cpp", ".cc", ".c", ".h", ".hpp", ".rs", ".java", ".py":
-		default:
-			continue
-		}
-		p := filepath.Join(dir, ent.Name())
+		p := filepath.Join(repoRoot, filepath.FromSlash(relFile))
 		data, err := os.ReadFile(p)
 		if err != nil {
 			continue
 		}
 		fLines := strings.Split(string(data), "\n")
-		relFile := filepath.ToSlash(filepath.Join(filepath.Dir(site.Path), ent.Name()))
 		for callee := range callees {
 			if attached >= 3 {
 				break

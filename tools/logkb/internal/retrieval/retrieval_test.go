@@ -363,3 +363,66 @@ func TestRetrievalEngine_DegradedScrollHTTPClient(t *testing.T) {
 		t.Fatalf("expected HTTP scroll degraded match c-http-1, got %+v", res.Matches)
 	}
 }
+
+func TestExtractStackTraceFramesAndSparseBM25Rerank(t *testing.T) {
+	frames := retrieval.ExtractStackTraceFrames([]string{
+		`at com.storage.StorageNode.appendLog(StorageNode.java:42)`,
+		`File "client.py", line 12, in write_chunk`,
+		`#0 0x7f1234 in storage::Engine::WriteBlock (this=0x1)`,
+		`dist-log-analyzer/internal/worker.(*Runner).Execute(0xc0001)`,
+	})
+	if len(frames) < 4 {
+		t.Fatalf("expected extracted frames from Java/Python/C++/Go, got %+v", frames)
+	}
+
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+	collName := "stack_bm25_coll"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{
+		{
+			ID:     "p-other",
+			Vector: map[string][]float32{"log_dense": {1, 0, 0, 0}, "cause_dense": {1, 0, 0, 0}},
+			Payload: map[string]interface{}{
+				"card_id": "c-other",
+				"card": map[string]interface{}{
+					"card_id": "c-other",
+					"symbol":  "UnrelatedFunc",
+					"log":     map[string]interface{}{"raw_format": "heartbeat ok"},
+				},
+			},
+		},
+		{
+			ID:     "p-stack",
+			Vector: map[string][]float32{"log_dense": {1, 0, 0, 0}, "cause_dense": {1, 0, 0, 0}},
+			Payload: map[string]interface{}{
+				"card_id": "c-stack",
+				"card": map[string]interface{}{
+					"card_id":        "c-stack",
+					"symbol":         "storage::Engine::WriteBlock",
+					"symbol_aliases": []string{"Engine::WriteBlock", "WriteBlock"},
+					"log": map[string]interface{}{
+						"raw_format":     "nvme queue timeout",
+						"anchor_phrases": []string{"nvme queue timeout"},
+					},
+				},
+			},
+		},
+	})
+
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
+		LogText: "nvme queue timeout",
+		ContextLines: []string{
+			"#0 0x7f1234 in storage::Engine::WriteBlock (this=0x1)",
+		},
+		TopK: 5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Matches) == 0 || res.Matches[0].CardID != "c-stack" {
+		t.Fatalf("expected c-stack ranked first via stack_frame+sparse_bm25, got %+v", res.Matches)
+	}
+}

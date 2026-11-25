@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
+	"math"
 	"regexp"
 	"sort"
 	"strings"
@@ -376,7 +378,7 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
 	}
 
-	// Collect same-TID context lines if provided
+	// Collect same-TID context lines and stack-trace frames if provided
 	var tidContextText string
 	if parsed.TID != "" && len(input.ContextLines) > 0 {
 		var sb strings.Builder
@@ -389,6 +391,8 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		}
 		tidContextText = strings.TrimSpace(sb.String())
 	}
+	stackFrames := ExtractStackTraceFrames(append(strings.Split(input.LogText, "\n"), input.ContextLines...))
+	qSparse := BuildSparseBM25Vector(queryText)
 
 	var candidates []*fusionCandidate
 	for _, c := range candMap {
@@ -419,6 +423,22 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 				c.rrfScore += 0.025
 				c.matchedBy = append(c.matchedBy, "symbol_match")
 				c.confidence = "medium"
+			}
+			if len(stackFrames) > 0 {
+				for _, sf := range stackFrames {
+					if cardMatchesSymbol(c.cardObj, sf) {
+						c.rrfScore += 0.020
+						c.matchedBy = append(c.matchedBy, "stack_frame_match")
+						if c.confidence == "uncalibrated" {
+							c.confidence = "medium"
+						}
+						break
+					}
+				}
+			}
+			if sim := SparseBM25Similarity(qSparse, BuildSparseBM25Vector(buildCardSparseText(c.cardObj))); sim > 0.15 {
+				c.rrfScore += 0.020 * sim
+				c.matchedBy = append(c.matchedBy, "sparse_bm25")
 			}
 			if cardMatchesErrorCode(c.cardObj, queryText) {
 				c.rrfScore += 0.020
@@ -650,6 +670,147 @@ func buildSearchFilters(input QueryInput) map[string]string {
 		filters["module"] = input.Module
 	}
 	return filters
+}
+
+// BuildSparseBM25Vector builds a normalized BM25-saturated sparse TF vector over alphanumeric tokens.
+func BuildSparseBM25Vector(text string) map[uint32]float32 {
+	tokens := reAlphaNumTok.FindAllString(strings.ToLower(text), -1)
+	if len(tokens) == 0 {
+		return nil
+	}
+	tf := make(map[uint32]float32, len(tokens))
+	for _, tok := range tokens {
+		if len(tok) < 2 {
+			continue
+		}
+		h := fnv.New32a()
+		_, _ = h.Write([]byte(tok))
+		tf[h.Sum32()] += 1.0
+	}
+	if len(tf) == 0 {
+		return nil
+	}
+	const k1 = 1.2
+	var normSq float64
+	out := make(map[uint32]float32, len(tf))
+	for id, freq := range tf {
+		w := (freq * (k1 + 1.0)) / (freq + k1)
+		out[id] = w
+		normSq += float64(w * w)
+	}
+	norm := float32(math.Sqrt(normSq))
+	if norm > 0 {
+		for id, w := range out {
+			out[id] = w / norm
+		}
+	}
+	return out
+}
+
+// SparseBM25Similarity computes cosine dot product between two normalized sparse vectors.
+func SparseBM25Similarity(a, b map[uint32]float32) float64 {
+	if len(a) == 0 || len(b) == 0 {
+		return 0
+	}
+	if len(a) > len(b) {
+		a, b = b, a
+	}
+	var sum float64
+	for id, wa := range a {
+		if wb, ok := b[id]; ok {
+			sum += float64(wa * wb)
+		}
+	}
+	return sum
+}
+
+func buildCardSparseText(cardObj map[string]interface{}) string {
+	var sb strings.Builder
+	if sym, ok := cardObj["symbol"].(string); ok {
+		sb.WriteString(sym)
+		sb.WriteByte(' ')
+	}
+	if logInfo, ok := cardObj["log"].(map[string]interface{}); ok {
+		if rf, ok := logInfo["raw_format"].(string); ok {
+			sb.WriteString(rf)
+			sb.WriteByte(' ')
+		}
+		for _, a := range toStringSlice(logInfo["anchor_phrases"]) {
+			sb.WriteString(a)
+			sb.WriteByte(' ')
+		}
+		for _, ec := range toStringSlice(logInfo["error_codes"]) {
+			sb.WriteString(ec)
+			sb.WriteByte(' ')
+		}
+	}
+	if dt, ok := cardObj["direct_trigger"].(map[string]interface{}); ok {
+		if txt, ok := dt["text"].(string); ok {
+			sb.WriteString(txt)
+		}
+	}
+	return sb.String()
+}
+
+var (
+	reJavaStackFrame   = regexp.MustCompile(`^\s*at\s+([A-Za-z0-9_.$]+)\([^)]*\)\s*$`)
+	rePythonStackFrame = regexp.MustCompile(`^\s*File\s+"[^"]+",\s+line\s+\d+,\s+in\s+([A-Za-z_][A-Za-z0-9_]*)\s*$`)
+	reCppStackFrame    = regexp.MustCompile(`^\s*#\d+\s+(?:0x[0-9a-fA-F]+\s+in\s+)?([A-Za-z_~][A-Za-z0-9_:~<>]*)\s*\(`)
+	reGoStackFrame     = regexp.MustCompile(`^([A-Za-z0-9_./*-]+\.[A-Za-z_][A-Za-z0-9_]*)\([^)]*\)\s*$`)
+)
+
+// ExtractStackTraceFrames extracts normalized symbol names from Go, Java, Python, and C++ stack traces.
+func ExtractStackTraceFrames(lines []string) []string {
+	seen := make(map[string]bool)
+	var frames []string
+	add := func(sym string) {
+		sym = strings.TrimSpace(sym)
+		if sym != "" && !seen[sym] {
+			seen[sym] = true
+			frames = append(frames, sym)
+		}
+	}
+	for _, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		if m := reJavaStackFrame.FindStringSubmatch(trimmed); len(m) > 1 {
+			parts := strings.Split(m[1], ".")
+			if len(parts) >= 2 {
+				add(parts[len(parts)-2] + "." + parts[len(parts)-1])
+			}
+			add(parts[len(parts)-1])
+			continue
+		}
+		if m := rePythonStackFrame.FindStringSubmatch(trimmed); len(m) > 1 {
+			add(m[1])
+			continue
+		}
+		if m := reCppStackFrame.FindStringSubmatch(trimmed); len(m) > 1 {
+			add(m[1])
+			if idx := strings.LastIndex(m[1], "::"); idx >= 0 {
+				add(m[1][idx+2:])
+			}
+			continue
+		}
+		if m := reGoStackFrame.FindStringSubmatch(trimmed); len(m) > 1 {
+			sym := m[1]
+			if idx := strings.LastIndex(sym, "/"); idx >= 0 {
+				sym = sym[idx+1:]
+			}
+			// strip package prefix before type/func
+			if dot := strings.IndexByte(sym, '.'); dot >= 0 {
+				sym = sym[dot+1:]
+			}
+			sym = strings.ReplaceAll(strings.ReplaceAll(sym, "(", ""), ")", "")
+			add(sym)
+			if dot := strings.LastIndexByte(sym, '.'); dot >= 0 {
+				add(sym[dot+1:])
+			}
+		}
+	}
+	return frames
 }
 
 var reAlphaNumTok = regexp.MustCompile(`[a-z0-9_]+`)

@@ -231,12 +231,14 @@ func extractSnapshotSites(snap *source.Snapshot, cfg *config.Config) ([]extract.
 			_ = wrapperReg.ScanFile(f.RelativePath, f.AbsolutePath, "go")
 		}
 	}
-	if len(macroReg.Macros) > 0 || len(macroReg.StringConsts) > 0 || len(wrapperReg.Wrappers) > 0 {
+	if len(macroReg.Macros) > 0 || len(macroReg.StringConsts) > 0 || len(wrapperReg.Wrappers) > 0 || cfg.Source.EnableClangPreprocess {
 		if ruleSet == nil {
 			ruleSet = &extract.CompiledRuleSet{Mode: "merge"}
 		}
 		ruleSet.Macros = macroReg
 		ruleSet.Wrappers = wrapperReg
+		ruleSet.RepoRoot = cfg.Source.RepoPath
+		ruleSet.EnableClangPreprocess = cfg.Source.EnableClangPreprocess
 	}
 
 	var allSites []extract.LogSite

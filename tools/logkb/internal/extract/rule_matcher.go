@@ -12,10 +12,12 @@ import (
 
 // CompiledRuleSet holds precompiled user log extraction rules and mode.
 type CompiledRuleSet struct {
-	Mode     string
-	Rules    []*CompiledRule
-	Macros   *MacroRegistry
-	Wrappers *WrapperRegistry
+	Mode                  string
+	Rules                 []*CompiledRule
+	Macros                *MacroRegistry
+	Wrappers              *WrapperRegistry
+	RepoRoot              string
+	EnableClangPreprocess bool
 }
 
 // CompiledRule is a precompiled config.LogRule for fast matching during extraction.

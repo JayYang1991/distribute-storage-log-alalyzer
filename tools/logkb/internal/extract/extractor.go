@@ -327,9 +327,11 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 
 // CppExtractor handles C/C++ log extraction using lexical scope tracking and macro expansion.
 type CppExtractor struct {
-	RuleSet  *CompiledRuleSet
-	Macros   *MacroRegistry
-	Wrappers *WrapperRegistry
+	RuleSet               *CompiledRuleSet
+	Macros                *MacroRegistry
+	Wrappers              *WrapperRegistry
+	RepoRoot              string
+	EnableClangPreprocess bool
 }
 
 var (
@@ -401,6 +403,15 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 	}
 
 	contentStr := string(content)
+	if (c.EnableClangPreprocess || (c.RuleSet != nil && c.RuleSet.EnableClangPreprocess)) && (c.RepoRoot != "" || (c.RuleSet != nil && c.RuleSet.RepoRoot != "")) {
+		root := c.RepoRoot
+		if root == "" && c.RuleSet != nil {
+			root = c.RuleSet.RepoRoot
+		}
+		if expanded, ok := ExpandWithCompileCommands(root, fullPath); ok && expanded != "" {
+			contentStr = expanded
+		}
+	}
 	lines := strings.Split(contentStr, "\n")
 	var sites []LogSite
 
