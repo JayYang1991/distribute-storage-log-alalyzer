@@ -67,6 +67,10 @@
       "type": "string",
       "minLength": 1
     },
+    "symbol_aliases": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
     "source_location": {
       "type": "object",
       "required": ["file", "start_line", "end_line"],
@@ -85,6 +89,12 @@
       "additionalProperties": false,
       "properties": {
         "raw_format": { "type": "string" },
+        "effective_format": { "type": "string" },
+        "macro_name": { "type": "string" },
+        "injected_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "template_parts": {
           "type": "array",
           "items": {

@@ -118,6 +118,39 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 		EvidenceType: "enclosing_function",
 	})
 
+	// 1b. Attach macro definition evidence when log site expands a known macro
+	if site.MacroDef != nil && site.MacroDef.Body != "" {
+		macroParams := strings.Join(site.MacroDef.Params, ", ")
+		if site.MacroDef.Variadic {
+			if macroParams != "" {
+				macroParams += ", ..."
+			} else {
+				macroParams = "..."
+			}
+		}
+		macroSnippet := fmt.Sprintf("#define %s(%s) %s", site.MacroDef.Name, macroParams, site.MacroDef.Body)
+		if len(macroSnippet) > card.MaxSnippetBytes {
+			macroSnippet = macroSnippet[:card.MaxSnippetBytes]
+		}
+		mh := sha256.Sum256([]byte(macroSnippet))
+		macroPath := site.MacroDef.File
+		if macroPath == "" {
+			macroPath = site.Path
+		}
+		bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+			EvidenceID:   fmt.Sprintf("ev-macro-%s-%d", site.MacroDef.Name, site.StartLine),
+			RepoID:       site.RepoID,
+			Commit:       site.Commit,
+			Path:         macroPath,
+			Symbol:       site.MacroDef.Name,
+			LineStart:    site.MacroDef.StartLine,
+			LineEnd:      site.MacroDef.EndLine,
+			Snippet:      macroSnippet,
+			SnippetSHA:   hex.EncodeToString(mh[:]),
+			EvidenceType: "macro_definition",
+		})
+	}
+
 	// 2. Branch condition & Callee evidence (for Go AST)
 	if site.Language == "go" && goAstFile != nil && goFset != nil {
 		calleeNames := make(map[string]bool)
@@ -275,6 +308,7 @@ func findBraceFuncBounds(lines []string, targetLine int) (int, int, bool) {
 		return 0, 0, false
 	}
 	// Walk backwards from targetLine to find the enclosing function's opening '{'
+	// (skipping inner control-flow blocks like if/for/while/switch/catch/else).
 	balance := 0
 	openLineIdx := -1
 	for i := targetLine - 1; i >= 0; i-- {
@@ -284,8 +318,19 @@ func findBraceFuncBounds(lines []string, targetLine int) (int, int, bool) {
 				balance++
 			} else if line[j] == '{' {
 				if balance == 0 {
-					openLineIdx = i
-					break
+					trimmed := strings.TrimSpace(line[:j])
+					isInnerBlock := false
+					for _, kw := range []string{"if", "else", "for", "while", "switch", "catch", "try", "do"} {
+						if strings.HasPrefix(trimmed, kw+" ") || strings.HasPrefix(trimmed, kw+"(") || trimmed == kw || strings.HasPrefix(trimmed, "} else") {
+							isInnerBlock = true
+							break
+						}
+					}
+					if !isInnerBlock {
+						openLineIdx = i
+						break
+					}
+					continue
 				}
 				balance--
 			}
@@ -309,7 +354,15 @@ func findBraceFuncBounds(lines []string, targetLine int) (int, int, bool) {
 			} else if lines[i][j] == '}' && started {
 				depth--
 				if depth == 0 {
-					return openLineIdx + 1, i + 1, true
+					sigStart := openLineIdx
+					for back := 1; back <= 4 && sigStart > 0; back++ {
+						prev := strings.TrimSpace(lines[sigStart-1])
+						if prev == "" || strings.HasSuffix(prev, ";") || strings.HasSuffix(prev, "}") || strings.HasSuffix(prev, "{") || strings.HasPrefix(prev, "#") {
+							break
+						}
+						sigStart--
+					}
+					return sigStart + 1, i + 1, true
 				}
 			}
 		}

@@ -107,3 +107,46 @@ fn after() {}
 		t.Errorf("unexpected rust enclosing function snippet: %+v", rsBundle.Evidence)
 	}
 }
+
+func TestBuildContextBundle_MacroDefinitionAndMultilineSig(t *testing.T) {
+	tmpDir := t.TempDir()
+	cppCode := `#define LOG_ERR(fmt, ...) my_log(ERR, "[%s][tid:%ld] " fmt, __func__, gettid(), ##__VA_ARGS__)
+
+int WriteChunk(
+    int chunk_id,
+    int err)
+{
+    if (err != 0) {
+        LOG_ERR("chunk %d failed err=%d", chunk_id, err);
+    }
+    return err;
+}
+`
+	cppPath := filepath.Join(tmpDir, "chunk.cpp")
+	if err := os.WriteFile(cppPath, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "chunk.cpp", cppPath)
+	if err != nil || len(sites) != 1 {
+		t.Fatalf("expected 1 cpp site, err=%v, len=%d", err, len(sites))
+	}
+	b, err := context.BuildContextBundle(sites[0], tmpDir, context.DefaultBuilderOptions())
+	if err != nil {
+		t.Fatalf("BuildContextBundle failed: %v", err)
+	}
+	if len(b.Evidence) < 2 {
+		t.Fatalf("expected enclosing_function and macro_definition evidence, got %d", len(b.Evidence))
+	}
+	if !strings.Contains(b.Evidence[0].Snippet, "int WriteChunk(") {
+		t.Errorf("expected multi-line signature in enclosing_function snippet, got:\n%s", b.Evidence[0].Snippet)
+	}
+	foundMacro := false
+	for _, ev := range b.Evidence {
+		if ev.EvidenceType == "macro_definition" && strings.Contains(ev.Snippet, "#define LOG_ERR") {
+			foundMacro = true
+		}
+	}
+	if !foundMacro {
+		t.Errorf("expected macro_definition evidence item in bundle: %+v", b.Evidence)
+	}
+}

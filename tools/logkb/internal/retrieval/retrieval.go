@@ -3,10 +3,11 @@ package retrieval
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
-	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
 )
@@ -35,6 +36,148 @@ type QueryInput struct {
 	LogText      string
 	Module       string
 	TopK         int
+	PrefixRegex  string
+}
+
+// ParsedRuntimeLog holds structured fields stripped from a macro-assembled runtime log line.
+type ParsedRuntimeLog struct {
+	RawText   string
+	CleanBody string
+	FuncName  string
+	TID       string
+	Line      string
+	Level     string
+}
+
+var (
+	reLeadingTimestamp = regexp.MustCompile(`^\d{4}[-/]\d{2}[-/]\d{2}[T\s]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+`)
+	reBracketToken     = regexp.MustCompile(`^\[([^\]]+)\]\s*`)
+	reLevelToken       = regexp.MustCompile(`^(?:ERROR|ERR|WARN|WARNING|INFO|DEBUG|DBG|FATAL|CRIT|TRACE)\b[:\s]*`)
+	reTidValue         = regexp.MustCompile(`(?i)^(?:tid|thread|thr)[:=]\s*([A-Za-z0-9_-]+)$`)
+	reFuncLineValue    = regexp.MustCompile(`^([A-Za-z_~][A-Za-z0-9_~]*(?:::[A-Za-z_~][A-Za-z0-9_~]*)*)(?::(\d+))?$`)
+	reFuncParenColon   = regexp.MustCompile(`^([A-Za-z_~][A-Za-z0-9_:~]*)\((?:tid[:=]?)?([0-9]+)\):\s*(.+)$`)
+)
+
+// ParseRuntimeLogPrefix strips macro-injected prefixes (e.g. [func:line][tid:123]) from runtime logs.
+func ParseRuntimeLogPrefix(raw string, customPrefixRegex string) ParsedRuntimeLog {
+	res := ParsedRuntimeLog{
+		RawText:   raw,
+		CleanBody: strings.TrimSpace(raw),
+	}
+	if res.CleanBody == "" {
+		return res
+	}
+
+	if customPrefixRegex != "" {
+		if re, err := regexp.Compile(customPrefixRegex); err == nil {
+			if m := re.FindStringSubmatch(res.CleanBody); len(m) > 0 {
+				for i, name := range re.SubexpNames() {
+					if i >= len(m) {
+						continue
+					}
+					switch strings.ToLower(name) {
+					case "func", "function", "symbol":
+						res.FuncName = m[i]
+					case "tid", "thread":
+						res.TID = m[i]
+					case "line":
+						res.Line = m[i]
+					case "level":
+						res.Level = strings.ToUpper(m[i])
+					case "body", "msg", "message":
+						res.CleanBody = strings.TrimSpace(m[i])
+					}
+				}
+				if res.CleanBody == strings.TrimSpace(raw) {
+					loc := re.FindStringIndex(res.CleanBody)
+					if loc != nil && loc[0] == 0 && loc[1] < len(res.CleanBody) {
+						res.CleanBody = strings.TrimSpace(res.CleanBody[loc[1]:])
+					}
+				}
+				return res
+			}
+		}
+	}
+
+	s := res.CleanBody
+	s = reLeadingTimestamp.ReplaceAllString(s, "")
+	if m := reLevelToken.FindString(s); m != "" {
+		res.Level = strings.ToUpper(strings.TrimRight(strings.TrimSpace(m), ":"))
+		s = strings.TrimSpace(s[len(m):])
+	}
+
+	// Consume leading [token] blocks such as [ERR], [WriteBlock:142], [tid:10293]
+	for i := 0; i < 6; i++ {
+		m := reBracketToken.FindStringSubmatchIndex(s)
+		if len(m) < 4 {
+			break
+		}
+		tok := strings.TrimSpace(s[m[2]:m[3]])
+		upperTok := strings.ToUpper(tok)
+		consumed := false
+
+		switch {
+		case upperTok == "ERR" || upperTok == "ERROR" || upperTok == "WARN" || upperTok == "WARNING" ||
+			upperTok == "INFO" || upperTok == "DEBUG" || upperTok == "DBG" || upperTok == "FATAL" || upperTok == "TRACE":
+			if res.Level == "" {
+				res.Level = upperTok
+			}
+			consumed = true
+		case reTidValue.MatchString(tok):
+			if tm := reTidValue.FindStringSubmatch(tok); len(tm) > 1 {
+				res.TID = tm[1]
+				consumed = true
+			}
+		case res.FuncName == "" && reFuncLineValue.MatchString(tok):
+			if fm := reFuncLineValue.FindStringSubmatch(tok); len(fm) > 1 {
+				// Avoid treating pure numeric tokens like [12345] as function names unless FuncName is already known
+				if fm[1] != "" {
+					res.FuncName = fm[1]
+					if len(fm) > 2 {
+						res.Line = fm[2]
+					}
+					consumed = true
+				}
+			}
+		}
+
+		if !consumed {
+			// If we already saw a function name, a trailing numeric bracket [10293] is likely tid
+			if res.FuncName != "" && isAllDigits(tok) && res.TID == "" {
+				res.TID = tok
+				consumed = true
+			} else {
+				break
+			}
+		}
+		s = strings.TrimSpace(s[m[1]:])
+	}
+
+	// Also handle "WriteBlock(10293): message" style
+	if res.FuncName == "" {
+		if m := reFuncParenColon.FindStringSubmatch(s); len(m) == 4 {
+			res.FuncName = m[1]
+			res.TID = m[2]
+			s = strings.TrimSpace(m[3])
+		}
+	}
+
+	if s != "" {
+		res.CleanBody = s
+	}
+	return res
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 type QueryMatch struct {
@@ -72,11 +215,17 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		Warnings:           make([]string, 0),
 	}
 
-	// 1. Generate query embedding
+	parsed := ParseRuntimeLogPrefix(input.LogText, input.PrefixRegex)
+	queryText := parsed.CleanBody
+	if queryText == "" {
+		queryText = input.LogText
+	}
+
+	// 1. Generate query embedding using denoised body
 	var queryVec []float32
 	var embErr error
 	if e.embeddingClient != nil {
-		queryVec, embErr = e.embeddingClient.EmbedQuery(ctx, input.LogText)
+		queryVec, embErr = e.embeddingClient.EmbedQuery(ctx, queryText)
 	}
 
 	if embErr != nil || queryVec == nil {
@@ -85,39 +234,41 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		// Fallback to lexical search if supported by local client
 		if mockC, ok := e.qdrantClient.(*qdrant.MockClient); ok {
 			points := mockC.Collections[collectionName]
-			lowerLog := strings.ToLower(input.LogText)
+			lowerLog := strings.ToLower(queryText)
 			for _, pt := range points {
 				match := false
 				if sText, ok := pt.Payload["search_text"].(string); ok && sText != "" && strings.Contains(lowerLog, strings.ToLower(sText)) {
 					match = true
 				}
-				if !match {
-					switch cVal := pt.Payload["card"].(type) {
-					case *card.KnowledgeCard:
-						if strings.Contains(lowerLog, strings.ToLower(cVal.Log.RawFormat)) {
+				cardObj := toCardMap(pt.Payload["card"])
+				if !match && cardObj != nil {
+					if logInfo, ok := cardObj["log"].(map[string]interface{}); ok {
+						if rawFmt, ok := logInfo["raw_format"].(string); ok && rawFmt != "" && strings.Contains(lowerLog, strings.ToLower(rawFmt)) {
 							match = true
 						}
-					case card.KnowledgeCard:
-						if strings.Contains(lowerLog, strings.ToLower(cVal.Log.RawFormat)) {
+					}
+					if !match {
+						if _, ok := matchCardTemplate(cardObj, queryText); ok {
 							match = true
-						}
-					case map[string]interface{}:
-						if logInfo, ok := cVal["log"].(map[string]interface{}); ok {
-							if rawFmt, ok := logInfo["raw_format"].(string); ok && strings.Contains(lowerLog, strings.ToLower(rawFmt)) {
-								match = true
-							}
 						}
 					}
 				}
 				if match {
-					cardObj := toCardMap(pt.Payload["card"])
 					cardID, _ := pt.Payload["card_id"].(string)
+					matchedParams := make(map[string]string)
+					if parsed.FuncName != "" {
+						matchedParams["func"] = parsed.FuncName
+					}
+					if parsed.TID != "" {
+						matchedParams["tid"] = parsed.TID
+					}
 					result.Matches = append(result.Matches, QueryMatch{
-						CardID:          cardID,
-						MatchedBy:       []string{"lexical_fallback"},
-						MatchConfidence: "medium",
-						Score:           0.85,
-						Card:            cardObj,
+						CardID:            cardID,
+						MatchedBy:         []string{"lexical_fallback"},
+						MatchedParameters: matchedParams,
+						MatchConfidence:   "medium",
+						Score:             0.85,
+						Card:              cardObj,
 					})
 					if len(result.Matches) >= input.TopK {
 						break
@@ -141,18 +292,21 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		return nil, err
 	}
 
-	// 3. Reciprocal Rank Fusion (RRF)
+	// 3. Reciprocal Rank Fusion (RRF) + Symbol/Template Reranking
 	type fusionCandidate struct {
-		point     qdrant.ScoredPoint
-		rrfScore  float64
-		matchedBy []string
+		point      qdrant.ScoredPoint
+		cardObj    map[string]interface{}
+		rrfScore   float64
+		matchedBy  []string
+		params     map[string]string
+		confidence string
 	}
 	candMap := make(map[string]*fusionCandidate)
 
 	for rank, pt := range logPoints {
 		c, ok := candMap[pt.ID]
 		if !ok {
-			c = &fusionCandidate{point: pt, matchedBy: []string{"log_dense"}}
+			c = &fusionCandidate{point: pt, matchedBy: []string{"log_dense"}, confidence: "uncalibrated"}
 			candMap[pt.ID] = c
 		} else {
 			c.matchedBy = append(c.matchedBy, "log_dense")
@@ -163,7 +317,7 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	for rank, pt := range causePoints {
 		c, ok := candMap[pt.ID]
 		if !ok {
-			c = &fusionCandidate{point: pt, matchedBy: []string{"cause_dense"}}
+			c = &fusionCandidate{point: pt, matchedBy: []string{"cause_dense"}, confidence: "uncalibrated"}
 			candMap[pt.ID] = c
 		} else {
 			c.matchedBy = append(c.matchedBy, "cause_dense")
@@ -173,6 +327,29 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 
 	var candidates []*fusionCandidate
 	for _, c := range candMap {
+		c.cardObj = toCardMap(c.point.Payload["card"])
+		c.params = make(map[string]string)
+		if parsed.FuncName != "" {
+			c.params["func"] = parsed.FuncName
+		}
+		if parsed.TID != "" {
+			c.params["tid"] = parsed.TID
+		}
+		if c.cardObj != nil {
+			if parsed.FuncName != "" && cardMatchesSymbol(c.cardObj, parsed.FuncName) {
+				c.rrfScore += 0.025
+				c.matchedBy = append(c.matchedBy, "symbol_match")
+				c.confidence = "medium"
+			}
+			if tplParams, ok := matchCardTemplate(c.cardObj, queryText); ok {
+				c.rrfScore += 0.030
+				c.matchedBy = append(c.matchedBy, "template_match")
+				c.confidence = "high"
+				for k, v := range tplParams {
+					c.params[k] = v
+				}
+			}
+		}
 		candidates = append(candidates, c)
 	}
 
@@ -183,16 +360,15 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	// 4. Build top-K matches
 	for i := 0; i < len(candidates) && i < input.TopK; i++ {
 		cand := candidates[i]
-		cardObj := toCardMap(cand.point.Payload["card"])
 		cardID, _ := cand.point.Payload["card_id"].(string)
 
 		result.Matches = append(result.Matches, QueryMatch{
 			CardID:            cardID,
 			MatchedBy:         cand.matchedBy,
-			MatchedParameters: make(map[string]string),
-			MatchConfidence:   "uncalibrated",
+			MatchedParameters: cand.params,
+			MatchConfidence:   cand.confidence,
 			Score:             cand.rrfScore,
-			Card:              cardObj,
+			Card:              cand.cardObj,
 		})
 	}
 
@@ -217,4 +393,118 @@ func toCardMap(v interface{}) map[string]interface{} {
 	var res map[string]interface{}
 	_ = json.Unmarshal(b, &res)
 	return res
+}
+
+func cardMatchesSymbol(cardObj map[string]interface{}, fn string) bool {
+	fnLower := strings.ToLower(strings.TrimSpace(fn))
+	if fnLower == "" {
+		return false
+	}
+	if sym, ok := cardObj["symbol"].(string); ok {
+		symLower := strings.ToLower(sym)
+		if symLower == fnLower || strings.HasSuffix(symLower, "::"+fnLower) || strings.HasSuffix(symLower, "."+fnLower) {
+			return true
+		}
+	}
+	switch aliases := cardObj["symbol_aliases"].(type) {
+	case []interface{}:
+		for _, a := range aliases {
+			if as, ok := a.(string); ok && strings.ToLower(as) == fnLower {
+				return true
+			}
+		}
+	case []string:
+		for _, as := range aliases {
+			if strings.ToLower(as) == fnLower {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func toTemplatePartMaps(v interface{}) []map[string]interface{} {
+	switch parts := v.(type) {
+	case []interface{}:
+		out := make([]map[string]interface{}, 0, len(parts))
+		for _, rp := range parts {
+			if pm, ok := rp.(map[string]interface{}); ok {
+				out = append(out, pm)
+			}
+		}
+		return out
+	case []map[string]interface{}:
+		return parts
+	}
+	return nil
+}
+
+func toStringSlice(v interface{}) []string {
+	switch ss := v.(type) {
+	case []interface{}:
+		out := make([]string, 0, len(ss))
+		for _, item := range ss {
+			if s, ok := item.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	case []string:
+		return ss
+	}
+	return nil
+}
+
+func matchCardTemplate(cardObj map[string]interface{}, logBody string) (map[string]string, bool) {
+	logInfo, ok := cardObj["log"].(map[string]interface{})
+	if !ok {
+		return nil, false
+	}
+	rawParts := toTemplatePartMaps(logInfo["template_parts"])
+	if len(rawParts) == 0 {
+		return nil, false
+	}
+
+	var pat strings.Builder
+	pat.WriteByte('^')
+	placeholderCount := 0
+	hasLiteral := false
+	for _, pm := range rawParts {
+		pType, _ := pm["type"].(string)
+		pVal, _ := pm["value"].(string)
+		if pType == "literal" {
+			if strings.TrimSpace(pVal) != "" {
+				hasLiteral = true
+			}
+			pat.WriteString(regexp.QuoteMeta(pVal))
+		} else if pType == "placeholder" {
+			placeholderCount++
+			pat.WriteString(`(.*?)`)
+		}
+	}
+	pat.WriteByte('$')
+	if !hasLiteral {
+		return nil, false
+	}
+
+	re, err := regexp.Compile(pat.String())
+	if err != nil {
+		return nil, false
+	}
+	m := re.FindStringSubmatch(strings.TrimSpace(logBody))
+	if len(m) == 0 {
+		return nil, false
+	}
+
+	params := make(map[string]string)
+	paramNames := toStringSlice(logInfo["parameters"])
+	for i := 1; i < len(m); i++ {
+		key := fmt.Sprintf("param_%d", i-1)
+		if i-1 < len(paramNames) && paramNames[i-1] != "" {
+			key = paramNames[i-1]
+		}
+		params[key] = m[i]
+	}
+	_ = placeholderCount
+	return params, true
 }

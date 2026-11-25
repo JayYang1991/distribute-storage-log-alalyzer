@@ -32,14 +32,22 @@ type SourceConfig struct {
 
 // LogRule defines a user-configurable log function or macro extraction rule.
 type LogRule struct {
-	ID         string     `json:"id,omitempty"`
-	Languages  []string   `json:"languages"`
-	Style      string     `json:"style,omitempty"`
-	Names      []string   `json:"names,omitempty"`
-	NameRegex  string     `json:"name_regex,omitempty"`
-	Level      LevelRule  `json:"level,omitempty"`
-	Format     FormatRule `json:"format"`
-	ParamsFrom *int       `json:"params_from,omitempty"`
+	ID             string              `json:"id,omitempty"`
+	Languages      []string            `json:"languages"`
+	Style          string              `json:"style,omitempty"`
+	Names          []string            `json:"names,omitempty"`
+	NameRegex      string              `json:"name_regex,omitempty"`
+	Level          LevelRule           `json:"level,omitempty"`
+	Format         FormatRule          `json:"format"`
+	ParamsFrom     *int                `json:"params_from,omitempty"`
+	MacroExpansion *MacroExpansionRule `json:"macro_expansion,omitempty"`
+}
+
+// MacroExpansionRule describes implicit prefix/fields injected by a log macro.
+type MacroExpansionRule struct {
+	PrefixTemplate string   `json:"prefix_template,omitempty"`
+	PrefixRegex    string   `json:"prefix_regex,omitempty"`
+	InjectedFields []string `json:"injected_fields,omitempty"`
 }
 
 // LevelRule describes how to determine the log level for a matched call.
@@ -217,6 +225,11 @@ func (c *Config) validateLogRules() error {
 		}
 		if r.ParamsFrom != nil && *r.ParamsFrom < 0 {
 			return fmt.Errorf("source.log_rules[%d].params_from must be >= 0", i)
+		}
+		if r.MacroExpansion != nil && r.MacroExpansion.PrefixRegex != "" {
+			if _, err := regexp.Compile(r.MacroExpansion.PrefixRegex); err != nil {
+				return fmt.Errorf("source.log_rules[%d].macro_expansion.prefix_regex invalid: %w", i, err)
+			}
 		}
 	}
 	return nil

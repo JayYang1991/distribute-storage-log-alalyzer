@@ -27,6 +27,7 @@ type KnowledgeCard struct {
 	Language        string             `json:"language"`
 	Module          string             `json:"module"`
 	Symbol          string             `json:"symbol"`
+	SymbolAliases   []string           `json:"symbol_aliases,omitempty"`
 	SourceLocation  SourceLocation     `json:"source_location"`
 	Log             LogInfo            `json:"log"`
 	DirectTrigger   DirectTrigger      `json:"direct_trigger"`
@@ -52,6 +53,9 @@ type SourceLocation struct {
 
 type LogInfo struct {
 	RawFormat        string            `json:"raw_format"`
+	EffectiveFormat  string            `json:"effective_format,omitempty"`
+	MacroName        string            `json:"macro_name,omitempty"`
+	InjectedFields   []string          `json:"injected_fields,omitempty"`
 	TemplateParts    []TemplatePart    `json:"template_parts"`
 	Level            string            `json:"level"`
 	Parameters       []string          `json:"parameters,omitempty"`

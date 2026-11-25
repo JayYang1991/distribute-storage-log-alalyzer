@@ -20,12 +20,17 @@ type LogSite struct {
 	Path             string              `json:"path"`
 	Language         string              `json:"language"`
 	Symbol           string              `json:"symbol"`
+	SymbolAliases    []string            `json:"symbol_aliases,omitempty"`
 	StartLine        int                 `json:"start_line"`
 	EndLine          int                 `json:"end_line"`
 	ByteStart        int                 `json:"byte_start"`
 	ByteEnd          int                 `json:"byte_end"`
 	Level            string              `json:"level"`
 	RawFormat        string              `json:"raw_format"`
+	EffectiveFormat  string              `json:"effective_format,omitempty"`
+	MacroName        string              `json:"macro_name,omitempty"`
+	InjectedFields   []string            `json:"injected_fields,omitempty"`
+	MacroDef         *MacroDef           `json:"macro_def,omitempty"`
 	TemplateParts    []card.TemplatePart `json:"template_parts"`
 	Parameters       []string            `json:"parameters"`
 	ErrorCodes       []string            `json:"error_codes"`
@@ -257,6 +262,7 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 			Path:             relPath,
 			Language:         "go",
 			Symbol:           enclosingSymbol,
+			SymbolAliases:    DeriveSymbolAliases(enclosingSymbol),
 			StartLine:        startPos.Line,
 			EndLine:          endPos.Line,
 			ByteStart:        startPos.Offset,
@@ -276,16 +282,42 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 	return sites, nil
 }
 
-// CppExtractor handles C/C++ log extraction using pattern parsing with fallback.
+// CppExtractor handles C/C++ log extraction using lexical scope tracking and macro expansion.
 type CppExtractor struct {
 	RuleSet *CompiledRuleSet
+	Macros  *MacroRegistry
 }
 
 var (
 	cppMacroRegex  = regexp.MustCompile(`(STORAGE_LOG|LOG)\s*\(\s*([A-Za-z0-9_]+)\s*,\s*"([^"]+)"`)
 	cppStreamRegex = regexp.MustCompile(`LOG_STREAM\s*\(\s*([A-Za-z0-9_]+)\s*\)\s*<<\s*"([^"]+)"`)
-	cppFuncDecl    = regexp.MustCompile(`^\s*(?:[A-Za-z0-9_:<>&*]+\s+)+([A-Za-z0-9_~:]+)\s*\([^;]*\)\s*(?:const)?\s*\{`)
+	cppCallIdentRe = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 )
+
+func (c *CppExtractor) resolveMacros(relPath, content string) *MacroRegistry {
+	var reg *MacroRegistry
+	if c.Macros != nil {
+		reg = c.Macros
+	} else if c.RuleSet != nil && c.RuleSet.Macros != nil {
+		reg = c.RuleSet.Macros
+	} else {
+		reg = NewMacroRegistry()
+	}
+	// Always scan the current file as well so file-local #define macros are captured.
+	localReg := NewMacroRegistry()
+	localReg.ScanContent(relPath, content)
+	if len(localReg.Macros) > 0 && reg != nil {
+		merged := NewMacroRegistry()
+		for k, v := range reg.Macros {
+			merged.Macros[k] = v
+		}
+		for k, v := range localReg.Macros {
+			merged.Macros[k] = v
+		}
+		return merged
+	}
+	return reg
+}
 
 func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]LogSite, error) {
 	content, err := os.ReadFile(fullPath)
@@ -293,11 +325,12 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 		return nil, err
 	}
 
-	lines := strings.Split(string(content), "\n")
+	contentStr := string(content)
+	lines := strings.Split(contentStr, "\n")
 	var sites []LogSite
 
-	currentFunc := ""
-	braceDepth := 0
+	tracker := &cppScopeTracker{}
+	macros := c.resolveMacros(relPath, contentStr)
 	cppRules := c.RuleSet.RulesForLanguage("cpp")
 	overrideBuiltin := c.RuleSet.IsOverride()
 
@@ -306,48 +339,61 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 		lineNum := idx + 1
 		trimmed := strings.TrimSpace(line)
 
-		// Track C++ function scope
-		if fMatch := cppFuncDecl.FindStringSubmatch(line); len(fMatch) > 1 && braceDepth == 0 {
-			currentFunc = fMatch[1]
-		}
-		for _, ch := range line {
-			if ch == '{' {
-				braceDepth++
-			} else if ch == '}' {
-				braceDepth--
-				if braceDepth <= 0 {
-					braceDepth = 0
-					currentFunc = ""
-				}
-			}
-		}
+		tracker.FeedLine(line)
 
-		if strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") {
+		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
+
+		currentFunc := tracker.CurrentFunction()
 
 		// Try user-configured rules first
 		if len(cppRules) > 0 {
 			ruleMatched := false
 			for _, r := range cppRules {
 				if matched, lvl, rawFmt, parts, params, endLine, combined, pq := r.MatchTextLine(lines, idx); matched {
-					sym := "LOG"
-					if len(r.Raw.Names) > 0 {
-						sym = r.Raw.Names[0]
+					macroName := ""
+					if r.CallRegex != nil {
+						if cm := r.CallRegex.FindStringSubmatch(combined); len(cm) > 1 {
+							macroName = cm[1]
+						}
+					}
+					if macroName == "" && len(r.Raw.Names) > 0 {
+						macroName = r.Raw.Names[0]
+					}
+					sym := macroName
+					if sym == "" {
+						sym = "LOG"
 					}
 					if currentFunc != "" {
 						sym = currentFunc
 					}
+
+					effFmt, injected, mDef := macros.ExpandFormat(macroName, rawFmt)
+					if r.Raw.MacroExpansion != nil {
+						if r.Raw.MacroExpansion.PrefixTemplate != "" {
+							effFmt = r.Raw.MacroExpansion.PrefixTemplate + rawFmt
+						}
+						if len(r.Raw.MacroExpansion.InjectedFields) > 0 {
+							injected = append([]string(nil), r.Raw.MacroExpansion.InjectedFields...)
+						}
+					}
+
 					sites = append(sites, LogSite{
 						RepoID:           repoID,
 						Commit:           commit,
 						Path:             relPath,
 						Language:         "cpp",
 						Symbol:           sym,
+						SymbolAliases:    DeriveSymbolAliases(sym),
 						StartLine:        lineNum,
 						EndLine:          endLine,
 						Level:            lvl,
 						RawFormat:        rawFmt,
+						EffectiveFormat:  effFmt,
+						MacroName:        macroName,
+						InjectedFields:   injected,
+						MacroDef:         mDef,
 						TemplateParts:    parts,
 						Parameters:       params,
 						ParseQuality:     pq,
@@ -355,7 +401,7 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 					})
 					if endLine > lineNum {
 						for k := idx + 1; k < endLine; k++ {
-							braceDepth = updateBraceDepth(lines[k], braceDepth)
+							tracker.FeedLine(lines[k])
 						}
 						idx = endLine - 1
 					}
@@ -372,12 +418,13 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 			continue
 		}
 
-		// Support multi-line accumulation if a log invocation opens on this line
+		// Support multi-line accumulation if a built-in log invocation opens on this line
 		combinedLine := line
 		endLineNum := lineNum
 		if (strings.Contains(line, "STORAGE_LOG") || strings.Contains(line, "LOG(") || strings.Contains(line, "LOG_STREAM")) &&
 			!strings.Contains(line, ";") && idx+1 < len(lines) {
 			for lookahead := idx + 1; lookahead < len(lines) && lookahead < idx+6; lookahead++ {
+				tracker.FeedLine(lines[lookahead])
 				combinedLine += " " + strings.TrimSpace(lines[lookahead])
 				endLineNum = lookahead + 1
 				if strings.Contains(lines[lookahead], ";") {
@@ -388,11 +435,13 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 		}
 
 		if matches := cppMacroRegex.FindStringSubmatch(combinedLine); len(matches) > 3 {
+			macroName := matches[1]
 			level := strings.ToUpper(matches[2])
 			rawFmt := matches[3]
 			parts := parsePrintfTemplate(rawFmt)
+			effFmt, injected, mDef := macros.ExpandFormat(macroName, rawFmt)
 
-			sym := "STORAGE_LOG"
+			sym := macroName
 			if currentFunc != "" {
 				sym = currentFunc
 			}
@@ -403,10 +452,15 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				Path:             relPath,
 				Language:         "cpp",
 				Symbol:           sym,
+				SymbolAliases:    DeriveSymbolAliases(sym),
 				StartLine:        lineNum,
 				EndLine:          endLineNum,
 				Level:            level,
 				RawFormat:        rawFmt,
+				EffectiveFormat:  effFmt,
+				MacroName:        macroName,
+				InjectedFields:   injected,
+				MacroDef:         mDef,
 				TemplateParts:    parts,
 				ParseQuality:     "partial_ast",
 				EnclosingSnippet: combinedLine,
@@ -415,6 +469,7 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 			level := strings.ToUpper(matches[1])
 			rawFmt := matches[2]
 			parts := []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+			effFmt, injected, mDef := macros.ExpandFormat("LOG_STREAM", rawFmt)
 
 			sym := "LOG_STREAM"
 			if currentFunc != "" {
@@ -427,18 +482,100 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				Path:             relPath,
 				Language:         "cpp",
 				Symbol:           sym,
+				SymbolAliases:    DeriveSymbolAliases(sym),
 				StartLine:        lineNum,
 				EndLine:          endLineNum,
 				Level:            level,
 				RawFormat:        rawFmt,
+				EffectiveFormat:  effFmt,
+				MacroName:        "LOG_STREAM",
+				InjectedFields:   injected,
+				MacroDef:         mDef,
 				TemplateParts:    parts,
 				ParseQuality:     "lexical_only",
 				EnclosingSnippet: combinedLine,
 			})
+		} else if matched, mName, lvl, rawFmt, parts, params, mEnd, mCombined := matchKnownCppMacro(lines, idx, macros); matched {
+			effFmt, injected, mDef := macros.ExpandFormat(mName, rawFmt)
+			sym := mName
+			if currentFunc != "" {
+				sym = currentFunc
+			}
+			sites = append(sites, LogSite{
+				RepoID:           repoID,
+				Commit:           commit,
+				Path:             relPath,
+				Language:         "cpp",
+				Symbol:           sym,
+				SymbolAliases:    DeriveSymbolAliases(sym),
+				StartLine:        lineNum,
+				EndLine:          mEnd,
+				Level:            lvl,
+				RawFormat:        rawFmt,
+				EffectiveFormat:  effFmt,
+				MacroName:        mName,
+				InjectedFields:   injected,
+				MacroDef:         mDef,
+				TemplateParts:    parts,
+				Parameters:       params,
+				ParseQuality:     "partial_ast",
+				EnclosingSnippet: mCombined,
+			})
+			if mEnd > lineNum {
+				for k := idx + 1; k < mEnd; k++ {
+					tracker.FeedLine(lines[k])
+				}
+				idx = mEnd - 1
+			}
 		}
 	}
 
 	return sites, nil
+}
+
+func matchKnownCppMacro(lines []string, idx int, macros *MacroRegistry) (matched bool, macroName, level, rawFmt string, parts []card.TemplatePart, params []string, endLine int, combined string) {
+	if macros == nil || len(macros.Macros) == 0 {
+		return false, "", "", "", nil, nil, 0, ""
+	}
+	line := lines[idx]
+	locs := cppCallIdentRe.FindAllStringSubmatchIndex(line, -1)
+	for _, loc := range locs {
+		name := line[loc[2]:loc[3]]
+		def, ok := macros.Lookup(name)
+		if !ok {
+			continue
+		}
+		combined, endLine = collectBalancedCallFromOffset(lines, idx, loc[1]-1, '(', ')')
+		openIdx := strings.IndexByte(combined, '(')
+		closeIdx := strings.LastIndexByte(combined, ')')
+		if openIdx < 0 || closeIdx <= openIdx {
+			continue
+		}
+		args := splitTopLevelArgs(combined[openIdx+1 : closeIdx])
+		fmtIdx := -1
+		for i, a := range args {
+			if lit, ok := extractArgStringLiteral(a); ok {
+				fmtIdx = i
+				rawFmt = lit
+				break
+			}
+		}
+		if fmtIdx < 0 || rawFmt == "" {
+			continue
+		}
+		for i := fmtIdx + 1; i < len(args); i++ {
+			if p := strings.TrimSpace(args[i]); p != "" {
+				params = append(params, p)
+			}
+		}
+		level = def.InferredLevel
+		if level == "" {
+			level = "INFO"
+		}
+		parts = parseTemplateByStyle(rawFmt, "auto")
+		return true, name, level, rawFmt, parts, params, endLine, combined
+	}
+	return false, "", "", "", nil, nil, 0, ""
 }
 
 // GetExtractor returns an Extractor suitable for the given file extension with default built-in rules.

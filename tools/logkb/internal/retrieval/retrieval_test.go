@@ -73,3 +73,122 @@ func TestRetrievalEngine_DegradedMode(t *testing.T) {
 		t.Errorf("expected warning message explaining degraded mode")
 	}
 }
+
+func TestParseRuntimeLogPrefix(t *testing.T) {
+	cases := []struct {
+		raw      string
+		wantFunc string
+		wantTID  string
+		wantBody string
+	}{
+		{
+			raw:      "[WriteBlock:142][tid:10293] write block 4096 failed, rc=-5",
+			wantFunc: "WriteBlock",
+			wantTID:  "10293",
+			wantBody: "write block 4096 failed, rc=-5",
+		},
+		{
+			raw:      "2026-11-25 10:00:00 ERROR [Engine::WriteBlock] [tid=99] disk full",
+			wantFunc: "Engine::WriteBlock",
+			wantTID:  "99",
+			wantBody: "disk full",
+		},
+		{
+			raw:      "WriteBlock(10293): write block failed",
+			wantFunc: "WriteBlock",
+			wantTID:  "10293",
+			wantBody: "write block failed",
+		},
+	}
+
+	for _, tc := range cases {
+		got := retrieval.ParseRuntimeLogPrefix(tc.raw, "")
+		if got.FuncName != tc.wantFunc || got.TID != tc.wantTID || got.CleanBody != tc.wantBody {
+			t.Errorf("ParseRuntimeLogPrefix(%q) = %+v, want func=%q tid=%q body=%q",
+				tc.raw, got, tc.wantFunc, tc.wantTID, tc.wantBody)
+		}
+	}
+}
+
+func TestRetrievalEngine_MacroPrefixSymbolAndTemplateBoost(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+
+	collName := "macro_collection"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	// Card 1: different function, same vector
+	point1 := qdrant.PointRecord{
+		ID: "p-other",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id": "c-other",
+			"card": map[string]interface{}{
+				"card_id":        "c-other",
+				"symbol":         "storage::Engine::ReadBlock",
+				"symbol_aliases": []string{"Engine::ReadBlock", "ReadBlock"},
+				"log": map[string]interface{}{
+					"raw_format": "read block %lu failed",
+				},
+			},
+		},
+	}
+
+	// Card 2: target function WriteBlock + matching template_parts
+	point2 := qdrant.PointRecord{
+		ID: "p-target",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id": "c-target",
+			"card": map[string]interface{}{
+				"card_id":        "c-target",
+				"symbol":         "storage::Engine::WriteBlock",
+				"symbol_aliases": []string{"Engine::WriteBlock", "WriteBlock"},
+				"log": map[string]interface{}{
+					"raw_format": "write block %lu failed, rc=%d",
+					"parameters": []string{"block_id", "rc"},
+					"template_parts": []map[string]interface{}{
+						{"type": "literal", "value": "write block "},
+						{"type": "placeholder", "value": "%lu"},
+						{"type": "literal", "value": " failed, rc="},
+						{"type": "placeholder", "value": "%d"},
+					},
+				},
+			},
+		},
+	}
+
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{point1, point2})
+
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
+		RepoID:  "storage-engine",
+		LogText: "[WriteBlock:142][tid:10293] write block 4096 failed, rc=-5",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected search error: %v", err)
+	}
+	if len(res.Matches) < 2 {
+		t.Fatalf("expected 2 matches, got %d", len(res.Matches))
+	}
+	top := res.Matches[0]
+	if top.CardID != "c-target" {
+		t.Fatalf("expected c-target ranked first via symbol+template boost, got %s", top.CardID)
+	}
+	if top.MatchConfidence != "high" {
+		t.Errorf("expected MatchConfidence 'high', got %q", top.MatchConfidence)
+	}
+	if top.MatchedParameters["func"] != "WriteBlock" || top.MatchedParameters["tid"] != "10293" {
+		t.Errorf("expected func=WriteBlock and tid=10293 in MatchedParameters, got %+v", top.MatchedParameters)
+	}
+	if top.MatchedParameters["block_id"] != "4096" || top.MatchedParameters["rc"] != "-5" {
+		t.Errorf("expected extracted template params block_id=4096 rc=-5, got %+v", top.MatchedParameters)
+	}
+}

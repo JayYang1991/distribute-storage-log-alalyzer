@@ -57,6 +57,9 @@ func TestExtractGoldenCompliance(t *testing.T) {
 		for _, act := range allSites {
 			if act.Path == exp.Path && act.RawFormat == exp.RawFormat {
 				matched = true
+				if exp.Language == "cpp" && act.Symbol != exp.Symbol {
+					t.Errorf("path %s raw %s: expected symbol %s, got %s", exp.Path, exp.RawFormat, exp.Symbol, act.Symbol)
+				}
 				if act.Level != exp.Level {
 					t.Errorf("path %s raw %s: expected level %s, got %s", exp.Path, exp.RawFormat, exp.Level, act.Level)
 				}

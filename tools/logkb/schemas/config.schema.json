@@ -90,7 +90,19 @@
                   }
                 }
               },
-              "params_from": { "type": "integer", "minimum": 0 }
+              "params_from": { "type": "integer", "minimum": 0 },
+              "macro_expansion": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "prefix_template": { "type": "string" },
+                  "prefix_regex": { "type": "string" },
+                  "injected_fields": {
+                    "type": "array",
+                    "items": { "type": "string" }
+                  }
+                }
+              }
             }
           }
         }

@@ -24,7 +24,7 @@
     "commit": "test-commit-001",
     "path": "storage/engine.cpp",
     "language": "cpp",
-    "symbol": "STORAGE_LOG",
+    "symbol": "storage::Engine::WriteBlock",
     "level": "WARN",
     "raw_format": "write empty block %s, skipping",
     "parse_quality": "partial_ast"
@@ -34,7 +34,7 @@
     "commit": "test-commit-001",
     "path": "storage/engine.cpp",
     "language": "cpp",
-    "symbol": "STORAGE_LOG",
+    "symbol": "storage::Engine::WriteBlock",
     "level": "ERROR",
     "raw_format": "disk full: free_bytes=%lu required=%lu block=%s",
     "parse_quality": "partial_ast"
@@ -44,7 +44,7 @@
     "commit": "test-commit-001",
     "path": "storage/engine.cpp",
     "language": "cpp",
-    "symbol": "LOG_STREAM",
+    "symbol": "storage::Engine::WriteBlock",
     "level": "ERROR",
     "raw_format": "storage engine degraded, rejecting block=",
     "parse_quality": "lexical_only"

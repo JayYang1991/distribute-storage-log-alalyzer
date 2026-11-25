@@ -219,6 +219,21 @@ func extractSnapshotSites(snap *source.Snapshot, cfg *config.Config) ([]extract.
 	if err != nil {
 		return nil, err
 	}
+	macroReg := extract.NewMacroRegistry()
+	for _, f := range snap.Files {
+		ext := strings.ToLower(filepath.Ext(f.AbsolutePath))
+		switch ext {
+		case ".h", ".hpp", ".hh", ".c", ".cpp", ".cc", ".cxx":
+			_ = macroReg.ScanFile(f.RelativePath, f.AbsolutePath)
+		}
+	}
+	if len(macroReg.Macros) > 0 {
+		if ruleSet == nil {
+			ruleSet = &extract.CompiledRuleSet{Mode: "merge"}
+		}
+		ruleSet.Macros = macroReg
+	}
+
 	var allSites []extract.LogSite
 	for _, f := range snap.Files {
 		extractor := extract.GetExtractorWithRules(f.AbsolutePath, ruleSet)
@@ -642,15 +657,21 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 					Language:        s.Language,
 					Module:          filepath.Dir(s.Path),
 					Symbol:          s.Symbol,
+					SymbolAliases:   s.SymbolAliases,
 					SourceLocation: card.SourceLocation{
 						File:      s.Path,
 						StartLine: s.StartLine,
 						EndLine:   s.EndLine,
 					},
 					Log: card.LogInfo{
-						RawFormat:     s.RawFormat,
-						TemplateParts: s.TemplateParts,
-						Level:         s.Level,
+						RawFormat:        s.RawFormat,
+						EffectiveFormat:  s.EffectiveFormat,
+						MacroName:        s.MacroName,
+						InjectedFields:   s.InjectedFields,
+						TemplateParts:    s.TemplateParts,
+						Level:            s.Level,
+						Parameters:       s.Parameters,
+						StructuredFields: s.StructuredFields,
 					},
 					DirectTrigger:   analysis.DirectTrigger,
 					Propagation:     analysis.Propagation,
@@ -670,7 +691,13 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 					Review: card.ReviewInfo{Status: "unreviewed"},
 				}
 
-				logText := newCard.Log.RawFormat
+				logText := newCard.TemplateLiterals()
+				if logText == "" {
+					logText = newCard.Log.RawFormat
+				}
+				if newCard.Symbol != "" {
+					logText = "[func:" + newCard.Symbol + "] " + logText
+				}
 				if newCard.DirectTrigger.Text != "" {
 					logText += "\n" + newCard.DirectTrigger.Text
 				}

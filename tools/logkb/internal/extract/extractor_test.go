@@ -356,3 +356,69 @@ func SyncPeer(ctx any, peer string) {
 		t.Errorf("expected builtin log.Printf in merge mode, got %+v", sites[1])
 	}
 }
+
+func TestCppScopeTracker_NamespaceClassMultiline(t *testing.T) {
+	cppCode := `#define LOG_ERR(fmt, ...) \
+    my_log(LOG_LEVEL_ERR, "[%s:%d][tid:%ld] " fmt, __func__, __LINE__, gettid(), ##__VA_ARGS__)
+
+namespace storage {
+class ChunkEngine {
+public:
+    ChunkEngine(int id)
+        : id_(id) {
+        // brace inside string "}" or comment { should not break scope
+        const char* s = "{not a scope}";
+        (void)s;
+    }
+
+    int WriteBlock(uint64_t block_id,
+                   int rc) const noexcept
+    {
+        if (rc < 0) {
+            LOG_ERR("write block %lu failed, rc=%d", block_id, rc);
+        }
+        return rc;
+    }
+private:
+    int id_;
+};
+} // namespace storage
+`
+	tmpDir := t.TempDir()
+	cppFile := filepath.Join(tmpDir, "chunk_engine.cpp")
+	if err := os.WriteFile(cppFile, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	ext := &extract.CppExtractor{}
+	sites, err := ext.ExtractFile("repo1", "c1", "chunk_engine.cpp", cppFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+	if len(sites) != 1 {
+		t.Fatalf("expected 1 site from LOG_ERR, got %d: %+v", len(sites), sites)
+	}
+
+	s := sites[0]
+	if s.Symbol != "storage::ChunkEngine::WriteBlock" {
+		t.Errorf("expected symbol 'storage::ChunkEngine::WriteBlock', got %q", s.Symbol)
+	}
+	if len(s.SymbolAliases) < 3 || s.SymbolAliases[len(s.SymbolAliases)-1] != "WriteBlock" {
+		t.Errorf("expected short alias 'WriteBlock' in SymbolAliases, got %+v", s.SymbolAliases)
+	}
+	if s.Level != "ERROR" {
+		t.Errorf("expected inferred level ERROR, got %q", s.Level)
+	}
+	if s.MacroName != "LOG_ERR" {
+		t.Errorf("expected MacroName 'LOG_ERR', got %q", s.MacroName)
+	}
+	if s.EffectiveFormat != "[%s:%d][tid:%ld] write block %lu failed, rc=%d" {
+		t.Errorf("unexpected EffectiveFormat: %q", s.EffectiveFormat)
+	}
+	if len(s.InjectedFields) != 3 || s.InjectedFields[0] != "func" || s.InjectedFields[1] != "line" || s.InjectedFields[2] != "tid" {
+		t.Errorf("unexpected InjectedFields: %+v", s.InjectedFields)
+	}
+	if s.MacroDef == nil || s.MacroDef.Name != "LOG_ERR" {
+		t.Errorf("expected MacroDef to be populated")
+	}
+}
