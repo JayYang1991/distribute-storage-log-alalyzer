@@ -573,3 +573,33 @@ void Write(int rc, bool retry) {
 		t.Errorf("expected both ternary branches in RawFormat, got %q", sites[1].RawFormat)
 	}
 }
+
+func TestCppDeadCodeIfZeroAndMacroFunc(t *testing.T) {
+	cppCode := `#define LOG_ERR(fmt, ...) my_log(ERR, "[%s] " fmt, __func__, ##__VA_ARGS__)
+
+#if 0
+void DeadFunc() {
+    LOG_ERR("should be skipped");
+}
+#endif
+
+DEFINE_HANDLER(WriteChunk) {
+    LOG_ERR("chunk write failed %d", rc);
+}
+`
+	tmpDir := t.TempDir()
+	cppFile := filepath.Join(tmpDir, "handler.cpp")
+	if err := os.WriteFile(cppFile, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "handler.cpp", cppFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+	if len(sites) != 1 {
+		t.Fatalf("expected 1 live site (skipping #if 0), got %d: %+v", len(sites), sites)
+	}
+	if sites[0].Symbol != "WriteChunk" {
+		t.Errorf("expected macro-generated symbol 'WriteChunk', got %q", sites[0].Symbol)
+	}
+}

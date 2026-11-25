@@ -417,7 +417,7 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 
 		tracker.FeedLine(line)
 
-		if trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "#") {
+		if tracker.IsDeadCode() || trimmed == "" || strings.HasPrefix(trimmed, "//") || strings.HasPrefix(trimmed, "/*") || strings.HasPrefix(trimmed, "#") {
 			continue
 		}
 

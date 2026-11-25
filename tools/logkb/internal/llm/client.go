@@ -57,15 +57,44 @@ func ValidateAnalysisResponse(resp *AnalysisResponse, validEvidenceIDs map[strin
 			}
 		}
 	}
+	for i, step := range resp.Verification {
+		if strings.TrimSpace(step.Description) == "" {
+			return fmt.Errorf("verification_steps[%d] has empty description", i)
+		}
+	}
 	return nil
+}
+
+// ValidateAnalysisResponseWithContext performs structural validation plus macro/symbol sanity checks.
+func ValidateAnalysisResponseWithContext(resp *AnalysisResponse, validEvidenceIDs map[string]bool, macroNames []string, enclosingSymbol string) error {
+	if err := ValidateAnalysisResponse(resp, validEvidenceIDs); err != nil {
+		return err
+	}
+	if enclosingSymbol != "" && len(macroNames) > 0 {
+		lowerTrigger := strings.ToLower(resp.DirectTrigger.Text)
+		for _, m := range macroNames {
+			if m == "" || strings.EqualFold(m, enclosingSymbol) {
+				continue
+			}
+			if strings.Contains(lowerTrigger, "function "+strings.ToLower(m)) {
+				return fmt.Errorf("direct_trigger misidentifies macro %q as a function (enclosing symbol is %q)", m, enclosingSymbol)
+			}
+		}
+	}
+	return nil
+}
+
+type ResponseFormat struct {
+	Type string `json:"type"`
 }
 
 // AnalysisRequest represents the payload for the LLM analysis call.
 type AnalysisRequest struct {
-	Model       string    `json:"model"`
-	Temperature float64   `json:"temperature"`
-	Stream      bool      `json:"stream"`
-	Messages    []Message `json:"messages"`
+	Model          string          `json:"model"`
+	Temperature    float64         `json:"temperature"`
+	Stream         bool            `json:"stream"`
+	ResponseFormat *ResponseFormat `json:"response_format,omitempty"`
+	Messages       []Message       `json:"messages"`
 }
 
 type Message struct {
@@ -122,6 +151,9 @@ func (c *HTTPClient) AnalyzeLogSite(ctx context.Context, systemPrompt, userConte
 			{Role: "system", Content: systemPrompt},
 			{Role: "user", Content: userContext},
 		},
+	}
+	if !c.Stream {
+		reqBody.ResponseFormat = &ResponseFormat{Type: "json_object"}
 	}
 
 	rawBody, err := json.Marshal(reqBody)

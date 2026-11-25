@@ -232,9 +232,20 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	if embErr != nil || queryVec == nil {
 		result.Degraded = true
 		result.Warnings = append(result.Warnings, "Embedding service unavailable; downgraded to keyword/template only")
-		// Fallback to lexical search if supported by local client
-		if mockC, ok := e.qdrantClient.(*qdrant.MockClient); ok {
-			points := mockC.Collections[collectionName]
+		// Fallback to lexical/scroll search for both real Qdrant HTTPClient and MockClient
+		var points []qdrant.ScoredPoint
+		filters := buildSearchFilters(input)
+		if fq, ok := e.qdrantClient.(qdrant.FilteredQueryClient); ok {
+			if pts, sErr := fq.ScrollByPayload(ctx, collectionName, filters, 100); sErr == nil {
+				points = pts
+			}
+			if len(points) == 0 && len(filters) > 0 {
+				if pts, sErr := fq.ScrollByPayload(ctx, collectionName, nil, 100); sErr == nil {
+					points = pts
+				}
+			}
+		}
+		if len(points) > 0 {
 			lowerLog := strings.ToLower(queryText)
 			for _, pt := range points {
 				match := false
@@ -295,14 +306,29 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		return result, nil
 	}
 
-	// 2. Query log_dense and cause_dense
-	logPoints, err := e.qdrantClient.QueryVectors(ctx, collectionName, "log_dense", queryVec, 20)
-	if err != nil {
-		return nil, err
+	// 2. Query log_dense and cause_dense (with server-side payload filter when supported, fallback to unfiltered if empty)
+	filters := buildSearchFilters(input)
+	var logPoints, causePoints []qdrant.ScoredPoint
+	var err error
+	if fq, ok := e.qdrantClient.(qdrant.FilteredQueryClient); ok && len(filters) > 0 {
+		logPoints, err = fq.QueryVectorsFiltered(ctx, collectionName, "log_dense", queryVec, 20, filters)
+		if err != nil {
+			return nil, err
+		}
+		causePoints, err = fq.QueryVectorsFiltered(ctx, collectionName, "cause_dense", queryVec, 20, filters)
+		if err != nil {
+			return nil, err
+		}
 	}
-	causePoints, err := e.qdrantClient.QueryVectors(ctx, collectionName, "cause_dense", queryVec, 20)
-	if err != nil {
-		return nil, err
+	if len(logPoints) == 0 && len(causePoints) == 0 {
+		logPoints, err = e.qdrantClient.QueryVectors(ctx, collectionName, "log_dense", queryVec, 20)
+		if err != nil {
+			return nil, err
+		}
+		causePoints, err = e.qdrantClient.QueryVectors(ctx, collectionName, "cause_dense", queryVec, 20)
+		if err != nil {
+			return nil, err
+		}
 	}
 
 	// 3. Reciprocal Rank Fusion (RRF) + Symbol/Template/Partial/Semantic Reranking
@@ -608,6 +634,17 @@ func cardMatchesAnchors(cardObj map[string]interface{}, text string) bool {
 		}
 	}
 	return false
+}
+
+func buildSearchFilters(input QueryInput) map[string]string {
+	filters := make(map[string]string)
+	if input.RepoID != "" {
+		filters["repo_id"] = input.RepoID
+	}
+	if input.Module != "" {
+		filters["module"] = input.Module
+	}
+	return filters
 }
 
 var reAlphaNumTok = regexp.MustCompile(`[a-z0-9_]+`)

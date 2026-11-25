@@ -29,6 +29,12 @@ type Client interface {
 	QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error)
 }
 
+// FilteredQueryClient is an optional extension supporting server-side payload filtering and scroll fallback.
+type FilteredQueryClient interface {
+	QueryVectorsFiltered(ctx context.Context, collectionName, vectorName string, vector []float32, topK int, filters map[string]string) ([]ScoredPoint, error)
+	ScrollByPayload(ctx context.Context, collectionName string, filters map[string]string, limit int) ([]ScoredPoint, error)
+}
+
 type PointRecord struct {
 	ID      string                 `json:"id"`
 	Vector  map[string][]float32   `json:"vector"`
@@ -233,6 +239,30 @@ func (c *HTTPClient) ActivateAlias(ctx context.Context, aliasName, targetCollect
 }
 
 func (c *HTTPClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error) {
+	return c.QueryVectorsFiltered(ctx, collectionName, vectorName, vector, topK, nil)
+}
+
+func buildQdrantFilter(filters map[string]string) map[string]interface{} {
+	if len(filters) == 0 {
+		return nil
+	}
+	var must []map[string]interface{}
+	for k, v := range filters {
+		if v == "" {
+			continue
+		}
+		must = append(must, map[string]interface{}{
+			"key":   k,
+			"match": map[string]interface{}{"value": v},
+		})
+	}
+	if len(must) == 0 {
+		return nil
+	}
+	return map[string]interface{}{"must": must}
+}
+
+func (c *HTTPClient) QueryVectorsFiltered(ctx context.Context, collectionName, vectorName string, vector []float32, topK int, filters map[string]string) ([]ScoredPoint, error) {
 	payload := map[string]interface{}{
 		"vector": map[string]interface{}{
 			"name":   vectorName,
@@ -240,6 +270,9 @@ func (c *HTTPClient) QueryVectors(ctx context.Context, collectionName, vectorNam
 		},
 		"limit":        topK,
 		"with_payload": true,
+	}
+	if f := buildQdrantFilter(filters); f != nil {
+		payload["filter"] = f
 	}
 	body, _ := json.Marshal(payload)
 
@@ -272,6 +305,51 @@ func (c *HTTPClient) QueryVectors(ctx context.Context, collectionName, vectorNam
 	}
 
 	return searchResp.Result, nil
+}
+
+func (c *HTTPClient) ScrollByPayload(ctx context.Context, collectionName string, filters map[string]string, limit int) ([]ScoredPoint, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	payload := map[string]interface{}{
+		"limit":        limit,
+		"with_payload": true,
+	}
+	if f := buildQdrantFilter(filters); f != nil {
+		payload["filter"] = f
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s/points/scroll", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("scroll failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	var scrollResp struct {
+		Result struct {
+			Points []ScoredPoint `json:"points"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&scrollResp); err != nil {
+		return nil, err
+	}
+	return scrollResp.Result.Points, nil
 }
 
 // MockClient is an in-memory mock implementation of Qdrant client for offline testing.
@@ -308,6 +386,23 @@ func (m *MockClient) ActivateAlias(ctx context.Context, aliasName, targetCollect
 }
 
 func (m *MockClient) QueryVectors(ctx context.Context, collectionName, vectorName string, vector []float32, topK int) ([]ScoredPoint, error) {
+	return m.QueryVectorsFiltered(ctx, collectionName, vectorName, vector, topK, nil)
+}
+
+func matchesMockFilters(payload map[string]interface{}, filters map[string]string) bool {
+	for k, v := range filters {
+		if v == "" {
+			continue
+		}
+		pv, _ := payload[k].(string)
+		if pv != v {
+			return false
+		}
+	}
+	return true
+}
+
+func (m *MockClient) QueryVectorsFiltered(ctx context.Context, collectionName, vectorName string, vector []float32, topK int, filters map[string]string) ([]ScoredPoint, error) {
 	points, ok := m.Collections[collectionName]
 	if !ok {
 		return nil, ErrCollectionNotFound
@@ -324,6 +419,9 @@ func (m *MockClient) QueryVectors(ctx context.Context, collectionName, vectorNam
 	var ranked []scoredItem
 
 	for _, p := range points {
+		if !matchesMockFilters(p.Payload, filters) {
+			continue
+		}
 		vec, exists := p.Vector[vectorName]
 		if !exists || len(vec) == 0 {
 			continue
@@ -345,6 +443,31 @@ func (m *MockClient) QueryVectors(ctx context.Context, collectionName, vectorNam
 		})
 	}
 	return scored, nil
+}
+
+func (m *MockClient) ScrollByPayload(ctx context.Context, collectionName string, filters map[string]string, limit int) ([]ScoredPoint, error) {
+	points, ok := m.Collections[collectionName]
+	if !ok {
+		return nil, ErrCollectionNotFound
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var out []ScoredPoint
+	for _, p := range points {
+		if !matchesMockFilters(p.Payload, filters) {
+			continue
+		}
+		out = append(out, ScoredPoint{
+			ID:      p.ID,
+			Score:   0.5,
+			Payload: p.Payload,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
 }
 
 // CosineSimilarity computes cosine similarity between two float32 slices.

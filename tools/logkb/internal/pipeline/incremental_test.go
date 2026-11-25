@@ -91,3 +91,31 @@ func TestComputeSiteInvalidationPlan_DuplicateRawFormatAndDeletes(t *testing.T) 
 		t.Errorf("expected deletedKey %s in DeletedSites, got %v", deletedKey, plan.DeletedSites)
 	}
 }
+
+func TestComputeSiteInvalidationPlan_HeaderDependency(t *testing.T) {
+	baseFiles := map[string]source.SourceFile{
+		"storage/engine.h":   {RelativePath: "storage/engine.h", SHA256: "sha_h_v1"},
+		"storage/engine.cpp": {RelativePath: "storage/engine.cpp", SHA256: "sha_cpp_same"},
+	}
+	targetFiles := map[string]source.SourceFile{
+		"storage/engine.h":   {RelativePath: "storage/engine.h", SHA256: "sha_h_v2"},       // header changed
+		"storage/engine.cpp": {RelativePath: "storage/engine.cpp", SHA256: "sha_cpp_same"}, // cpp unchanged
+	}
+
+	siteKey := card.ComputeSiteKey("repo1", "storage/engine.cpp", "WriteBlock", "disk full", 0)
+	targetSites := []extract.LogSite{
+		{
+			RepoID:    "repo1",
+			Path:      "storage/engine.cpp",
+			Language:  "cpp",
+			Symbol:    "WriteBlock",
+			RawFormat: "disk full",
+			MacroDef:  &extract.MacroDef{Name: "LOG_ERR", File: "storage/engine.h"},
+		},
+	}
+
+	plan := pipeline.ComputeSiteInvalidationPlan(baseFiles, targetFiles, []string{siteKey}, targetSites)
+	if len(plan.InvalidatedSites) != 1 || plan.InvalidatedSites[0] != siteKey {
+		t.Fatalf("expected engine.cpp site to be invalidated when engine.h changed, got %+v", plan)
+	}
+}

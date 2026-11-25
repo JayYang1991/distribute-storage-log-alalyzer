@@ -3,6 +3,8 @@ package pipeline
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path/filepath"
+	"strings"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/extract"
@@ -47,6 +49,16 @@ func ComputeSiteInvalidationPlan(baseFiles, targetFiles map[string]source.Source
 		TotalSites:       len(targetSites),
 	}
 
+	changedDirs := make(map[string]bool)
+	for path, st := range changedFiles {
+		if st == DiffModified || st == DiffAdded {
+			ext := strings.ToLower(filepath.Ext(path))
+			if ext == ".h" || ext == ".hpp" || ext == ".hh" {
+				changedDirs[filepath.ToSlash(filepath.Dir(path))] = true
+			}
+		}
+	}
+
 	targetKeySet := make(map[string]bool, len(targetSites))
 	fileSiteCounts := make(map[string]int)
 	for _, site := range targetSites {
@@ -56,7 +68,22 @@ func ComputeSiteInvalidationPlan(baseFiles, targetFiles map[string]source.Source
 		targetKeySet[siteKey] = true
 
 		status := changedFiles[site.Path]
-		if status == DiffModified || status == DiffAdded {
+		depChanged := false
+		if site.MacroDef != nil && site.MacroDef.File != "" {
+			if st := changedFiles[site.MacroDef.File]; st == DiffModified || st == DiffAdded {
+				depChanged = true
+			}
+		}
+		if site.WrapperDef != nil && site.WrapperDef.File != "" {
+			if st := changedFiles[site.WrapperDef.File]; st == DiffModified || st == DiffAdded {
+				depChanged = true
+			}
+		}
+		if !depChanged && site.Language == "cpp" && changedDirs[filepath.ToSlash(filepath.Dir(site.Path))] {
+			depChanged = true
+		}
+
+		if status == DiffModified || status == DiffAdded || depChanged {
 			plan.InvalidatedSites = append(plan.InvalidatedSites, siteKey)
 		} else {
 			plan.ReusedSites = append(plan.ReusedSites, siteKey)

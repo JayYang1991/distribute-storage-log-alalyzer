@@ -2,7 +2,10 @@ package retrieval_test
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"testing"
+	"time"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/embedding"
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/qdrant"
@@ -332,5 +335,31 @@ func TestRetrievalEngine_PartialTruncatedQueryAndDegraded(t *testing.T) {
 	}
 	if !dRes.Degraded || len(dRes.Matches) == 0 || dRes.Matches[0].CardID != "c-diskfull" {
 		t.Fatalf("expected c-diskfull in degraded truncated query, got %+v", dRes.Matches)
+	}
+}
+
+func TestRetrievalEngine_DegradedScrollHTTPClient(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/collections/prod_coll/points/scroll" {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"result":{"points":[{"id":"p1","payload":{"card_id":"c-http-1","search_text":"disk full","card":{"card_id":"c-http-1","log":{"raw_format":"disk full: free_bytes=%lu","anchor_phrases":["disk full:"]}}}}]}}`))
+			return
+		}
+		http.Error(w, "not found", http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	qClient := qdrant.NewHTTPClient(srv.URL, "", 5*time.Second)
+	engine := retrieval.NewEngine(qClient, nil, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), "prod_coll", retrieval.QueryInput{
+		RepoID:  "storage-engine",
+		LogText: "disk full: free_bytes",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !res.Degraded || len(res.Matches) != 1 || res.Matches[0].CardID != "c-http-1" {
+		t.Fatalf("expected HTTP scroll degraded match c-http-1, got %+v", res.Matches)
 	}
 }

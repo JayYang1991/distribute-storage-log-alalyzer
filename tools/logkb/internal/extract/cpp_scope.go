@@ -56,10 +56,20 @@ func DeriveSymbolAliases(symbol string) []string {
 type cppScopeTracker struct {
 	inBlockComment bool
 	inPreprocessor bool
+	deadIfStack    []bool
 	braceDepth     int
 	parenDepth     int
 	scopes         []scopeEntry
 	headerBuf      strings.Builder
+}
+
+func (t *cppScopeTracker) IsDeadCode() bool {
+	for _, d := range t.deadIfStack {
+		if d {
+			return true
+		}
+	}
+	return false
 }
 
 func (t *cppScopeTracker) CurrentFunction() string {
@@ -82,6 +92,25 @@ func (t *cppScopeTracker) FeedLine(line string) {
 	if !t.inBlockComment && strings.HasPrefix(trimmed, "#") {
 		t.inPreprocessor = strings.HasSuffix(trimmed, "\\")
 		t.headerBuf.Reset()
+		// Track #if 0 ... #else / #endif dead-code blocks
+		pp := strings.TrimSpace(strings.TrimPrefix(trimmed, "#"))
+		switch {
+		case strings.HasPrefix(pp, "if 0") || strings.HasPrefix(pp, "if (0)"):
+			t.deadIfStack = append(t.deadIfStack, true)
+		case strings.HasPrefix(pp, "if ") || strings.HasPrefix(pp, "ifdef ") || strings.HasPrefix(pp, "ifndef "):
+			t.deadIfStack = append(t.deadIfStack, false)
+		case strings.HasPrefix(pp, "else"):
+			if len(t.deadIfStack) > 0 {
+				t.deadIfStack[len(t.deadIfStack)-1] = !t.deadIfStack[len(t.deadIfStack)-1]
+			}
+		case strings.HasPrefix(pp, "endif"):
+			if len(t.deadIfStack) > 0 {
+				t.deadIfStack = t.deadIfStack[:len(t.deadIfStack)-1]
+			}
+		}
+		return
+	}
+	if t.IsDeadCode() {
 		return
 	}
 
@@ -267,6 +296,25 @@ func extractCppFuncName(header string) string {
 	name := strings.ReplaceAll(strings.TrimSpace(m[1]), " ", "")
 	if name == "" || reControlKw.MatchString(name) {
 		return ""
+	}
+	// Handle macro-generated function definitions like DEFINE_HANDLER(WriteChunk) { ... }
+	if strings.ToUpper(name) == name && strings.Contains(name, "_") {
+		closeIdx := strings.LastIndexByte(header, ')')
+		if closeIdx > openIdx {
+			inner := strings.TrimSpace(header[openIdx+1 : closeIdx])
+			parts := strings.Split(inner, ",")
+			if len(parts) == 1 {
+				if id := strings.TrimSpace(parts[0]); id != "" && !strings.ContainsAny(id, " \"'") {
+					return id
+				}
+			} else if len(parts) >= 2 {
+				cls := strings.TrimSpace(parts[0])
+				fn := strings.TrimSpace(parts[1])
+				if cls != "" && fn != "" && !strings.ContainsAny(cls+fn, " \"'") {
+					return cls + "::" + fn
+				}
+			}
+		}
 	}
 	return name
 }

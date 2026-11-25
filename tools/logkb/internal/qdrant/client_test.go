@@ -3,8 +3,10 @@ package qdrant_test
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -173,5 +175,39 @@ func TestHTTPClientActivateAlias_UsesCollectionsAliasesEndpoint(t *testing.T) {
 	}
 	if len(postPaths) != 2 || postPaths[0] != "/collections/aliases" || postPaths[1] != "/collections/aliases" {
 		t.Fatalf("expected POST /collections/aliases, got %v", postPaths)
+	}
+}
+
+func TestHTTPClient_QueryVectorsFilteredAndScroll(t *testing.T) {
+	var seenSearchFilter bool
+	var seenScroll bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/collections/c1/points/search":
+			raw, _ := io.ReadAll(r.Body)
+			if strings.Contains(string(raw), `"filter"`) && strings.Contains(string(raw), `"storage-engine"`) {
+				seenSearchFilter = true
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"result":[{"id":"p1","score":0.95,"payload":{"card_id":"card-1","repo_id":"storage-engine"}}]}`))
+		case "/collections/c1/points/scroll":
+			seenScroll = true
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"result":{"points":[{"id":"p1","payload":{"card_id":"card-1","search_text":"disk full"}}]}}`))
+		default:
+			http.Error(w, "not found", http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := qdrant.NewHTTPClient(srv.URL, "k", 5*time.Second)
+	pts, err := client.QueryVectorsFiltered(context.Background(), "c1", "log_dense", []float32{1, 0}, 5, map[string]string{"repo_id": "storage-engine"})
+	if err != nil || len(pts) != 1 || !seenSearchFilter {
+		t.Fatalf("QueryVectorsFiltered failed: err=%v len=%d seenFilter=%v", err, len(pts), seenSearchFilter)
+	}
+
+	sPts, err := client.ScrollByPayload(context.Background(), "c1", map[string]string{"repo_id": "storage-engine"}, 10)
+	if err != nil || len(sPts) != 1 || !seenScroll {
+		t.Fatalf("ScrollByPayload failed: err=%v len=%d seenScroll=%v", err, len(sPts), seenScroll)
 	}
 }

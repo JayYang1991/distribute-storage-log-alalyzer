@@ -163,3 +163,24 @@ func TestHTTPClient_ExplicitStreamTrue_SSE(t *testing.T) {
 		t.Errorf("unexpected stream response or usage: resp=%+v usage=%+v", resp, usage)
 	}
 }
+
+func TestValidateAnalysisResponseWithContext(t *testing.T) {
+	validIDs := map[string]bool{"ev-1": true}
+	badMacroFn := &llm.AnalysisResponse{
+		DirectTrigger: card.DirectTrigger{
+			Text:        "Triggered inside function LOG_ERR when rc < 0",
+			EvidenceIDs: []string{"ev-1"},
+		},
+	}
+	if err := llm.ValidateAnalysisResponseWithContext(badMacroFn, validIDs, []string{"LOG_ERR"}, "WriteBlock"); err == nil {
+		t.Errorf("expected hallucination error when macro LOG_ERR is misidentified as function")
+	}
+
+	emptyStep := &llm.AnalysisResponse{
+		DirectTrigger: card.DirectTrigger{Text: "rc < 0", EvidenceIDs: []string{"ev-1"}},
+		Verification:  []card.VerificationStep{{StepID: "s1", Description: ""}},
+	}
+	if err := llm.ValidateAnalysisResponseWithContext(emptyStep, validIDs, nil, "WriteBlock"); err == nil {
+		t.Errorf("expected error for empty verification step description")
+	}
+}
