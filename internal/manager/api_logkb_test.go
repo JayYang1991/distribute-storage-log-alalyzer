@@ -374,3 +374,67 @@ func TestSquadSearchDiagnosticKnowledgeComponentScoping(t *testing.T) {
 		t.Fatalf("expected only c-osd-1 for member-osd, got %+v", out)
 	}
 }
+
+func TestManagerLogKBMacroPrefixSearch(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	h := s.Handler()
+	token := "admin-token"
+
+	tarData := buildTestLogKBTarGz(t, "gen-macro", []map[string]any{{
+		"card_id":        "c-macro-1",
+		"module":         "osd",
+		"symbol":         "storage::Engine::WriteBlock",
+		"symbol_aliases": []string{"Engine::WriteBlock", "WriteBlock"},
+		"log": map[string]any{
+			"raw_format":  "write block %lu failed, rc=%d",
+			"error_codes": []string{"ERR_DISK_FULL"},
+			"template_parts": []map[string]string{
+				{"type": "literal", "value": "write block "},
+				{"type": "placeholder", "value": "%lu"},
+				{"type": "literal", "value": " failed, rc="},
+				{"type": "placeholder", "value": "%d"},
+			},
+		},
+		"direct_trigger":   map[string]string{"text": "disk full"},
+		"candidate_causes": []map[string]string{{"description": "disk space exhausted"}},
+	}}, []map[string]any{{
+		"point_id": "p-macro-1", "card_id": "c-macro-1", "vectors": map[string][]float32{"log_dense": {1, 0, 0}},
+	}}, false)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	part, _ := mw.CreateFormFile("file", "macro.tar.gz")
+	_, _ = part.Write(tarData)
+	_ = mw.WriteField("name", "Macro KB")
+	_ = mw.WriteField("components", "osd")
+	_ = mw.Close()
+
+	upReq := httptest.NewRequest(http.MethodPost, "/api/logkb/bundles/upload", &body)
+	upReq.Header.Set("Authorization", "Bearer "+token)
+	upReq.Header.Set("Content-Type", mw.FormDataContentType())
+	upRec := httptest.NewRecorder()
+	h.ServeHTTP(upRec, upReq)
+	if upRec.Code != http.StatusOK {
+		t.Fatalf("upload failed: %d %s", upRec.Code, upRec.Body.String())
+	}
+
+	searchBody, _ := json.Marshal(map[string]any{
+		"query":     "[WriteBlock:142][tid:10293] write block 4096 failed, rc=-5",
+		"component": "osd",
+		"top_k":     5,
+	})
+	sReq := httptest.NewRequest(http.MethodPost, "/api/logkb/search", bytes.NewReader(searchBody))
+	sReq.Header.Set("Authorization", "Bearer "+token)
+	sRec := httptest.NewRecorder()
+	h.ServeHTTP(sRec, sReq)
+	if sRec.Code != http.StatusOK {
+		t.Fatalf("search failed: %d", sRec.Code)
+	}
+	var resp struct {
+		Hits []model.LogKBSearchHit `json:"hits"`
+	}
+	_ = json.Unmarshal(sRec.Body.Bytes(), &resp)
+	if len(resp.Hits) == 0 || resp.Hits[0].CardID != "c-macro-1" {
+		t.Fatalf("expected c-macro-1 hit for macro-prefixed query, got %+v", resp.Hits)
+	}
+}

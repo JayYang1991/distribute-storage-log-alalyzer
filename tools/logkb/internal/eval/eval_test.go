@@ -140,3 +140,70 @@ func TestRunEvaluation_DegradedEmbeddingMetrics(t *testing.T) {
 		t.Errorf("expected RecallAt1 == 1.0 via lexical fallback, got %f", report.RecallAt1)
 	}
 }
+
+func TestRunEvaluation_MacroPartialAndErrorCode(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+	collName := "eval_macro_coll"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	cardDisk := "c1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0"
+	cardNet := "d1b2c3d4e5f67890123456789abcdef0123456789abcdef0123456789abcdef0"
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{
+		{
+			ID:     "pt-disk",
+			Vector: map[string][]float32{"log_dense": {1, 0, 0, 0}, "cause_dense": {1, 0, 0, 0}},
+			Payload: map[string]interface{}{
+				"card_id":     cardDisk,
+				"search_text": "disk full: free_bytes= required=",
+				"card": map[string]interface{}{
+					"card_id":        cardDisk,
+					"symbol":         "storage::Engine::WriteBlock",
+					"symbol_aliases": []string{"Engine::WriteBlock", "WriteBlock"},
+					"log": map[string]interface{}{
+						"raw_format":     "disk full: free_bytes=%lu required=%lu",
+						"error_codes":    []string{"ERR_DISK_FULL"},
+						"anchor_phrases": []string{"disk full: free_bytes=", "required="},
+					},
+				},
+			},
+		},
+		{
+			ID:     "pt-net",
+			Vector: map[string][]float32{"log_dense": {1, 0, 0, 0}, "cause_dense": {1, 0, 0, 0}},
+			Payload: map[string]interface{}{
+				"card_id":     cardNet,
+				"search_text": "replica rpc timeout",
+				"card": map[string]interface{}{
+					"card_id":        cardNet,
+					"symbol":         "rpc::Client::Send",
+					"symbol_aliases": []string{"Client::Send", "Send"},
+					"log": map[string]interface{}{
+						"raw_format":     "replica rpc timeout peer=%s",
+						"error_codes":    []string{"ETIMEDOUT"},
+						"anchor_phrases": []string{"replica rpc timeout"},
+					},
+				},
+			},
+		},
+	})
+
+	dsPath := filepath.Join(t.TempDir(), "macro_ds.jsonl")
+	dsContent := `{"log_text": "[WriteBlock:142][tid:10293] disk full: free_bytes=1024 required=4096", "expected_card_id": "` + cardDisk + `", "module": "storage"}
+{"log_text": "disk full: free_bytes", "expected_card_id": "` + cardDisk + `", "module": "storage"}
+{"log_text": "write failed ERR_DISK_FULL", "expected_card_id": "` + cardDisk + `", "module": "storage"}
+{"log_text": "[Send:88][tid:2048] replica rpc timeout peer=node-2 ETIMEDOUT", "expected_card_id": "` + cardNet + `", "module": "rpc"}
+`
+	if err := os.WriteFile(dsPath, []byte(dsContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "p-eval", "gen-eval")
+	report, err := eval.RunEvaluation(context.Background(), engine, collName, dsPath)
+	if err != nil {
+		t.Fatalf("eval failed: %v", err)
+	}
+	if report.RecallAt1 != 1.0 || report.MRR != 1.0 {
+		t.Errorf("expected RecallAt1=1.0 and MRR=1.0 on macro/partial/error-code benchmark, got Recall@1=%f MRR=%f", report.RecallAt1, report.MRR)
+	}
+}

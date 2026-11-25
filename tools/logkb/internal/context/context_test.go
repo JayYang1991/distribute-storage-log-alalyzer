@@ -192,3 +192,43 @@ func TestBuildContextBundle_CppBranchAndCrossFileErrorCode(t *testing.T) {
 		t.Errorf("expected cross-file error_code_definition evidence for ERR_DISK_FULL from engine.h, got %+v", b.Evidence)
 	}
 }
+
+func TestBuildContextBundle_NonGoCalleeLookup(t *testing.T) {
+	tmpDir := t.TempDir()
+	helperCode := `int validate_block(int sz) {
+    return sz > 0 ? 0 : -1;
+}
+`
+	callerCode := `int WriteBlock(int sz) {
+    if (validate_block(sz) < 0) {
+        STORAGE_LOG(ERROR, "invalid block size %d", sz);
+    }
+    return 0;
+}
+`
+	if err := os.WriteFile(filepath.Join(tmpDir, "helper.cpp"), []byte(helperCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	callerPath := filepath.Join(tmpDir, "writer.cpp")
+	if err := os.WriteFile(callerPath, []byte(callerCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "writer.cpp", callerPath)
+	if err != nil || len(sites) != 1 {
+		t.Fatalf("expected 1 site, err=%v len=%d", err, len(sites))
+	}
+	b, err := context.BuildContextBundle(sites[0], tmpDir, context.DefaultBuilderOptions())
+	if err != nil {
+		t.Fatalf("BuildContextBundle failed: %v", err)
+	}
+	foundCallee := false
+	for _, ev := range b.Evidence {
+		if ev.EvidenceType == "callee_function" && ev.Symbol == "validate_block" {
+			foundCallee = true
+		}
+	}
+	if !foundCallee {
+		t.Errorf("expected non-Go callee_function 'validate_block' in Evidence, got %+v", b.Evidence)
+	}
+}

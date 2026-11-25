@@ -636,29 +636,46 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 					continue
 				}
 
-				if rErr := budgetMgr.Reserve(ctxBundle.EstimatedTokens); rErr != nil {
-					store.PutTask(&state.TaskItem{
-						SiteKey:      siteKey,
-						Status:       state.StatusQuarantined,
-						ErrorMessage: rErr.Error(),
-					})
-					atomic.AddInt64(&quarantinedCount, 1)
-					continue
+				evHash, _ := card.ComputeEvidenceHash(ctxBundle.Evidence)
+				cacheKey := pipeline.SemanticAnalysisCacheKey(evHash, promptVersion, cfg.Analysis.Model)
+
+				var analysis *llm.AnalysisResponse
+				var usage *llm.UsageInfo
+				var aErr error
+				cacheHit := false
+				if cachedRaw, ok := store.GetAnalysisCache(cacheKey); ok {
+					var cachedResp llm.AnalysisResponse
+					if uErr := json.Unmarshal(cachedRaw, &cachedResp); uErr == nil {
+						analysis = &cachedResp
+						cacheHit = true
+					}
 				}
 
-				userContextJSON, _ := json.Marshal(ctxBundle)
-				analysis, usage, aErr := llmClient.AnalyzeLogSite(ctx, systemPrompt, string(userContextJSON))
-				if usage != nil && usage.TotalTokens > 0 {
-					budgetMgr.Settle(ctxBundle.EstimatedTokens, usage.TotalTokens)
-				}
-				if aErr != nil {
-					store.PutTask(&state.TaskItem{
-						SiteKey:      siteKey,
-						Status:       state.StatusFailed,
-						ErrorMessage: aErr.Error(),
-					})
-					atomic.AddInt64(&failedCount, 1)
-					continue
+				if !cacheHit {
+					if rErr := budgetMgr.Reserve(ctxBundle.EstimatedTokens); rErr != nil {
+						store.PutTask(&state.TaskItem{
+							SiteKey:      siteKey,
+							Status:       state.StatusQuarantined,
+							ErrorMessage: rErr.Error(),
+						})
+						atomic.AddInt64(&quarantinedCount, 1)
+						continue
+					}
+
+					userContextJSON, _ := json.Marshal(ctxBundle)
+					analysis, usage, aErr = llmClient.AnalyzeLogSite(ctx, systemPrompt, string(userContextJSON))
+					if usage != nil && usage.TotalTokens > 0 {
+						budgetMgr.Settle(ctxBundle.EstimatedTokens, usage.TotalTokens)
+					}
+					if aErr != nil {
+						store.PutTask(&state.TaskItem{
+							SiteKey:      siteKey,
+							Status:       state.StatusFailed,
+							ErrorMessage: aErr.Error(),
+						})
+						atomic.AddInt64(&failedCount, 1)
+						continue
+					}
 				}
 
 				var validEvidenceIDs map[string]bool
@@ -668,7 +685,11 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 						validEvidenceIDs[ev.EvidenceID] = true
 					}
 				}
-				if vErr := llm.ValidateAnalysisResponse(analysis, validEvidenceIDs); vErr != nil {
+				var macroNames []string
+				if s.MacroName != "" {
+					macroNames = append(macroNames, s.MacroName)
+				}
+				if vErr := llm.ValidateAnalysisResponseWithContext(analysis, validEvidenceIDs, macroNames, s.Symbol); vErr != nil {
 					store.PutTask(&state.TaskItem{
 						SiteKey:      siteKey,
 						Status:       state.StatusFailed,
@@ -677,8 +698,12 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 					atomic.AddInt64(&failedCount, 1)
 					continue
 				}
+				if !cacheHit {
+					if rawResp, mErr := json.Marshal(analysis); mErr == nil {
+						_ = store.PutAnalysisCache(cacheKey, rawResp)
+					}
+				}
 
-				evHash, _ := card.ComputeEvidenceHash(ctxBundle.Evidence)
 				cardID := card.ComputeCardID(siteKey, evHash, analysisProfileFP, card.CardSchemaVersion)
 				templateID := card.ComputeTemplateID(s.Language, s.RawFormat)
 

@@ -210,4 +210,9 @@ func TestHTTPClient_QueryVectorsFilteredAndScroll(t *testing.T) {
 	if err != nil || len(sPts) != 1 || !seenScroll {
 		t.Fatalf("ScrollByPayload failed: err=%v len=%d seenScroll=%v", err, len(sPts), seenScroll)
 	}
+
+	tPts, err := client.ScrollByTextQuery(context.Background(), "c1", "disk full", map[string]string{"repo_id": "storage-engine"}, 50)
+	if err != nil || len(tPts) != 1 {
+		t.Fatalf("ScrollByTextQuery failed: err=%v len=%d", err, len(tPts))
+	}
 }

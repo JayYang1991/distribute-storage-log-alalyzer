@@ -236,11 +236,16 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		var points []qdrant.ScoredPoint
 		filters := buildSearchFilters(input)
 		if fq, ok := e.qdrantClient.(qdrant.FilteredQueryClient); ok {
-			if pts, sErr := fq.ScrollByPayload(ctx, collectionName, filters, 100); sErr == nil {
+			if pts, sErr := fq.ScrollByTextQuery(ctx, collectionName, queryText, filters, 200); sErr == nil {
 				points = pts
 			}
+			if len(points) == 0 {
+				if pts, sErr := fq.ScrollByPayload(ctx, collectionName, filters, 500); sErr == nil {
+					points = pts
+				}
+			}
 			if len(points) == 0 && len(filters) > 0 {
-				if pts, sErr := fq.ScrollByPayload(ctx, collectionName, nil, 100); sErr == nil {
+				if pts, sErr := fq.ScrollByPayload(ctx, collectionName, nil, 500); sErr == nil {
 					points = pts
 				}
 			}

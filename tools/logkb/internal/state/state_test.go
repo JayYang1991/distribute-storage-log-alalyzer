@@ -203,3 +203,25 @@ func TestStateStore_LegacyTasksJSONMigration(t *testing.T) {
 		t.Fatalf("expected legacy succeeded task vectors preserved, got %+v", t2)
 	}
 }
+
+func TestStore_AnalysisCachePersistence(t *testing.T) {
+	tmpDir := t.TempDir()
+	st, err := state.OpenStore(tmpDir, "run-cache")
+	if err != nil {
+		t.Fatalf("OpenStore failed: %v", err)
+	}
+	key := "cache-key-abc"
+	val := json.RawMessage(`{"direct_trigger":{"text":"rc != 0","evidence_ids":["ev-1"]}}`)
+	if err := st.PutAnalysisCache(key, val); err != nil {
+		t.Fatalf("PutAnalysisCache failed: %v", err)
+	}
+
+	st2, err := state.OpenStore(tmpDir, "run-cache")
+	if err != nil {
+		t.Fatalf("reopen OpenStore failed: %v", err)
+	}
+	got, ok := st2.GetAnalysisCache(key)
+	if !ok || string(got) != string(val) {
+		t.Fatalf("expected persisted analysis cache %s, got ok=%v val=%s", string(val), ok, string(got))
+	}
+}

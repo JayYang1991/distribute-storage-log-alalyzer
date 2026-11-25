@@ -33,6 +33,7 @@ type Client interface {
 type FilteredQueryClient interface {
 	QueryVectorsFiltered(ctx context.Context, collectionName, vectorName string, vector []float32, topK int, filters map[string]string) ([]ScoredPoint, error)
 	ScrollByPayload(ctx context.Context, collectionName string, filters map[string]string, limit int) ([]ScoredPoint, error)
+	ScrollByTextQuery(ctx context.Context, collectionName, textQuery string, filters map[string]string, limit int) ([]ScoredPoint, error)
 }
 
 type PointRecord struct {
@@ -110,22 +111,27 @@ func (c *HTTPClient) CreateStagingCollection(ctx context.Context, collectionName
 func (c *HTTPClient) CreatePayloadIndexes(ctx context.Context, collectionName string) error {
 	fields := []string{"repo_id", "source_commit", "template_id", "module", "level", "parse_quality"}
 	for _, field := range fields {
-		url := fmt.Sprintf("%s/collections/%s/index", c.BaseURL, collectionName)
-		body, _ := json.Marshal(map[string]interface{}{
-			"field_name":   field,
-			"field_schema": "keyword",
-		})
-		req, _ := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
-		req.Header.Set("Content-Type", "application/json")
-		if c.APIKey != "" {
-			req.Header.Set("api-key", c.APIKey)
-		}
-		resp, err := c.HTTPClient.Do(req)
-		if err == nil {
-			resp.Body.Close()
-		}
+		c.createFieldIndex(ctx, collectionName, field, "keyword")
 	}
+	c.createFieldIndex(ctx, collectionName, "search_text", "text")
 	return nil
+}
+
+func (c *HTTPClient) createFieldIndex(ctx context.Context, collectionName, field, schema string) {
+	url := fmt.Sprintf("%s/collections/%s/index", c.BaseURL, collectionName)
+	body, _ := json.Marshal(map[string]interface{}{
+		"field_name":   field,
+		"field_schema": schema,
+	})
+	req, _ := http.NewRequestWithContext(ctx, "PUT", url, bytes.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+	resp, err := c.HTTPClient.Do(req)
+	if err == nil {
+		resp.Body.Close()
+	}
 }
 
 func (c *HTTPClient) UpsertBatch(ctx context.Context, collectionName string, points []PointRecord) error {
@@ -352,6 +358,67 @@ func (c *HTTPClient) ScrollByPayload(ctx context.Context, collectionName string,
 	return scrollResp.Result.Points, nil
 }
 
+func (c *HTTPClient) ScrollByTextQuery(ctx context.Context, collectionName, textQuery string, filters map[string]string, limit int) ([]ScoredPoint, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	var must []map[string]interface{}
+	for k, v := range filters {
+		if v == "" {
+			continue
+		}
+		must = append(must, map[string]interface{}{
+			"key":   k,
+			"match": map[string]interface{}{"value": v},
+		})
+	}
+	if strings.TrimSpace(textQuery) != "" {
+		must = append(must, map[string]interface{}{
+			"key":   "search_text",
+			"match": map[string]interface{}{"text": strings.TrimSpace(textQuery)},
+		})
+	}
+	payload := map[string]interface{}{
+		"limit":        limit,
+		"with_payload": true,
+	}
+	if len(must) > 0 {
+		payload["filter"] = map[string]interface{}{"must": must}
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s/points/scroll", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("text scroll failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	var scrollResp struct {
+		Result struct {
+			Points []ScoredPoint `json:"points"`
+		} `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&scrollResp); err != nil {
+		return nil, err
+	}
+	return scrollResp.Result.Points, nil
+}
+
 // MockClient is an in-memory mock implementation of Qdrant client for offline testing.
 type MockClient struct {
 	Collections map[string][]PointRecord
@@ -461,6 +528,39 @@ func (m *MockClient) ScrollByPayload(ctx context.Context, collectionName string,
 		out = append(out, ScoredPoint{
 			ID:      p.ID,
 			Score:   0.5,
+			Payload: p.Payload,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out, nil
+}
+
+func (m *MockClient) ScrollByTextQuery(ctx context.Context, collectionName, textQuery string, filters map[string]string, limit int) ([]ScoredPoint, error) {
+	points, ok := m.Collections[collectionName]
+	if !ok {
+		return nil, ErrCollectionNotFound
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	qLower := strings.ToLower(strings.TrimSpace(textQuery))
+	var out []ScoredPoint
+	for _, p := range points {
+		if !matchesMockFilters(p.Payload, filters) {
+			continue
+		}
+		if qLower != "" {
+			sText, _ := p.Payload["search_text"].(string)
+			sLower := strings.ToLower(sText)
+			if sLower != "" && !strings.Contains(sLower, qLower) && !strings.Contains(qLower, sLower) {
+				continue
+			}
+		}
+		out = append(out, ScoredPoint{
+			ID:      p.ID,
+			Score:   0.6,
 			Payload: p.Payload,
 		})
 		if len(out) >= limit {

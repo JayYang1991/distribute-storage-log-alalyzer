@@ -78,7 +78,9 @@ type Store struct {
 	stateDir      string
 	runID         string
 	logPath       string
+	cachePath     string
 	index         map[string]taskIndexEntry
+	analysisCache map[string]json.RawMessage
 	fileSize      int64
 	pendingBuf    bytes.Buffer
 	metadata      *RunMetadata
@@ -93,11 +95,14 @@ func OpenStore(workspace, runID string) (*Store, error) {
 	}
 
 	s := &Store{
-		stateDir: stateDir,
-		runID:    runID,
-		logPath:  filepath.Join(stateDir, "tasks.jsonl"),
-		index:    make(map[string]taskIndexEntry),
+		stateDir:      stateDir,
+		runID:         runID,
+		logPath:       filepath.Join(stateDir, "tasks.jsonl"),
+		cachePath:     filepath.Join(stateDir, "analysis_cache.jsonl"),
+		index:         make(map[string]taskIndexEntry),
+		analysisCache: make(map[string]json.RawMessage),
 	}
+	_ = s.loadAnalysisCache()
 
 	if _, err := os.Stat(s.logPath); err == nil {
 		if err := s.loadJSONLIndex(); err != nil {
@@ -247,6 +252,62 @@ func (s *Store) flushLocked() error {
 	s.fileSize += int64(n)
 	s.pendingBuf.Reset()
 	return nil
+}
+
+func (s *Store) loadAnalysisCache() error {
+	f, err := os.Open(s.cachePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
+	for sc.Scan() {
+		var rec struct {
+			Key   string          `json:"key"`
+			Value json.RawMessage `json:"value"`
+		}
+		if err := json.Unmarshal(sc.Bytes(), &rec); err == nil && rec.Key != "" && len(rec.Value) > 0 {
+			s.analysisCache[rec.Key] = rec.Value
+		}
+	}
+	return sc.Err()
+}
+
+// GetAnalysisCache retrieves a cached LLM analysis JSON payload by SemanticAnalysisCacheKey.
+func (s *Store) GetAnalysisCache(cacheKey string) (json.RawMessage, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.analysisCache[cacheKey]
+	return v, ok
+}
+
+// PutAnalysisCache persists a validated LLM analysis JSON payload keyed by SemanticAnalysisCacheKey.
+func (s *Store) PutAnalysisCache(cacheKey string, val json.RawMessage) error {
+	if cacheKey == "" || len(val) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.analysisCache[cacheKey] = val
+	f, err := os.OpenFile(s.cachePath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	rec := struct {
+		Key   string          `json:"key"`
+		Value json.RawMessage `json:"value"`
+	}{Key: cacheKey, Value: val}
+	b, err := json.Marshal(rec)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	return err
 }
 
 // SaveCheckpoint flushes buffered task records and metadata to disk.

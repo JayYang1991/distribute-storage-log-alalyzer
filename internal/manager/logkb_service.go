@@ -47,14 +47,17 @@ type logkbRawCard struct {
 	ProductVersions []string `json:"product_versions,omitempty"`
 	Module          string   `json:"module"`
 	Symbol          string   `json:"symbol"`
+	SymbolAliases   []string `json:"symbol_aliases,omitempty"`
 	SourceLocation  struct {
 		File      string `json:"file"`
 		StartLine int    `json:"start_line"`
 		EndLine   int    `json:"end_line"`
 	} `json:"source_location"`
 	Log struct {
-		RawFormat     string `json:"raw_format"`
-		Level         string `json:"level"`
+		RawFormat     string   `json:"raw_format"`
+		Level         string   `json:"level"`
+		ErrorCodes    []string `json:"error_codes,omitempty"`
+		AnchorPhrases []string `json:"anchor_phrases,omitempty"`
 		TemplateParts []struct {
 			Type  string `json:"type"`
 			Value string `json:"value"`
@@ -500,7 +503,7 @@ func (s *Server) searchLogKBBundles(ctx context.Context, query, component string
 		return nil
 	}
 
-	qTrim := strings.TrimSpace(query)
+	qTrim, extractedFunc, _ := stripLogKBRuntimePrefix(query)
 	qLower := strings.ToLower(qTrim)
 	tokens := tokenizeLogKBQuery(qTrim)
 	dimVecCache := make(map[int][]float32)
@@ -547,6 +550,20 @@ func (s *Server) searchLogKBBundles(ctx context.Context, query, component string
 				if strings.Contains(c.searchable, qLower) {
 					lexScore += 3.0
 					matched["exact_substring"] = true
+				} else if rfLower := strings.ToLower(strings.TrimSpace(c.raw.Log.RawFormat)); rfLower != "" && len(qLower) >= 6 && strings.Contains(rfLower, qLower) {
+					lexScore += 2.5
+					matched["partial_substring"] = true
+				}
+				if extractedFunc != "" && managerCardMatchesSymbol(c.raw, extractedFunc) {
+					lexScore += 2.5
+					matched["symbol"] = true
+				}
+				for _, ec := range c.raw.Log.ErrorCodes {
+					if ec != "" && strings.Contains(qLower, strings.ToLower(ec)) {
+						lexScore += 2.0
+						matched["error_code"] = true
+						break
+					}
 				}
 				if len(tokens) > 0 {
 					hits := 0
@@ -743,4 +760,62 @@ func aggregateLogKBScopeCandidates(hits []model.LogKBSearchHit) []model.LogKBSco
 		return out[i].Component < out[j].Component
 	})
 	return out
+}
+
+var (
+	reMgrBracketTok = regexp.MustCompile(`^\[([^\]]+)\]\s*`)
+	reMgrFuncLine   = regexp.MustCompile(`^([A-Za-z_~][A-Za-z0-9_~]*(?:::[A-Za-z_~][A-Za-z0-9_~]*)*)(?::\d+)?$`)
+	reMgrTidTok     = regexp.MustCompile(`(?i)^(?:tid|thread|thr)[:=]\s*([A-Za-z0-9_-]+)$`)
+)
+
+func stripLogKBRuntimePrefix(raw string) (cleanBody, funcName, tid string) {
+	s := strings.TrimSpace(raw)
+	for i := 0; i < 6; i++ {
+		m := reMgrBracketTok.FindStringSubmatchIndex(s)
+		if len(m) < 4 {
+			break
+		}
+		tok := strings.TrimSpace(s[m[2]:m[3]])
+		u := strings.ToUpper(tok)
+		consumed := false
+		switch {
+		case u == "ERR" || u == "ERROR" || u == "WARN" || u == "WARNING" || u == "INFO" || u == "DEBUG" || u == "FATAL":
+			consumed = true
+		case reMgrTidTok.MatchString(tok):
+			if tm := reMgrTidTok.FindStringSubmatch(tok); len(tm) > 1 {
+				tid = tm[1]
+				consumed = true
+			}
+		case funcName == "" && reMgrFuncLine.MatchString(tok):
+			if fm := reMgrFuncLine.FindStringSubmatch(tok); len(fm) > 1 {
+				funcName = fm[1]
+				consumed = true
+			}
+		}
+		if !consumed {
+			break
+		}
+		s = strings.TrimSpace(s[m[1]:])
+	}
+	if s == "" {
+		s = strings.TrimSpace(raw)
+	}
+	return s, funcName, tid
+}
+
+func managerCardMatchesSymbol(c logkbRawCard, fn string) bool {
+	fl := strings.ToLower(strings.TrimSpace(fn))
+	if fl == "" {
+		return false
+	}
+	sl := strings.ToLower(c.Symbol)
+	if sl == fl || strings.HasSuffix(sl, "::"+fl) || strings.HasSuffix(sl, "."+fl) {
+		return true
+	}
+	for _, a := range c.SymbolAliases {
+		if strings.ToLower(a) == fl {
+			return true
+		}
+	}
+	return false
 }

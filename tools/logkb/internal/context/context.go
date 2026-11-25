@@ -297,6 +297,11 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 		attachErrorCodeDefinitions(bundle, site, repoRoot, evID1)
 	}
 
+	// 4. Non-Go callee function lookup (same file or same directory)
+	if site.Language != "go" && repoRoot != "" {
+		attachNonGoCalleeFunctions(bundle, site, lines, fnStart, repoRoot, evID1)
+	}
+
 	// Token estimation: approx 1 token per 4 chars
 	totalChars := 0
 	for _, ev := range bundle.Evidence {
@@ -519,6 +524,107 @@ func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, rep
 						RelationType:   "uses_constant",
 						Description:    fmt.Sprintf("Uses error code %s defined in %s:%d", code, relFile, li+1),
 					})
+					break
+				}
+			}
+		}
+	}
+}
+
+var reNonGoCallIdent = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+
+func attachNonGoCalleeFunctions(bundle *ContextBundle, site extract.LogSite, siteLines []string, fnStart int, repoRoot, targetEvID string) {
+	if fnStart < 1 {
+		fnStart = 1
+	}
+	end := site.StartLine - 1
+	if end >= len(siteLines) {
+		end = len(siteLines) - 1
+	}
+	if end < fnStart-1 {
+		return
+	}
+
+	skip := map[string]bool{
+		"if": true, "for": true, "while": true, "switch": true, "catch": true,
+		"return": true, "sizeof": true, site.MacroName: true, site.Symbol: true,
+	}
+	callees := make(map[string]bool)
+	for i := fnStart - 1; i <= end; i++ {
+		for _, m := range reNonGoCallIdent.FindAllStringSubmatch(siteLines[i], -1) {
+			name := m[1]
+			if !skip[name] && len(name) >= 3 {
+				callees[name] = true
+			}
+		}
+	}
+	if len(callees) == 0 {
+		return
+	}
+
+	dir := filepath.Join(repoRoot, filepath.Dir(site.Path))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	attached := 0
+	for _, ent := range entries {
+		if ent.IsDir() || attached >= 3 {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(ent.Name()))
+		switch ext {
+		case ".cpp", ".cc", ".c", ".h", ".hpp", ".rs", ".java", ".py":
+		default:
+			continue
+		}
+		p := filepath.Join(dir, ent.Name())
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		fLines := strings.Split(string(data), "\n")
+		relFile := filepath.ToSlash(filepath.Join(filepath.Dir(site.Path), ent.Name()))
+		for callee := range callees {
+			if attached >= 3 {
+				break
+			}
+			pat := regexp.MustCompile(`^\s*(?:[A-Za-z0-9_:<>&*\[\]]+\s+)+` + regexp.QuoteMeta(callee) + `\s*\([^;]*\)\s*(?:const|noexcept|override)?\s*\{`)
+			for li, l := range fLines {
+				if pat.MatchString(l) {
+					_, endL, ok := findBraceFuncBounds(fLines, li+1)
+					if !ok || endL <= li {
+						endL = li + 10
+						if endL > len(fLines) {
+							endL = len(fLines)
+						}
+					}
+					snip := strings.Join(fLines[li:endL], "\n")
+					if len(snip) > card.MaxSnippetBytes {
+						snip = snip[:card.MaxSnippetBytes]
+					}
+					h := sha256.Sum256([]byte(snip))
+					evID := fmt.Sprintf("ev-callee-%s-%d", callee, li+1)
+					bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+						EvidenceID:   evID,
+						RepoID:       site.RepoID,
+						Commit:       site.Commit,
+						Path:         relFile,
+						Symbol:       callee,
+						LineStart:    li + 1,
+						LineEnd:      endL,
+						Snippet:      snip,
+						SnippetSHA:   hex.EncodeToString(h[:]),
+						EvidenceType: "callee_function",
+					})
+					bundle.Edges = append(bundle.Edges, card.PropagationEdge{
+						FromEvidenceID: evID,
+						ToEvidenceID:   targetEvID,
+						RelationType:   "calls",
+						Description:    fmt.Sprintf("Callee [%s] in %s:%d invoked before log site", callee, relFile, li+1),
+					})
+					delete(callees, callee)
+					attached++
 					break
 				}
 			}

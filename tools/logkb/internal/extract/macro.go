@@ -1,7 +1,10 @@
 package extract
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"regexp"
 	"strings"
 )
@@ -278,6 +281,58 @@ func mergeUniqueStrings(a, b []string) []string {
 		}
 	}
 	return out
+}
+
+// ExpandWithCompileCommands optionally preprocesses a C/C++ file using clang -E when
+// compile_commands.json and clang are available on the host, returning ("", false) otherwise.
+func ExpandWithCompileCommands(repoRoot, filePath string) (string, bool) {
+	if repoRoot == "" || filePath == "" {
+		return "", false
+	}
+	ccPath := filepath.Join(repoRoot, "compile_commands.json")
+	raw, err := os.ReadFile(ccPath)
+	if err != nil {
+		return "", false
+	}
+	clangBin, err := exec.LookPath("clang")
+	if err != nil {
+		return "", false
+	}
+	var entries []struct {
+		Directory string   `json:"directory"`
+		File      string   `json:"file"`
+		Command   string   `json:"command"`
+		Arguments []string `json:"arguments"`
+	}
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return "", false
+	}
+	absTarget, _ := filepath.Abs(filePath)
+	for _, ent := range entries {
+		if ent.File == filePath || ent.File == absTarget || filepath.Base(ent.File) == filepath.Base(filePath) {
+			args := []string{"-E", "-P"}
+			srcArgs := ent.Arguments
+			if len(srcArgs) == 0 && ent.Command != "" {
+				srcArgs = strings.Fields(ent.Command)
+			}
+			for _, a := range srcArgs {
+				if strings.HasPrefix(a, "-I") || strings.HasPrefix(a, "-D") || strings.HasPrefix(a, "-std=") {
+					args = append(args, a)
+				}
+			}
+			args = append(args, filePath)
+			cmd := exec.Command(clangBin, args...)
+			if ent.Directory != "" {
+				cmd.Dir = ent.Directory
+			}
+			out, err := cmd.Output()
+			if err != nil {
+				return "", false
+			}
+			return string(out), true
+		}
+	}
+	return "", false
 }
 
 // Lookup returns the MacroDef for a macro name if registered.
