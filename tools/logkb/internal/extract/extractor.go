@@ -31,6 +31,8 @@ type LogSite struct {
 	MacroName        string              `json:"macro_name,omitempty"`
 	InjectedFields   []string            `json:"injected_fields,omitempty"`
 	MacroDef         *MacroDef           `json:"macro_def,omitempty"`
+	WrapperDef       *WrapperDef         `json:"wrapper_def,omitempty"`
+	AnchorPhrases    []string            `json:"anchor_phrases,omitempty"`
 	TemplateParts    []card.TemplatePart `json:"template_parts"`
 	Parameters       []string            `json:"parameters"`
 	ErrorCodes       []string            `json:"error_codes"`
@@ -53,6 +55,7 @@ type funcRange struct {
 	symbol    string
 	startLine int
 	endLine   int
+	body      *ast.BlockStmt
 }
 
 func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]LogSite, error) {
@@ -95,18 +98,22 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 				symbol:    sym,
 				startLine: fStart,
 				endLine:   fEnd,
+				body:      fn.Body,
 			})
 		}
 	}
 
-	findEnclosingSymbol := func(line int, fallback string) string {
+	findEnclosingFunc := func(line int, fallback string) (string, *ast.BlockStmt) {
 		for _, fr := range funcRanges {
 			if line >= fr.startLine && line <= fr.endLine {
-				return fr.symbol
+				return fr.symbol, fr.body
 			}
 		}
-		return fallback
+		return fallback, nil
 	}
+
+	localWrappers := NewWrapperRegistry()
+	localWrappers.ScanContent(relPath, "go", string(content))
 
 	goRules := g.RuleSet.RulesForLanguage("go")
 	overrideBuiltin := g.RuleSet.IsOverride()
@@ -221,10 +228,22 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 			}
 
 			if isLog && len(call.Args) > 0 {
+				callLine := fset.Position(call.Pos()).Line
+				_, fnBody := findEnclosingFunc(callLine, fnName)
 				if lit, ok := call.Args[0].(*ast.BasicLit); ok && lit.Kind == token.STRING {
 					strVal, _ := strconv.Unquote(lit.Value)
 					rawFmt = strVal
 					templateParts = parsePrintfTemplate(strVal)
+				} else {
+					dynFmt, dynParts, dynParams, dynLit := ResolveGoFormatExpr(call.Args[0], fnBody, fset, content, callLine)
+					if dynFmt != "" {
+						rawFmt = dynFmt
+						templateParts = dynParts
+						params = append(params, dynParams...)
+						if !dynLit {
+							parseQuality = "partial_ast"
+						}
+					}
 				}
 				for i := 1; i < len(call.Args); i++ {
 					argPos := fset.Position(call.Args[i].Pos())
@@ -236,7 +255,7 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 			}
 		}
 
-		if !isLog {
+		if !isLog || rawFmt == "" {
 			return true
 		}
 
@@ -252,9 +271,23 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 		if snipEnd > len(lines) {
 			snipEnd = len(lines)
 		}
-		snippet := strings.Join(lines[snipStart-1:snipEnd], "\n")
+		snippetLines := lines[snipStart-1 : snipEnd]
+		snippet := strings.Join(snippetLines, "\n")
 
-		enclosingSymbol := findEnclosingSymbol(startPos.Line, fnName)
+		enclosingSymbol, _ := findEnclosingFunc(startPos.Line, fnName)
+		var wrapperDef *WrapperDef
+		if g.RuleSet != nil && g.RuleSet.Wrappers != nil {
+			wrapperDef, _ = g.RuleSet.Wrappers.Lookup(fnName)
+		}
+		if wrapperDef == nil {
+			wrapperDef, _ = localWrappers.Lookup(fnName)
+		}
+		effFmt := ""
+		var injected []string
+		if wrapperDef != nil && rawFmt != "" {
+			effFmt = wrapperDef.PrefixFormat + rawFmt + wrapperDef.SuffixFormat
+			injected = append([]string(nil), wrapperDef.InjectedFields...)
+		}
 
 		sites = append(sites, LogSite{
 			RepoID:           repoID,
@@ -269,8 +302,13 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 			ByteEnd:          endPos.Offset,
 			Level:            level,
 			RawFormat:        rawFmt,
+			EffectiveFormat:  effFmt,
+			InjectedFields:   injected,
+			WrapperDef:       wrapperDef,
+			AnchorPhrases:    ExtractAnchorPhrases(templateParts),
 			TemplateParts:    templateParts,
 			Parameters:       params,
+			ErrorCodes:       ExtractErrorCodes(params, snippetLines),
 			StructuredFields: fields,
 			ParseQuality:     parseQuality,
 			EnclosingSnippet: snippet,
@@ -284,8 +322,9 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 
 // CppExtractor handles C/C++ log extraction using lexical scope tracking and macro expansion.
 type CppExtractor struct {
-	RuleSet *CompiledRuleSet
-	Macros  *MacroRegistry
+	RuleSet  *CompiledRuleSet
+	Macros   *MacroRegistry
+	Wrappers *WrapperRegistry
 }
 
 var (
@@ -306,13 +345,44 @@ func (c *CppExtractor) resolveMacros(relPath, content string) *MacroRegistry {
 	// Always scan the current file as well so file-local #define macros are captured.
 	localReg := NewMacroRegistry()
 	localReg.ScanContent(relPath, content)
-	if len(localReg.Macros) > 0 && reg != nil {
+	if (len(localReg.Macros) > 0 || len(localReg.StringConsts) > 0) && reg != nil {
 		merged := NewMacroRegistry()
 		for k, v := range reg.Macros {
 			merged.Macros[k] = v
 		}
+		for k, v := range reg.StringConsts {
+			merged.StringConsts[k] = v
+		}
 		for k, v := range localReg.Macros {
 			merged.Macros[k] = v
+		}
+		for k, v := range localReg.StringConsts {
+			merged.StringConsts[k] = v
+		}
+		merged.ResolveNestedMacros()
+		return merged
+	}
+	return reg
+}
+
+func (c *CppExtractor) resolveWrappers(relPath, content string) *WrapperRegistry {
+	var reg *WrapperRegistry
+	if c.Wrappers != nil {
+		reg = c.Wrappers
+	} else if c.RuleSet != nil && c.RuleSet.Wrappers != nil {
+		reg = c.RuleSet.Wrappers
+	} else {
+		reg = NewWrapperRegistry()
+	}
+	localReg := NewWrapperRegistry()
+	localReg.ScanContent(relPath, "cpp", content)
+	if len(localReg.Wrappers) > 0 {
+		merged := NewWrapperRegistry()
+		for k, v := range reg.Wrappers {
+			merged.Wrappers[k] = v
+		}
+		for k, v := range localReg.Wrappers {
+			merged.Wrappers[k] = v
 		}
 		return merged
 	}
@@ -331,6 +401,7 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 
 	tracker := &cppScopeTracker{}
 	macros := c.resolveMacros(relPath, contentStr)
+	wrappers := c.resolveWrappers(relPath, contentStr)
 	cppRules := c.RuleSet.RulesForLanguage("cpp")
 	overrideBuiltin := c.RuleSet.IsOverride()
 
@@ -446,6 +517,14 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				sym = currentFunc
 			}
 
+			winStart := idx - 2
+			if winStart < 0 {
+				winStart = 0
+			}
+			winEnd := endLineNum + 2
+			if winEnd > len(lines) {
+				winEnd = len(lines)
+			}
 			sites = append(sites, LogSite{
 				RepoID:           repoID,
 				Commit:           commit,
@@ -461,7 +540,9 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				MacroName:        macroName,
 				InjectedFields:   injected,
 				MacroDef:         mDef,
+				AnchorPhrases:    ExtractAnchorPhrases(parts),
 				TemplateParts:    parts,
+				ErrorCodes:       ExtractErrorCodes(nil, lines[winStart:winEnd]),
 				ParseQuality:     "partial_ast",
 				EnclosingSnippet: combinedLine,
 			})
@@ -476,6 +557,14 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				sym = currentFunc
 			}
 
+			winStart := idx - 2
+			if winStart < 0 {
+				winStart = 0
+			}
+			winEnd := endLineNum + 2
+			if winEnd > len(lines) {
+				winEnd = len(lines)
+			}
 			sites = append(sites, LogSite{
 				RepoID:           repoID,
 				Commit:           commit,
@@ -491,15 +580,33 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				MacroName:        "LOG_STREAM",
 				InjectedFields:   injected,
 				MacroDef:         mDef,
+				AnchorPhrases:    ExtractAnchorPhrases(parts),
 				TemplateParts:    parts,
+				ErrorCodes:       ExtractErrorCodes(nil, lines[winStart:winEnd]),
 				ParseQuality:     "lexical_only",
 				EnclosingSnippet: combinedLine,
 			})
-		} else if matched, mName, lvl, rawFmt, parts, params, mEnd, mCombined := matchKnownCppMacro(lines, idx, macros); matched {
+		} else if matched, mName, lvl, rawFmt, parts, params, mEnd, mCombined, wDef := matchKnownCppMacroOrWrapper(lines, idx, macros, wrappers); matched {
 			effFmt, injected, mDef := macros.ExpandFormat(mName, rawFmt)
+			if wDef != nil {
+				if effFmt == "" || effFmt == rawFmt {
+					effFmt = wDef.PrefixFormat + rawFmt + wDef.SuffixFormat
+				} else if wDef.PrefixFormat != "" && !strings.Contains(effFmt, wDef.PrefixFormat) {
+					effFmt = wDef.PrefixFormat + effFmt
+				}
+				injected = mergeUniqueStrings(wDef.InjectedFields, injected)
+			}
 			sym := mName
 			if currentFunc != "" {
 				sym = currentFunc
+			}
+			winStart := idx - 2
+			if winStart < 0 {
+				winStart = 0
+			}
+			winEnd := mEnd + 2
+			if winEnd > len(lines) {
+				winEnd = len(lines)
 			}
 			sites = append(sites, LogSite{
 				RepoID:           repoID,
@@ -516,8 +623,11 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				MacroName:        mName,
 				InjectedFields:   injected,
 				MacroDef:         mDef,
+				WrapperDef:       wDef,
+				AnchorPhrases:    ExtractAnchorPhrases(parts),
 				TemplateParts:    parts,
 				Parameters:       params,
+				ErrorCodes:       ExtractErrorCodes(params, lines[winStart:winEnd]),
 				ParseQuality:     "partial_ast",
 				EnclosingSnippet: mCombined,
 			})
@@ -533,16 +643,17 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 	return sites, nil
 }
 
-func matchKnownCppMacro(lines []string, idx int, macros *MacroRegistry) (matched bool, macroName, level, rawFmt string, parts []card.TemplatePart, params []string, endLine int, combined string) {
-	if macros == nil || len(macros.Macros) == 0 {
-		return false, "", "", "", nil, nil, 0, ""
-	}
+func matchKnownCppMacroOrWrapper(lines []string, idx int, macros *MacroRegistry, wrappers *WrapperRegistry) (matched bool, macroName, level, rawFmt string, parts []card.TemplatePart, params []string, endLine int, combined string, wDef *WrapperDef) {
 	line := lines[idx]
 	locs := cppCallIdentRe.FindAllStringSubmatchIndex(line, -1)
 	for _, loc := range locs {
 		name := line[loc[2]:loc[3]]
-		def, ok := macros.Lookup(name)
-		if !ok {
+		mDef, hasMacro := macros.Lookup(name)
+		var hasWrapper bool
+		if wrappers != nil {
+			wDef, hasWrapper = wrappers.Lookup(name)
+		}
+		if !hasMacro && !hasWrapper {
 			continue
 		}
 		combined, endLine = collectBalancedCallFromOffset(lines, idx, loc[1]-1, '(', ')')
@@ -553,29 +664,74 @@ func matchKnownCppMacro(lines []string, idx int, macros *MacroRegistry) (matched
 		}
 		args := splitTopLevelArgs(combined[openIdx+1 : closeIdx])
 		fmtIdx := -1
+		var dynParams []string
 		for i, a := range args {
-			if lit, ok := extractArgStringLiteral(a); ok {
+			if resolved, ok := macros.ResolveStringArg(a); ok {
 				fmtIdx = i
-				rawFmt = lit
+				rawFmt = resolved
+				parts = parseTemplateByStyle(rawFmt, "auto")
 				break
+			}
+		}
+		if fmtIdx < 0 {
+			for i, a := range args {
+				if strings.Contains(a, "\"") || strings.Contains(a, "+") {
+					dFmt, dParts, dParams, _ := ResolveDynamicTextExpr(a, macros)
+					if dFmt != "" {
+						fmtIdx = i
+						rawFmt = dFmt
+						parts = dParts
+						dynParams = dParams
+						break
+					}
+				}
 			}
 		}
 		if fmtIdx < 0 || rawFmt == "" {
 			continue
 		}
+		params = append(params, dynParams...)
 		for i := fmtIdx + 1; i < len(args); i++ {
 			if p := strings.TrimSpace(args[i]); p != "" {
 				params = append(params, p)
 			}
 		}
-		level = def.InferredLevel
+		if hasMacro {
+			level = mDef.InferredLevel
+			// Check if macro body (or nested macro body) calls a known wrapper function
+			if wDef == nil && wrappers != nil {
+				wDef = findWrapperInMacroChain(mDef, macros, wrappers, 0)
+			}
+		}
+		if level == "" {
+			level = inferMacroLevel(name, "")
+		}
 		if level == "" {
 			level = "INFO"
 		}
-		parts = parseTemplateByStyle(rawFmt, "auto")
-		return true, name, level, rawFmt, parts, params, endLine, combined
+		return true, name, level, rawFmt, parts, params, endLine, combined, wDef
 	}
-	return false, "", "", "", nil, nil, 0, ""
+	return false, "", "", "", nil, nil, 0, "", nil
+}
+
+func findWrapperInMacroChain(mDef *MacroDef, macros *MacroRegistry, wrappers *WrapperRegistry, depth int) *WrapperDef {
+	if mDef == nil || wrappers == nil || depth > 3 {
+		return nil
+	}
+	for _, m := range cppCallIdentRe.FindAllStringSubmatch(mDef.Body, -1) {
+		callee := m[1]
+		if wd, ok := wrappers.Lookup(callee); ok {
+			return wd
+		}
+		if callee != mDef.Name {
+			if inner, ok := macros.Lookup(callee); ok {
+				if wd := findWrapperInMacroChain(inner, macros, wrappers, depth+1); wd != nil {
+					return wd
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // GetExtractor returns an Extractor suitable for the given file extension with default built-in rules.

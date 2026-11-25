@@ -422,3 +422,84 @@ private:
 		t.Errorf("expected MacroDef to be populated")
 	}
 }
+
+func TestNestedMacroAndStringConstantAndWrapper(t *testing.T) {
+	cppCode := `#define ERR_TAG "[WAL] "
+#define LOG_BASE(lvl, fmt, ...) log_write(lvl, "[%s] " fmt, __func__, ##__VA_ARGS__)
+#define LOG_ERR(fmt, ...) LOG_BASE(ERR, "[tid:%ld] " fmt, gettid(), ##__VA_ARGS__)
+
+void log_write(int lvl, const char* fmt, ...) {
+    char buf[256];
+    snprintf(buf, sizeof(buf), "[node=%s] ", node_id);
+}
+
+namespace wal {
+int AppendEntry(int rc) {
+    if (rc < 0) {
+        LOG_ERR(ERR_TAG "append failed, rc=%d", ERR_DISK_FULL);
+    }
+    return rc;
+}
+}
+`
+	tmpDir := t.TempDir()
+	cppFile := filepath.Join(tmpDir, "wal.cpp")
+	if err := os.WriteFile(cppFile, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "wal.cpp", cppFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+	if len(sites) != 1 {
+		t.Fatalf("expected 1 site, got %d: %+v", len(sites), sites)
+	}
+	s := sites[0]
+	if s.Symbol != "wal::AppendEntry" {
+		t.Errorf("expected symbol 'wal::AppendEntry', got %q", s.Symbol)
+	}
+	if s.RawFormat != "[WAL] append failed, rc=%d" {
+		t.Errorf("expected resolved ERR_TAG in RawFormat, got %q", s.RawFormat)
+	}
+	if s.WrapperDef == nil || s.WrapperDef.Name != "log_write" {
+		t.Errorf("expected WrapperDef 'log_write', got %+v", s.WrapperDef)
+	}
+	if len(s.ErrorCodes) == 0 || s.ErrorCodes[0] != "ERR_DISK_FULL" {
+		t.Errorf("expected ErrorCodes [ERR_DISK_FULL], got %+v", s.ErrorCodes)
+	}
+	if len(s.AnchorPhrases) == 0 {
+		t.Errorf("expected non-empty AnchorPhrases")
+	}
+}
+
+func TestGoDynamicFormatAssembly(t *testing.T) {
+	goCode := `package storage
+import (
+	"fmt"
+	"log"
+)
+func WriteSegment(id int, err error) {
+	msg := fmt.Sprintf("segment %d write failed", id)
+	log.Printf(msg)
+	log.Printf("flush error: " + err.Error())
+}
+`
+	tmpDir := t.TempDir()
+	goFile := filepath.Join(tmpDir, "seg.go")
+	if err := os.WriteFile(goFile, []byte(goCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := (&extract.GoASTExtractor{}).ExtractFile("repo", "c1", "seg.go", goFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+	if len(sites) != 2 {
+		t.Fatalf("expected 2 dynamic Go log sites, got %d: %+v", len(sites), sites)
+	}
+	if sites[0].RawFormat != "segment %d write failed" {
+		t.Errorf("unexpected site[0] RawFormat: %q", sites[0].RawFormat)
+	}
+	if sites[1].RawFormat != "flush error: %s" {
+		t.Errorf("unexpected site[1] RawFormat: %q", sites[1].RawFormat)
+	}
+}

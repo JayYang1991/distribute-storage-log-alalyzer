@@ -34,6 +34,7 @@ type QueryInput struct {
 	RepoID       string
 	SourceCommit string
 	LogText      string
+	ContextLines []string
 	Module       string
 	TopK         int
 	PrefixRegex  string
@@ -325,6 +326,20 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
 	}
 
+	// Collect same-TID context lines if provided
+	var tidContextText string
+	if parsed.TID != "" && len(input.ContextLines) > 0 {
+		var sb strings.Builder
+		for _, cl := range input.ContextLines {
+			cp := ParseRuntimeLogPrefix(cl, input.PrefixRegex)
+			if cp.TID == parsed.TID && cp.CleanBody != "" {
+				sb.WriteByte(' ')
+				sb.WriteString(cp.CleanBody)
+			}
+		}
+		tidContextText = strings.TrimSpace(sb.String())
+	}
+
 	var candidates []*fusionCandidate
 	for _, c := range candMap {
 		c.cardObj = toCardMap(c.point.Payload["card"])
@@ -340,6 +355,17 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 				c.rrfScore += 0.025
 				c.matchedBy = append(c.matchedBy, "symbol_match")
 				c.confidence = "medium"
+			}
+			if cardMatchesErrorCode(c.cardObj, queryText) {
+				c.rrfScore += 0.020
+				c.matchedBy = append(c.matchedBy, "error_code_match")
+				if c.confidence == "uncalibrated" {
+					c.confidence = "medium"
+				}
+			}
+			if tidContextText != "" && (cardMatchesErrorCode(c.cardObj, tidContextText) || cardMatchesAnchors(c.cardObj, tidContextText)) {
+				c.rrfScore += 0.015
+				c.matchedBy = append(c.matchedBy, "tid_context_match")
 			}
 			if tplParams, ok := matchCardTemplate(c.cardObj, queryText); ok {
 				c.rrfScore += 0.030
@@ -507,4 +533,40 @@ func matchCardTemplate(cardObj map[string]interface{}, logBody string) (map[stri
 	}
 	_ = placeholderCount
 	return params, true
+}
+
+func cardMatchesErrorCode(cardObj map[string]interface{}, text string) bool {
+	logInfo, ok := cardObj["log"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	codes := toStringSlice(logInfo["error_codes"])
+	if len(codes) == 0 {
+		return false
+	}
+	lowerText := strings.ToLower(text)
+	for _, code := range codes {
+		if code != "" && strings.Contains(lowerText, strings.ToLower(code)) {
+			return true
+		}
+	}
+	return false
+}
+
+func cardMatchesAnchors(cardObj map[string]interface{}, text string) bool {
+	logInfo, ok := cardObj["log"].(map[string]interface{})
+	if !ok {
+		return false
+	}
+	anchors := toStringSlice(logInfo["anchor_phrases"])
+	if len(anchors) == 0 {
+		return false
+	}
+	lowerText := strings.ToLower(text)
+	for _, a := range anchors {
+		if len(a) >= 4 && strings.Contains(lowerText, strings.ToLower(a)) {
+			return true
+		}
+	}
+	return false
 }

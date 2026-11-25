@@ -9,6 +9,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/card"
@@ -151,6 +152,31 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 		})
 	}
 
+	// 1c. Attach log wrapper function definition evidence when available
+	if site.WrapperDef != nil && site.WrapperDef.Body != "" {
+		wSnippet := site.WrapperDef.Body
+		if len(wSnippet) > card.MaxSnippetBytes {
+			wSnippet = wSnippet[:card.MaxSnippetBytes]
+		}
+		wh := sha256.Sum256([]byte(wSnippet))
+		wPath := site.WrapperDef.File
+		if wPath == "" {
+			wPath = site.Path
+		}
+		bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+			EvidenceID:   fmt.Sprintf("ev-wrapper-%s-%d", site.WrapperDef.Name, site.StartLine),
+			RepoID:       site.RepoID,
+			Commit:       site.Commit,
+			Path:         wPath,
+			Symbol:       site.WrapperDef.Name,
+			LineStart:    site.WrapperDef.StartLine,
+			LineEnd:      site.WrapperDef.EndLine,
+			Snippet:      wSnippet,
+			SnippetSHA:   hex.EncodeToString(wh[:]),
+			EvidenceType: "log_wrapper",
+		})
+	}
+
 	// 2. Branch condition & Callee evidence (for Go AST)
 	if site.Language == "go" && goAstFile != nil && goFset != nil {
 		calleeNames := make(map[string]bool)
@@ -240,6 +266,35 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 				})
 			}
 		}
+	} else if site.Language != "go" {
+		// Non-Go branch condition extraction (C/C++, Rust, Java, Python)
+		if condSnippet, condLine, ok := findEnclosingBranchCond(lines, fnStart, site.StartLine); ok {
+			condHash := sha256.Sum256([]byte(condSnippet))
+			evIDBranch := fmt.Sprintf("ev-branch-%s-%d", filepath.Base(site.Path), condLine)
+			bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+				EvidenceID:   evIDBranch,
+				RepoID:       site.RepoID,
+				Commit:       site.Commit,
+				Path:         site.Path,
+				Symbol:       site.Symbol,
+				LineStart:    condLine,
+				LineEnd:      condLine,
+				Snippet:      condSnippet,
+				SnippetSHA:   hex.EncodeToString(condHash[:]),
+				EvidenceType: "branch_condition",
+			})
+			bundle.Edges = append(bundle.Edges, card.PropagationEdge{
+				FromEvidenceID: evIDBranch,
+				ToEvidenceID:   evID1,
+				RelationType:   "returns_error_from",
+				Description:    fmt.Sprintf("Branch condition [%s] triggers log invocation", condSnippet),
+			})
+		}
+	}
+
+	// 3. Cross-file error code definition lookup (e.g. ERR_DISK_FULL in headers)
+	if len(site.ErrorCodes) > 0 && repoRoot != "" {
+		attachErrorCodeDefinitions(bundle, site, repoRoot, evID1)
 	}
 
 	// Token estimation: approx 1 token per 4 chars
@@ -368,4 +423,105 @@ func findBraceFuncBounds(lines []string, targetLine int) (int, int, bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+var reIfBranchHeader = regexp.MustCompile(`^(?:\}\s*else\s+)?if\s*(\(.+\)|.+:)`)
+
+func findEnclosingBranchCond(lines []string, fnStart, targetLine int) (string, int, bool) {
+	if fnStart < 1 {
+		fnStart = 1
+	}
+	balance := 0
+	for i := targetLine - 2; i >= fnStart-1; i-- {
+		line := lines[i]
+		trimmed := strings.TrimSpace(line)
+		for j := len(line) - 1; j >= 0; j-- {
+			if line[j] == '}' {
+				balance++
+			} else if line[j] == '{' {
+				if balance == 0 {
+					if m := reIfBranchHeader.FindStringSubmatch(trimmed); len(m) > 1 {
+						return strings.TrimSpace(m[1]), i + 1, true
+					}
+					return "", 0, false
+				}
+				balance--
+			}
+		}
+		if strings.HasPrefix(trimmed, "if ") && strings.HasSuffix(trimmed, ":") {
+			return strings.TrimSuffix(strings.TrimPrefix(trimmed, "if "), ":"), i + 1, true
+		}
+	}
+	return "", 0, false
+}
+
+func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, repoRoot, targetEvID string) {
+	dir := filepath.Join(repoRoot, filepath.Dir(site.Path))
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	codePatterns := make(map[string]*regexp.Regexp, len(site.ErrorCodes))
+	for _, code := range site.ErrorCodes {
+		pat := fmt.Sprintf(`(?m)^.*(?:\b%s\s*=|#\s*define\s+%s\b|\bvar\s+%s\b).*$`,
+			regexp.QuoteMeta(code), regexp.QuoteMeta(code), regexp.QuoteMeta(code))
+		if re, err := regexp.Compile(pat); err == nil {
+			codePatterns[code] = re
+		}
+	}
+	if len(codePatterns) == 0 {
+		return
+	}
+
+	found := make(map[string]bool)
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		ext := strings.ToLower(filepath.Ext(ent.Name()))
+		switch ext {
+		case ".h", ".hpp", ".hh", ".go", ".rs", ".c", ".cpp":
+		default:
+			continue
+		}
+		p := filepath.Join(dir, ent.Name())
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		fileLines := strings.Split(string(data), "\n")
+		relFile := filepath.ToSlash(filepath.Join(filepath.Dir(site.Path), ent.Name()))
+		for code, re := range codePatterns {
+			if found[code] {
+				continue
+			}
+			for li, l := range fileLines {
+				if re.MatchString(l) {
+					found[code] = true
+					snip := strings.TrimSpace(l)
+					h := sha256.Sum256([]byte(snip))
+					evID := fmt.Sprintf("ev-errcode-%s-%d", code, li+1)
+					bundle.Evidence = append(bundle.Evidence, card.EvidenceItem{
+						EvidenceID:   evID,
+						RepoID:       site.RepoID,
+						Commit:       site.Commit,
+						Path:         relFile,
+						Symbol:       code,
+						LineStart:    li + 1,
+						LineEnd:      li + 1,
+						Snippet:      snip,
+						SnippetSHA:   hex.EncodeToString(h[:]),
+						EvidenceType: "error_code_definition",
+					})
+					bundle.Edges = append(bundle.Edges, card.PropagationEdge{
+						FromEvidenceID: evID,
+						ToEvidenceID:   targetEvID,
+						RelationType:   "uses_constant",
+						Description:    fmt.Sprintf("Uses error code %s defined in %s:%d", code, relFile, li+1),
+					})
+					break
+				}
+			}
+		}
+	}
 }

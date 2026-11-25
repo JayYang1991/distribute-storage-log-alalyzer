@@ -48,6 +48,7 @@ STRICT CONSTRAINTS:
 1. ONLY reference evidence_ids that are explicitly provided in the input ContextBundle.
 2. DO NOT use the evidence_level 'human_verified'. Only humans may verify root causes.
 3. If direct trigger is unknown or outside provided snippets, set direct_trigger.text to 'Unknown from provided source context' and evidence_ids to empty.
-4. When a 'macro_definition' evidence item is present, distinguish macro-injected prefixes (such as __func__, __LINE__, tid, or level tags) from the core business log message, and never treat the log macro name as the enclosing business function.
-5. In verification_steps.required_logs, prefer static business anchor phrases from the log format rather than runtime-varying prefixes like tid or line numbers.
-6. Output raw JSON only. Do not wrap in markdown or backticks.
+4. When a 'macro_definition' or 'log_wrapper' evidence item is present, distinguish macro/wrapper-injected prefixes (such as __func__, __LINE__, tid, trace_id, or level tags) from the core business log message, and never treat the log macro or wrapper name as the enclosing business function.
+5. When 'error_code_definition' evidence is present, reference the exact symbolic error code and numeric value in candidate_causes and propagation.
+6. In verification_steps.required_logs, prefer static business anchor phrases from the log format rather than runtime-varying prefixes like tid or line numbers.
+7. Output raw JSON only. Do not wrap in markdown or backticks.

@@ -220,18 +220,23 @@ func extractSnapshotSites(snap *source.Snapshot, cfg *config.Config) ([]extract.
 		return nil, err
 	}
 	macroReg := extract.NewMacroRegistry()
+	wrapperReg := extract.NewWrapperRegistry()
 	for _, f := range snap.Files {
 		ext := strings.ToLower(filepath.Ext(f.AbsolutePath))
 		switch ext {
 		case ".h", ".hpp", ".hh", ".c", ".cpp", ".cc", ".cxx":
 			_ = macroReg.ScanFile(f.RelativePath, f.AbsolutePath)
+			_ = wrapperReg.ScanFile(f.RelativePath, f.AbsolutePath, "cpp")
+		case ".go":
+			_ = wrapperReg.ScanFile(f.RelativePath, f.AbsolutePath, "go")
 		}
 	}
-	if len(macroReg.Macros) > 0 {
+	if len(macroReg.Macros) > 0 || len(macroReg.StringConsts) > 0 || len(wrapperReg.Wrappers) > 0 {
 		if ruleSet == nil {
 			ruleSet = &extract.CompiledRuleSet{Mode: "merge"}
 		}
 		ruleSet.Macros = macroReg
+		ruleSet.Wrappers = wrapperReg
 	}
 
 	var allSites []extract.LogSite
@@ -668,9 +673,11 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 						EffectiveFormat:  s.EffectiveFormat,
 						MacroName:        s.MacroName,
 						InjectedFields:   s.InjectedFields,
+						AnchorPhrases:    s.AnchorPhrases,
 						TemplateParts:    s.TemplateParts,
 						Level:            s.Level,
 						Parameters:       s.Parameters,
+						ErrorCodes:       s.ErrorCodes,
 						StructuredFields: s.StructuredFields,
 					},
 					DirectTrigger:   analysis.DirectTrigger,

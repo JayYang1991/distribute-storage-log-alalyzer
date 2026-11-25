@@ -95,6 +95,10 @@
           "type": "array",
           "items": { "type": "string" }
         },
+        "anchor_phrases": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
         "template_parts": {
           "type": "array",
           "items": {

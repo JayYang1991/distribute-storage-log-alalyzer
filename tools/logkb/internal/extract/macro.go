@@ -21,21 +21,25 @@ type MacroDef struct {
 	InferredLevel  string   `json:"inferred_level,omitempty"`
 }
 
-// MacroRegistry stores parsed C/C++ log macro definitions across a repository.
+// MacroRegistry stores parsed C/C++ log macro definitions and string constants across a repository.
 type MacroRegistry struct {
-	Macros map[string]*MacroDef
+	Macros       map[string]*MacroDef
+	StringConsts map[string]string
 }
 
 // NewMacroRegistry creates an empty MacroRegistry.
 func NewMacroRegistry() *MacroRegistry {
 	return &MacroRegistry{
-		Macros: make(map[string]*MacroDef),
+		Macros:       make(map[string]*MacroDef),
+		StringConsts: make(map[string]string),
 	}
 }
 
 var (
-	reDefineMacro = regexp.MustCompile(`^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)\s*(.*)$`)
-	reStrLitToken = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
+	reDefineMacro   = regexp.MustCompile(`^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\(([^)]*)\)\s*(.*)$`)
+	reDefineStrCost = regexp.MustCompile(`^\s*#\s*define\s+([A-Za-z_][A-Za-z0-9_]*)\s+"((?:[^"\\]|\\.)*)"\s*$`)
+	reCppStrConst   = regexp.MustCompile(`(?:static\s+)?(?:constexpr|const)\s+(?:const\s+)?(?:char\s*\*|char\s+[A-Za-z_][A-Za-z0-9_]*\[\]|std::string)\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[\])?\s*=\s*"((?:[^"\\]|\\.)*)"\s*;`)
+	reStrLitToken   = regexp.MustCompile(`"((?:[^"\\]|\\.)*)"`)
 )
 
 // ScanFile reads a C/C++ source/header file and indexes log-like macro definitions.
@@ -48,13 +52,24 @@ func (r *MacroRegistry) ScanFile(relPath, fullPath string) error {
 	return nil
 }
 
-// ScanContent parses #define function-like macros from file content.
+// ScanContent parses #define function-like macros and string constants from file content.
 func (r *MacroRegistry) ScanContent(relPath, content string) {
+	for _, cm := range reCppStrConst.FindAllStringSubmatch(content, -1) {
+		if len(cm) >= 3 {
+			r.StringConsts[cm[1]] = cm[2]
+		}
+	}
+
 	lines := strings.Split(content, "\n")
 	for i := 0; i < len(lines); i++ {
 		line := lines[i]
 		trimmed := strings.TrimSpace(line)
 		if !strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+
+		if sm := reDefineStrCost.FindStringSubmatch(trimmed); len(sm) >= 3 {
+			r.StringConsts[sm[1]] = sm[2]
 			continue
 		}
 
@@ -106,7 +121,7 @@ func (r *MacroRegistry) ScanContent(relPath, content string) {
 		prefixFmt, suffixFmt, injected := analyzeMacroBody(body, params)
 		level := inferMacroLevel(name, body)
 
-		r.Macros[name] = &MacroDef{
+		newDef := &MacroDef{
 			Name:           name,
 			Params:         params,
 			Variadic:       variadic,
@@ -119,7 +134,150 @@ func (r *MacroRegistry) ScanContent(relPath, content string) {
 			InjectedFields: injected,
 			InferredLevel:  level,
 		}
+		if existing, ok := r.Macros[name]; ok {
+			// Preserve richer #ifdef variant if existing already has prefix/injected fields
+			if existing.PrefixFormat != "" && newDef.PrefixFormat == "" {
+				continue
+			}
+		}
+		r.Macros[name] = newDef
 	}
+	r.ResolveNestedMacros()
+}
+
+// ResolveNestedMacros propagates prefix and injected fields through up to 3 levels of nested macros.
+func (r *MacroRegistry) ResolveNestedMacros() {
+	if r == nil || len(r.Macros) == 0 {
+		return
+	}
+	for depth := 0; depth < 3; depth++ {
+		changed := false
+		for _, def := range r.Macros {
+			locs := reMacroCallIdent.FindAllStringSubmatch(def.Body, -1)
+			for _, loc := range locs {
+				calleeName := loc[1]
+				if calleeName == def.Name {
+					continue
+				}
+				callee, ok := r.Macros[calleeName]
+				if !ok {
+					continue
+				}
+				if callee.PrefixFormat != "" && !strings.Contains(def.PrefixFormat, callee.PrefixFormat) {
+					def.PrefixFormat = callee.PrefixFormat + def.PrefixFormat
+					changed = true
+				}
+				if callee.SuffixFormat != "" && def.SuffixFormat == "" {
+					def.SuffixFormat = callee.SuffixFormat
+					changed = true
+				}
+				if def.InferredLevel == "" && callee.InferredLevel != "" {
+					def.InferredLevel = callee.InferredLevel
+					changed = true
+				}
+				if len(callee.InjectedFields) > 0 {
+					merged := mergeUniqueStrings(callee.InjectedFields, def.InjectedFields)
+					if len(merged) != len(def.InjectedFields) {
+						def.InjectedFields = merged
+						changed = true
+					}
+				}
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+}
+
+var reMacroCallIdent = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
+
+// ResolveStringArg resolves adjacent string literals and known string constants (e.g. ERR_TAG " failed").
+func (r *MacroRegistry) ResolveStringArg(arg string) (string, bool) {
+	if lit, ok := extractArgStringLiteral(arg); ok {
+		return lit, true
+	}
+	if r == nil || len(r.StringConsts) == 0 {
+		return "", false
+	}
+	s := strings.TrimSpace(arg)
+	if s == "" {
+		return "", false
+	}
+	// Tokenize by whitespace outside quotes: each token must be either a string literal or a known StringConst
+	var out strings.Builder
+	matchedAny := false
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		if s[i] == '"' {
+			j := i + 1
+			esc := false
+			for j < len(s) {
+				if esc {
+					esc = false
+					j++
+					continue
+				}
+				if s[j] == '\\' {
+					esc = true
+					j++
+					continue
+				}
+				if s[j] == '"' {
+					break
+				}
+				j++
+			}
+			if j >= len(s) {
+				return "", false
+			}
+			out.WriteString(s[i+1 : j])
+			matchedAny = true
+			i = j + 1
+			continue
+		}
+		// Identifier token
+		j := i
+		for j < len(s) && (s[j] == '_' || (s[j] >= 'a' && s[j] <= 'z') || (s[j] >= 'A' && s[j] <= 'Z') || (s[j] >= '0' && s[j] <= '9')) {
+			j++
+		}
+		if j == i {
+			return "", false
+		}
+		ident := s[i:j]
+		val, ok := r.StringConsts[ident]
+		if !ok {
+			return "", false
+		}
+		out.WriteString(val)
+		matchedAny = true
+		i = j
+	}
+	return out.String(), matchedAny
+}
+
+func mergeUniqueStrings(a, b []string) []string {
+	seen := make(map[string]bool, len(a)+len(b))
+	var out []string
+	for _, s := range a {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	for _, s := range b {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // Lookup returns the MacroDef for a macro name if registered.

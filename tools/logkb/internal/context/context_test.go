@@ -150,3 +150,45 @@ int WriteChunk(
 		t.Errorf("expected macro_definition evidence item in bundle: %+v", b.Evidence)
 	}
 }
+
+func TestBuildContextBundle_CppBranchAndCrossFileErrorCode(t *testing.T) {
+	testRepo := filepath.Join("..", "..", "testdata", "synthetic_repo")
+	cppFile := filepath.Join(testRepo, "storage", "engine.cpp")
+
+	sites, err := (&extract.CppExtractor{}).ExtractFile("storage-engine", "c1", "storage/engine.cpp", cppFile)
+	if err != nil {
+		t.Fatalf("ExtractFile failed: %v", err)
+	}
+	var diskFullSite *extract.LogSite
+	for i := range sites {
+		if strings.Contains(sites[i].RawFormat, "disk full") {
+			diskFullSite = &sites[i]
+			break
+		}
+	}
+	if diskFullSite == nil {
+		t.Fatal("disk full log site not found in engine.cpp")
+	}
+
+	b, err := context.BuildContextBundle(*diskFullSite, testRepo, context.DefaultBuilderOptions())
+	if err != nil {
+		t.Fatalf("BuildContextBundle failed: %v", err)
+	}
+
+	foundBranch := false
+	foundErrCode := false
+	for _, ev := range b.Evidence {
+		if ev.EvidenceType == "branch_condition" && strings.Contains(ev.Snippet, "disk_free_bytes_") {
+			foundBranch = true
+		}
+		if ev.EvidenceType == "error_code_definition" && ev.Symbol == "ERR_DISK_FULL" && strings.Contains(ev.Path, "engine.h") {
+			foundErrCode = true
+		}
+	}
+	if !foundBranch {
+		t.Errorf("expected C++ branch_condition evidence, got %+v", b.Evidence)
+	}
+	if !foundErrCode {
+		t.Errorf("expected cross-file error_code_definition evidence for ERR_DISK_FULL from engine.h, got %+v", b.Evidence)
+	}
+}

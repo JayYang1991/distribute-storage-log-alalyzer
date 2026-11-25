@@ -12,9 +12,10 @@ import (
 
 // CompiledRuleSet holds precompiled user log extraction rules and mode.
 type CompiledRuleSet struct {
-	Mode   string
-	Rules  []*CompiledRule
-	Macros *MacroRegistry
+	Mode     string
+	Rules    []*CompiledRule
+	Macros   *MacroRegistry
+	Wrappers *WrapperRegistry
 }
 
 // CompiledRule is a precompiled config.LogRule for fast matching during extraction.
@@ -192,18 +193,21 @@ func (cr *CompiledRule) ExtractFormatAndParams(args []string) (rawFmt string, pa
 		if lit, ok := extractArgStringLiteral(args[fmtIdx]); ok {
 			rawFmt = lit
 			isLiteral = true
+			parts = parseTemplateByStyle(rawFmt, cr.Raw.Format.TemplateStyle)
 		} else {
 			// Dynamic / macro / variable format expression fallback
-			expr := strings.TrimSpace(args[fmtIdx])
-			if expr == "" {
+			var dynParams []string
+			rawFmt, parts, dynParams, isLiteral = ResolveDynamicTextExpr(args[fmtIdx], nil)
+			if rawFmt == "" {
 				return "", nil, nil, false
 			}
-			rawFmt = "<dynamic:" + expr + ">"
-			isLiteral = false
+			params = append(params, dynParams...)
 		}
 	}
 
-	parts = parseTemplateByStyle(rawFmt, cr.Raw.Format.TemplateStyle)
+	if len(parts) == 0 {
+		parts = parseTemplateByStyle(rawFmt, cr.Raw.Format.TemplateStyle)
+	}
 
 	paramsFrom := fmtIdx + 1
 	if cr.Raw.ParamsFrom != nil {

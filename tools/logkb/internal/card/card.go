@@ -56,6 +56,7 @@ type LogInfo struct {
 	EffectiveFormat  string            `json:"effective_format,omitempty"`
 	MacroName        string            `json:"macro_name,omitempty"`
 	InjectedFields   []string          `json:"injected_fields,omitempty"`
+	AnchorPhrases    []string          `json:"anchor_phrases,omitempty"`
 	TemplateParts    []TemplatePart    `json:"template_parts"`
 	Level            string            `json:"level"`
 	Parameters       []string          `json:"parameters,omitempty"`

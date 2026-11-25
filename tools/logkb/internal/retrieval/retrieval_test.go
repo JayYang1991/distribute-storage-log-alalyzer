@@ -192,3 +192,68 @@ func TestRetrievalEngine_MacroPrefixSymbolAndTemplateBoost(t *testing.T) {
 		t.Errorf("expected extracted template params block_id=4096 rc=-5, got %+v", top.MatchedParameters)
 	}
 }
+
+func TestRetrievalEngine_ErrorCodeAndSameTIDContextBoost(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+
+	collName := "tid_err_collection"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	point1 := qdrant.PointRecord{
+		ID: "p-generic",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id": "c-generic",
+			"card": map[string]interface{}{
+				"card_id": "c-generic",
+				"symbol":  "GenericOp",
+				"log": map[string]interface{}{
+					"raw_format": "operation failed",
+				},
+			},
+		},
+	}
+
+	point2 := qdrant.PointRecord{
+		ID: "p-diskfull",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id": "c-diskfull",
+			"card": map[string]interface{}{
+				"card_id": "c-diskfull",
+				"symbol":  "storage::Engine::WriteBlock",
+				"log": map[string]interface{}{
+					"raw_format":     "disk full",
+					"error_codes":    []string{"ERR_DISK_FULL"},
+					"anchor_phrases": []string{"disk full"},
+				},
+			},
+		},
+	}
+
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{point1, point2})
+
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
+		RepoID:  "storage-engine",
+		LogText: "[WriteBlock][tid:7788] write failed ERR_DISK_FULL",
+		ContextLines: []string{
+			"[WriteBlock][tid:7788] disk full detected",
+			"[OtherFunc][tid:9999] unrelated",
+		},
+		TopK: 5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected search error: %v", err)
+	}
+	if len(res.Matches) < 2 || res.Matches[0].CardID != "c-diskfull" {
+		t.Fatalf("expected c-diskfull ranked first via error_code+tid_context boost, got %+v", res.Matches)
+	}
+}
