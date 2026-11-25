@@ -1253,9 +1253,10 @@ func importBundleStream(ctx context.Context, bundlePath string, manifest *bundle
 				continue
 			}
 			rec := qdrant.PointRecord{
-				ID:      pt.PointID,
-				Vector:  pt.Vectors,
-				Payload: qdrant.BuildPointPayload(c, manifest.GenerationID, manifest.EmbeddingProfileFingerprint),
+				ID:            pt.PointID,
+				Vector:        pt.Vectors,
+				SparseVectors: buildCardSparseVectors(c),
+				Payload:       qdrant.BuildPointPayload(c, manifest.GenerationID, manifest.EmbeddingProfileFingerprint),
 			}
 			rawRec, mErr := json.Marshal(rec)
 			if mErr != nil {
@@ -1406,9 +1407,10 @@ func handleQuery(args []string) {
 				continue
 			}
 			pointRecords = append(pointRecords, qdrant.PointRecord{
-				ID:      pt.PointID,
-				Vector:  pt.Vectors,
-				Payload: qdrant.BuildPointPayload(&c, "offline-gen", "p-v1"),
+				ID:            pt.PointID,
+				Vector:        pt.Vectors,
+				SparseVectors: buildCardSparseVectors(&c),
+				Payload:       qdrant.BuildPointPayload(&c, "offline-gen", "p-v1"),
 			})
 		}
 		_ = mockQ.UpsertBatch(context.Background(), collName, pointRecords)
@@ -1574,9 +1576,10 @@ func handleEvaluate(args []string) {
 				continue
 			}
 			pointRecords = append(pointRecords, qdrant.PointRecord{
-				ID:      pt.PointID,
-				Vector:  pt.Vectors,
-				Payload: qdrant.BuildPointPayload(&c, "eval-gen", "p-eval"),
+				ID:            pt.PointID,
+				Vector:        pt.Vectors,
+				SparseVectors: buildCardSparseVectors(&c),
+				Payload:       qdrant.BuildPointPayload(&c, "eval-gen", "p-eval"),
 			})
 		}
 		_ = mockQ.UpsertBatch(context.Background(), collName, pointRecords)
@@ -1676,4 +1679,38 @@ func loadBundleContents(bundlePath string) ([]card.KnowledgeCard, []bundle.Vecto
 		}
 	}
 	return cards, points, nil
+}
+
+func buildCardSparseVectors(c *card.KnowledgeCard) map[string]qdrant.SparseVector {
+	if c == nil {
+		return nil
+	}
+	var sb strings.Builder
+	sb.WriteString(c.Symbol)
+	sb.WriteByte(' ')
+	sb.WriteString(c.Log.RawFormat)
+	sb.WriteByte(' ')
+	for _, a := range c.Log.AnchorPhrases {
+		sb.WriteString(a)
+		sb.WriteByte(' ')
+	}
+	for _, ec := range c.Log.ErrorCodes {
+		sb.WriteString(ec)
+		sb.WriteByte(' ')
+	}
+	sb.WriteString(c.DirectTrigger.Text)
+
+	sparseMap := retrieval.BuildSparseBM25Vector(sb.String())
+	if len(sparseMap) == 0 {
+		return nil
+	}
+	sv := qdrant.SparseVector{
+		Indices: make([]uint32, 0, len(sparseMap)),
+		Values:  make([]float32, 0, len(sparseMap)),
+	}
+	for idx, val := range sparseMap {
+		sv.Indices = append(sv.Indices, idx)
+		sv.Values = append(sv.Values, val)
+	}
+	return map[string]qdrant.SparseVector{"sparse_bm25": sv}
 }

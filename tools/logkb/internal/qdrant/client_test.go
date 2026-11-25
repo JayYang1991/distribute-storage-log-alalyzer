@@ -216,3 +216,57 @@ func TestHTTPClient_QueryVectorsFilteredAndScroll(t *testing.T) {
 		t.Fatalf("ScrollByTextQuery failed: err=%v len=%d", err, len(tPts))
 	}
 }
+
+func TestHTTPClient_SparseSchemaUpsertAndScrollPagination(t *testing.T) {
+	var seenSparseSchema bool
+	var seenUpsertSparse bool
+	scrollPage := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		switch {
+		case r.Method == http.MethodPut && r.URL.Path == "/collections/c_sparse":
+			if strings.Contains(string(raw), `"sparse_vectors"`) && strings.Contains(string(raw), `"sparse_bm25"`) {
+				seenSparseSchema = true
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPut && r.URL.Path == "/collections/c_sparse/points":
+			if strings.Contains(string(raw), `"sparse_bm25"`) && strings.Contains(string(raw), `"indices"`) {
+				seenUpsertSparse = true
+			}
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodPost && r.URL.Path == "/collections/c_sparse/points/scroll":
+			scrollPage++
+			w.Header().Set("Content-Type", "application/json")
+			if scrollPage == 1 {
+				_, _ = w.Write([]byte(`{"result":{"points":[{"id":"p1","payload":{"card_id":"c1"}}],"next_page_offset":"off-2"}}`))
+			} else {
+				_, _ = w.Write([]byte(`{"result":{"points":[{"id":"p2","payload":{"card_id":"c2"}}],"next_page_offset":null}}`))
+			}
+		default:
+			http.Error(w, "unexpected: "+r.Method+" "+r.URL.Path, http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	client := qdrant.NewHTTPClient(srv.URL, "k", 5*time.Second)
+	ctx := context.Background()
+
+	if err := client.CreateStagingCollection(ctx, "c_sparse", 4, "Cosine"); err != nil || !seenSparseSchema {
+		t.Fatalf("CreateStagingCollection failed: err=%v seenSparseSchema=%v", err, seenSparseSchema)
+	}
+	err := client.UpsertBatch(ctx, "c_sparse", []qdrant.PointRecord{{
+		ID:            "p1",
+		Vector:        map[string][]float32{"log_dense": {1, 0, 0, 0}},
+		SparseVectors: map[string]qdrant.SparseVector{"sparse_bm25": {Indices: []uint32{1, 2}, Values: []float32{0.6, 0.8}}},
+		Payload:       map[string]interface{}{"card_id": "c1"},
+	}})
+	if err != nil || !seenUpsertSparse {
+		t.Fatalf("UpsertBatch sparse failed: err=%v seenUpsertSparse=%v", err, seenUpsertSparse)
+	}
+
+	pts, err := client.ScrollByTextQuery(ctx, "c_sparse", "disk", nil, 10)
+	if err != nil || len(pts) != 2 || scrollPage != 2 {
+		t.Fatalf("expected 2 paginated scroll points across 2 pages, got err=%v len=%d pages=%d", err, len(pts), scrollPage)
+	}
+}

@@ -92,6 +92,9 @@ func (c *HTTPClient) CreateStagingCollection(ctx context.Context, collectionName
 				"distance": dist,
 			},
 		},
+		"sparse_vectors": map[string]interface{}{
+			"sparse_bm25": map[string]interface{}{},
+		},
 	}
 	body, _ := json.Marshal(payload)
 
@@ -146,8 +149,28 @@ func (c *HTTPClient) createFieldIndex(ctx context.Context, collectionName, field
 }
 
 func (c *HTTPClient) UpsertBatch(ctx context.Context, collectionName string, points []PointRecord) error {
+	wirePoints := make([]map[string]interface{}, 0, len(points))
+	for _, p := range points {
+		vecMap := make(map[string]interface{}, len(p.Vector)+len(p.SparseVectors))
+		for k, v := range p.Vector {
+			vecMap[k] = v
+		}
+		for k, sv := range p.SparseVectors {
+			if len(sv.Indices) > 0 {
+				vecMap[k] = map[string]interface{}{
+					"indices": sv.Indices,
+					"values":  sv.Values,
+				}
+			}
+		}
+		wirePoints = append(wirePoints, map[string]interface{}{
+			"id":      p.ID,
+			"vector":  vecMap,
+			"payload": p.Payload,
+		})
+	}
 	payload := map[string]interface{}{
-		"points": points,
+		"points": wirePoints,
 	}
 	body, _ := json.Marshal(payload)
 
@@ -389,45 +412,62 @@ func (c *HTTPClient) ScrollByTextQuery(ctx context.Context, collectionName, text
 			"match": map[string]interface{}{"text": strings.TrimSpace(textQuery)},
 		})
 	}
-	payload := map[string]interface{}{
-		"limit":        limit,
-		"with_payload": true,
-	}
-	if len(must) > 0 {
-		payload["filter"] = map[string]interface{}{"must": must}
-	}
-	body, _ := json.Marshal(payload)
-
+	var allPoints []ScoredPoint
+	var offset interface{}
 	url := fmt.Sprintf("%s/collections/%s/points/scroll", c.BaseURL, collectionName)
-	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if c.APIKey != "" {
-		req.Header.Set("api-key", c.APIKey)
-	}
 
-	resp, err := c.HTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
+	for page := 0; page < 5 && len(allPoints) < limit; page++ {
+		remaining := limit - len(allPoints)
+		payload := map[string]interface{}{
+			"limit":        remaining,
+			"with_payload": true,
+		}
+		if len(must) > 0 {
+			payload["filter"] = map[string]interface{}{"must": must}
+		}
+		if offset != nil {
+			payload["offset"] = offset
+		}
+		body, _ := json.Marshal(payload)
 
-	if resp.StatusCode != http.StatusOK {
-		b, _ := io.ReadAll(resp.Body)
-		return nil, fmt.Errorf("text scroll failed with status %d: %s", resp.StatusCode, string(b))
-	}
+		req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if c.APIKey != "" {
+			req.Header.Set("api-key", c.APIKey)
+		}
 
-	var scrollResp struct {
-		Result struct {
-			Points []ScoredPoint `json:"points"`
-		} `json:"result"`
+		resp, err := c.HTTPClient.Do(req)
+		if err != nil {
+			return nil, err
+		}
+
+		if resp.StatusCode != http.StatusOK {
+			b, _ := io.ReadAll(resp.Body)
+			resp.Body.Close()
+			return nil, fmt.Errorf("text scroll failed with status %d: %s", resp.StatusCode, string(b))
+		}
+
+		var scrollResp struct {
+			Result struct {
+				Points         []ScoredPoint `json:"points"`
+				NextPageOffset interface{}   `json:"next_page_offset"`
+			} `json:"result"`
+		}
+		decErr := json.NewDecoder(resp.Body).Decode(&scrollResp)
+		resp.Body.Close()
+		if decErr != nil {
+			return nil, decErr
+		}
+		allPoints = append(allPoints, scrollResp.Result.Points...)
+		if scrollResp.Result.NextPageOffset == nil || len(scrollResp.Result.Points) == 0 {
+			break
+		}
+		offset = scrollResp.Result.NextPageOffset
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&scrollResp); err != nil {
-		return nil, err
-	}
-	return scrollResp.Result.Points, nil
+	return allPoints, nil
 }
 
 func (c *HTTPClient) QuerySparseVectors(ctx context.Context, collectionName, vectorName string, vec SparseVector, topK int) ([]ScoredPoint, error) {
