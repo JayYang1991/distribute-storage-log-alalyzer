@@ -619,6 +619,9 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 
 	var processedCount int64
 	var wg sync.WaitGroup
+	symIndex := ctxt.BuildRepoSymbolIndex(cfg.Source.RepoPath)
+	ctxOpts := ctxt.DefaultBuilderOptions()
+	ctxOpts.SymbolIndex = symIndex
 	for w := 0; w < workers; w++ {
 		wg.Add(1)
 		go func() {
@@ -627,7 +630,7 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 				s := job.site
 				siteKey := job.siteKey
 
-				ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxt.DefaultBuilderOptions())
+				ctxBundle, bErr := ctxt.BuildContextBundle(s, cfg.Source.RepoPath, ctxOpts)
 				if bErr != nil {
 					store.PutTask(&state.TaskItem{
 						SiteKey:      siteKey,

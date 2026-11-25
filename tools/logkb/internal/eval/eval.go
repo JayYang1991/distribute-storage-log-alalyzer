@@ -208,6 +208,15 @@ func RunEvaluation(ctx context.Context, engine *retrieval.Engine, collectionName
 	return report, nil
 }
 
+// ExportFeedbackSample constructs a LabeledSample from human-reviewed query feedback.
+func ExportFeedbackSample(logText, expectedCardID, module string) LabeledSample {
+	return LabeledSample{
+		LogText:        logText,
+		ExpectedCardID: expectedCardID,
+		Module:         module,
+	}
+}
+
 func matchesExpectedCause(matches []retrieval.QueryMatch, expectedCauseIDs []string) bool {
 	expectedSet := make(map[string]bool, len(expectedCauseIDs))
 	for _, id := range expectedCauseIDs {

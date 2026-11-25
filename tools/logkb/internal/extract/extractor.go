@@ -403,13 +403,14 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 	}
 
 	contentStr := string(content)
+	var lineMap []int
 	if (c.EnableClangPreprocess || (c.RuleSet != nil && c.RuleSet.EnableClangPreprocess)) && (c.RepoRoot != "" || (c.RuleSet != nil && c.RuleSet.RepoRoot != "")) {
 		root := c.RepoRoot
 		if root == "" && c.RuleSet != nil {
 			root = c.RuleSet.RepoRoot
 		}
 		if expanded, ok := ExpandWithCompileCommands(root, fullPath); ok && expanded != "" {
-			contentStr = expanded
+			contentStr, lineMap = ParseClangPreprocessedForFile(expanded, fullPath)
 		}
 	}
 	lines := strings.Split(contentStr, "\n")
@@ -660,6 +661,16 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 		}
 	}
 
+	if len(lineMap) > 0 {
+		for i := range sites {
+			if sites[i].StartLine >= 1 && sites[i].StartLine <= len(lineMap) {
+				sites[i].StartLine = lineMap[sites[i].StartLine-1]
+			}
+			if sites[i].EndLine >= 1 && sites[i].EndLine <= len(lineMap) {
+				sites[i].EndLine = lineMap[sites[i].EndLine-1]
+			}
+		}
+	}
 	return sites, nil
 }
 

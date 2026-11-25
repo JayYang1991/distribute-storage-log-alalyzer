@@ -338,6 +338,15 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		}
 	}
 
+	// 2b. Optional server-side Sparse BM25 recall channel
+	var sparsePoints []qdrant.ScoredPoint
+	qSparse := BuildSparseBM25Vector(queryText)
+	if sq, ok := e.qdrantClient.(qdrant.SparseQueryClient); ok && len(qSparse) > 0 {
+		if sPts, sErr := sq.QuerySparseVectors(ctx, collectionName, "sparse_bm25", toQdrantSparseVector(qSparse), 20); sErr == nil {
+			sparsePoints = sPts
+		}
+	}
+
 	// 3. Reciprocal Rank Fusion (RRF) + Symbol/Template/Partial/Semantic Reranking
 	type fusionCandidate struct {
 		point         qdrant.ScoredPoint
@@ -378,6 +387,17 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
 	}
 
+	for rank, pt := range sparsePoints {
+		c, ok := candMap[pt.ID]
+		if !ok {
+			c = &fusionCandidate{point: pt, maxDenseScore: pt.Score, matchedBy: []string{"server_sparse_bm25"}, confidence: "uncalibrated"}
+			candMap[pt.ID] = c
+		} else {
+			c.matchedBy = append(c.matchedBy, "server_sparse_bm25")
+		}
+		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
+	}
+
 	// Collect same-TID context lines and stack-trace frames if provided
 	var tidContextText string
 	if parsed.TID != "" && len(input.ContextLines) > 0 {
@@ -392,7 +412,6 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		tidContextText = strings.TrimSpace(sb.String())
 	}
 	stackFrames := ExtractStackTraceFrames(append(strings.Split(input.LogText, "\n"), input.ContextLines...))
-	qSparse := BuildSparseBM25Vector(queryText)
 
 	var candidates []*fusionCandidate
 	for _, c := range candMap {
@@ -439,6 +458,14 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 			if sim := SparseBM25Similarity(qSparse, BuildSparseBM25Vector(buildCardSparseText(c.cardObj))); sim > 0.15 {
 				c.rrfScore += 0.020 * sim
 				c.matchedBy = append(c.matchedBy, "sparse_bm25")
+			}
+			if rev, ok := c.cardObj["review"].(map[string]interface{}); ok {
+				if st, _ := rev["status"].(string); st == "accepted" {
+					c.rrfScore += 0.012
+					c.matchedBy = append(c.matchedBy, "human_accepted")
+				} else if st == "rejected" {
+					c.rrfScore -= 0.050
+				}
 			}
 			if cardMatchesErrorCode(c.cardObj, queryText) {
 				c.rrfScore += 0.020
@@ -705,6 +732,18 @@ func BuildSparseBM25Vector(text string) map[uint32]float32 {
 		}
 	}
 	return out
+}
+
+func toQdrantSparseVector(m map[uint32]float32) qdrant.SparseVector {
+	sv := qdrant.SparseVector{
+		Indices: make([]uint32, 0, len(m)),
+		Values:  make([]float32, 0, len(m)),
+	}
+	for idx, val := range m {
+		sv.Indices = append(sv.Indices, idx)
+		sv.Values = append(sv.Values, val)
+	}
+	return sv
 }
 
 // SparseBM25Similarity computes cosine dot product between two normalized sparse vectors.

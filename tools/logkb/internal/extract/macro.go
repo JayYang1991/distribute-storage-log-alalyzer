@@ -6,6 +6,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -310,7 +311,7 @@ func ExpandWithCompileCommands(repoRoot, filePath string) (string, bool) {
 	absTarget, _ := filepath.Abs(filePath)
 	for _, ent := range entries {
 		if ent.File == filePath || ent.File == absTarget || filepath.Base(ent.File) == filepath.Base(filePath) {
-			args := []string{"-E", "-P"}
+			args := []string{"-E"}
 			srcArgs := ent.Arguments
 			if len(srcArgs) == 0 && ent.Command != "" {
 				srcArgs = strings.Fields(ent.Command)
@@ -333,6 +334,39 @@ func ExpandWithCompileCommands(repoRoot, filePath string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+var reClangLineMarker = regexp.MustCompile(`^#\s+(\d+)\s+"([^"]+)"`)
+
+// ParseClangPreprocessedForFile filters `clang -E` output to lines belonging to targetFile
+// and builds a 0-indexed lineMap mapping each filtered line back to its original 1-based line number.
+func ParseClangPreprocessedForFile(preprocessed, targetFile string) (string, []int) {
+	targetBase := filepath.Base(targetFile)
+	inTarget := true
+	curOrigLine := 1
+	var outLines []string
+	var lineMap []int
+
+	for _, rawLine := range strings.Split(preprocessed, "\n") {
+		if m := reClangLineMarker.FindStringSubmatch(rawLine); len(m) >= 3 {
+			ln, err := strconv.Atoi(m[1])
+			if err == nil {
+				curOrigLine = ln
+			}
+			file := m[2]
+			inTarget = (file == targetFile || filepath.Base(file) == targetBase)
+			continue
+		}
+		if strings.HasPrefix(strings.TrimSpace(rawLine), "#") {
+			continue
+		}
+		if inTarget {
+			outLines = append(outLines, rawLine)
+			lineMap = append(lineMap, curOrigLine)
+			curOrigLine++
+		}
+	}
+	return strings.Join(outLines, "\n"), lineMap
 }
 
 // Lookup returns the MacroDef for a macro name if registered.

@@ -426,3 +426,60 @@ func TestExtractStackTraceFramesAndSparseBM25Rerank(t *testing.T) {
 		t.Fatalf("expected c-stack ranked first via stack_frame+sparse_bm25, got %+v", res.Matches)
 	}
 }
+
+func TestRetrievalEngine_ServerSparseRecallAndReviewStatus(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+	collName := "sparse_review_coll"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	// Point 1: rejected card with matching dense vector
+	// Point 2: accepted card with orthogonal dense vector {0,1,0,0} (misses dense query {1,0,0,0})
+	//          but matches via server-side sparse_bm25 channel!
+	sparseMap := retrieval.BuildSparseBM25Vector("rare_errno_9912 nvme reset")
+	sv := qdrant.SparseVector{}
+	for idx, val := range sparseMap {
+		sv.Indices = append(sv.Indices, idx)
+		sv.Values = append(sv.Values, val)
+	}
+
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{
+		{
+			ID:     "p-rejected",
+			Vector: map[string][]float32{"log_dense": {1, 0, 0, 0}, "cause_dense": {1, 0, 0, 0}},
+			Payload: map[string]interface{}{
+				"card_id": "c-rejected",
+				"card": map[string]interface{}{
+					"card_id": "c-rejected",
+					"review":  map[string]interface{}{"status": "rejected"},
+					"log":     map[string]interface{}{"raw_format": "generic error"},
+				},
+			},
+		},
+		{
+			ID:            "p-accepted",
+			Vector:        map[string][]float32{"log_dense": {0, 1, 0, 0}, "cause_dense": {0, 1, 0, 0}},
+			SparseVectors: map[string]qdrant.SparseVector{"sparse_bm25": sv},
+			Payload: map[string]interface{}{
+				"card_id": "c-accepted",
+				"card": map[string]interface{}{
+					"card_id": "c-accepted",
+					"review":  map[string]interface{}{"status": "accepted"},
+					"log":     map[string]interface{}{"raw_format": "rare_errno_9912 nvme reset"},
+				},
+			},
+		},
+	})
+
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
+		LogText: "rare_errno_9912 nvme reset",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Matches) == 0 || res.Matches[0].CardID != "c-accepted" {
+		t.Fatalf("expected c-accepted ranked first via server sparse_bm25 + accepted boost, got %+v", res.Matches)
+	}
+}

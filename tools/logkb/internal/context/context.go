@@ -25,10 +25,44 @@ type ContextBundle struct {
 	EstimatedTokens int                    `json:"estimated_tokens"`
 }
 
+// RepoSymbolIndex caches repository-wide candidate source/header paths to avoid repeated WalkDir I/O.
+type RepoSymbolIndex struct {
+	CandidateFiles []string
+}
+
+// BuildRepoSymbolIndex scans repoRoot once for source and header files.
+func BuildRepoSymbolIndex(repoRoot string) *RepoSymbolIndex {
+	if repoRoot == "" {
+		return nil
+	}
+	var files []string
+	_ = filepath.WalkDir(repoRoot, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			name := d.Name()
+			if name == ".git" || name == "vendor" || name == "third_party" || name == "build" || name == "node_modules" || name == ".test-artifacts" {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if len(files) >= 5000 {
+			return filepath.SkipAll
+		}
+		if rel, rErr := filepath.Rel(repoRoot, path); rErr == nil {
+			files = append(files, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	return &RepoSymbolIndex{CandidateFiles: files}
+}
+
 type BuilderOptions struct {
 	MaxCallDepth int
 	MaxSymbols   int
 	MaxTokens    int
+	SymbolIndex  *RepoSymbolIndex
 }
 
 // DefaultBuilderOptions returns standard budget limits as specified in Section 4.1.
@@ -294,12 +328,12 @@ func BuildContextBundle(site extract.LogSite, repoRoot string, opts BuilderOptio
 
 	// 3. Cross-file error code definition lookup (e.g. ERR_DISK_FULL in headers)
 	if len(site.ErrorCodes) > 0 && repoRoot != "" {
-		attachErrorCodeDefinitions(bundle, site, repoRoot, evID1)
+		attachErrorCodeDefinitions(bundle, site, repoRoot, evID1, opts.SymbolIndex)
 	}
 
 	// 4. Non-Go callee function lookup (same file or same directory)
 	if site.Language != "go" && repoRoot != "" {
-		attachNonGoCalleeFunctions(bundle, site, lines, fnStart, repoRoot, evID1)
+		attachNonGoCalleeFunctions(bundle, site, lines, fnStart, repoRoot, evID1, opts.SymbolIndex)
 	}
 
 	// Token estimation: approx 1 token per 4 chars
@@ -460,7 +494,7 @@ func findEnclosingBranchCond(lines []string, fnStart, targetLine int) (string, i
 	return "", 0, false
 }
 
-func collectCandidateFiles(repoRoot, priorityRelDir string, exts map[string]bool) []string {
+func collectCandidateFiles(repoRoot, priorityRelDir string, exts map[string]bool, symIdx *RepoSymbolIndex) []string {
 	seen := make(map[string]bool)
 	var files []string
 
@@ -478,6 +512,16 @@ func collectCandidateFiles(repoRoot, priorityRelDir string, exts map[string]bool
 				}
 			}
 		}
+	}
+
+	if symIdx != nil {
+		for _, rel := range symIdx.CandidateFiles {
+			if exts[strings.ToLower(filepath.Ext(rel))] && !seen[rel] {
+				seen[rel] = true
+				files = append(files, rel)
+			}
+		}
+		return files
 	}
 
 	_ = filepath.WalkDir(repoRoot, func(path string, d os.DirEntry, err error) error {
@@ -509,9 +553,9 @@ func collectCandidateFiles(repoRoot, priorityRelDir string, exts map[string]bool
 	return files
 }
 
-func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, repoRoot, targetEvID string) {
+func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, repoRoot, targetEvID string, symIdx *RepoSymbolIndex) {
 	exts := map[string]bool{".h": true, ".hpp": true, ".hh": true, ".go": true, ".rs": true, ".c": true, ".cpp": true}
-	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts)
+	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts, symIdx)
 	if len(relFiles) == 0 {
 		return
 	}
@@ -575,7 +619,7 @@ func attachErrorCodeDefinitions(bundle *ContextBundle, site extract.LogSite, rep
 
 var reNonGoCallIdent = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 
-func attachNonGoCalleeFunctions(bundle *ContextBundle, site extract.LogSite, siteLines []string, fnStart int, repoRoot, targetEvID string) {
+func attachNonGoCalleeFunctions(bundle *ContextBundle, site extract.LogSite, siteLines []string, fnStart int, repoRoot, targetEvID string, symIdx *RepoSymbolIndex) {
 	if fnStart < 1 {
 		fnStart = 1
 	}
@@ -605,7 +649,7 @@ func attachNonGoCalleeFunctions(bundle *ContextBundle, site extract.LogSite, sit
 	}
 
 	exts := map[string]bool{".cpp": true, ".cc": true, ".c": true, ".h": true, ".hpp": true, ".rs": true, ".java": true, ".py": true}
-	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts)
+	relFiles := collectCandidateFiles(repoRoot, filepath.Dir(site.Path), exts, symIdx)
 	attached := 0
 	for _, relFile := range relFiles {
 		if attached >= 3 || len(callees) == 0 {

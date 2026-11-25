@@ -603,3 +603,20 @@ DEFINE_HANDLER(WriteChunk) {
 		t.Errorf("expected macro-generated symbol 'WriteChunk', got %q", sites[0].Symbol)
 	}
 }
+
+func TestParseClangPreprocessedForFile(t *testing.T) {
+	preprocessed := `# 1 "include/header.h"
+typedef int err_t;
+# 40 "storage/writer.cpp"
+void WriteData() {
+    my_log("expanded log %d", 42);
+}
+`
+	clean, lineMap := extract.ParseClangPreprocessedForFile(preprocessed, "storage/writer.cpp")
+	if strings.Contains(clean, "typedef int err_t") {
+		t.Errorf("expected header lines to be filtered out, got:\n%s", clean)
+	}
+	if len(lineMap) < 3 || lineMap[0] != 40 || lineMap[1] != 41 || lineMap[2] != 42 {
+		t.Errorf("expected lineMap starting at [40, 41, 42], got %+v", lineMap)
+	}
+}

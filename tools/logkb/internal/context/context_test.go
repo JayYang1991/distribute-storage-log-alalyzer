@@ -264,4 +264,12 @@ func TestBuildContextBundle_CrossDirErrorCodeAndCallee(t *testing.T) {
 	if !gotErrCode || !gotCallee {
 		t.Errorf("expected cross-dir error_code and callee, gotErrCode=%v gotCallee=%v evidence=%+v", gotErrCode, gotCallee, b.Evidence)
 	}
+
+	// Verify RepoSymbolIndex pre-scan path
+	opts := context.DefaultBuilderOptions()
+	opts.SymbolIndex = context.BuildRepoSymbolIndex(tmpDir)
+	b2, err := context.BuildContextBundle(sites[0], tmpDir, opts)
+	if err != nil || len(b2.Evidence) != len(b.Evidence) {
+		t.Errorf("expected identical evidence count with prebuilt RepoSymbolIndex: err=%v len=%d vs %d", err, len(b2.Evidence), len(b.Evidence))
+	}
 }

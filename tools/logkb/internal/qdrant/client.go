@@ -36,10 +36,21 @@ type FilteredQueryClient interface {
 	ScrollByTextQuery(ctx context.Context, collectionName, textQuery string, filters map[string]string, limit int) ([]ScoredPoint, error)
 }
 
+// SparseQueryClient is an optional extension supporting server-side sparse vector recall.
+type SparseQueryClient interface {
+	QuerySparseVectors(ctx context.Context, collectionName, vectorName string, vec SparseVector, topK int) ([]ScoredPoint, error)
+}
+
+type SparseVector struct {
+	Indices []uint32  `json:"indices"`
+	Values  []float32 `json:"values"`
+}
+
 type PointRecord struct {
-	ID      string                 `json:"id"`
-	Vector  map[string][]float32   `json:"vector"`
-	Payload map[string]interface{} `json:"payload"`
+	ID            string                  `json:"id"`
+	Vector        map[string][]float32    `json:"vector"`
+	SparseVectors map[string]SparseVector `json:"sparse_vectors,omitempty"`
+	Payload       map[string]interface{}  `json:"payload"`
 }
 
 type ScoredPoint struct {
@@ -419,6 +430,53 @@ func (c *HTTPClient) ScrollByTextQuery(ctx context.Context, collectionName, text
 	return scrollResp.Result.Points, nil
 }
 
+func (c *HTTPClient) QuerySparseVectors(ctx context.Context, collectionName, vectorName string, vec SparseVector, topK int) ([]ScoredPoint, error) {
+	if len(vec.Indices) == 0 {
+		return nil, nil
+	}
+	payload := map[string]interface{}{
+		"vector": map[string]interface{}{
+			"name": vectorName,
+			"vector": map[string]interface{}{
+				"indices": vec.Indices,
+				"values":  vec.Values,
+			},
+		},
+		"limit":        topK,
+		"with_payload": true,
+	}
+	body, _ := json.Marshal(payload)
+
+	url := fmt.Sprintf("%s/collections/%s/points/search", c.BaseURL, collectionName)
+	req, err := http.NewRequestWithContext(ctx, "POST", url, bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if c.APIKey != "" {
+		req.Header.Set("api-key", c.APIKey)
+	}
+
+	resp, err := c.HTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		return nil, fmt.Errorf("sparse search failed with status %d: %s", resp.StatusCode, string(b))
+	}
+
+	var searchResp struct {
+		Result []ScoredPoint `json:"result"`
+	}
+	if err := json.NewDecoder(resp.Body).Decode(&searchResp); err != nil {
+		return nil, err
+	}
+	return searchResp.Result, nil
+}
+
 // MockClient is an in-memory mock implementation of Qdrant client for offline testing.
 type MockClient struct {
 	Collections map[string][]PointRecord
@@ -568,6 +626,56 @@ func (m *MockClient) ScrollByTextQuery(ctx context.Context, collectionName, text
 		}
 	}
 	return out, nil
+}
+
+func (m *MockClient) QuerySparseVectors(ctx context.Context, collectionName, vectorName string, vec SparseVector, topK int) ([]ScoredPoint, error) {
+	points, ok := m.Collections[collectionName]
+	if !ok {
+		return nil, ErrCollectionNotFound
+	}
+	if topK <= 0 {
+		topK = 5
+	}
+	qMap := make(map[uint32]float32, len(vec.Indices))
+	for i, idx := range vec.Indices {
+		if i < len(vec.Values) {
+			qMap[idx] = vec.Values[i]
+		}
+	}
+	type scoredItem struct {
+		pt    PointRecord
+		score float32
+	}
+	var ranked []scoredItem
+	for _, p := range points {
+		sv, exists := p.SparseVectors[vectorName]
+		if !exists || len(sv.Indices) == 0 {
+			continue
+		}
+		var dot float32
+		for i, idx := range sv.Indices {
+			if i < len(sv.Values) {
+				if qw, ok := qMap[idx]; ok {
+					dot += qw * sv.Values[i]
+				}
+			}
+		}
+		if dot > 0 {
+			ranked = append(ranked, scoredItem{pt: p, score: dot})
+		}
+	}
+	sort.Slice(ranked, func(i, j int) bool {
+		return ranked[i].score > ranked[j].score
+	})
+	var scored []ScoredPoint
+	for i := 0; i < len(ranked) && i < topK; i++ {
+		scored = append(scored, ScoredPoint{
+			ID:      ranked[i].pt.ID,
+			Score:   ranked[i].score,
+			Payload: ranked[i].pt.Payload,
+		})
+	}
+	return scored, nil
 }
 
 // CosineSimilarity computes cosine similarity between two float32 slices.
