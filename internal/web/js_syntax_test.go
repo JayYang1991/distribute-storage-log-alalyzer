@@ -516,6 +516,20 @@ func TestJavaScript_RecentArchivesOrder(t *testing.T) {
 	t.Logf("✔ 最近上传日志排序前端看护测试 100%% 通过:\n%s", string(output))
 }
 
+// TestJavaScript_AllArchivesOrder 看护“日志包管理列表”默认按上传时间降序排列及列头时间排序准确性
+func TestJavaScript_AllArchivesOrder(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_all_archives_order.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志包管理列表排序前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志包管理列表排序前端看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_LogKBUI 看护组件映射 LogKB 知识库管理与小队 Stage 0 预检索 UI 交互逻辑
 func TestJavaScript_LogKBUI(t *testing.T) {
 	node, err := exec.LookPath("node")

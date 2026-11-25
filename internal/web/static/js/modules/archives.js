@@ -56,6 +56,13 @@
   },
 
   renderArchives() {
+    const compareByUploadTime = (a, b) => {
+      const ta = Date.parse(a?.upload_time || a?.created_at || "") || 0;
+      const tb = Date.parse(b?.upload_time || b?.created_at || "") || 0;
+      if (ta !== tb) return ta - tb;
+      return String(a?.id || "").localeCompare(String(b?.id || ""));
+    };
+
     const renderTable = (tbodyId, isRecentOnly) => {
       const tbody = document.querySelector(tbodyId);
       if (!tbody) return;
@@ -63,29 +70,30 @@
 
       let list = isRecentOnly
         ? [...this.archives]
-            .sort((a, b) => {
-              const ta = Date.parse(a?.upload_time || "") || 0;
-              const tb = Date.parse(b?.upload_time || "") || 0;
-              if (tb !== ta) return tb - ta;
-              return String(b?.id || "").localeCompare(String(a?.id || ""));
-            })
+            .sort((a, b) => -compareByUploadTime(a, b))
             .slice(0, 5)
-        : this.archives;
+        : [...this.archives];
 
-      // 按当前选定列执行排序
-      if (!isRecentOnly && this.archiveSortCol) {
-        list = [...list].sort((a, b) => {
-          let valA = a[this.archiveSortCol];
-          let valB = b[this.archiveSortCol];
-          if (valA === undefined || valA === null) valA = "";
-          if (valB === undefined || valB === null) valB = "";
-          if (typeof valA === "string") valA = valA.toLowerCase();
-          if (typeof valB === "string") valB = valB.toLowerCase();
-          let cmp = 0;
-          if (valA < valB) cmp = -1;
-          else if (valA > valB) cmp = 1;
-          return this.archiveSortDir === "asc" ? cmp : -cmp;
-        });
+      // 按当前选定列执行排序；未指定或按上传时间列排序时默认按上传时间降序（新上传在前）
+      if (!isRecentOnly) {
+        if (!this.archiveSortCol || this.archiveSortCol === "created_at" || this.archiveSortCol === "upload_time") {
+          const dir = this.archiveSortCol && this.archiveSortDir === "asc" ? 1 : -1;
+          list.sort((a, b) => compareByUploadTime(a, b) * dir);
+        } else {
+          list.sort((a, b) => {
+            let valA = a[this.archiveSortCol];
+            let valB = b[this.archiveSortCol];
+            if (valA === undefined || valA === null) valA = "";
+            if (valB === undefined || valB === null) valB = "";
+            if (typeof valA === "string") valA = valA.toLowerCase();
+            if (typeof valB === "string") valB = valB.toLowerCase();
+            let cmp = 0;
+            if (valA < valB) cmp = -1;
+            else if (valA > valB) cmp = 1;
+            if (cmp !== 0) return this.archiveSortDir === "asc" ? cmp : -cmp;
+            return -compareByUploadTime(a, b);
+          });
+        }
       }
 
       if (!isRecentOnly && this.archiveFilterText) {
