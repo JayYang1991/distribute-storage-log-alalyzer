@@ -252,6 +252,11 @@ func (g *GoASTExtractor) ExtractFile(repoID, commit, relPath, fullPath string) (
 						params = append(params, string(content[argPos.Offset:argEnd.Offset]))
 					}
 				}
+				if len(call.Args) > 1 {
+					for k, v := range ExtractGoStructuredFields(call.Args[1:], fset, content) {
+						fields[k] = v
+					}
+				}
 			}
 		}
 
@@ -548,8 +553,11 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 			})
 		} else if matches := cppStreamRegex.FindStringSubmatch(combinedLine); len(matches) > 2 {
 			level := strings.ToUpper(matches[1])
-			rawFmt := matches[2]
-			parts := []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+			rawFmt, parts, streamParams := parseCppStreamChain(combinedLine, macros)
+			if rawFmt == "" {
+				rawFmt = matches[2]
+				parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+			}
 			effFmt, injected, mDef := macros.ExpandFormat("LOG_STREAM", rawFmt)
 
 			sym := "LOG_STREAM"
@@ -582,7 +590,8 @@ func (c *CppExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([]
 				MacroDef:         mDef,
 				AnchorPhrases:    ExtractAnchorPhrases(parts),
 				TemplateParts:    parts,
-				ErrorCodes:       ExtractErrorCodes(nil, lines[winStart:winEnd]),
+				Parameters:       streamParams,
+				ErrorCodes:       ExtractErrorCodes(streamParams, lines[winStart:winEnd]),
 				ParseQuality:     "lexical_only",
 				EnclosingSnippet: combinedLine,
 			})
@@ -732,6 +741,64 @@ func findWrapperInMacroChain(mDef *MacroDef, macros *MacroRegistry, wrappers *Wr
 		}
 	}
 	return nil
+}
+
+func parseCppStreamChain(combined string, macros *MacroRegistry) (rawFmt string, parts []card.TemplatePart, params []string) {
+	idx := strings.Index(combined, "<<")
+	if idx < 0 {
+		return "", nil, nil
+	}
+	rhs := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(combined[idx+2:]), ";"))
+	segs := splitStreamOperators(rhs)
+	var fmtB strings.Builder
+	for _, seg := range segs {
+		seg = strings.TrimSpace(seg)
+		if seg == "" || seg == "std::endl" || seg == "endl" {
+			continue
+		}
+		if resolved, ok := macros.ResolveStringArg(seg); ok {
+			fmtB.WriteString(resolved)
+			parts = append(parts, card.TemplatePart{Type: "literal", Value: resolved})
+		} else {
+			fmtB.WriteString("%s")
+			parts = append(parts, card.TemplatePart{Type: "placeholder", Value: "%s", Specifier: "%s"})
+			params = append(params, seg)
+		}
+	}
+	return fmtB.String(), parts, params
+}
+
+func splitStreamOperators(s string) []string {
+	var out []string
+	inQuote := byte(0)
+	escaped := false
+	start := 0
+	for i := 0; i < len(s)-1; i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if inQuote != 0 {
+			if ch == '\\' {
+				escaped = true
+			} else if ch == inQuote {
+				inQuote = 0
+			}
+			continue
+		}
+		if ch == '"' || ch == '\'' {
+			inQuote = ch
+			continue
+		}
+		if ch == '<' && s[i+1] == '<' {
+			out = append(out, s[start:i])
+			start = i + 2
+			i++
+		}
+	}
+	out = append(out, s[start:])
+	return out
 }
 
 // GetExtractor returns an Extractor suitable for the given file extension with default built-in rules.

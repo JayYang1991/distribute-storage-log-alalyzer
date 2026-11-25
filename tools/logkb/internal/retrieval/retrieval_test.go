@@ -257,3 +257,80 @@ func TestRetrievalEngine_ErrorCodeAndSameTIDContextBoost(t *testing.T) {
 		t.Fatalf("expected c-diskfull ranked first via error_code+tid_context boost, got %+v", res.Matches)
 	}
 }
+
+func TestRetrievalEngine_PartialTruncatedQueryAndDegraded(t *testing.T) {
+	mockQdrant := qdrant.NewMockClient()
+	mockEmb := &embedding.MockClient{Dim: 4}
+
+	collName := "partial_collection"
+	_ = mockQdrant.CreateStagingCollection(context.Background(), collName, 4, "Cosine")
+
+	point1 := qdrant.PointRecord{
+		ID: "p-unrelated",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id":     "c-unrelated",
+			"search_text": "heartbeat ok",
+			"card": map[string]interface{}{
+				"card_id": "c-unrelated",
+				"log": map[string]interface{}{
+					"raw_format":     "heartbeat ok",
+					"anchor_phrases": []string{"heartbeat ok"},
+				},
+			},
+		},
+	}
+
+	point2 := qdrant.PointRecord{
+		ID: "p-diskfull",
+		Vector: map[string][]float32{
+			"log_dense":   {1, 0, 0, 0},
+			"cause_dense": {1, 0, 0, 0},
+		},
+		Payload: map[string]interface{}{
+			"card_id":     "c-diskfull",
+			"search_text": "disk full: free_bytes= required= block=",
+			"card": map[string]interface{}{
+				"card_id": "c-diskfull",
+				"log": map[string]interface{}{
+					"raw_format":     "disk full: free_bytes=%lu required=%lu block=%s",
+					"anchor_phrases": []string{"disk full: free_bytes=", "required=", "block="},
+				},
+			},
+		},
+	}
+
+	_ = mockQdrant.UpsertBatch(context.Background(), collName, []qdrant.PointRecord{point1, point2})
+
+	// 1. Truncated query in normal RRF mode
+	engine := retrieval.NewEngine(mockQdrant, mockEmb, "test-profile", "gen-001")
+	res, err := engine.Search(context.Background(), collName, retrieval.QueryInput{
+		LogText: "disk full: free_bytes",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(res.Matches) == 0 || res.Matches[0].CardID != "c-diskfull" {
+		t.Fatalf("expected c-diskfull first for truncated query, got %+v", res.Matches)
+	}
+	if res.Matches[0].MatchConfidence != "medium" {
+		t.Errorf("expected medium confidence on partial match, got %q", res.Matches[0].MatchConfidence)
+	}
+
+	// 2. Truncated query in degraded lexical mode
+	degradedEngine := retrieval.NewEngine(mockQdrant, nil, "test-profile", "gen-001")
+	dRes, err := degradedEngine.Search(context.Background(), collName, retrieval.QueryInput{
+		LogText: "disk full: free_bytes",
+		TopK:    5,
+	})
+	if err != nil {
+		t.Fatalf("unexpected degraded error: %v", err)
+	}
+	if !dRes.Degraded || len(dRes.Matches) == 0 || dRes.Matches[0].CardID != "c-diskfull" {
+		t.Fatalf("expected c-diskfull in degraded truncated query, got %+v", dRes.Matches)
+	}
+}

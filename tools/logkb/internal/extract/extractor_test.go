@@ -3,6 +3,7 @@ package extract_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/JayYang1991/distribute-storage-log-alalyzer/tools/logkb/internal/config"
@@ -501,5 +502,74 @@ func WriteSegment(id int, err error) {
 	}
 	if sites[1].RawFormat != "flush error: %s" {
 		t.Errorf("unexpected site[1] RawFormat: %q", sites[1].RawFormat)
+	}
+}
+
+func TestGoStructuredKVAndPythonDynamic(t *testing.T) {
+	tmpDir := t.TempDir()
+
+	goCode := `package storage
+func CommitBlock(id string, rc int, err error) {
+	zap.L().Error("commit failed", zap.String("block", id), zap.Int("rc", rc), zap.Error(err))
+}
+`
+	goFile := filepath.Join(tmpDir, "commit.go")
+	if err := os.WriteFile(goFile, []byte(goCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	gSites, err := (&extract.GoASTExtractor{}).ExtractFile("repo", "c1", "commit.go", goFile)
+	if err != nil || len(gSites) != 1 {
+		t.Fatalf("expected 1 Go site, err=%v len=%d", err, len(gSites))
+	}
+	if gSites[0].StructuredFields["block"] != "id" || gSites[0].StructuredFields["rc"] != "rc" || gSites[0].StructuredFields["error"] != "err" {
+		t.Errorf("unexpected StructuredFields: %+v", gSites[0].StructuredFields)
+	}
+
+	pyCode := `class Node:
+    def sync(self, peer):
+        msg = f"sync failed peer={peer} code=ERR_DISK_FULL"
+        self.logger.error(msg)
+`
+	pyFile := filepath.Join(tmpDir, "node.py")
+	if err := os.WriteFile(pyFile, []byte(pyCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	pSites, err := (&extract.PythonExtractor{}).ExtractFile("repo", "c1", "node.py", pyFile)
+	if err != nil || len(pSites) != 1 {
+		t.Fatalf("expected 1 Python site, err=%v len=%d", err, len(pSites))
+	}
+	if !strings.Contains(pSites[0].RawFormat, "sync failed") {
+		t.Errorf("expected resolved local msg in Python RawFormat, got %q", pSites[0].RawFormat)
+	}
+	if len(pSites[0].ErrorCodes) == 0 || pSites[0].ErrorCodes[0] != "ERR_DISK_FULL" {
+		t.Errorf("expected ERR_DISK_FULL in Python ErrorCodes, got %+v", pSites[0].ErrorCodes)
+	}
+	if len(pSites[0].SymbolAliases) < 2 || pSites[0].SymbolAliases[1] != "sync" {
+		t.Errorf("expected SymbolAliases with 'sync', got %+v", pSites[0].SymbolAliases)
+	}
+}
+
+func TestCppStreamMultiSegmentAndTernary(t *testing.T) {
+	cppCode := `#define LOG_ERR(fmt, ...) my_log(ERR, "[%s] " fmt, __func__, ##__VA_ARGS__)
+
+void Write(int rc, bool retry) {
+    LOG_STREAM(ERROR) << "degraded block=" << rc << " state=" << retry;
+    LOG_ERR(retry ? "retry fail %d" : "write fail %d", rc);
+}
+`
+	tmpDir := t.TempDir()
+	cppFile := filepath.Join(tmpDir, "stream.cpp")
+	if err := os.WriteFile(cppFile, []byte(cppCode), 0644); err != nil {
+		t.Fatal(err)
+	}
+	sites, err := (&extract.CppExtractor{}).ExtractFile("repo", "c1", "stream.cpp", cppFile)
+	if err != nil || len(sites) != 2 {
+		t.Fatalf("expected 2 cpp sites, err=%v len=%d: %+v", err, len(sites), sites)
+	}
+	if sites[0].RawFormat != "degraded block=%s state=%s" {
+		t.Errorf("unexpected multi-segment stream RawFormat: %q", sites[0].RawFormat)
+	}
+	if !strings.Contains(sites[1].RawFormat, "retry fail %d") || !strings.Contains(sites[1].RawFormat, "write fail %d") {
+		t.Errorf("expected both ternary branches in RawFormat, got %q", sites[1].RawFormat)
 	}
 }

@@ -538,8 +538,50 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 	budgetMgr := pipeline.NewBudgetManager(cfg.Limits)
 
 	type siteJob struct {
-		site    extract.LogSite
-		siteKey string
+		site        extract.LogSite
+		siteKey     string
+		relatedKeys []string
+	}
+
+	var jobs []siteJob
+	fileSiteCounts := make(map[string]int)
+	tplGroups := make(map[string][]string)
+	errGroups := make(map[string][]string)
+	for _, f := range snap.Files {
+		extractor := extract.GetExtractorWithRules(f.AbsolutePath, ruleSet)
+		if extractor == nil {
+			continue
+		}
+		sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
+		for _, s := range sites {
+			fileIdx := fileSiteCounts[s.Path]
+			fileSiteCounts[s.Path]++
+			sk := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
+			tid := card.ComputeTemplateID(s.Language, s.RawFormat)
+			tplGroups[tid] = append(tplGroups[tid], sk)
+			for _, ec := range s.ErrorCodes {
+				errGroups[ec] = append(errGroups[ec], sk)
+			}
+			jobs = append(jobs, siteJob{site: s, siteKey: sk})
+		}
+	}
+	for i := range jobs {
+		seenRel := map[string]bool{jobs[i].siteKey: true}
+		tid := card.ComputeTemplateID(jobs[i].site.Language, jobs[i].site.RawFormat)
+		for _, rk := range tplGroups[tid] {
+			if !seenRel[rk] && len(jobs[i].relatedKeys) < 5 {
+				seenRel[rk] = true
+				jobs[i].relatedKeys = append(jobs[i].relatedKeys, rk)
+			}
+		}
+		for _, ec := range jobs[i].site.ErrorCodes {
+			for _, rk := range errGroups[ec] {
+				if !seenRel[rk] && len(jobs[i].relatedKeys) < 5 {
+					seenRel[rk] = true
+					jobs[i].relatedKeys = append(jobs[i].relatedKeys, rk)
+				}
+			}
+		}
 	}
 
 	workers := cfg.Analysis.Concurrency
@@ -559,27 +601,16 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 
 	go func() {
 		defer close(jobCh)
-		fileSiteCounts := make(map[string]int)
-		for _, f := range snap.Files {
-			extractor := extract.GetExtractorWithRules(f.AbsolutePath, ruleSet)
-			if extractor == nil {
+		for _, j := range jobs {
+			atomic.AddInt64(&totalSites, 1)
+			if st, ok := store.GetTaskStatus(j.siteKey); ok && st == state.StatusSucceeded {
+				atomic.AddInt64(&succeededCount, 1)
 				continue
 			}
-			sites, _ := extractor.ExtractFile(snap.RepoID, snap.ResolvedCommit, f.RelativePath, f.AbsolutePath)
-			for _, s := range sites {
-				atomic.AddInt64(&totalSites, 1)
-				fileIdx := fileSiteCounts[s.Path]
-				fileSiteCounts[s.Path]++
-				siteKey := card.ComputeSiteKey(s.RepoID, s.Path, s.Symbol, s.RawFormat, fileIdx)
-				if st, ok := store.GetTaskStatus(siteKey); ok && st == state.StatusSucceeded {
-					atomic.AddInt64(&succeededCount, 1)
-					continue
-				}
-				select {
-				case jobCh <- siteJob{site: s, siteKey: siteKey}:
-				case <-ctx.Done():
-					return
-				}
+			select {
+			case jobCh <- j:
+			case <-ctx.Done():
+				return
 			}
 		}
 	}()
@@ -684,6 +715,7 @@ func runBuildWithClients(ctx context.Context, cfg *config.Config, configPath, ru
 					Propagation:     analysis.Propagation,
 					CandidateCauses: analysis.CandidateCauses,
 					Verification:    analysis.Verification,
+					RelatedSiteKeys: job.relatedKeys,
 					RecoverySignals: analysis.RecoverySignals,
 					Limitations:     analysis.Limitations,
 					Evidence:        ctxBundle.Evidence,

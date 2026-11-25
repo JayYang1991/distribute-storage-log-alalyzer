@@ -238,19 +238,31 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 			lowerLog := strings.ToLower(queryText)
 			for _, pt := range points {
 				match := false
-				if sText, ok := pt.Payload["search_text"].(string); ok && sText != "" && strings.Contains(lowerLog, strings.ToLower(sText)) {
-					match = true
+				matchedBy := "lexical_fallback"
+				score := 0.85
+				if sText, ok := pt.Payload["search_text"].(string); ok && sText != "" {
+					lowerST := strings.ToLower(sText)
+					if strings.Contains(lowerLog, lowerST) || (len(lowerLog) >= 6 && strings.Contains(lowerST, lowerLog)) {
+						match = true
+					}
 				}
 				cardObj := toCardMap(pt.Payload["card"])
 				if !match && cardObj != nil {
 					if logInfo, ok := cardObj["log"].(map[string]interface{}); ok {
-						if rawFmt, ok := logInfo["raw_format"].(string); ok && rawFmt != "" && strings.Contains(lowerLog, strings.ToLower(rawFmt)) {
-							match = true
+						if rawFmt, ok := logInfo["raw_format"].(string); ok && rawFmt != "" {
+							lowerRF := strings.ToLower(rawFmt)
+							if strings.Contains(lowerLog, lowerRF) || (len(lowerLog) >= 6 && strings.Contains(lowerRF, lowerLog)) {
+								match = true
+							}
 						}
 					}
 					if !match {
 						if _, ok := matchCardTemplate(cardObj, queryText); ok {
 							match = true
+						} else if pScore, _, ok := partialTemplateOrAnchorMatch(cardObj, queryText); ok {
+							match = true
+							matchedBy = "partial_lexical_fallback"
+							score = 0.65 + pScore*10.0
 						}
 					}
 				}
@@ -265,10 +277,10 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 					}
 					result.Matches = append(result.Matches, QueryMatch{
 						CardID:            cardID,
-						MatchedBy:         []string{"lexical_fallback"},
+						MatchedBy:         []string{matchedBy},
 						MatchedParameters: matchedParams,
 						MatchConfidence:   "medium",
-						Score:             0.85,
+						Score:             score,
 						Card:              cardObj,
 					})
 					if len(result.Matches) >= input.TopK {
@@ -293,24 +305,28 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 		return nil, err
 	}
 
-	// 3. Reciprocal Rank Fusion (RRF) + Symbol/Template Reranking
+	// 3. Reciprocal Rank Fusion (RRF) + Symbol/Template/Partial/Semantic Reranking
 	type fusionCandidate struct {
-		point      qdrant.ScoredPoint
-		cardObj    map[string]interface{}
-		rrfScore   float64
-		matchedBy  []string
-		params     map[string]string
-		confidence string
+		point         qdrant.ScoredPoint
+		cardObj       map[string]interface{}
+		rrfScore      float64
+		maxDenseScore float32
+		matchedBy     []string
+		params        map[string]string
+		confidence    string
 	}
 	candMap := make(map[string]*fusionCandidate)
 
 	for rank, pt := range logPoints {
 		c, ok := candMap[pt.ID]
 		if !ok {
-			c = &fusionCandidate{point: pt, matchedBy: []string{"log_dense"}, confidence: "uncalibrated"}
+			c = &fusionCandidate{point: pt, maxDenseScore: pt.Score, matchedBy: []string{"log_dense"}, confidence: "uncalibrated"}
 			candMap[pt.ID] = c
 		} else {
 			c.matchedBy = append(c.matchedBy, "log_dense")
+			if pt.Score > c.maxDenseScore {
+				c.maxDenseScore = pt.Score
+			}
 		}
 		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
 	}
@@ -318,10 +334,13 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 	for rank, pt := range causePoints {
 		c, ok := candMap[pt.ID]
 		if !ok {
-			c = &fusionCandidate{point: pt, matchedBy: []string{"cause_dense"}, confidence: "uncalibrated"}
+			c = &fusionCandidate{point: pt, maxDenseScore: pt.Score, matchedBy: []string{"cause_dense"}, confidence: "uncalibrated"}
 			candMap[pt.ID] = c
 		} else {
 			c.matchedBy = append(c.matchedBy, "cause_dense")
+			if pt.Score > c.maxDenseScore {
+				c.maxDenseScore = pt.Score
+			}
 		}
 		c.rrfScore += 1.0 / float64(DefaultRRFK+rank+1)
 	}
@@ -351,6 +370,20 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 			c.params["tid"] = parsed.TID
 		}
 		if c.cardObj != nil {
+			if input.RepoID != "" {
+				if rID, ok := c.point.Payload["repo_id"].(string); ok && rID != "" {
+					if rID == input.RepoID {
+						c.rrfScore += 0.005
+					} else {
+						c.rrfScore -= 0.010
+					}
+				}
+			}
+			if input.Module != "" {
+				if mod, ok := c.point.Payload["module"].(string); ok && mod == input.Module {
+					c.rrfScore += 0.005
+				}
+			}
 			if parsed.FuncName != "" && cardMatchesSymbol(c.cardObj, parsed.FuncName) {
 				c.rrfScore += 0.025
 				c.matchedBy = append(c.matchedBy, "symbol_match")
@@ -373,6 +406,12 @@ func (e *Engine) Search(ctx context.Context, collectionName string, input QueryI
 				c.confidence = "high"
 				for k, v := range tplParams {
 					c.params[k] = v
+				}
+			} else if pBoost, upgradeConf, ok := partialTemplateOrAnchorMatch(c.cardObj, queryText); ok {
+				c.rrfScore += pBoost
+				c.matchedBy = append(c.matchedBy, "partial_match")
+				if upgradeConf && c.confidence == "uncalibrated" {
+					c.confidence = "medium"
 				}
 			}
 		}
@@ -569,4 +608,81 @@ func cardMatchesAnchors(cardObj map[string]interface{}, text string) bool {
 		}
 	}
 	return false
+}
+
+var reAlphaNumTok = regexp.MustCompile(`[a-z0-9_]+`)
+
+// partialTemplateOrAnchorMatch evaluates truncated/partial log queries against a card's
+// raw_format, anchor_phrases, and literal tokens, returning a rerank boost and whether
+// the match is deterministic enough to upgrade confidence to medium.
+func partialTemplateOrAnchorMatch(cardObj map[string]interface{}, queryText string) (float64, bool, bool) {
+	qLower := strings.ToLower(strings.TrimSpace(queryText))
+	if len(qLower) < 4 {
+		return 0, false, false
+	}
+	logInfo, ok := cardObj["log"].(map[string]interface{})
+	if !ok {
+		return 0, false, false
+	}
+
+	// 1. Bidirectional substring check against raw_format or template literals
+	rawFmt, _ := logInfo["raw_format"].(string)
+	rfLower := strings.ToLower(strings.TrimSpace(rawFmt))
+	if rfLower != "" {
+		if (len(qLower) >= 6 && strings.Contains(rfLower, qLower)) || (len(rfLower) >= 6 && strings.Contains(qLower, rfLower)) {
+			return 0.022, true, true
+		}
+	}
+
+	// 2. Anchor phrases coverage
+	anchors := toStringSlice(logInfo["anchor_phrases"])
+	if len(anchors) > 0 {
+		hits := 0
+		for _, a := range anchors {
+			al := strings.ToLower(strings.TrimSpace(a))
+			if len(al) >= 3 && (strings.Contains(qLower, al) || (len(qLower) >= 5 && strings.Contains(al, qLower))) {
+				hits++
+			}
+		}
+		if hits > 0 {
+			ratio := float64(hits) / float64(len(anchors))
+			return 0.012 + 0.013*ratio, true, true
+		}
+	}
+
+	// 3. Token overlap (handles reordered/partial phrases like "write block failed" vs "write block %lu failed")
+	qTokens := reAlphaNumTok.FindAllString(qLower, -1)
+	if len(qTokens) < 2 {
+		return 0, false, false
+	}
+	var tplCorpus strings.Builder
+	tplCorpus.WriteString(rfLower)
+	for _, a := range anchors {
+		tplCorpus.WriteByte(' ')
+		tplCorpus.WriteString(strings.ToLower(a))
+	}
+	tplSet := make(map[string]bool)
+	for _, tk := range reAlphaNumTok.FindAllString(tplCorpus.String(), -1) {
+		if len(tk) >= 3 {
+			tplSet[tk] = true
+		}
+	}
+	if len(tplSet) == 0 {
+		return 0, false, false
+	}
+	overlap := 0
+	validQ := 0
+	for _, qt := range qTokens {
+		if len(qt) < 3 {
+			continue
+		}
+		validQ++
+		if tplSet[qt] {
+			overlap++
+		}
+	}
+	if validQ >= 2 && overlap >= 2 && float64(overlap)/float64(validQ) >= 0.5 {
+		return 0.016, false, true
+	}
+	return 0, false, false
 }

@@ -70,6 +70,20 @@ func ResolveDynamicTextExpr(expr string, macros *MacroRegistry) (rawFmt string, 
 		return lit, parseTemplateByStyle(lit, "auto"), nil, true
 	}
 
+	// Handle C/C++ ternary expressions: cond ? "branchA" : "branchB"
+	if qParts := splitOutsideQuotes(s, '?'); len(qParts) == 2 {
+		if cParts := splitOutsideQuotes(qParts[1], ':'); len(cParts) == 2 {
+			f1, p1, pm1, _ := ResolveDynamicTextExpr(cParts[0], macros)
+			f2, p2, pm2, _ := ResolveDynamicTextExpr(cParts[1], macros)
+			if f1 != "" && f2 != "" {
+				mergedParts := append(p1, card.TemplatePart{Type: "literal", Value: " | "})
+				mergedParts = append(mergedParts, p2...)
+				mergedParams := append(pm1, pm2...)
+				return f1 + " | " + f2, mergedParts, mergedParams, false
+			}
+		}
+	}
+
 	// Split by '+' outside quotes for dynamic concatenation (Go/C++/Python/Java)
 	segs := splitOutsideQuotes(s, '+')
 	if len(segs) <= 1 {
@@ -228,4 +242,39 @@ func nodeText(n ast.Node, fset *token.FileSet, content []byte) string {
 		return string(content[s:e])
 	}
 	return ""
+}
+
+// ExtractGoStructuredFields extracts key-value pairs from zap/slog structured logging arguments.
+func ExtractGoStructuredFields(args []ast.Expr, fset *token.FileSet, content []byte) map[string]string {
+	fields := make(map[string]string)
+	for i := 0; i < len(args); i++ {
+		if call, ok := args[i].(*ast.CallExpr); ok {
+			if sel, ok := call.Fun.(*ast.SelectorExpr); ok {
+				if pkg, ok := sel.X.(*ast.Ident); ok && (pkg.Name == "zap" || pkg.Name == "slog") {
+					if sel.Sel.Name == "Error" && len(call.Args) >= 1 {
+						fields["error"] = nodeText(call.Args[0], fset, content)
+						continue
+					}
+					if len(call.Args) >= 2 {
+						if kLit, ok := call.Args[0].(*ast.BasicLit); ok && kLit.Kind == token.STRING {
+							key, _ := strconv.Unquote(kLit.Value)
+							if key != "" {
+								fields[key] = nodeText(call.Args[1], fset, content)
+							}
+						}
+					}
+				}
+			}
+			continue
+		}
+		// Handle alternating "key", val pairs (slog style)
+		if kLit, ok := args[i].(*ast.BasicLit); ok && kLit.Kind == token.STRING && i+1 < len(args) {
+			key, _ := strconv.Unquote(kLit.Value)
+			if key != "" && !strings.Contains(key, "%") && !strings.Contains(key, " ") {
+				fields[key] = nodeText(args[i+1], fset, content)
+				i++
+			}
+		}
+	}
+	return fields
 }

@@ -13,6 +13,7 @@ var (
 	pyFuncRegex   = regexp.MustCompile(`^(\s*)(?:async\s+)?def\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(`)
 	pyClassRegex  = regexp.MustCompile(`^(\s*)class\s+([A-Za-z_][A-Za-z0-9_]*)`)
 	pyStrLitRegex = regexp.MustCompile(`^(?:[fFrRuU]{0,2})("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`)
+	pyAssignRegex = regexp.MustCompile(`^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.+)$`)
 
 	rustLogRegex  = regexp.MustCompile(`\b(?:(?:tracing|log)::)?(error|warn|info|debug|trace)!\s*\((.*)`)
 	rustImplRegex = regexp.MustCompile(`\bimpl(?:<[^>]+>)?\s+(?:[A-Za-z0-9_:]+?\s+for\s+)?([A-Za-z_][A-Za-z0-9_]*)`)
@@ -46,6 +47,7 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 	lines := strings.Split(string(content), "\n")
 	var sites []LogSite
 	var scopeStack []pyScope
+	pyVars := make(map[string]string)
 	pyRules := p.RuleSet.RulesForLanguage("python")
 	overrideBuiltin := p.RuleSet.IsOverride()
 
@@ -68,7 +70,12 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 		}
 		if m := pyFuncRegex.FindStringSubmatch(line); len(m) > 2 {
 			scopeStack = append(scopeStack, pyScope{indent: indent, name: m[2], isCls: false})
+			pyVars = make(map[string]string)
 			continue
+		}
+
+		if am := pyAssignRegex.FindStringSubmatch(line); len(am) >= 3 && !strings.Contains(am[2], "==") {
+			pyVars[am[1]] = strings.TrimSpace(am[2])
 		}
 
 		if len(pyRules) > 0 {
@@ -126,40 +133,56 @@ func (p *PythonExtractor) ExtractFile(repoID, commit, relPath, fullPath string) 
 		}
 
 		rawFmt, isFString, restArgs := extractFirstStringLiteral(argText, true)
-		if rawFmt == "" {
-			continue
-		}
-
 		var parts []card.TemplatePart
 		var params []string
-		if isFString {
-			parts, params = parseBraceTemplate(rawFmt)
-		} else if strings.Contains(rawFmt, "%") {
-			parts = parsePrintfTemplate(rawFmt)
-		} else if strings.Contains(rawFmt, "{") {
-			parts, _ = parseBraceTemplate(rawFmt)
-		} else {
-			parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+		if rawFmt == "" {
+			if rhs, ok := pyVars[strings.TrimSpace(argText)]; ok {
+				rawFmt, isFString, restArgs = extractFirstStringLiteral(rhs, true)
+			}
+		}
+		if rawFmt == "" {
+			var dynParams []string
+			rawFmt, parts, dynParams, _ = ResolveDynamicTextExpr(argText, nil)
+			params = append(params, dynParams...)
+			if rawFmt == "" {
+				continue
+			}
+		}
+
+		if len(parts) == 0 {
+			if isFString {
+				parts, params = parseBraceTemplate(rawFmt)
+			} else if strings.Contains(rawFmt, "%") {
+				parts = parsePrintfTemplate(rawFmt)
+			} else if strings.Contains(rawFmt, "{") {
+				parts, _ = parseBraceTemplate(rawFmt)
+			} else {
+				parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+			}
 		}
 		if restArgs != "" {
 			params = append(params, splitTopLevelArgs(restArgs)...)
 		}
 
 		sym := resolvePythonSymbol(scopeStack)
+		snip := buildSnippetWindow(lines, lineNum, endLine, 5)
 		sites = append(sites, LogSite{
 			RepoID:           repoID,
 			Commit:           commit,
 			Path:             relPath,
 			Language:         "python",
 			Symbol:           sym,
+			SymbolAliases:    DeriveSymbolAliases(sym),
 			StartLine:        lineNum,
 			EndLine:          endLine,
 			Level:            level,
 			RawFormat:        rawFmt,
+			AnchorPhrases:    ExtractAnchorPhrases(parts),
 			TemplateParts:    parts,
 			Parameters:       params,
+			ErrorCodes:       ExtractErrorCodes(params, strings.Split(snip, "\n")),
 			ParseQuality:     "partial_ast",
-			EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+			EnclosingSnippet: snip,
 		})
 	}
 
@@ -306,21 +329,25 @@ func (r *RustExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 						} else if currentImpl != "" {
 							sym = currentImpl + "::" + sym
 						}
+						snip := buildSnippetWindow(lines, lineNum, endLine, 5)
 						sites = append(sites, LogSite{
 							RepoID:           repoID,
 							Commit:           commit,
 							Path:             relPath,
 							Language:         "rust",
 							Symbol:           sym,
+							SymbolAliases:    DeriveSymbolAliases(sym),
 							StartLine:        lineNum,
 							EndLine:          endLine,
 							Level:            level,
 							RawFormat:        rawFmt,
+							AnchorPhrases:    ExtractAnchorPhrases(parts),
 							TemplateParts:    parts,
 							Parameters:       params,
+							ErrorCodes:       ExtractErrorCodes(params, strings.Split(snip, "\n")),
 							StructuredFields: fields,
 							ParseQuality:     "partial_ast",
-							EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+							EnclosingSnippet: snip,
 						})
 					}
 				}
@@ -452,18 +479,25 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 					}
 
 					rawFmt, _, restArgs := extractFirstStringLiteral(argText, false)
+					var parts []card.TemplatePart
+					var params []string
+					if rawFmt == "" {
+						var dynParams []string
+						rawFmt, parts, dynParams, _ = ResolveDynamicTextExpr(argText, nil)
+						params = append(params, dynParams...)
+					}
 					if rawFmt != "" {
-						var parts []card.TemplatePart
-						if strings.Contains(rawFmt, "{}") {
-							parts, _ = parseBraceTemplate(rawFmt)
-						} else if strings.Contains(rawFmt, "%") {
-							parts = parsePrintfTemplate(rawFmt)
-						} else {
-							parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+						if len(parts) == 0 {
+							if strings.Contains(rawFmt, "{}") {
+								parts, _ = parseBraceTemplate(rawFmt)
+							} else if strings.Contains(rawFmt, "%") {
+								parts = parsePrintfTemplate(rawFmt)
+							} else {
+								parts = []card.TemplatePart{{Type: "literal", Value: rawFmt}}
+							}
 						}
-						var params []string
 						if restArgs != "" {
-							params = splitTopLevelArgs(restArgs)
+							params = append(params, splitTopLevelArgs(restArgs)...)
 						}
 						sym := currentMethod
 						if sym == "" {
@@ -472,20 +506,24 @@ func (j *JavaExtractor) ExtractFile(repoID, commit, relPath, fullPath string) ([
 							sym = currentClass + "." + sym
 						}
 
+						snip := buildSnippetWindow(lines, lineNum, endLine, 5)
 						sites = append(sites, LogSite{
 							RepoID:           repoID,
 							Commit:           commit,
 							Path:             relPath,
 							Language:         "java",
 							Symbol:           sym,
+							SymbolAliases:    DeriveSymbolAliases(sym),
 							StartLine:        lineNum,
 							EndLine:          endLine,
 							Level:            level,
 							RawFormat:        rawFmt,
+							AnchorPhrases:    ExtractAnchorPhrases(parts),
 							TemplateParts:    parts,
 							Parameters:       params,
+							ErrorCodes:       ExtractErrorCodes(params, strings.Split(snip, "\n")),
 							ParseQuality:     "partial_ast",
-							EnclosingSnippet: buildSnippetWindow(lines, lineNum, endLine, 5),
+							EnclosingSnippet: snip,
 						})
 					}
 				}

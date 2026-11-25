@@ -46,7 +46,7 @@
     "language": "cpp",
     "symbol": "storage::Engine::WriteBlock",
     "level": "ERROR",
-    "raw_format": "storage engine degraded, rejecting block=",
+    "raw_format": "storage engine degraded, rejecting block=%s state=%s",
     "parse_quality": "lexical_only"
   }
 ]
