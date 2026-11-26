@@ -35,6 +35,14 @@
   },
   _searchScrollTicking: false,
 
+  _resolveContextLines(raw, fallback = 2) {
+    if (raw === undefined || raw === null || raw === "") {
+      return fallback;
+    }
+    const parsed = parseInt(raw, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  },
+
   async doSearch(page = 1, append = false, overrides = null) {
     const sel = document.getElementById("search-archive-select");
     let archiveID = (overrides && overrides.archive_id) || (this.currentViewingArchiveID) || (sel ? sel.value : "");
@@ -82,7 +90,7 @@
       isRegex = !!this.searchState.isRegex;
       caseSensitive = !!this.searchState.caseSensitive;
       wholeWord = !!this.searchState.wholeWord;
-      contextLines = this.searchState.contextLines || 2;
+      contextLines = this._resolveContextLines(this.searchState.contextLines, 2);
     } else if (overrides) {
       // Agent 或程序化调起：优先使用 overrides，允许空值彻底清空
       archiveID = overrides.archive_id || (this.currentViewingArchiveID) || (sel ? sel.value : "");
@@ -97,7 +105,7 @@
       isRegex = (overrides.is_regex !== undefined) ? !!overrides.is_regex : false;
       caseSensitive = (overrides.case_sensitive !== undefined) ? !!overrides.case_sensitive : false;
       wholeWord = (overrides.whole_word !== undefined) ? !!overrides.whole_word : false;
-      contextLines = (overrides.context_lines !== undefined) ? parseInt(overrides.context_lines, 10) : 2;
+      contextLines = this._resolveContextLines(overrides.context_lines, 2);
 
       // 同步回显到 UI 控件
       if (kwElem) {
@@ -132,7 +140,7 @@
       const curIsRegex = regexElem ? !!regexElem.checked : false;
       const curCaseSensitive = caseElem ? !!caseElem.checked : false;
       const curWholeWord = wholeElem ? !!wholeElem.checked : false;
-      const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : 2;
+      const curContextLines = this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 2);
 
       const prevSnap = this.activeFormSnapshot;
       const isUnmodified = !!prevSnap &&
@@ -222,7 +230,7 @@
         isRegex: regexElem ? !!regexElem.checked : false,
         caseSensitive: caseElem ? !!caseElem.checked : false,
         wholeWord: wholeElem ? !!wholeElem.checked : false,
-        contextLines: ctxElem ? parseInt(ctxElem.value, 10) : 2,
+        contextLines: this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 2),
       };
       if (sentinel) {
         sentinel.style.display = "none";
@@ -504,7 +512,8 @@
     const curIsRegex = regexElem ? !!regexElem.checked : ((this.searchState && this.searchState.isRegex) || false);
     const curCaseSensitive = caseElem ? !!caseElem.checked : ((this.searchState && this.searchState.caseSensitive) || false);
     const curWholeWord = wholeElem ? !!wholeElem.checked : ((this.searchState && this.searchState.wholeWord) || false);
-    const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : ((this.searchState && this.searchState.contextLines) || 2);
+    const fallbackContextLines = this._resolveContextLines(this.searchState ? this.searchState.contextLines : undefined, 2);
+    const curContextLines = this._resolveContextLines(ctxElem ? ctxElem.value : undefined, fallbackContextLines);
 
     const overrides = {
       archive_id: this.currentViewingArchiveID || (this.searchState && this.searchState.archiveID) || "",
@@ -543,7 +552,8 @@
     const curIsRegex = regexElem ? !!regexElem.checked : ((this.searchState && this.searchState.isRegex) || false);
     const curCaseSensitive = caseElem ? !!caseElem.checked : ((this.searchState && this.searchState.caseSensitive) || false);
     const curWholeWord = wholeElem ? !!wholeElem.checked : ((this.searchState && this.searchState.wholeWord) || false);
-    const curContextLines = ctxElem ? parseInt(ctxElem.value, 10) : ((this.searchState && this.searchState.contextLines) || 2);
+    const fallbackContextLines = this._resolveContextLines(this.searchState ? this.searchState.contextLines : undefined, 2);
+    const curContextLines = this._resolveContextLines(ctxElem ? ctxElem.value : undefined, fallbackContextLines);
 
     const overrides = {
       archive_id: this.currentViewingArchiveID || (this.searchState && this.searchState.archiveID) || "",

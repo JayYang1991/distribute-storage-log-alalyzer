@@ -543,3 +543,17 @@ func TestJavaScript_LogKBUI(t *testing.T) {
 	}
 	t.Logf("✔ LogKB 前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SearchContextLinesPagination 看护全包检索上下文展开为“无”(0) 时自动翻页与时段联动保持 0 行
+func TestJavaScript_SearchContextLinesPagination(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_context_lines_pagination.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 全包检索上下文展开翻页前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 全包检索上下文展开翻页前端看护测试 100%% 通过:\n%s", string(output))
+}
