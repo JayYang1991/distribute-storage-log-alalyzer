@@ -683,3 +683,17 @@ func TestJavaScript_ViewerUXBatch4(t *testing.T) {
 	}
 	t.Logf("✔ 日志浏览界面 Batch 4 优化看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ArchiveAppendUI 看护归档追加合并弹窗、版本与合并历史渲染行为
+func TestJavaScript_ArchiveAppendUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_archive_append_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 归档追加合并前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 归档追加合并前端看护测试 100%% 通过:\n%s", string(output))
+}

@@ -2982,6 +2982,54 @@
     </div>
   </div>
 
+  <!-- 模态框: 向已有归档包追加合并新压缩包 -->
+  <div class="modal-overlay" id="modal-append-archive">
+    <div class="modal-content" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 class="modal-title">➕ 追加合并日志压缩包</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-append-archive')">&times;</button>
+      </div>
+      <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px;">
+        <div style="padding: 10px 12px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+            <span>目标归档: <strong id="append-archive-target-name" style="color: var(--primary);">-</strong></span>
+            <span id="append-archive-revision-badge" class="badge badge-info" style="font-size: 11px;">v1</span>
+          </div>
+          <input type="hidden" id="append-archive-target-id">
+          <div style="color: var(--text-dim); margin-top: 4px; font-size: 11px;">
+            追加的压缩包将直接路由至原归档所在节点增量解压合并，同名文件自动消歧，旧文件索引自动复用。
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom: 0;">
+          <label class="form-label">选择要追加的压缩包（支持多选）</label>
+          <input type="file" id="append-archive-files" class="form-control" multiple accept=".tar,.gz,.tgz,.zip,.bz2,.xz,.zst,.7z,.log,.txt">
+        </div>
+
+        <div id="append-archive-progress-wrap" style="display: none;">
+          <div style="display: flex; justify-content: space-between; font-size: 11px; color: var(--text-dim); margin-bottom: 4px;">
+            <span id="append-archive-progress-label">正在上传追加包...</span>
+            <span id="append-archive-progress-pct">0%</span>
+          </div>
+          <div style="height: 6px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;">
+            <div id="append-archive-progress-bar" style="height: 100%; width: 0%; background: var(--primary); transition: width 0.15s;"></div>
+          </div>
+        </div>
+
+        <div>
+          <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">📜 追加合并历史</div>
+          <div id="append-archive-history-list" style="max-height: 160px; overflow-y: auto; font-size: 11px; color: var(--text-dim); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; background: rgba(15, 23, 42, 0.35);">
+            暂无追加记录
+          </div>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-append-archive')">取消</button>
+        <button type="button" class="btn btn-primary" id="btn-submit-append-archive" onclick="app.submitAppendArchive()">➕ 确认追加合并</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框 4: 在线文件树与日志查看器 (支持文件内搜索与压缩包内全局搜索) -->
   <div class="modal-overlay" id="modal-file-browser">
     <div class="modal-content modal-workbench-xl">
@@ -2993,6 +3041,9 @@
           </button>
           <button id="btn-download-full-archive" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation(); app.downloadCurrentArchive()" title="下载上传的完整日志压缩包">
             📦 下载原压缩包
+          </button>
+          <button id="btn-append-modal-archive" class="btn btn-secondary btn-sm" style="display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0;" onclick="event.stopPropagation(); app.openAppendArchiveModal(app.currentViewingArchiveID)" title="向当前归档包追加合并新的日志压缩包">
+            ➕ 追加日志包
           </button>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0;">

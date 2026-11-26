@@ -135,6 +135,8 @@
               </span>
             </div>
           `;
+        } else if (a.status === "merging") {
+          statusBadge = '<span class="badge badge-info" style="display:inline-flex; align-items:center; gap:4px;"><span style="display:inline-block; width:8px; height:8px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite;"></span>追加合并中</span>';
         } else if (isDiagnosing) {
           statusBadge = '<span class="badge badge-info" style="display:inline-flex; align-items:center; gap:4px;"><span style="display:inline-block; width:8px; height:8px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:spin 1s linear infinite;"></span>解包就绪/诊断中</span>';
         } else if (isReady) {
@@ -209,6 +211,7 @@
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 查看解压日志</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 生成分享链接</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.openAppendArchiveModal('${a.id}')">➕ 追加日志包</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原压缩包</button>
                       </div>
                     </div>
@@ -302,6 +305,7 @@
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 解压流水线日志</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 一键生成分享链接</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.openAppendArchiveModal('${a.id}')">➕ 追加日志包</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原日志压缩包</button>
                         ${isManagerOrOwner ? `
                           <div style="height:1px; background:var(--border-color); margin:4px 0; opacity:0.6;"></div>
@@ -1869,6 +1873,92 @@
       menu.style.overflowY = "";
       menu.removeAttribute("data-placement");
     });
+  },
+
+  openAppendArchiveModal(archiveID) {
+    if (!archiveID) return;
+    if (this.closeAllArchiveDropdowns) this.closeAllArchiveDropdowns();
+    const archive = (this.archives || []).find(a => a.id === archiveID);
+    if (!archive) {
+      if (this.toastInfo) this.toastInfo("未找到对应归档包记录");
+      return;
+    }
+
+    const idInput = document.getElementById("append-archive-target-id");
+    const nameEl = document.getElementById("append-archive-target-name");
+    const revBadge = document.getElementById("append-archive-revision-badge");
+    const filesInput = document.getElementById("append-archive-files");
+    const progressWrap = document.getElementById("append-archive-progress-wrap");
+    const historyList = document.getElementById("append-archive-history-list");
+
+    if (idInput) idInput.value = archive.id;
+    if (nameEl) nameEl.innerText = archive.filename || archive.id;
+    if (revBadge) {
+      const rev = archive.revision && archive.revision > 0 ? archive.revision : 1;
+      revBadge.innerText = `v${rev}`;
+    }
+    if (filesInput) filesInput.value = "";
+    if (progressWrap) progressWrap.style.display = "none";
+
+    if (historyList) {
+      const history = Array.isArray(archive.merge_history) ? archive.merge_history : [];
+      if (history.length === 0) {
+        historyList.innerHTML = '<div style="color: var(--text-dim);">暂无追加合并记录</div>';
+      } else {
+        historyList.innerHTML = history.slice().reverse().map(item => {
+          const ts = item.append_time ? new Date(item.append_time).toLocaleString() : "";
+          return `<div style="padding: 4px 0; border-bottom: 1px dashed rgba(255,255,255,0.08);">
+            <div style="color: var(--text-main); font-weight: 500;">📦 ${this.escape(item.filename || "")}</div>
+            <div style="color: var(--text-dim);">+${item.added_files || 0} 文件 · +${item.added_lines || 0} 行 · 操作人: ${this.escape(item.operator || "-")} · ${this.escape(ts)}</div>
+          </div>`;
+        }).join("");
+      }
+    }
+
+    this.openModal("modal-append-archive");
+  },
+
+  async submitAppendArchive() {
+    const archiveID = document.getElementById("append-archive-target-id")?.value;
+    const filesInput = document.getElementById("append-archive-files");
+    const btn = document.getElementById("btn-submit-append-archive");
+    const progressWrap = document.getElementById("append-archive-progress-wrap");
+    const progressBar = document.getElementById("append-archive-progress-bar");
+    const progressPct = document.getElementById("append-archive-progress-pct");
+
+    if (!archiveID || !filesInput || !filesInput.files || filesInput.files.length === 0) {
+      if (this.toastInfo) this.toastInfo("请先选择至少一个待追加的压缩包");
+      return;
+    }
+
+    const formData = new FormData();
+    Array.from(filesInput.files).forEach(f => formData.append("files", f));
+
+    if (btn) btn.disabled = true;
+    if (progressWrap) progressWrap.style.display = "block";
+    if (progressBar) progressBar.style.width = "10%";
+    if (progressPct) progressPct.innerText = "上传中...";
+
+    try {
+      const res = await fetch(`/api/archives/${encodeURIComponent(archiveID)}/append`, {
+        method: "POST",
+        headers: this.token ? { "Authorization": `Bearer ${this.token}` } : {},
+        body: formData
+      });
+      if (!res.ok) {
+        const errText = await res.text();
+        throw new Error(errText || `HTTP ${res.status}`);
+      }
+      if (progressBar) progressBar.style.width = "100%";
+      if (progressPct) progressPct.innerText = "100%";
+      this.closeModal("modal-append-archive");
+      if (this.toastSuccess) this.toastSuccess("✔ 追加压缩包已提交，正在后台增量合并与更新索引");
+      this.loadArchives();
+    } catch (e) {
+      if (this.toastError) this.toastError(`追加合并失败: ${e.message}`);
+    } finally {
+      if (btn) btn.disabled = false;
+    }
   },
 
   });
