@@ -298,6 +298,193 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 	return &res, nil
 }
 
+func (s *Server) forwardAppendToWorker(node *model.Node, headers []*multipart.FileHeader, archive *model.LogArchive, operator string, rulesList []*model.Rule, noiseRules []model.AINoiseRule) error {
+	pr, pw := io.Pipe()
+	mw := multipart.NewWriter(pw)
+
+	rulesData, _ := json.Marshal(rulesList)
+	noiseData, _ := json.Marshal(noiseRules)
+	categories, _ := s.store.ListCategories()
+	categoriesData, _ := json.Marshal(categories)
+	extractRules, _ := s.store.ListExtractScripts()
+	extractRulesData, _ := json.Marshal(extractRules)
+	customPrefixesData, _ := json.Marshal(archive.CustomMergePrefixes)
+
+	go func() {
+		var copyErr error
+		defer func() {
+			if copyErr != nil {
+				_ = pw.CloseWithError(copyErr)
+			} else {
+				_ = pw.Close()
+			}
+		}()
+
+		fields := map[string]string{
+			"archive_id":        archive.ID,
+			"username":          archive.Username,
+			"user_id":           archive.UserID,
+			"existing_filename": archive.Filename,
+			"operator":          operator,
+			"rules":             string(rulesData),
+		}
+		if len(noiseRules) > 0 {
+			fields["noise_rules"] = string(noiseData)
+		}
+		if len(categories) > 0 {
+			fields["categories"] = string(categoriesData)
+		}
+		if len(extractRules) > 0 {
+			fields["extract_rules"] = string(extractRulesData)
+		}
+		if len(archive.CustomMergePrefixes) > 0 {
+			fields["custom_prefixes"] = string(customPrefixesData)
+		}
+		for k, v := range fields {
+			if err := mw.WriteField(k, v); err != nil {
+				copyErr = err
+				return
+			}
+		}
+
+		buf := make([]byte, 64*1024)
+		for _, fh := range headers {
+			f, oErr := fh.Open()
+			if oErr != nil {
+				copyErr = oErr
+				return
+			}
+			part, pErr := mw.CreateFormFile("files", model.NormalizeFilename(fh.Filename))
+			if pErr != nil {
+				_ = f.Close()
+				copyErr = pErr
+				return
+			}
+			_, cErr := io.CopyBuffer(part, f, buf)
+			_ = f.Close()
+			if cErr != nil {
+				copyErr = cErr
+				return
+			}
+		}
+		copyErr = mw.Close()
+	}()
+
+	targetURL := fmt.Sprintf("http://%s:%d/api/worker/storage/append", node.IP, node.Port)
+	req, err := http.NewRequest(http.MethodPost, targetURL, pr)
+	if err != nil {
+		_ = pr.Close()
+		return err
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+
+	resp, err := s.httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		body, _ := io.ReadAll(resp.Body)
+		return fmt.Errorf("worker 追加合并失败 (%d): %s", resp.StatusCode, string(body))
+	}
+	return nil
+}
+
+func (s *Server) handleAppendArchive(w http.ResponseWriter, r *http.Request, currentUser *model.User, archive *model.LogArchive) {
+	if currentUser.Role == "guest" {
+		http.Error(w, "访客模式无权追加日志包", http.StatusForbidden)
+		return
+	}
+	if !currentUser.HasPermission(model.PermArchiveUpload) {
+		http.Error(w, "缺少上传日志权限 (archive:upload)", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if archive.Status == "extracting" || archive.Status == "merging" || archive.RepackStatus == "running" {
+		http.Error(w, "当前归档正在解压或合并中，请稍后再试", http.StatusConflict)
+		return
+	}
+
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, fmt.Sprintf("追加文件解析失败: %v", err), http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	var uploadedHeaders []*multipart.FileHeader
+	if r.MultipartForm != nil {
+		if headers, ok := r.MultipartForm.File["files"]; ok && len(headers) > 0 {
+			uploadedHeaders = headers
+		} else if headers, ok := r.MultipartForm.File["file"]; ok && len(headers) > 0 {
+			uploadedHeaders = headers
+		}
+	}
+	if len(uploadedHeaders) == 0 {
+		http.Error(w, "请选择需要追加的日志文件压缩包", http.StatusBadRequest)
+		return
+	}
+
+	var totalAddedSize int64
+	for _, fh := range uploadedHeaders {
+		totalAddedSize += fh.Size
+	}
+	if err := s.store.CheckUserQuota(currentUser.Username, totalAddedSize); err != nil {
+		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		return
+	}
+
+	var targetNode *model.Node
+	if archive.StorageNodeID != "" && archive.StorageNodeID != "manager_primary" {
+		if n, nErr := s.store.GetNode(archive.StorageNodeID); nErr == nil && n != nil && n.Status == "online" {
+			targetNode = n
+		} else if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 {
+			targetNode = &model.Node{
+				ID:   archive.StorageNodeID,
+				Name: archive.StorageNodeName,
+				IP:   archive.StorageNodeIP,
+				Port: archive.StorageNodePort,
+			}
+		}
+	}
+	if targetNode == nil {
+		http.Error(w, "原归档所在业务节点当前离线或不可达，无法追加合并", http.StatusServiceUnavailable)
+		return
+	}
+
+	prevStatus := archive.Status
+	archive.Status = "merging"
+	archive.ErrorMsg = ""
+	archive.ExtractStartTime = time.Now()
+	if err := s.store.SaveArchive(archive); err != nil {
+		http.Error(w, fmt.Sprintf("更新归档状态失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	rulesList, _ := s.store.ListRules()
+	noiseRules, _ := s.store.GetAINoiseRules()
+	if err := s.forwardAppendToWorker(targetNode, uploadedHeaders, archive, currentUser.Username, rulesList, noiseRules); err != nil {
+		archive.Status = prevStatus
+		archive.ErrorMsg = err.Error()
+		_ = s.store.SaveArchive(archive)
+		http.Error(w, err.Error(), http.StatusBadGateway)
+		return
+	}
+
+	s.RecordAuditLog(r, currentUser, "archive", "append", archive.ID, archive.Filename,
+		fmt.Sprintf("向归档包 %s 追加合并 %d 个压缩包", archive.Filename, len(uploadedHeaders)),
+		"success", "", 0)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(archive)
+}
+
 func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
@@ -330,6 +517,29 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 	}
 	if req.DiagnoseStatus != "" {
 		archive.DiagnoseStatus = req.DiagnoseStatus
+	}
+	if req.Size > 0 {
+		archive.Size = req.Size
+	}
+	if req.RepackStatus != "" {
+		archive.RepackStatus = req.RepackStatus
+	}
+	if req.AppendRecord != nil {
+		dup := false
+		for _, rec := range archive.MergeHistory {
+			if rec.AppendID == req.AppendRecord.AppendID {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			if archive.Revision <= 0 {
+				archive.Revision = 2
+			} else {
+				archive.Revision++
+			}
+			archive.MergeHistory = append(archive.MergeHistory, *req.AppendRecord)
+		}
 	}
 	if req.Status == "ready" {
 		if req.FileCount > 0 {
@@ -1228,8 +1438,18 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 向已有归档包追加合并新压缩包
+	if len(parts) == 2 && parts[1] == "append" {
+		s.handleAppendArchive(w, r, currentUser, archive)
+		return
+	}
+
 	// 下载原始日志归档压缩包
 	if len(parts) == 2 && (parts[1] == "download" || parts[1] == "download-archive") {
+		if archive.RepackStatus == "running" {
+			http.Error(w, "原压缩包正在后台合并重打包中，请稍后再试", http.StatusConflict)
+			return
+		}
 		// 若日志存放在远程业务节点，代理从该业务节点下载
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			remoteURL := fmt.Sprintf("http://%s:%d/api/worker/storage/download-archive?username=%s&filename=%s",
