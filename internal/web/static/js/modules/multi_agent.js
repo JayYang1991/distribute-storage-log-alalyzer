@@ -4198,7 +4198,7 @@
                 <span>📑 查看当前下发给 Agent 的提示词与上下文 (Prompt)${reviewTag}</span>
                 <span style="font-size: 10px; color: var(--text-dim);">点击折叠/展开</span>
               </summary>
-              <pre style="margin-top: 8px; margin-bottom: 0; padding: 8px; background: rgba(15, 23, 42, 0.85); color: #e2e8f0; border-radius: 4px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto;">${this.escape(extractedPrompt)}</pre>
+              <pre style="margin-top: 8px; margin-bottom: 0; padding: 8px; background: var(--bg-elevated); color: var(--text-main); border-radius: 4px; font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-all; max-height: 240px; overflow-y: auto;">${this.escape(extractedPrompt)}</pre>
             `;
             termContainer.append(promptDetails);
           }

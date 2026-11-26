@@ -95,7 +95,12 @@
           </div>
         </div>
         <div class="theme-switcher-row" title="切换系统整体配色方案">
-          <span>🎨 主题</span>
+          <div class="theme-swatch-group" aria-label="快捷主题色板">
+            <button type="button" class="theme-swatch-btn" data-theme-swatch="dark" onclick="app.setTheme('dark')" title="极夜深蓝"></button>
+            <button type="button" class="theme-swatch-btn" data-theme-swatch="light" onclick="app.setTheme('light')" title="晴空浅白"></button>
+            <button type="button" class="theme-swatch-btn" data-theme-swatch="warm" onclick="app.setTheme('warm')" title="护眼暖纸"></button>
+            <button type="button" class="theme-swatch-btn" data-theme-swatch="oled" onclick="app.setTheme('oled')" title="高对比黑"></button>
+          </div>
           <select id="app-theme-select" class="theme-switcher-select" onchange="app.setTheme(this.value)">
             <option value="dark">🌙 极夜深蓝</option>
             <option value="light">☀️ 晴空浅白</option>

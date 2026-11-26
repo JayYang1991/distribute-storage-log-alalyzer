@@ -6630,10 +6630,11 @@ print(json.dumps(result))
     }
 
     // 1. 水平参考虚线
+    const qTheme = this.getThemeTokens ? this.getThemeTokens() : { textDim: "#64748b", gridLine: "rgba(255, 255, 255, 0.05)" };
     ctx.font = "9px monospace";
     ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillStyle = "#64748b";
+    ctx.fillStyle = qTheme.textDim;
 
     [0, 0.5, 1.0].forEach(ratio => {
       const y = padding.top + plotH - ratio * plotH;
@@ -6646,7 +6647,7 @@ print(json.dumps(result))
       }
       ctx.fillText(label, padding.left - 6, y);
 
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.05)";
+      ctx.strokeStyle = qTheme.gridLine;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(padding.left, y);
@@ -6851,7 +6852,8 @@ print(json.dumps(result))
         ctx.fillText(coreName, padding.left - 6, rowY);
 
         // 微弱横向分隔参考线
-        ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+        const hmTheme = this.getThemeTokens ? this.getThemeTokens() : { gridLine: "rgba(255, 255, 255, 0.06)", axisLine: "rgba(255, 255, 255, 0.15)", textDim: "#64748b", textMuted: "#cbd5e1" };
+        ctx.strokeStyle = hmTheme.gridLine;
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(padding.left, padding.top + r * cellH);
@@ -6861,6 +6863,7 @@ print(json.dumps(result))
     }
 
     // 3. X 轴：绘制时间刻度
+    const hmAxisTheme = this.getThemeTokens ? this.getThemeTokens() : { gridLine: "rgba(255, 255, 255, 0.06)", axisLine: "rgba(255, 255, 255, 0.15)", textDim: "#64748b", textMuted: "#cbd5e1" };
     const maxTimeTicks = Math.min(8, Math.floor(plotW / 120));
     ctx.textAlign = "center";
     ctx.textBaseline = "top";
@@ -6871,7 +6874,7 @@ print(json.dumps(result))
       const xPos = padding.left + colIdx * cellW + cellW / 2;
 
       // 纵向时间辅助网格线
-      ctx.strokeStyle = "rgba(255, 255, 255, 0.06)";
+      ctx.strokeStyle = hmAxisTheme.gridLine;
       ctx.lineWidth = 1;
       ctx.beginPath();
       ctx.moveTo(xPos, padding.top);
@@ -6880,21 +6883,21 @@ print(json.dumps(result))
 
       const tInfo = this.formatChartXAxisTime(rawTime);
       if (tInfo && tInfo.date) {
-        ctx.fillStyle = "#64748b";
+        ctx.fillStyle = hmAxisTheme.textDim;
         ctx.font = "10px monospace";
         ctx.fillText(tInfo.date, xPos, padding.top + plotH + 8);
-        ctx.fillStyle = "#cbd5e1";
+        ctx.fillStyle = hmAxisTheme.textMuted;
         ctx.font = "11px monospace";
         ctx.fillText(tInfo.time, xPos, padding.top + plotH + 21);
       } else {
-        ctx.fillStyle = "#cbd5e1";
+        ctx.fillStyle = hmAxisTheme.textMuted;
         ctx.font = "11px monospace";
         ctx.fillText(tInfo ? (tInfo.time || tInfo.full) : rawTime, xPos, padding.top + plotH + 12);
       }
     }
 
     // 4. 外边框
-    ctx.strokeStyle = "rgba(255, 255, 255, 0.15)";
+    ctx.strokeStyle = hmAxisTheme.axisLine;
     ctx.lineWidth = 1;
     ctx.strokeRect(padding.left, padding.top, plotW, plotH);
   },

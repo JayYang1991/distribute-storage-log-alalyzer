@@ -126,6 +126,11 @@ const app = {
       }
       const sel = document.getElementById("app-theme-select");
       if (sel) sel.value = pref;
+      if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".theme-swatch-btn").forEach(btn => {
+          btn.classList.toggle("active", btn.dataset && btn.dataset.themeSwatch === resolved);
+        });
+      }
       const logDarkBtn = document.getElementById("btn-viewer-log-dark");
       if (logDarkBtn) {
         logDarkBtn.innerText = this.appLogDarkTerminal ? "开启" : "关闭";
@@ -164,6 +169,8 @@ const app = {
         danger: "#ef4444",
         warning: "#f59e0b",
         success: "#10b981",
+        gridLine: "rgba(255, 255, 255, 0.06)",
+        axisLine: "rgba(255, 255, 255, 0.16)",
         isLight: false
       };
     }
@@ -182,6 +189,8 @@ const app = {
       danger: val("--danger", "#ef4444"),
       warning: val("--warning", "#f59e0b"),
       success: val("--success", "#10b981"),
+      gridLine: val("--chart-grid", "rgba(255, 255, 255, 0.06)"),
+      axisLine: val("--chart-axis", "rgba(255, 255, 255, 0.16)"),
       isLight: activeTheme === "light" || activeTheme === "warm"
     };
   },
@@ -1756,11 +1765,11 @@ const app = {
 
       bodyRows.forEach((r, idx) => {
         const cells = r.slice(1, -1).split("|").map(c => c.trim());
-        const bg = idx % 2 === 1 ? 'background:rgba(255,255,255,0.02);' : '';
-        tableHtml += `<tr style="${bg} border-bottom:1px solid rgba(255,255,255,0.05);">`;
+        const bg = idx % 2 === 1 ? 'background:var(--surface-tint);' : '';
+        tableHtml += `<tr style="${bg} border-bottom:1px solid var(--border-color);">`;
         headers.forEach((_, cIdx) => {
           const val = cells[cIdx] !== undefined ? cells[cIdx] : '';
-          tableHtml += `<td style="padding:6px 10px; color:#cbd5e1; line-height:1.5;">${this.escape(val)}</td>`;
+          tableHtml += `<td style="padding:6px 10px; color:var(--text-muted); line-height:1.5;">${this.escape(val)}</td>`;
         });
         tableHtml += '</tr>';
       });
@@ -1774,16 +1783,16 @@ const app = {
     let html = this.escape(text);
 
     // 2. 行内代码与粗体
-    html = html.replace(/`([^`\n]+)`/g, '<code style="color:#38bdf8; background:rgba(56,189,248,0.1); padding:2px 5px; border-radius:3px;">$1</code>');
+    html = html.replace(/`([^`\n]+)`/g, '<code style="color:var(--primary); background:var(--primary-glow); padding:2px 5px; border-radius:3px;">$1</code>');
     html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
 
     // 3. 标题
-    html = html.replace(/^#### (.*$)/gim, '<h5 style="color:#38bdf8; font-size:13px; margin: 12px 0 6px 0;">$1</h5>');
-    html = html.replace(/^### (.*$)/gim, '<h4 style="color:#38bdf8; font-size:14px; margin: 14px 0 8px 0; border-bottom: 1px solid rgba(56,189,248,0.2); padding-bottom: 4px;">$1</h4>');
-    html = html.replace(/^## (.*$)/gim, '<h3 style="color:#f8fafc; font-size:15px; margin: 16px 0 10px 0;">$1</h3>');
+    html = html.replace(/^#### (.*$)/gim, '<h5 style="color:var(--primary); font-size:13px; margin: 12px 0 6px 0;">$1</h5>');
+    html = html.replace(/^### (.*$)/gim, '<h4 style="color:var(--primary); font-size:14px; margin: 14px 0 8px 0; border-bottom: 1px solid var(--border-color); padding-bottom: 4px;">$1</h4>');
+    html = html.replace(/^## (.*$)/gim, '<h3 style="color:var(--text-main); font-size:15px; margin: 16px 0 10px 0;">$1</h3>');
 
     // 4. 引用块 (> 或 &gt;)
-    html = html.replace(/^(&gt;|>)\s*(.*$)/gim, '<blockquote style="border-left: 3px solid #38bdf8; padding: 6px 12px; margin: 8px 0; background: rgba(56,189,248,0.08); color: #cbd5e1; border-radius: 0 4px 4px 0;">$2</blockquote>');
+    html = html.replace(/^(&gt;|>)\s*(.*$)/gim, '<blockquote style="border-left: 3px solid var(--primary); padding: 6px 12px; margin: 8px 0; background: var(--primary-glow); color: var(--text-muted); border-radius: 0 4px 4px 0;">$2</blockquote>');
 
     // 5. 无序列表 (-)
     html = html.replace(/^\s*-\s+(.*$)/gim, '<li style="margin-left: 20px; list-style-type: disc; margin-bottom: 4px;">$1</li>');

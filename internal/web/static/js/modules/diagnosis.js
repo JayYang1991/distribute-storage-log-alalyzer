@@ -291,7 +291,7 @@
               <strong style="color: #f87171; font-size: 15px; letter-spacing: 0.5px;">核心故障根因定位结论</strong>
               <span class="badge badge-danger" style="font-size: 11px;">已精准定位 ${primaryRoots.length} 项核心根因</span>
               ${rep.suppressed_count ? `
-                <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 11px;">
+                <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: var(--text-muted); border: 1px solid rgba(148, 163, 184, 0.3); font-size: 11px;">
                   🛡️ 自动抑制 ${rep.suppressed_count} 处次生/反压报错
                 </span>
               ` : ''}
@@ -310,7 +310,7 @@
                     <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                       <span class="badge badge-${sevClass}">${rc.severity || 'CRITICAL'}</span>
                       ${this.getLayerBadge(rc.layer)}
-                      <strong style="font-size: 14px; color: #f8fafc;">${this.escape(rc.rule_name)}</strong>
+                      <strong style="font-size: 14px; color: var(--text-main);">${this.escape(rc.rule_name)}</strong>
                       <span style="color: var(--text-dim); font-size: 11px;">[服务: ${this.escape(rc.storage_type || 'Generic')}]</span>
                     </div>
                     <div style="display: flex; align-items: center; gap: 8px;">
@@ -439,7 +439,7 @@
           ${renderEventItem(earliest, 0, 'earliest')}
           <div class="diag-omitted-divider" style="margin: 12px 0; text-align: center; position: relative;">
             <div style="border-top: 1px dashed rgba(148, 163, 184, 0.25); position: absolute; top: 50%; left: 0; right: 0; z-index: 1;"></div>
-            <div style="position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 8px; background: #0f172a; padding: 4px 14px; border-radius: 20px; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 11.5px; color: #94a3b8;">
+            <div style="position: relative; z-index: 2; display: inline-flex; align-items: center; gap: 8px; background: var(--bg-surface); padding: 4px 14px; border-radius: 20px; border: 1px solid rgba(148, 163, 184, 0.35); font-size: 11.5px; color: #94a3b8;">
               <span>⏳ 中间已省略 <strong>${middle.length}</strong> 处相同特征异常事件</span>
               <button class="btn btn-xs btn-outline" id="${g.id}-omitted-toggle-btn" onclick="event.stopPropagation(); app.toggleOmittedDiagEvents('${g.id}')" style="font-size: 10.5px; padding: 1px 7px; margin-left: 4px;" title="查看中间被省略的异常事件明细">
                 <span id="${g.id}-omitted-btn-text">展开中间明细 ▾</span>
@@ -467,7 +467,7 @@
                 ${this.getLayerBadge(g.layer)}
                 ${g.is_root_cause ? `<span class="badge badge-danger" style="font-size: 11px; padding: 2px 7px;">🎯 核心根因</span>` : ''}
                 ${g.suppressed ? `<span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 10px;" title="${this.escape(g.supp_reason || '')}">💤 次生抑制: 由【${this.escape(g.suppressed_by || '底层故障')}】收敛</span>` : ''}
-                <strong style="font-size: 14px; color: #f8fafc;">${this.escape(g.rule_name)}</strong>
+                <strong style="font-size: 14px; color: var(--text-main);">${this.escape(g.rule_name)}</strong>
                 <span style="color: var(--text-dim); font-size: 11px;">[服务: ${this.escape(g.storage_type)}]</span>
                 <span class="badge badge-primary" style="font-size: 11px; padding: 2px 7px;">${hitBadgeText}</span>
                 <span style="font-size: 11px; color: var(--text-muted);">涉及 ${g.files.size} 个日志文件</span>
@@ -499,7 +499,7 @@
             <div onclick="app.toggleSuppressedDrawer()" style="cursor: pointer; display: flex; justify-content: space-between; align-items: center; user-select: none;">
               <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <span id="rca-drawer-icon" style="font-size: 12px; color: #94a3b8; transition: transform 0.2s ease;">▶</span>
-                <strong style="font-size: 13.5px; color: #cbd5e1;">🔗 因果抑制的次生与伴生报错</strong>
+                <strong style="font-size: 13.5px; color: var(--text-muted);">🔗 因果抑制的次生与伴生报错</strong>
                 <span class="badge" style="background: rgba(148, 163, 184, 0.15); color: #94a3b8; border: 1px solid rgba(148, 163, 184, 0.3); font-size: 11px;">
                   共 ${suppressedGroups.length} 项规则 / ${rep.suppressed_count || suppressedGroups.reduce((acc, g) => acc + g.events.length, 0)} 处异常，已智能收敛折叠
                 </span>
@@ -564,7 +564,7 @@
                         ${isEmerging ? '🚨 新发异常突变 (EMERGING)' : '📈 频次激增突变 (SURGING)'}
                       </span>
                       <span class="badge badge-muted">${this.escape(m.level)}</span>
-                      <strong style="font-size: 13px; color: #f1f5f9;">${this.escape(m.description)}</strong>
+                      <strong style="font-size: 13px; color: var(--text-main);">${this.escape(m.description)}</strong>
                     </div>
                     <div style="font-size: 11px; color: var(--text-dim);">
                       ${m.first_seen ? `初见: ${this.escape(m.first_seen)}` : ''} ${m.peak_time ? `| 峰值: ${this.escape(m.peak_time)}` : ''}
@@ -604,7 +604,7 @@
       aiContentHtml = `
         <div style="text-align: center; color: var(--text-muted); padding: 18px 10px;">
           <div style="font-size: 26px; margin-bottom: 8px;">🧠</div>
-          <p style="font-size: 13px; color: #cbd5e1; max-width: 600px; margin: 0 auto 10px auto; line-height: 1.6;">
+          <p style="font-size: 13px; color: var(--text-muted); max-width: 600px; margin: 0 auto 10px auto; line-height: 1.6;">
             点击右上角【启动 AI 根因推演】，系统将执行<strong>专有术语映射、业务流程投影并自动消噪免疫</strong>，生成端到端故障因果传播链路与专家排障处置指令。
           </p>
           <button class="btn btn-sm btn-primary btn-ai-sparkle" onclick="app.startAIDiagnosisStream('${rep.archive_id}')">✨ 立即生成 AI 深度诊断报告</button>
@@ -677,7 +677,7 @@
         <div class="ai-rca-header">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 16px;">🤖</span>
-            <strong style="font-size: 13.5px; color: #f8fafc;">AI 专家深度根因与时序传播链推导 (RCA)</strong>
+            <strong style="font-size: 13.5px; color: var(--text-main);">AI 专家深度根因与时序传播链推导 (RCA)</strong>
             <span class="badge badge-info" style="font-size: 10px; background: rgba(56, 189, 248, 0.15); color: #38bdf8;">消噪免疫 + 专有术语 + 状态机投影</span>
           </div>
           <div style="display: flex; gap: 6px; align-items: center;">

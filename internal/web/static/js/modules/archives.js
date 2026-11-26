@@ -1617,7 +1617,7 @@
 
     if (!records || records.length === 0) {
       container.innerHTML = `
-        <div style="text-align: center; padding: 40px 20px; color: var(--text-dim); background: #080c14; border: 1px dashed #1e293b; border-radius: 6px;">
+        <div style="text-align: center; padding: 40px 20px; color: var(--text-dim); background: var(--bg-canvas); border: 1px dashed var(--border-color); border-radius: 6px;">
           <div style="font-size: 28px; margin-bottom: 8px;">⚙️</div>
           <div style="font-size: 13px;">当前归档包未命中或未执行自定义解压脚本规则</div>
           <div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">系统已采用内置引擎或默认标准规则完成解压处理</div>
@@ -1667,9 +1667,9 @@
 
     if (filtered.length === 0) {
       container.innerHTML = `
-        <div style="text-align: center; padding: 36px 20px; color: var(--text-dim); background: #080c14; border: 1px dashed #1e293b; border-radius: 6px;">
+        <div style="text-align: center; padding: 36px 20px; color: var(--text-dim); background: var(--bg-canvas); border: 1px dashed var(--border-color); border-radius: 6px;">
           <div style="font-size: 24px; margin-bottom: 6px;">🔍</div>
-          <div style="font-size: 13px; color: #cbd5e1;">未找到匹配条件的自定义脚本审计记录</div>
+          <div style="font-size: 13px; color: var(--text-muted);">未找到匹配条件的自定义脚本审计记录</div>
           <div style="font-size: 11px; margin-top: 4px; color: var(--text-muted);">请尝试更换搜索关键字或调整执行状态筛选</div>
         </div>
       `;
@@ -1696,10 +1696,10 @@
       const shouldAutoExpand = this.extractScriptAllExpanded || stdoutHasMatch || stderrHasMatch;
 
       return `
-        <div style="background: #0f172a; border: 1px solid ${isSuccess ? '#1e293b' : 'rgba(239, 68, 68, 0.4)'}; border-radius: 6px; padding: 14px 16px;">
+        <div style="background: var(--bg-surface); border: 1px solid ${isSuccess ? '#1e293b' : 'rgba(239, 68, 68, 0.4)'}; border-radius: 6px; padding: 14px 16px;">
           <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 10px; flex-wrap: wrap; gap: 8px;">
             <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
-              <span style="font-weight: 600; font-size: 14px; color: #f1f5f9;">#${idx + 1} ${titleHighlighted}</span>
+              <span style="font-weight: 600; font-size: 14px; color: var(--text-main);">#${idx + 1} ${titleHighlighted}</span>
               ${statusTag}
               <span class="badge badge-muted" style="font-size: 11px;">解释器: ${interpreterSafe}</span>
               <span class="badge badge-info" style="font-size: 11px;">匹配模式: ${patternSafe}</span>
@@ -1710,7 +1710,7 @@
             </div>
           </div>
 
-          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: #080c14; padding: 6px 10px; border-radius: 4px; border: 1px solid #1e293b; overflow-x: auto;">
+          <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 8px; font-family: monospace; background: var(--bg-canvas); padding: 6px 10px; border-radius: 4px; border: 1px solid var(--border-color); overflow-x: auto;">
             <span style="color: #64748b;">$</span> ${commandHighlighted}
           </div>
 
@@ -1722,7 +1722,7 @@
                   <span style="font-size: 11px; font-weight: 600; color: #38bdf8;">📤 标准输出 (Stdout):</span>
                   <button class="btn btn-sm btn-secondary" style="font-size: 10px; padding: 1px 6px;" onclick="app.copyText(decodeURIComponent('${encodeURIComponent(rec.stdout || "")}'), this)">复制 Stdout</button>
                 </div>
-                <pre style="background: #080c14; border: 1px solid #1e293b; border-radius: 4px; padding: 8px 10px; font-size: 11px; color: #cbd5e1; max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stdoutSafe}</pre>
+                <pre style="background: var(--bg-canvas); border: 1px solid var(--border-color); border-radius: 4px; padding: 8px 10px; font-size: 11px; color: var(--text-muted); max-height: 180px; overflow-y: auto; white-space: pre-wrap; word-break: break-all; margin: 0;">${stdoutSafe}</pre>
               </div>
 
               ${rec.stderr ? `

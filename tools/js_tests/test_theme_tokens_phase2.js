@@ -11,7 +11,7 @@ const badHtmlMatches = html.match(/#0b0f19|#0f172a|#131c31|#1e293b|#0b1120|rgba\
 assert.strictEqual(badHtmlMatches.length, 0, `index.html still has hardcoded dark surfaces: ${badHtmlMatches.join(", ")}`);
 
 // 2. style.css 在 token 定义区之外不再残留硬编码深色表面色
-const cssAfterTokens = css.split("\n").slice(235).join("\n");
+const cssAfterTokens = css.slice(css.indexOf("/* 布局结构 */"));
 const badCssMatches = cssAfterTokens.match(/#0b0f19|#0f172a|#131c31|#1e293b|#0b1120/gi) || [];
 assert.strictEqual(badCssMatches.length, 0, `style.css after tokens still has hardcoded dark surfaces: ${badCssMatches.join(", ")}`);
 

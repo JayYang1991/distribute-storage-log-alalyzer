@@ -739,3 +739,17 @@ func TestJavaScript_ThemeChartsPhase3(t *testing.T) {
 	}
 	t.Logf("✔ 多套配色方案 Phase 3 图表联动看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ThemePolishPhase4 看护主题精修：滚动条、Markdown、JS 模板与色板选择器
+func TestJavaScript_ThemePolishPhase4(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_theme_polish_phase4.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 多套配色方案精修看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 多套配色方案精修看护测试 100%% 通过:\n%s", string(output))
+}

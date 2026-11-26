@@ -1837,7 +1837,7 @@
           <strong style="color: #38bdf8; font-family: monospace; font-size: 13px;">${this.escape(t.term)}</strong>
         </td>
         <td style="vertical-align: top; padding: 10px 8px;">
-          <div style="font-weight: 500; color: #f1f5f9; font-size: 12px; margin-bottom: 5px;">${this.escape(t.full_name || '-')}</div>
+          <div style="font-weight: 500; color: var(--text-main); font-size: 12px; margin-bottom: 5px;">${this.escape(t.full_name || '-')}</div>
           <div style="display: flex; gap: 4px; align-items: center; flex-wrap: wrap;">
             ${svcBadgesHtml}
             ${t.module ? `<span class="kb-module-badge">📦 ${this.escape(t.module)}</span>` : ''}
@@ -2472,7 +2472,7 @@
               ${roleBadge}
               <span style="color: var(--text-dim); font-size: 10px;">${new Date(msg.timestamp).toLocaleTimeString()}</span>
             </div>
-            <div style="color: #f1f5f9;">${formatted}</div>
+            <div style="color: var(--text-main);">${formatted}</div>
           </div>
         `;
       }).join("");
@@ -2537,7 +2537,7 @@
         <span style="color: #38bdf8; font-weight: bold;">🧑‍💻 您</span>
         <span style="color: var(--text-dim); font-size: 10px;">${new Date().toLocaleTimeString()}</span>
       </div>
-      <div style="color: #f1f5f9;">${this.escape(userMsg)}</div>
+      <div style="color: var(--text-main);">${this.escape(userMsg)}</div>
     `;
     listEl.appendChild(userBubble);
 
@@ -4527,7 +4527,7 @@
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 3px; font-size: 11px; background: rgba(0, 0, 0, 0.15); padding: 2px 6px; border-radius: 3px;">
             <span style="color: var(--text-dim); font-size: 10px;">⏱️ 耗时分布:</span>
             <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Min: <strong style="color: #38bdf8;">${pm.min}ms</strong></span>
-            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Avg: <strong style="color: #e2e8f0;">${pm.avg}ms</strong></span>
+            <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Avg: <strong style="color: var(--text-main);">${pm.avg}ms</strong></span>
             <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">P95: <strong style="color: #f59e0b;">${pm.p95}ms</strong></span>
             <span style="color: #94a3b8; font-family: monospace; font-size: 10px;">Max: <strong style="color: #ef4444;">${pm.max}ms</strong></span>
             ${spikeBadge}
@@ -4860,7 +4860,7 @@
         <span>第 ${hop} 跳自主下钻 (Hop #${hop})</span>
         <span class="badge" style="background: rgba(99,102,241,0.2); color: #818cf8; font-size: 10px;">思考中...</span>
       </div>
-      <div class="agent-thought-box" style="font-size: 11.5px; color: #e2e8f0; line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
+      <div class="agent-thought-box" style="font-size: 11.5px; color: var(--text-main); line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
         <strong>🧠 思考动因:</strong> ${this.escape(thought)}
       </div>
       <div id="single-ai-hop-${hop}-action-area"></div>
@@ -4951,7 +4951,7 @@
           </div>
 
           ${t.thought ? `
-            <div class="agent-thought-box" style="font-size: 11.5px; color: #e2e8f0; line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
+            <div class="agent-thought-box" style="font-size: 11.5px; color: var(--text-main); line-height: 1.5; margin-bottom: 6px; background: rgba(99,102,241,0.08); padding: 6px 10px; border-radius: 4px; border-left: 3px solid #6366f1;">
               <strong>🧠 思考动因:</strong> ${this.escape(t.thought)}
             </div>
           ` : ''}
