@@ -14,6 +14,7 @@ import (
 	"io"
 	"log"
 	"math"
+	"mime/multipart"
 	"net/http"
 	"os"
 	"os/exec"
@@ -82,6 +83,7 @@ func (a *Agent) Start(ctx context.Context) error {
 
 	// 新增：定向存储与日志查看专用接口
 	mux.HandleFunc("/api/worker/storage/upload", a.handleStorageUpload)
+	mux.HandleFunc("/api/worker/storage/append", a.handleStorageAppend)
 	mux.HandleFunc("/api/worker/storage/file-content", a.handleStorageFileContent)
 	mux.HandleFunc("/api/worker/storage/download-file", a.handleStorageDownloadFile)
 	mux.HandleFunc("/api/worker/storage/scan-file", a.handleStorageScanFile)
@@ -456,6 +458,249 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		"status":       "extracting",
 		"archive_id":   archiveID,
 		"extract_path": extractDir,
+	})
+}
+
+// handleStorageAppend 接收 Manager 转发的追加压缩包，增量解压合并至现有归档目录并异步重打包原压缩包
+func (a *Agent) handleStorageAppend(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		http.Error(w, fmt.Sprintf("解析追加包请求失败: %v", err), http.StatusBadRequest)
+		return
+	}
+	defer func() {
+		if r.MultipartForm != nil {
+			_ = r.MultipartForm.RemoveAll()
+		}
+	}()
+
+	archiveID := r.FormValue("archive_id")
+	userID := r.FormValue("user_id")
+	username := r.FormValue("username")
+	existingFilename := model.NormalizeFilename(r.FormValue("existing_filename"))
+	operator := r.FormValue("operator")
+	if operator == "" {
+		operator = username
+	}
+	if archiveID == "" || username == "" || existingFilename == "" {
+		http.Error(w, "缺少必要参数 archive_id / username / existing_filename", http.StatusBadRequest)
+		return
+	}
+
+	var headers []*multipart.FileHeader
+	if r.MultipartForm != nil {
+		if hs, ok := r.MultipartForm.File["files"]; ok && len(hs) > 0 {
+			headers = hs
+		} else if hs, ok := r.MultipartForm.File["file"]; ok && len(hs) > 0 {
+			headers = hs
+		}
+	}
+	if len(headers) == 0 {
+		http.Error(w, "未提供待追加的压缩包文件", http.StatusBadRequest)
+		return
+	}
+
+	archiveDir := filepath.Join(a.cfg.DataDir, "users", username, "archives")
+	extractDir := filepath.Join(a.cfg.DataDir, "users", username, "extracted", archiveID)
+	existingArchivePath := filepath.Join(archiveDir, existingFilename)
+	if !model.IsSafeSubpath(a.cfg.DataDir, existingArchivePath) || !model.IsSafeSubpath(a.cfg.DataDir, extractDir) {
+		http.Error(w, "非法存储路径", http.StatusForbidden)
+		return
+	}
+
+	lockKey := extractDir
+	if _, loaded := a.processingArchives.Load(lockKey); loaded {
+		http.Error(w, "当前归档正在解压或合并中，请稍后再试", http.StatusConflict)
+		return
+	}
+
+	tmpDir, err := os.MkdirTemp("", "worker-append-"+archiveID+"-*")
+	if err != nil {
+		http.Error(w, fmt.Sprintf("创建追加临时目录失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+
+	var appendPaths []string
+	var appendNames []string
+	var addedSize int64
+	for idx, fh := range headers {
+		normName := model.NormalizeFilename(fh.Filename)
+		partPath := filepath.Join(tmpDir, fmt.Sprintf("part_%d_%s", idx, filepath.Base(normName)))
+		src, oErr := fh.Open()
+		if oErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, fmt.Sprintf("打开追加包 [%s] 失败: %v", fh.Filename, oErr), http.StatusInternalServerError)
+			return
+		}
+		dst, cErr := os.Create(partPath)
+		if cErr != nil {
+			_ = src.Close()
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, fmt.Sprintf("落盘追加包 [%s] 失败: %v", fh.Filename, cErr), http.StatusInternalServerError)
+			return
+		}
+		n, copyErr := io.Copy(dst, src)
+		_ = src.Close()
+		_ = dst.Close()
+		if copyErr != nil {
+			_ = os.RemoveAll(tmpDir)
+			http.Error(w, fmt.Sprintf("保存追加包 [%s] 失败: %v", fh.Filename, copyErr), http.StatusInternalServerError)
+			return
+		}
+		appendPaths = append(appendPaths, partPath)
+		appendNames = append(appendNames, normName)
+		addedSize += n
+	}
+
+	var ruleList []*model.Rule
+	if rulesJSON := r.FormValue("rules"); rulesJSON != "" {
+		_ = json.Unmarshal([]byte(rulesJSON), &ruleList)
+	}
+	var noiseList []model.AINoiseRule
+	if noiseJSON := r.FormValue("noise_rules"); noiseJSON != "" {
+		_ = json.Unmarshal([]byte(noiseJSON), &noiseList)
+	}
+	var categoryList []*model.ComponentCategory
+	if catJSON := r.FormValue("categories"); catJSON != "" {
+		_ = json.Unmarshal([]byte(catJSON), &categoryList)
+	}
+	var extractRules []*model.ExtractScriptRule
+	if erJSON := r.FormValue("extract_rules"); erJSON != "" {
+		_ = json.Unmarshal([]byte(erJSON), &extractRules)
+	}
+	var customPrefixes []string
+	if cpStr := r.FormValue("custom_prefixes"); cpStr != "" {
+		_ = json.Unmarshal([]byte(cpStr), &customPrefixes)
+	}
+
+	appendID := fmt.Sprintf("app_%d", time.Now().UnixNano())
+	displayAppendName := strings.Join(appendNames, ", ")
+
+	model.SafeGo("worker_async_append_archive", func() {
+		defer func() {
+			_ = os.RemoveAll(tmpDir)
+		}()
+		a.asyncAppendArchive(archiveID, userID, username, existingFilename, existingArchivePath, extractDir, appendID, displayAppendName, operator, addedSize, appendPaths, ruleList, noiseList, categoryList, extractRules, customPrefixes)
+	})
+
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":       "merging",
+		"archive_id":   archiveID,
+		"append_id":    appendID,
+		"extract_path": extractDir,
+	})
+}
+
+func (a *Agent) asyncAppendArchive(
+	archiveID, userID, username, existingFilename, existingArchivePath, extractDir string,
+	appendID, appendFilename, operator string,
+	addedSize int64,
+	appendPaths []string,
+	ruleList []*model.Rule,
+	noiseList []model.AINoiseRule,
+	categoryList []*model.ComponentCategory,
+	extractRules []*model.ExtractScriptRule,
+	customPrefixes []string,
+) {
+	lockKey := extractDir
+	if _, loaded := a.processingArchives.LoadOrStore(lockKey, true); loaded {
+		log.Printf("[Worker Storage] 归档包 %s (%s) 正在处理中，跳过重复追加", existingFilename, lockKey)
+		return
+	}
+	defer a.processingArchives.Delete(lockKey)
+
+	a.mu.Lock()
+	a.activeTask++
+	a.mu.Unlock()
+	defer func() {
+		a.mu.Lock()
+		a.activeTask--
+		a.mu.Unlock()
+	}()
+
+	logger := NewExtractProcessLogger(a.cfg.DataDir, username, archiveID)
+	logger.StartSection(fmt.Sprintf("开始追加合并压缩包: %s", appendFilename))
+
+	mergeRes, err := AppendArchivesToExtracted(extractDir, appendPaths, extractRules, logger, customPrefixes...)
+	if err != nil {
+		log.Printf("[Worker Storage] 追加合并失败 (%s): %v", archiveID, err)
+		a.reportArchiveCallback(&model.ArchiveCallbackReq{
+			ArchiveID:   archiveID,
+			Status:      "failed",
+			ErrorMsg:    fmt.Sprintf("追加合并失败: %v", err),
+			ExtractPath: extractDir,
+		})
+		return
+	}
+
+	category := rules.IdentifyArchiveCategory(existingFilename, mergeRes.AllFiles, categoryList)
+	appendRec := &model.ArchiveAppendRecord{
+		AppendID:   appendID,
+		Filename:   appendFilename,
+		AddedSize:  addedSize,
+		AddedFiles: mergeRes.AddedFiles,
+		AddedLines: mergeRes.AddedLines,
+		Operator:   operator,
+		AppendTime: time.Now(),
+	}
+
+	// 阶段 1：解压目录合并完成，立即恢复 ready 可浏览状态，并标记原包后台重打包 running
+	a.reportArchiveCallback(&model.ArchiveCallbackReq{
+		ArchiveID:      archiveID,
+		Category:       category,
+		Status:         "ready",
+		DiagnoseStatus: "running",
+		Files:          mergeRes.AllFiles,
+		FileCount:      len(mergeRes.AllFiles),
+		TotalLines:     mergeRes.TotalLines,
+		ExtractPath:    extractDir,
+		RepackStatus:   "running",
+		AppendRecord:   appendRec,
+	})
+
+	// 阶段 2：仅对新增或被轮转修改的文件预热稀疏索引/布隆索引，然后更新规则诊断报告 & 重打包原压缩包
+	for _, fullPath := range mergeRes.ChangedPaths {
+		_, _ = GetOrBuildLineIndex(fullPath)
+		_, _ = GetOrBuildBloomIndex(fullPath)
+	}
+
+	var report *model.DiagnosisReport
+	engine := rules.NewEngineWithNoise(ruleList, noiseList)
+	if r, dErr := engine.DiagnoseDirectory(archiveID, userID, existingFilename, extractDir, category); dErr == nil && r != nil {
+		r.Category = category
+		report = r
+	} else if dErr != nil {
+		log.Printf("[Worker Storage] 追加合并后规则诊断异常: %v", dErr)
+	}
+
+	repackStatus := "completed"
+	var newRawSize int64
+	if sz, rErr := RepackRawArchive(existingArchivePath, appendPaths); rErr != nil {
+		log.Printf("[Worker Storage] 原压缩包后台重打包失败 (%s): %v", existingArchivePath, rErr)
+		repackStatus = "failed"
+	} else {
+		newRawSize = sz
+	}
+
+	a.reportArchiveCallback(&model.ArchiveCallbackReq{
+		ArchiveID:      archiveID,
+		Category:       category,
+		Status:         "ready",
+		DiagnoseStatus: "completed",
+		Files:          mergeRes.AllFiles,
+		FileCount:      len(mergeRes.AllFiles),
+		TotalLines:     mergeRes.TotalLines,
+		Size:           newRawSize,
+		ExtractPath:    extractDir,
+		Report:         report,
+		RepackStatus:   repackStatus,
 	})
 }
 

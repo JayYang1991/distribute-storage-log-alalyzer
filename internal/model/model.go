@@ -287,6 +287,17 @@ type Node struct {
 	JoinedAt         time.Time      `json:"joined_at"`
 }
 
+// ArchiveAppendRecord 记录向已有归档日志包追加合并压缩包的审计明细
+type ArchiveAppendRecord struct {
+	AppendID   string    `json:"append_id"`
+	Filename   string    `json:"filename"`
+	AddedSize  int64     `json:"added_size"`
+	AddedFiles int       `json:"added_files"`
+	AddedLines int64     `json:"added_lines"`
+	Operator   string    `json:"operator"`
+	AppendTime time.Time `json:"append_time"`
+}
+
 // LogArchive 用户上传的压缩包日志记录
 type LogArchive struct {
 	ID                       string    `json:"id"`
@@ -312,9 +323,12 @@ type LogArchive struct {
 	AppliedExtractScriptID   string    `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
 	AppliedExtractScriptName string    `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
 	Pinned                   bool      `json:"pinned"`                                // 保护锁定标记（锁定后禁止自动生命周期清理）
-	DiagnoseStatus           string    `json:"diagnose_status"`                       // pending, running, completed, failed
-	HasReport                bool      `json:"has_report"`                            // 是否已生成就绪诊断报告
-	UploadTime               time.Time `json:"upload_time"`
+	DiagnoseStatus           string                `json:"diagnose_status"`                       // pending, running, completed, failed
+	HasReport                bool                  `json:"has_report"`                            // 是否已生成就绪诊断报告
+	Revision                 int                   `json:"revision,omitempty"`                    // 内容版本号，每次追加合并成功递增
+	RepackStatus             string                `json:"repack_status,omitempty"`               // 原压缩包后台重打包状态: running, completed, failed
+	MergeHistory             []ArchiveAppendRecord `json:"merge_history,omitempty"`               // 追加合并历史记录
+	UploadTime               time.Time             `json:"upload_time"`
 	ExtractStartTime         time.Time `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
 	FinishTime               time.Time `json:"finish_time"`
 }
@@ -935,18 +949,21 @@ type DiagnosisReport struct {
 
 // ArchiveCallbackReq Worker 异步解包与诊断完成后向 Manager 回调上报的数据包
 type ArchiveCallbackReq struct {
-	ArchiveID                string           `json:"archive_id"`
-	Category                 string           `json:"category,omitempty"`        // 自动识别出的分类
-	Status                   string           `json:"status"`                    // ready, failed
-	DiagnoseStatus           string           `json:"diagnose_status,omitempty"` // pending, running, completed, failed
-	ErrorMsg                 string           `json:"error_msg,omitempty"`
-	Files                    []*LogFileItem   `json:"files,omitempty"`
-	FileCount                int              `json:"file_count"`
-	TotalLines               int64            `json:"total_lines"`
-	ExtractPath              string           `json:"extract_path"`
-	Report                   *DiagnosisReport `json:"report,omitempty"`
-	AppliedExtractScriptID   string           `json:"applied_extract_script_id,omitempty"`
-	AppliedExtractScriptName string           `json:"applied_extract_script_name,omitempty"`
+	ArchiveID                string               `json:"archive_id"`
+	Category                 string               `json:"category,omitempty"`        // 自动识别出的分类
+	Status                   string               `json:"status"`                    // ready, failed
+	DiagnoseStatus           string               `json:"diagnose_status,omitempty"` // pending, running, completed, failed
+	ErrorMsg                 string               `json:"error_msg,omitempty"`
+	Files                    []*LogFileItem       `json:"files,omitempty"`
+	FileCount                int                  `json:"file_count"`
+	TotalLines               int64                `json:"total_lines"`
+	Size                     int64                `json:"size,omitempty"`
+	ExtractPath              string               `json:"extract_path"`
+	Report                   *DiagnosisReport     `json:"report,omitempty"`
+	AppliedExtractScriptID   string               `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string               `json:"applied_extract_script_name,omitempty"`
+	RepackStatus             string               `json:"repack_status,omitempty"`
+	AppendRecord             *ArchiveAppendRecord `json:"append_record,omitempty"`
 }
 
 // SearchQuery 日志检索请求
