@@ -725,3 +725,17 @@ func TestJavaScript_ThemeTokensPhase2(t *testing.T) {
 	}
 	t.Logf("✔ 多套配色方案 Phase 2 去硬编码看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ThemeChartsPhase3 看护 Canvas 图表动态主题感知与重绘联动
+func TestJavaScript_ThemeChartsPhase3(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_theme_charts_phase3.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 多套配色方案 Phase 3 图表联动看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 多套配色方案 Phase 3 图表联动看护测试 100%% 通过:\n%s", string(output))
+}

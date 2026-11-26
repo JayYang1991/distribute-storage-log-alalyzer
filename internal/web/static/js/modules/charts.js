@@ -4481,7 +4481,7 @@ print(json.dumps(result))
           <div style="display: flex; align-items: center; gap: 8px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 250px; padding-right: 12px;">
             <input type="checkbox" ${isAnyChecked ? "checked" : ""} style="cursor: pointer; pointer-events: none; margin: 0; flex-shrink: 0;">
             <span style="display: inline-block; width: 8px; height: 8px; border-radius: 2px; background: ${color}; flex-shrink: 0;"></span>
-            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${isAnyChecked ? '600' : 'normal'}; color: ${isAnyChecked ? '#38bdf8' : '#e2e8f0'};" title="${this.escape(s.name)}">${this.escape(s.name)}</span>
+            <span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: ${isAnyChecked ? '600' : 'normal'}; color: ${isAnyChecked ? 'var(--primary)' : 'var(--text-main)'};" title="${this.escape(s.name)}">${this.escape(s.name)}</span>
             ${countBadge}
           </div>
           ${pillsHtml}
@@ -7044,8 +7044,9 @@ print(json.dumps(result))
     ctx.clearRect(0, 0, w, h);
 
     const data = this.activeChartData;
+    const themeTokens = this.getThemeTokens ? this.getThemeTokens() : { textDim: "#64748b", textMuted: "#94a3b8" };
     if (!data || !data.x_axis || !data.x_axis.data || data.x_axis.data.length === 0) {
-      ctx.fillStyle = "#64748b";
+      ctx.fillStyle = themeTokens.textDim;
       ctx.font = "14px sans-serif";
       ctx.textAlign = "center";
       ctx.fillText("暂无有效时序数据", w / 2, h / 2);
@@ -9220,5 +9221,13 @@ print(json.dumps(result))
   },
 
   });
+
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    window.addEventListener("app:themechange", () => {
+      if (window.app && window.app.activeChartData && typeof window.app.drawChart === "function") {
+        window.app.drawChart();
+      }
+    });
+  }
 })();
 
