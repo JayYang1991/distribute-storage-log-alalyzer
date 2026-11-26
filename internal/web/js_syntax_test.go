@@ -613,3 +613,17 @@ func TestJavaScript_SearchCompactGroupedView(t *testing.T) {
 	}
 	t.Logf("✔ 全局检索紧凑分组视图前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SearchResetOnArchiveSwitch 看护切换日志包进入文件浏览时不残留上一次全包检索结果
+func TestJavaScript_SearchResetOnArchiveSwitch(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_reset_on_archive_switch.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 切换日志包清理检索残留前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 切换日志包清理检索残留前端看护测试 100%% 通过:\n%s", string(output))
+}

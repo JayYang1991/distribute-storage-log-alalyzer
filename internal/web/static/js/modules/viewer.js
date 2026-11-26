@@ -14,6 +14,9 @@
     this.expandedDirs = new Set();
     this.fileTreeRoot = null;
     this.currentTreeFilter = "";
+    if (typeof this.resetArchiveSearchState === "function") {
+      this.resetArchiveSearchState(archiveID);
+    }
 
     const titleEl = document.getElementById("file-browser-title");
     if (titleEl) {

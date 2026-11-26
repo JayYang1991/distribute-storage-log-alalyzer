@@ -37,6 +37,71 @@
   _searchScrollTicking: false,
   _lastExpandedContextLines: 2,
 
+  resetArchiveSearchState(archiveID = "") {
+    const compact = this.isSearchCompactMode();
+    const ctxElem = document.getElementById("search-context-lines");
+    const contextLines = compact ? 0 : this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 0);
+
+    this.searchState = {
+      archiveID: archiveID || "",
+      keyword: "",
+      terms: [],
+      operator: "OR",
+      filePath: "",
+      filePaths: [],
+      startTime: "",
+      endTime: "",
+      level: "ALL",
+      isRegex: false,
+      caseSensitive: false,
+      wholeWord: false,
+      compactMode: compact,
+      contextLines,
+      currentPage: 1,
+      pageSize: 50,
+      totalHits: 0,
+      renderedCount: 0,
+      isLoadingMore: false,
+      hasMore: false,
+    };
+    this.activeFormSnapshot = null;
+
+    const sel = document.getElementById("search-archive-select");
+    if (sel && archiveID) sel.value = archiveID;
+    const kwEl = document.getElementById("search-keyword");
+    if (kwEl) kwEl.value = "";
+    const fpEl = document.getElementById("search-filepath");
+    if (fpEl) fpEl.value = "";
+
+    const resCard = document.getElementById("search-results-card");
+    if (resCard) resCard.style.display = "none";
+    const hitsContainer = document.getElementById("search-hits-container");
+    if (hitsContainer) hitsContainer.innerHTML = "";
+    const histCard = document.getElementById("search-histogram-card");
+    if (histCard) histCard.style.display = "none";
+    const histChart = document.getElementById("search-histogram-chart");
+    if (histChart) histChart.innerHTML = "";
+    const histFilterBar = document.getElementById("search-histogram-filter-bar");
+    if (histFilterBar) histFilterBar.style.display = "none";
+    const histFilterText = document.getElementById("search-histogram-filter-text");
+    if (histFilterText) histFilterText.innerText = "";
+    const traceChips = document.getElementById("search-trace-chips");
+    if (traceChips) traceChips.style.display = "none";
+    const traceList = document.getElementById("search-trace-list");
+    if (traceList) traceList.innerHTML = "";
+    const sentinel = document.getElementById("search-scroll-sentinel");
+    if (sentinel) {
+      sentinel.style.display = "none";
+      sentinel.innerHTML = "";
+    }
+    const pagination = document.getElementById("search-pagination");
+    if (pagination) pagination.innerHTML = "";
+    const titleBadge = document.getElementById("search-result-title");
+    if (titleBadge) titleBadge.innerText = "检索结果";
+    const costBadge = document.getElementById("search-cost-badge");
+    if (costBadge) costBadge.innerText = "耗时 0 ms";
+  },
+
   _resolveContextLines(raw, fallback = 0) {
     if (raw === undefined || raw === null || raw === "") {
       return fallback;
