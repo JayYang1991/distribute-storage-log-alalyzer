@@ -607,6 +607,8 @@
 
     const floatNav = document.getElementById("viewer-floating-nav");
     if (floatNav) floatNav.style.display = "inline-flex";
+    const splitBtn = document.getElementById("btn-viewer-split");
+    if (splitBtn) splitBtn.style.display = "inline-flex";
 
     document.getElementById("viewer-filepath").innerText = relPath;
     document.getElementById("viewer-meta").innerText = size > 0 ? `大小: ${(size / 1024).toFixed(1)} KB` : "";
@@ -2945,6 +2947,9 @@
     if (txtSearch) txtSearch.style.display = "none";
     const floatNav = document.getElementById("viewer-floating-nav");
     if (floatNav) floatNav.style.display = "none";
+    const splitBtn = document.getElementById("btn-viewer-split");
+    if (splitBtn) splitBtn.style.display = "none";
+    if (this.viewerSplitActive && this.toggleViewerSplitMode) this.toggleViewerSplitMode(false);
     const filterBanner = document.getElementById("viewer-filter-status-banner");
     if (filterBanner) filterBanner.style.display = "none";
     if (btnToggleCsv) btnToggleCsv.style.display = "none";
@@ -3057,6 +3062,9 @@
     if (txtSearch) txtSearch.style.display = "none";
     const floatNav = document.getElementById("viewer-floating-nav");
     if (floatNav) floatNav.style.display = "none";
+    const splitBtn = document.getElementById("btn-viewer-split");
+    if (splitBtn) splitBtn.style.display = "none";
+    if (this.viewerSplitActive && this.toggleViewerSplitMode) this.toggleViewerSplitMode(false);
     const filterBanner = document.getElementById("viewer-filter-status-banner");
     if (filterBanner) filterBanner.style.display = "none";
 
@@ -3085,6 +3093,108 @@
     setTimeout(() => {
       window.dispatchEvent(new Event("resize"));
     }, 220);
+  },
+
+  toggleViewerSplitMode(forceState) {
+    const splitPane = document.getElementById("viewer-split-pane");
+    const splitBtn = document.getElementById("btn-viewer-split");
+    if (!splitPane) return;
+
+    const nextActive = forceState !== undefined ? !!forceState : !this.viewerSplitActive;
+    this.viewerSplitActive = nextActive;
+    splitPane.style.display = nextActive ? "flex" : "none";
+    if (splitBtn) {
+      splitBtn.classList.toggle("btn-primary", nextActive);
+      splitBtn.classList.toggle("btn-secondary", !nextActive);
+    }
+
+    if (nextActive) {
+      this.initSplitSyncScroll();
+      const firstSpec = this.populateSplitFileOptions();
+      if (firstSpec) {
+        this.loadSplitPaneFile(firstSpec);
+      }
+    }
+  },
+
+  populateSplitFileOptions() {
+    const select = document.getElementById("viewer-split-file-select");
+    if (!select) return "";
+    const cur = this.currentViewingFile;
+    const candidates = [];
+    const seen = new Set();
+
+    (this.openedTabs || []).forEach(t => {
+      const key = `${t.archiveID}::${t.relPath}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ key, label: `[已打开] ${t.relPath}`, isCurrent: cur && cur.archiveID === t.archiveID && cur.relPath === t.relPath });
+      }
+    });
+
+    (this.browserFiles || []).forEach(f => {
+      if (f.is_directory) return;
+      const aid = this.currentViewingArchiveID || (cur && cur.archiveID) || "";
+      if (!aid) return;
+      const key = `${aid}::${f.relative_path}`;
+      if (!seen.has(key)) {
+        seen.add(key);
+        candidates.push({ key, label: f.relative_path, isCurrent: cur && cur.archiveID === aid && cur.relPath === f.relative_path });
+      }
+    });
+
+    select.innerHTML = candidates.map(c => `<option value="${this.escape(c.key)}">${this.escape(c.label)}</option>`).join("");
+    const preferred = candidates.find(c => !c.isCurrent) || candidates[0];
+    if (preferred) {
+      select.value = preferred.key;
+      return preferred.key;
+    }
+    return "";
+  },
+
+  async loadSplitPaneFile(spec) {
+    const container = document.getElementById("viewer-split-content");
+    if (!container || !spec) return;
+    const sepIdx = spec.indexOf("::");
+    if (sepIdx <= 0) return;
+    const archiveID = spec.slice(0, sepIdx);
+    const relPath = spec.slice(sepIdx + 2);
+
+    container.innerHTML = `<div style="padding: 20px; color: var(--text-dim); font-size: 12px;">正在加载 ${this.escape(relPath)}...</div>`;
+    try {
+      const params = new URLSearchParams({ archive_id: archiveID, path: relPath, offset: "0", limit: "500" });
+      const res = await this.api(`/api/files/content?${params.toString()}`);
+      const lines = (res && Array.isArray(res.lines)) ? res.lines : [];
+      container.innerHTML = "";
+      const frag = document.createDocumentFragment();
+      lines.forEach((txt, idx) => {
+        frag.appendChild(this.createLineElement(idx + 1, txt, 0));
+      });
+      container.appendChild(frag);
+    } catch (e) {
+      container.innerHTML = `<div style="padding: 20px; color: #fca5a5; font-size: 12px;">加载失败: ${this.escape(e.message)}</div>`;
+    }
+  },
+
+  initSplitSyncScroll() {
+    const leftPane = document.getElementById("viewer-content");
+    const rightPane = document.getElementById("viewer-split-content");
+    if (!leftPane || !rightPane || leftPane.dataset.splitSyncBound === "1") return;
+    leftPane.dataset.splitSyncBound = "1";
+
+    let syncing = false;
+    const sync = (src, dst) => {
+      if (syncing || !document.getElementById("viewer-split-sync-scroll")?.checked) return;
+      syncing = true;
+      const maxSrc = Math.max(1, src.scrollHeight - src.clientHeight);
+      const ratio = src.scrollTop / maxSrc;
+      const maxDst = Math.max(0, dst.scrollHeight - dst.clientHeight);
+      dst.scrollTop = Math.round(ratio * maxDst);
+      setTimeout(() => { syncing = false; }, 16);
+    };
+
+    leftPane.addEventListener("scroll", () => sync(leftPane, rightPane));
+    rightPane.addEventListener("scroll", () => sync(rightPane, leftPane));
   },
 
   });

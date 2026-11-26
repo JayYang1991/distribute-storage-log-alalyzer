@@ -669,3 +669,17 @@ func TestJavaScript_ViewerUXBatch3(t *testing.T) {
 	}
 	t.Logf("✔ 日志浏览界面 Batch 3 优化看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerUXBatch4 看护日志浏览界面左右双栏分屏对比与同步滚动
+func TestJavaScript_ViewerUXBatch4(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_ux_batch4.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志浏览界面 Batch 4 优化看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志浏览界面 Batch 4 优化看护测试 100%% 通过:\n%s", string(output))
+}

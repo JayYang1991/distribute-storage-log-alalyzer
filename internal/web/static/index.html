@@ -3075,6 +3075,9 @@
                 <button id="btn-single-file-ai" class="btn btn-primary btn-sm" style="display: none; background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none; color: #fff; align-items: center; gap: 4px;" onclick="app.triggerSingleFileAIDiagnosisFromViewer()" title="对当前打开的日志文件执行误报白名单过滤与全量 WARN/ERROR 深度 AI 根因推演">
                   🤖 AI 降噪诊断
                 </button>
+                <button id="btn-viewer-split" class="btn btn-secondary btn-sm" style="display: none;" onclick="app.toggleViewerSplitMode()" title="开启/关闭左右双栏分屏对比">
+                  ◫ 分屏对比
+                </button>
                 <button id="btn-share-current-file" class="btn btn-secondary btn-sm" style="display: none;" onclick="app.shareCurrentLog()" title="一键生成当前文件分享链接并复制到剪贴板">
                   🔗 分享此文件
                 </button>
@@ -3150,8 +3153,21 @@
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetViewerFilterMode()">✕ 恢复全文视图 (Esc)</button>
             </div>
 
-            <!-- 日志行容器 (支持无限滚动下拉自动加载与滑动窗口内存保护) -->
-            <div class="file-viewer-content" id="viewer-content" onscroll="app.onViewerScroll()"></div>
+            <!-- 日志行容器 (支持无限滚动下拉自动加载与滑动窗口内存保护，及双栏分屏对比) -->
+            <div class="viewer-panes-container" id="viewer-panes-container">
+              <div class="file-viewer-content" id="viewer-content" onscroll="app.onViewerScroll()"></div>
+              <div class="viewer-split-pane" id="viewer-split-pane" style="display: none;">
+                <div class="viewer-split-header">
+                  <span style="font-size: 11px; color: var(--text-dim); flex-shrink: 0;">对比文件:</span>
+                  <select id="viewer-split-file-select" class="form-control form-control-sm" style="flex: 1; min-width: 0; font-size: 11px; padding: 2px 6px;" onchange="app.loadSplitPaneFile(this.value)"></select>
+                  <label style="font-size: 11px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; flex-shrink: 0; color: var(--text-dim);">
+                    <input type="checkbox" id="viewer-split-sync-scroll"> 同步滚动
+                  </label>
+                  <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleViewerSplitMode(false)" title="退出分屏对比">✕</button>
+                </div>
+                <div class="file-viewer-content" id="viewer-split-content"></div>
+              </div>
+            </div>
 
             <!-- 悬浮快捷导航胶囊 (顶部/尾部/上个错误/下个错误) -->
             <div class="viewer-floating-nav" id="viewer-floating-nav" style="display: none;">
