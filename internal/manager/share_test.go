@@ -384,3 +384,130 @@ func TestDiagnosisJobShareAndGuestAccess(t *testing.T) {
 
 	t.Log("✔ 诊断任务一键分享链接生成、元数据携带 job_id、访客免登录只读与写操作隔离验证全量通过！")
 }
+
+func TestShareGuestDownloadAndViewWithoutLogin(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "share_guest_dl_test_*")
+	if err != nil {
+		t.Fatalf("创建临时目录失败: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("初始化 store 失败: %v", err)
+	}
+	defer st.Close()
+
+	server := NewServer(cfg, st, nil)
+
+	userA := &model.User{
+		ID:       "usr_share_a",
+		Username: "userA",
+		Role:     model.RoleUser,
+		Status:   "active",
+	}
+	_ = st.SaveUser(userA)
+
+	// 准备原始压缩包文件与解压日志目录
+	archiveDir := st.GetUserArchiveDir(userA.Username)
+	if err := os.MkdirAll(archiveDir, 0755); err != nil {
+		t.Fatalf("创建归档目录失败: %v", err)
+	}
+	archiveFilename := "cluster-logs.tar.gz"
+	archiveRawBytes := []byte("mock-tar-gz-archive-content-for-guest-download")
+	if err := os.WriteFile(filepath.Join(archiveDir, archiveFilename), archiveRawBytes, 0644); err != nil {
+		t.Fatalf("写入模拟压缩包失败: %v", err)
+	}
+
+	extractDir := filepath.Join(tmpDir, "extracted_arc_1")
+	if err := os.MkdirAll(extractDir, 0755); err != nil {
+		t.Fatalf("创建解压目录失败: %v", err)
+	}
+	logContent := "2026-11-26 10:00:00 [INFO] storage node started\n2026-11-26 10:00:01 [ERROR] disk timeout\n"
+	if err := os.WriteFile(filepath.Join(extractDir, "system.log"), []byte(logContent), 0644); err != nil {
+		t.Fatalf("写入日志文件失败: %v", err)
+	}
+
+	archive := &model.LogArchive{
+		ID:          "arc_guest_dl_1",
+		Filename:    archiveFilename,
+		Status:      "ready",
+		Username:    userA.Username,
+		UserID:      userA.ID,
+		ExtractPath: extractDir,
+	}
+	_ = st.SaveArchive(archive)
+
+	share := &model.ShareLink{
+		ID:        "sh_guest_dl_valid",
+		ArchiveID: archive.ID,
+		FilePath:  "system.log",
+		CreatedBy: userA.Username,
+		CreatedAt: time.Now(),
+	}
+	if err := st.SaveShareLink(share); err != nil {
+		t.Fatalf("保存分享链接失败: %v", err)
+	}
+
+	// 1. 未登录访客携带 ?share= 下载原压缩包 -> 200 OK
+	reqDL := httptest.NewRequest(http.MethodGet, "/api/archives/"+archive.ID+"/download?share="+share.ID, nil)
+	recDL := httptest.NewRecorder()
+	server.handleArchiveItem(recDL, reqDL)
+	if recDL.Code != http.StatusOK {
+		t.Fatalf("未登录访客下载原压缩包失败: %d, body: %s", recDL.Code, recDL.Body.String())
+	}
+	if recDL.Body.String() != string(archiveRawBytes) {
+		t.Fatalf("下载的原压缩包内容不匹配: got %q, want %q", recDL.Body.String(), string(archiveRawBytes))
+	}
+
+	// 2. 未登录访客携带 ?share= 下载单个日志文件 -> 200 OK
+	reqDLFile := httptest.NewRequest(http.MethodGet, "/api/archives/"+archive.ID+"/download-file?path=system.log&share="+share.ID, nil)
+	recDLFile := httptest.NewRecorder()
+	server.handleArchiveItem(recDLFile, reqDLFile)
+	if recDLFile.Code != http.StatusOK {
+		t.Fatalf("未登录访客下载单个日志文件失败: %d, body: %s", recDLFile.Code, recDLFile.Body.String())
+	}
+	if recDLFile.Body.String() != logContent {
+		t.Fatalf("下载的日志文件内容不匹配: got %q", recDLFile.Body.String())
+	}
+
+	// 3. 未登录访客携带 X-Share-Token 查看日志内容 -> 200 OK
+	reqContent := httptest.NewRequest(http.MethodGet, "/api/archives/"+archive.ID+"/file-content?path=system.log&start_line=1&limit=50", nil)
+	reqContent.Header.Set("X-Share-Token", share.ID)
+	recContent := httptest.NewRecorder()
+	server.handleArchiveItem(recContent, reqContent)
+	if recContent.Code != http.StatusOK {
+		t.Fatalf("未登录访客查看日志内容失败: %d, body: %s", recContent.Code, recContent.Body.String())
+	}
+	if !strings.Contains(recContent.Body.String(), "storage node started") {
+		t.Fatalf("访客查看日志内容未包含预期日志行: %s", recContent.Body.String())
+	}
+
+	// 4. 浏览器携带已过期的 session_token Cookie 或过期 Authorization，但同时携带有效分享凭证 -> 仍应免登录放行 (200 OK)
+	reqStaleCookieDL := httptest.NewRequest(http.MethodGet, "/api/archives/"+archive.ID+"/download?share="+share.ID, nil)
+	reqStaleCookieDL.AddCookie(&http.Cookie{Name: "session_token", Value: "expired_session_xyz"})
+	recStaleCookieDL := httptest.NewRecorder()
+	server.handleArchiveItem(recStaleCookieDL, reqStaleCookieDL)
+	if recStaleCookieDL.Code != http.StatusOK {
+		t.Fatalf("携带过期 session_token Cookie 的分享下载应降级为访客放行，实际返回: %d %s", recStaleCookieDL.Code, recStaleCookieDL.Body.String())
+	}
+
+	reqStaleHeaderView := httptest.NewRequest(http.MethodGet, "/api/archives/"+archive.ID+"/files", nil)
+	reqStaleHeaderView.Header.Set("Authorization", "Bearer expired_session_xyz")
+	reqStaleHeaderView.Header.Set("X-Share-Token", share.ID)
+	recStaleHeaderView := httptest.NewRecorder()
+	server.handleArchiveItem(recStaleHeaderView, reqStaleHeaderView)
+	if recStaleHeaderView.Code != http.StatusOK {
+		t.Fatalf("携带过期 Authorization 的分享浏览应降级为访客放行，实际返回: %d %s", recStaleHeaderView.Code, recStaleHeaderView.Body.String())
+	}
+
+	// 5. 未登录访客尝试用该分享凭证越权下载其他日志包 -> 403/404 拦截
+	reqHackDL := httptest.NewRequest(http.MethodGet, "/api/archives/arc_other_unauthorized/download?share="+share.ID, nil)
+	recHackDL := httptest.NewRecorder()
+	server.handleArchiveItem(recHackDL, reqHackDL)
+	if recHackDL.Code != http.StatusForbidden && recHackDL.Code != http.StatusNotFound {
+		t.Fatalf("访客越权下载其他日志包应被拦截，实际返回: %d", recHackDL.Code)
+	}
+}

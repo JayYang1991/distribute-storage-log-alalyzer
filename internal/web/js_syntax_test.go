@@ -585,3 +585,17 @@ func TestJavaScript_SearchCascadeAndTooltip(t *testing.T) {
 	}
 	t.Logf("✔ 多关键词级联过滤与说明图标前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ShareGuestViewAndDownload 看护分享链接免登录查看日志与下载原压缩包行为
+func TestJavaScript_ShareGuestViewAndDownload(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_share_guest_view_and_download.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 分享链接免登录查看与下载前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 分享链接免登录查看与下载前端看护测试 100%% 通过:\n%s", string(output))
+}

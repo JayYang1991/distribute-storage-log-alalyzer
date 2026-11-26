@@ -922,9 +922,9 @@ const app = {
             }
           }
 
-          // 若已保存登录态，同时尝试静默拉取当前用户信息
+          // 若已保存登录态，同时尝试静默拉取当前用户信息（若会话已过期则静默清理，不弹出登录框）
           if (this.token) {
-            this.fetchMe();
+            await this.fetchMe();
           }
 
           const targetJob = jobParam || shareData.job_id;
@@ -1117,14 +1117,32 @@ const app = {
     try {
       const res = await this.api("/api/auth/me");
       if (res.ok) {
-        this.currentUser = await res.json();
+        const user = await res.json();
+        // 分享模式下若会话已过期并降级为 guest，静默清理旧 token，保持免登录浏览体验
+        if (this.shareToken && user && user.role === "guest") {
+          this.token = "";
+          this.currentUser = null;
+          localStorage.removeItem("token");
+          return;
+        }
+        this.currentUser = user;
         this.updateUserUI();
         this.refreshData();
+      } else if (this.shareToken) {
+        this.token = "";
+        this.currentUser = null;
+        localStorage.removeItem("token");
       } else {
         this.doLogout();
       }
     } catch (e) {
-      this.doLogout();
+      if (this.shareToken) {
+        this.token = "";
+        this.currentUser = null;
+        localStorage.removeItem("token");
+      } else {
+        this.doLogout();
+      }
     }
   },
 

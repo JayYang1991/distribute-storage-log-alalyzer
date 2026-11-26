@@ -17,7 +17,8 @@
 
     const titleEl = document.getElementById("file-browser-title");
     if (titleEl) {
-      const arc = (this.archives || []).find(a => a.id === archiveID);
+      const arc = (this.archives || []).find(a => a.id === archiveID) ||
+        (this.shareInfo && this.shareInfo.archive && this.shareInfo.archive.id === archiveID ? this.shareInfo.archive : null);
       if (arc) {
         const catName = arc.category || "Generic";
         titleEl.innerHTML = `📁 ${this.escape(arc.filename)} <span class="badge badge-primary" style="font-size: 11px; margin-left: 8px; font-weight: 500;">🏷️ ${this.escape(catName)}</span>`;
@@ -2289,8 +2290,14 @@
   // 下载指定归档包内的具体日志文件
   downloadFile(archiveID, relPath) {
     if (!archiveID || !relPath) return;
-    const tokenParam = this.token ? `&token=${encodeURIComponent(this.token)}` : '';
-    const url = `/api/archives/${archiveID}/download-file?path=${encodeURIComponent(relPath)}${tokenParam}`;
+    const params = new URLSearchParams({ path: relPath });
+    if (this.token) {
+      params.set("token", this.token);
+    }
+    if (this.shareToken) {
+      params.set("share", this.shareToken);
+    }
+    const url = `/api/archives/${archiveID}/download-file?${params.toString()}`;
     const a = document.createElement("a");
     a.href = url;
     a.download = relPath.split("/").pop() || "log_file";
@@ -2302,8 +2309,15 @@
   // 下载原始日志归档压缩包
   downloadArchive(archiveID) {
     if (!archiveID) return;
-    const tokenParam = this.token ? `?token=${encodeURIComponent(this.token)}` : '';
-    const url = `/api/archives/${archiveID}/download${tokenParam}`;
+    const params = new URLSearchParams();
+    if (this.token) {
+      params.set("token", this.token);
+    }
+    if (this.shareToken) {
+      params.set("share", this.shareToken);
+    }
+    const qs = params.toString();
+    const url = `/api/archives/${archiveID}/download${qs ? `?${qs}` : ""}`;
     const a = document.createElement("a");
     a.href = url;
     document.body.appendChild(a);

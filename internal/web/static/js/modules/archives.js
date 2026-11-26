@@ -1138,6 +1138,19 @@
     this.openModal("modal-login");
   },
 
+  viewSharedArchive() {
+    const archiveID = this.shareInfo?.archive_id || this.currentViewingArchiveID;
+    if (!archiveID) return;
+    const filePath = this.shareInfo?.file_path || "";
+    this.viewFiles(archiveID, filePath);
+  },
+
+  downloadSharedArchive() {
+    const archiveID = this.shareInfo?.archive_id || this.currentViewingArchiveID;
+    if (!archiveID) return;
+    this.downloadArchive(archiveID);
+  },
+
   currentExtractLogArchiveID: null,
   extractLogTimer: null,
   currentExtractLogTab: "pipeline",

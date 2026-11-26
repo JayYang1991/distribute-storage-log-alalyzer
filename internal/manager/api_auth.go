@@ -156,7 +156,7 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 		return tokUser, nil
 	}
 
-	// 4. 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览日志)
+	// 4. 检查是否是有效的分享凭证 (Share Token，用于免登录只读浏览与下载日志)
 	if share, err := s.store.GetShareLink(token); err == nil && share != nil {
 		return &model.User{
 			ID:          "guest_" + share.ID,
@@ -165,6 +165,25 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 			DisplayName: "访客 (分享链接)",
 			Status:      "active",
 		}, nil
+	}
+
+	// 5. 若浏览器携带了已过期的 session_token Cookie 或旧 Authorization 会话，但同时携带了有效的分享凭证，则降级为分享访客鉴权
+	if r.Header.Get("X-API-Token") == "" && !strings.HasPrefix(token, "dlat_") {
+		shareToken := r.Header.Get("X-Share-Token")
+		if shareToken == "" {
+			shareToken = r.URL.Query().Get("share")
+		}
+		if shareToken != "" {
+			if share, err := s.store.GetShareLink(shareToken); err == nil && share != nil {
+				return &model.User{
+					ID:          "guest_" + share.ID,
+					Username:    "guest",
+					Role:        "guest",
+					DisplayName: "访客 (分享链接)",
+					Status:      "active",
+				}, nil
+			}
+		}
 	}
 
 	return nil, fmt.Errorf("登录会话已过期，请重新登录")
