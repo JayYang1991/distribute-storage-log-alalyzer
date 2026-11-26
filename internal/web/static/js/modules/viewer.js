@@ -1428,6 +1428,7 @@
         filterInput.focus();
       }
 
+      this.updateViewerFilterBanner();
       this.executeViewerFileFilter();
     } else {
       // 取消过滤模式：恢复常规连续滚动日志视图
@@ -1441,6 +1442,7 @@
       });
       this.viewerFilterSearchMatches = [];
       this.viewerFilterSearchMatchIdx = -1;
+      this.updateViewerFilterBanner();
 
       let jumpLine = 1;
       const hits = this.viewerFileAllHits || this.viewerFileSearchHits;
@@ -1452,6 +1454,51 @@
         this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, searchKw);
       }
     }
+  },
+
+  setViewerSearchMode(isFilter) {
+    const cb = document.getElementById("viewer-search-filter-mode");
+    if (cb) {
+      cb.checked = !!isFilter;
+    }
+    this.onViewerFilterModeChange();
+  },
+
+  resetViewerFilterMode() {
+    const filterInput = document.getElementById("viewer-filter-kw");
+    if (filterInput) filterInput.value = "";
+    this.viewerLevelFilter = "ALL";
+    document.querySelectorAll(".v-level-pill").forEach(p => {
+      p.classList.toggle("active", p.id === "pill-level-all");
+    });
+    const cb = document.getElementById("viewer-search-filter-mode");
+    if (cb) cb.checked = false;
+    this.onViewerFilterModeChange();
+  },
+
+  updateViewerFilterBanner() {
+    const isFilter = !!this.viewerIsFilterMode;
+    const btnHighlight = document.getElementById("btn-mode-highlight");
+    const btnFilter = document.getElementById("btn-mode-filter");
+    if (btnHighlight) btnHighlight.classList.toggle("active", !isFilter);
+    if (btnFilter) btnFilter.classList.toggle("active", isFilter);
+
+    const banner = document.getElementById("viewer-filter-status-banner");
+    const textEl = document.getElementById("viewer-filter-status-text");
+    if (!banner) return;
+    if (!isFilter) {
+      banner.style.display = "none";
+      return;
+    }
+    const lvl = this.viewerLevelFilter && this.viewerLevelFilter !== "ALL" ? `级别=${this.viewerLevelFilter}` : "";
+    const kw = (document.getElementById("viewer-filter-kw")?.value || "").trim();
+    const parts = [lvl, kw ? `关键字="${kw}"` : ""].filter(Boolean);
+    if (textEl) {
+      textEl.innerText = parts.length > 0
+        ? `🔎 过滤模式生效中（${parts.join(" · ")}），仅展示匹配日志行`
+        : "🔎 过滤模式生效中，请输入过滤关键字或选择上方日志级别";
+    }
+    banner.style.display = "flex";
   },
 
   async executeViewerFileFilter() {
@@ -2365,7 +2412,7 @@
       this.updateTabScrollButtons();
     });
 
-    // 点击页面其他区域自动收起标签下拉列表
+    // 点击页面其他区域自动收起标签下拉列表与视图设置菜单
     document.addEventListener("click", (e) => {
       const dropdown = document.getElementById("tab-list-dropdown");
       const toggleBtn = document.getElementById("btn-tab-dropdown-toggle");
@@ -2373,6 +2420,76 @@
         if (!dropdown.contains(e.target) && (!toggleBtn || !toggleBtn.contains(e.target))) {
           this.closeTabListDropdown();
         }
+      }
+      const settingsMenu = document.getElementById("viewer-view-settings-menu");
+      const settingsBtn = document.getElementById("btn-viewer-view-settings");
+      if (settingsMenu && settingsMenu.style.display !== "none") {
+        if (!settingsMenu.contains(e.target) && (!settingsBtn || !settingsBtn.contains(e.target))) {
+          settingsMenu.style.display = "none";
+        }
+      }
+    });
+
+    this.initSidebarResizer();
+  },
+
+  toggleViewerViewSettings(event) {
+    if (event) event.stopPropagation();
+    const menu = document.getElementById("viewer-view-settings-menu");
+    if (!menu) return;
+    menu.style.display = menu.style.display === "none" ? "flex" : "none";
+  },
+
+  closeViewerViewSettings() {
+    const menu = document.getElementById("viewer-view-settings-menu");
+    if (menu) menu.style.display = "none";
+  },
+
+  initSidebarResizer() {
+    const sidebar = document.getElementById("file-browser-sidebar");
+    const resizer = document.getElementById("file-browser-resizer");
+    if (!sidebar || !resizer) return;
+
+    const savedWidth = parseInt(localStorage.getItem("viewerSidebarWidth") || "0", 10);
+    if (savedWidth >= 200 && savedWidth <= 520) {
+      sidebar.style.width = `${savedWidth}px`;
+    }
+
+    if (resizer.dataset.bound === "1") return;
+    resizer.dataset.bound = "1";
+
+    let dragging = false;
+    let startX = 0;
+    let startWidth = 280;
+
+    resizer.addEventListener("mousedown", (e) => {
+      if (sidebar.classList.contains("collapsed")) return;
+      dragging = true;
+      startX = e.clientX;
+      startWidth = sidebar.getBoundingClientRect().width || 280;
+      resizer.classList.add("dragging");
+      document.body.style.cursor = "col-resize";
+      document.body.style.userSelect = "none";
+      e.preventDefault();
+    });
+
+    document.addEventListener("mousemove", (e) => {
+      if (!dragging) return;
+      let nextW = Math.round(startWidth + (e.clientX - startX));
+      if (nextW < 200) nextW = 200;
+      if (nextW > 520) nextW = 520;
+      sidebar.style.width = `${nextW}px`;
+    });
+
+    document.addEventListener("mouseup", () => {
+      if (!dragging) return;
+      dragging = false;
+      resizer.classList.remove("dragging");
+      document.body.style.cursor = "";
+      document.body.style.userSelect = "";
+      const finalW = Math.round(sidebar.getBoundingClientRect().width);
+      if (finalW >= 200 && finalW <= 520) {
+        localStorage.setItem("viewerSidebarWidth", String(finalW));
       }
     });
   },

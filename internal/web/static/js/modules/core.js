@@ -614,6 +614,11 @@ const app = {
         activeDropdown.style.display = "none";
         return;
       }
+      const viewSettingsMenu = document.getElementById("viewer-view-settings-menu");
+      if (viewSettingsMenu && viewSettingsMenu.style.display !== "none") {
+        viewSettingsMenu.style.display = "none";
+        return;
+      }
       const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active")).sort((a, b) => {
         const za = parseInt(window.getComputedStyle(a).zIndex, 10) || 1000;
         const zb = parseInt(window.getComputedStyle(b).zIndex, 10) || 1000;
@@ -621,6 +626,23 @@ const app = {
       });
       if (activeModals.length > 0) {
         const topModal = activeModals[activeModals.length - 1];
+        if (topModal.id === "modal-file-browser") {
+          const activeEl = document.activeElement;
+          if (activeEl && (activeEl.id === "viewer-search-kw" || activeEl.id === "viewer-filter-kw")) {
+            if (activeEl.value) {
+              activeEl.value = "";
+              if (activeEl.id === "viewer-search-kw" && this.onViewerSearchInput) this.onViewerSearchInput();
+              if (activeEl.id === "viewer-filter-kw" && this.onViewerFilterInput) this.onViewerFilterInput();
+            } else {
+              activeEl.blur();
+            }
+            return;
+          }
+          if (this.viewerIsFilterMode && this.resetViewerFilterMode) {
+            this.resetViewerFilterMode();
+            return;
+          }
+        }
         // 模态框防误触：按 Escape 键不退出弹窗，触发轻微弹性缩放提示用户需点击关闭按钮退出
         const content = topModal.querySelector(".modal-content");
         if (content) {
@@ -647,6 +669,20 @@ const app = {
         if (kwInput) {
           kwInput.focus();
           kwInput.select();
+        }
+        return;
+      }
+    }
+
+    // 2.1 Ctrl/Cmd + G: 日志查看器激活时聚焦行号跳转输入框
+    if ((e.ctrlKey || e.metaKey) && (e.key === "g" || e.key === "G")) {
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("active")) {
+        e.preventDefault();
+        const lineInput = document.getElementById("viewer-jump-lineno");
+        if (lineInput) {
+          lineInput.focus();
+          lineInput.select();
         }
         return;
       }
@@ -782,6 +818,7 @@ const app = {
       if (filterCheckbox) filterCheckbox.checked = false;
       if (filterWrap) filterWrap.style.display = "none";
       if (searchInput) searchInput.placeholder = "全文件搜索 (Enter 下一个, Shift+Enter 上一个)...";
+      if (this.updateViewerFilterBanner) this.updateViewerFilterBanner();
       let jumpLine = 1;
       if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
         jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
@@ -795,6 +832,7 @@ const app = {
     if (filterCheckbox) filterCheckbox.checked = true;
     if (filterWrap) filterWrap.style.display = "inline-flex";
     if (searchInput) searchInput.placeholder = "在过滤行中搜索关键字 (Enter 下一个)...";
+    if (this.updateViewerFilterBanner) this.updateViewerFilterBanner();
     if (this.executeViewerFileFilter) {
       this.executeViewerFileFilter();
     }

@@ -627,3 +627,17 @@ func TestJavaScript_SearchResetOnArchiveSwitch(t *testing.T) {
 	}
 	t.Logf("✔ 切换日志包清理检索残留前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerUXBatch1 看护日志浏览栏结构整理、侧边栏调宽、过滤状态条与快捷键分层响应
+func TestJavaScript_ViewerUXBatch1(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_ux_batch1.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志浏览界面 Batch 1 优化看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志浏览界面 Batch 1 优化看护测试 100%% 通过:\n%s", string(output))
+}

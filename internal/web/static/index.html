@@ -3011,7 +3011,7 @@
       <div class="modal-body" style="padding: 0; flex: 1; min-height: 0; overflow: hidden;">
         <div class="file-browser" style="height: 100%; display: flex;">
           <!-- 左侧侧边栏: 文件目录树与快速过滤 -->
-          <div class="file-browser-sidebar">
+          <div class="file-browser-sidebar" id="file-browser-sidebar">
             <div class="file-browser-sidebar-header">
               <span class="file-browser-sidebar-title">📁 文件目录 (<span id="browser-file-count">0</span>)</span>
               <button class="btn btn-secondary btn-xs" id="btn-toggle-tree-collapse" onclick="app.toggleFileTreeCollapse()" title="收起左侧文件目录树，获得全屏日志查看空间" style="padding: 2px 6px; font-size: 11px;">◀ 收起</button>
@@ -3023,6 +3023,7 @@
             </div>
             <div class="file-tree" id="file-tree-container"></div>
           </div>
+          <div class="file-browser-resizer" id="file-browser-resizer" title="拖拽调整左侧目录树宽度"></div>
 
           <!-- 右侧查看器 -->
           <div class="file-viewer" style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
@@ -3085,13 +3086,13 @@
 
             <!-- 顶栏 2: 文件内搜索工具栏 (In-File Search Toolbar) -->
             <div class="file-viewer-search-bar" id="viewer-search-bar">
-              <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0;">
+              <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; flex-wrap: wrap;">
                 <span style="font-size: 13px;">🔍</span>
-                <input type="text" id="viewer-search-kw" class="form-control form-control-sm" style="flex: 1; max-width: 300px;" placeholder="全文件搜索 (Enter 下一个, Shift+Enter 上一个)..." oninput="app.onViewerSearchInput()" onkeydown="app.onViewerSearchKeydown(event)">
+                <input type="text" id="viewer-search-kw" class="form-control form-control-sm" style="flex: 1; min-width: 150px; max-width: 280px;" placeholder="全文件搜索 (Enter 下一个, Shift+Enter 上一个)..." oninput="app.onViewerSearchInput()" onkeydown="app.onViewerSearchKeydown(event)">
                 <span id="viewer-search-counter" class="badge badge-muted" style="font-size: 11px;">0 / 0</span>
                 <button class="btn btn-secondary btn-xs" title="上一个匹配 (Shift+Enter)" onclick="app.viewerSearchPrev()">⬆️</button>
                 <button class="btn btn-secondary btn-xs" title="下一个匹配 (Enter)" onclick="app.viewerSearchNext()">⬇️</button>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; margin-left: 6px;">
+                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; margin-left: 4px;">
                   <input type="checkbox" id="viewer-search-case" onchange="app.onViewerSearchInput()"> 大小写
                 </label>
                 <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer;">
@@ -3100,9 +3101,11 @@
                 <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer;">
                   <input type="checkbox" id="viewer-search-regex" onchange="app.onViewerSearchInput()"> 正则
                 </label>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; color: var(--primary); font-weight: 600; margin-left: 8px;" title="勾选开启过滤模式，仅显示符合过滤条件的日志行">
-                  <input type="checkbox" id="viewer-search-filter-mode" onchange="app.onViewerFilterModeChange()"> 过滤模式
-                </label>
+                <div class="viewer-mode-segmented" title="切换高亮定位模式与仅显示匹配行过滤模式">
+                  <button type="button" class="v-mode-btn active" id="btn-mode-highlight" onclick="app.setViewerSearchMode(false)">高亮定位</button>
+                  <button type="button" class="v-mode-btn" id="btn-mode-filter" onclick="app.setViewerSearchMode(true)">仅看匹配</button>
+                  <input type="checkbox" id="viewer-search-filter-mode" onchange="app.onViewerFilterModeChange()" style="display: none;">
+                </div>
                 <div id="viewer-filter-input-wrap" style="display: none; align-items: center; gap: 4px; margin-left: 2px;">
                   <span style="font-size: 11px; color: var(--text-dim);">过滤:</span>
                   <input type="text" id="viewer-filter-kw" class="form-control form-control-sm" style="width: 150px; font-size: 11px; padding: 2px 6px;" placeholder="过滤行关键字 (如 ERROR)..." oninput="app.onViewerFilterInput()" onkeydown="app.onViewerFilterKeydown(event)">
@@ -3117,16 +3120,32 @@
                   <button class="v-level-pill pill-warn" id="pill-level-warn" onclick="app.setViewerLevelFilter('WARN')">WARN</button>
                   <button class="v-level-pill pill-info" id="pill-level-info" onclick="app.setViewerLevelFilter('INFO')">INFO</button>
                 </div>
-                <button class="btn btn-secondary btn-xs" id="btn-viewer-wrap" onclick="app.toggleViewerWrap()" title="切换自动换行/保持单行">↵ 换行</button>
-                <div style="display: inline-flex; align-items: center; gap: 2px;">
-                  <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(-1)" title="缩小字号" style="padding: 1px 5px;">A-</button>
-                  <span id="viewer-font-size-label" style="font-size: 10px; color: var(--text-dim); min-width: 24px; text-align: center;">13px</span>
-                  <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(1)" title="放大字号" style="padding: 1px 5px;">A+</button>
-                </div>
                 <span style="color: var(--text-dim); margin-left: 2px;">跳转:</span>
-                <input type="number" id="viewer-jump-lineno" class="form-control form-control-sm" style="width: 55px; padding: 2px 4px;" min="1" placeholder="行号" onkeydown="if(event.key==='Enter') app.jumpToLineNo()">
+                <input type="number" id="viewer-jump-lineno" class="form-control form-control-sm" style="width: 58px; padding: 2px 4px;" min="1" placeholder="行号" title="输入行号回车跳转 (Ctrl/Cmd+G)" onkeydown="if(event.key==='Enter') app.jumpToLineNo()">
                 <button class="btn btn-secondary btn-xs" onclick="app.jumpToLineNo()">跳转</button>
+                <div class="viewer-view-settings-wrap" id="viewer-view-settings-wrap">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-viewer-view-settings" onclick="app.toggleViewerViewSettings(event)" title="调整自动换行与字号等阅读偏好">⚙ 视图 ▾</button>
+                  <div class="viewer-view-settings-menu" id="viewer-view-settings-menu" style="display: none;" onclick="event.stopPropagation()">
+                    <div class="viewer-view-settings-row">
+                      <span>自动换行</span>
+                      <button class="btn btn-secondary btn-xs" id="btn-viewer-wrap" onclick="app.toggleViewerWrap()" title="切换自动换行/保持单行">↵ 换行</button>
+                    </div>
+                    <div class="viewer-view-settings-row">
+                      <span>字体大小</span>
+                      <div style="display: inline-flex; align-items: center; gap: 4px;">
+                        <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(-1)" title="缩小字号" style="padding: 1px 6px;">A-</button>
+                        <span id="viewer-font-size-label" style="font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: center;">13px</span>
+                        <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(1)" title="放大字号" style="padding: 1px 6px;">A+</button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
+            </div>
+            <!-- 过滤模式显式状态条 -->
+            <div class="viewer-filter-status-banner" id="viewer-filter-status-banner" style="display: none;">
+              <span id="viewer-filter-status-text">当前处于过滤模式</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetViewerFilterMode()">✕ 恢复全文视图 (Esc)</button>
             </div>
 
             <!-- 日志行容器 (支持无限滚动下拉自动加载与滑动窗口内存保护) -->
