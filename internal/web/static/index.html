@@ -4,6 +4,22 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>分布式系统日志分析系统 (Distributed System Log Analyzer)</title>
+  <script>
+    (function () {
+      try {
+        var pref = localStorage.getItem("appTheme") || "dark";
+        var resolved = pref;
+        if (pref === "system") {
+          resolved = (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) ? "dark" : "light";
+        }
+        document.documentElement.setAttribute("data-theme", resolved);
+        document.documentElement.style.colorScheme = (resolved === "light" || resolved === "warm") ? "light" : "dark";
+        if (localStorage.getItem("appLogDarkTerminal") === "1") {
+          document.documentElement.setAttribute("data-log-dark", "1");
+        }
+      } catch (e) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/css/style.css?v=20261024-shared-workbench">
 </head>
 <body>
@@ -77,6 +93,16 @@
               <span class="user-role" id="user-role">Administrator</span>
             </div>
           </div>
+        </div>
+        <div class="theme-switcher-row" title="切换系统整体配色方案">
+          <span>🎨 主题</span>
+          <select id="app-theme-select" class="theme-switcher-select" onchange="app.setTheme(this.value)">
+            <option value="dark">🌙 极夜深蓝</option>
+            <option value="light">☀️ 晴空浅白</option>
+            <option value="warm">📜 护眼暖纸</option>
+            <option value="oled">⬛ 高对比黑</option>
+            <option value="system">🖥️ 跟随系统</option>
+          </select>
         </div>
         <div class="sidebar-footer-actions">
           <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
@@ -3193,6 +3219,10 @@
                         <span id="viewer-font-size-label" style="font-size: 11px; color: var(--text-dim); min-width: 28px; text-align: center;">13px</span>
                         <button class="btn btn-secondary btn-xs" onclick="app.adjustViewerFontSize(1)" title="放大字号" style="padding: 1px 6px;">A+</button>
                       </div>
+                    </div>
+                    <div class="viewer-view-settings-row">
+                      <span>深色日志终端</span>
+                      <button class="btn btn-secondary btn-xs" id="btn-viewer-log-dark" onclick="app.toggleViewerLogDark()" title="浅色主题下保持日志正文区深色终端风格">关闭</button>
                     </div>
                   </div>
                 </div>

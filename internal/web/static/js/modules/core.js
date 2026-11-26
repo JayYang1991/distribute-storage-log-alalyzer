@@ -76,6 +76,8 @@ const app = {
   archiveSortDir: "desc",
   viewerWrapMode: localStorage.getItem("viewerWrapMode") === "nowrap" ? false : true,
   viewerFontSize: parseInt(localStorage.getItem("viewerFontSize") || "13", 10),
+  appTheme: localStorage.getItem("appTheme") || "dark",
+  appLogDarkTerminal: localStorage.getItem("appLogDarkTerminal") === "1",
   viewerLevelFilter: "ALL",
   recentSearches: JSON.parse(localStorage.getItem("recentSearches") || "[]"),
 
@@ -85,8 +87,103 @@ const app = {
     this.bindEvents();
     this.checkShareLinkOnStartup();
     this.renderRecentSearches();
+    this.applyTheme(this.appTheme);
     this.applyViewerPreferences();
     this.updateArchiveSortIndicators();
+    if (window.matchMedia) {
+      try {
+        const mq = window.matchMedia("(prefers-color-scheme: dark)");
+        const onSysThemeChange = () => {
+          if (this.appTheme === "system") this.applyTheme("system");
+        };
+        if (mq.addEventListener) mq.addEventListener("change", onSysThemeChange);
+        else if (mq.addListener) mq.addListener(onSysThemeChange);
+      } catch (e) {}
+    }
+  },
+
+  resolveEffectiveTheme(theme) {
+    const t = theme || "dark";
+    if (t === "system") {
+      if (typeof window !== "undefined" && window.matchMedia) {
+        return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+      }
+      return "dark";
+    }
+    return ["dark", "light", "warm", "oled"].includes(t) ? t : "dark";
+  },
+
+  applyTheme(theme) {
+    const pref = theme || "dark";
+    const resolved = this.resolveEffectiveTheme(pref);
+    if (typeof document !== "undefined" && document.documentElement) {
+      document.documentElement.setAttribute("data-theme", resolved);
+      document.documentElement.style.colorScheme = (resolved === "light" || resolved === "warm") ? "light" : "dark";
+      if (this.appLogDarkTerminal) {
+        document.documentElement.setAttribute("data-log-dark", "1");
+      } else {
+        document.documentElement.removeAttribute("data-log-dark");
+      }
+      const sel = document.getElementById("app-theme-select");
+      if (sel) sel.value = pref;
+      const logDarkBtn = document.getElementById("btn-viewer-log-dark");
+      if (logDarkBtn) {
+        logDarkBtn.innerText = this.appLogDarkTerminal ? "开启" : "关闭";
+        logDarkBtn.classList.toggle("btn-primary", this.appLogDarkTerminal);
+        logDarkBtn.classList.toggle("btn-secondary", !this.appLogDarkTerminal);
+      }
+    }
+    if (typeof window !== "undefined" && typeof CustomEvent !== "undefined") {
+      window.dispatchEvent(new CustomEvent("app:themechange", { detail: { preference: pref, theme: resolved } }));
+    }
+  },
+
+  setTheme(theme) {
+    this.appTheme = theme || "dark";
+    localStorage.setItem("appTheme", this.appTheme);
+    this.applyTheme(this.appTheme);
+  },
+
+  toggleViewerLogDark() {
+    this.appLogDarkTerminal = !this.appLogDarkTerminal;
+    localStorage.setItem("appLogDarkTerminal", this.appLogDarkTerminal ? "1" : "0");
+    this.applyTheme(this.appTheme);
+  },
+
+  getThemeTokens() {
+    if (typeof getComputedStyle === "undefined" || typeof document === "undefined") {
+      return {
+        bgCanvas: "#0b0f19",
+        bgSurface: "#0f172a",
+        bgElevated: "#1e293b",
+        textMain: "#f1f5f9",
+        textMuted: "#94a3b8",
+        textDim: "#64748b",
+        borderColor: "rgba(148, 163, 184, 0.14)",
+        primary: "#38bdf8",
+        danger: "#ef4444",
+        warning: "#f59e0b",
+        success: "#10b981",
+        isLight: false
+      };
+    }
+    const cs = getComputedStyle(document.documentElement);
+    const val = (name, fb) => (cs.getPropertyValue(name) || "").trim() || fb;
+    const activeTheme = document.documentElement.getAttribute("data-theme") || "dark";
+    return {
+      bgCanvas: val("--bg-canvas", "#0b0f19"),
+      bgSurface: val("--bg-surface", "#0f172a"),
+      bgElevated: val("--bg-elevated", "#1e293b"),
+      textMain: val("--text-main", "#f1f5f9"),
+      textMuted: val("--text-muted", "#94a3b8"),
+      textDim: val("--text-dim", "#64748b"),
+      borderColor: val("--border-color", "rgba(148, 163, 184, 0.14)"),
+      primary: val("--primary", "#38bdf8"),
+      danger: val("--danger", "#ef4444"),
+      warning: val("--warning", "#f59e0b"),
+      success: val("--success", "#10b981"),
+      isLight: activeTheme === "light" || activeTheme === "warm"
+    };
   },
 
   // 劫持原生阻塞 alert()，无缝转换为非阻塞悬浮 Toast 消息并输出控制台调用栈

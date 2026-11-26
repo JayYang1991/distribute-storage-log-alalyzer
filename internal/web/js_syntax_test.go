@@ -697,3 +697,17 @@ func TestJavaScript_ArchiveAppendUI(t *testing.T) {
 	}
 	t.Logf("✔ 归档追加合并前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ThemeSystemPhase1 看护多套配色方案、防闪烁与系统主题联动
+func TestJavaScript_ThemeSystemPhase1(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_theme_system_phase1.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 多套配色方案 Phase 1 看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 多套配色方案 Phase 1 看护测试 100%% 通过:\n%s", string(output))
+}
