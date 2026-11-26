@@ -605,6 +605,9 @@
     `;
     viewer.scrollTop = 0;
 
+    const floatNav = document.getElementById("viewer-floating-nav");
+    if (floatNav) floatNav.style.display = "inline-flex";
+
     document.getElementById("viewer-filepath").innerText = relPath;
     document.getElementById("viewer-meta").innerText = size > 0 ? `大小: ${(size / 1024).toFixed(1)} KB` : "";
 
@@ -2317,6 +2320,111 @@
     }
   },
 
+  scrollViewerToTop() {
+    const viewer = document.getElementById("viewer-content");
+    if (!viewer) return;
+    if (this.viewerStream && this.viewerStream.baseStartLine > 1 && this.currentViewingFile) {
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, 1, "");
+      return;
+    }
+    viewer.scrollTo({ top: 0, behavior: "smooth" });
+  },
+
+  scrollViewerToBottom() {
+    const viewer = document.getElementById("viewer-content");
+    if (!viewer) return;
+    if (this.viewerStream && this.viewerStream.hasMore && this.viewerStream.totalLines > 0 && this.currentViewingFile) {
+      const tailLine = Math.max(1, this.viewerStream.totalLines - 30);
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, tailLine, "");
+      return;
+    }
+    viewer.scrollTo({ top: viewer.scrollHeight, behavior: "smooth" });
+  },
+
+  jumpToNextErrorLine(direction = 1) {
+    if (!this.viewerStream || !this.viewerStream.loadedLines || this.viewerStream.loadedLines.length === 0) {
+      if (this.toastInfo) this.toastInfo("请先打开日志文件");
+      return;
+    }
+    const { baseStartLine, loadedLines } = this.viewerStream;
+    const errorLines = [];
+    for (let i = 0; i < loadedLines.length; i++) {
+      if (this.detectLineLevel(loadedLines[i]) === "v-level-error") {
+        errorLines.push(baseStartLine + i);
+      }
+    }
+    if (errorLines.length === 0) {
+      if (this.toastInfo) this.toastInfo("当前已加载日志窗口内未发现 ERROR 行");
+      return;
+    }
+    const currentHL = document.querySelector("#v-lines-container .v-line.v-line-highlight");
+    const curLine = currentHL ? parseInt(currentHL.dataset.line, 10) : (this.viewerLastErrorJumpLine || (direction > 0 ? 0 : Number.MAX_SAFE_INTEGER));
+    let target = errorLines[0];
+    if (direction > 0) {
+      const next = errorLines.find(ln => ln > curLine);
+      target = next !== undefined ? next : errorLines[0];
+    } else {
+      const prevList = errorLines.filter(ln => ln < curLine);
+      target = prevList.length > 0 ? prevList[prevList.length - 1] : errorLines[errorLines.length - 1];
+    }
+    this.viewerLastErrorJumpLine = target;
+    const targetEl = document.getElementById(`v-line-${target}`);
+    document.querySelectorAll(".v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
+    if (targetEl) {
+      targetEl.classList.add("v-line-highlight");
+      targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+    } else if (this.currentViewingFile) {
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, target, "");
+    }
+  },
+
+  async jumpToTimestamp() {
+    const input = document.getElementById("viewer-jump-time");
+    const raw = (input ? input.value : "").trim();
+    if (!raw || !this.currentViewingFile) return;
+
+    const timeMatch = raw.match(/(\d{1,2}:\d{2}(?::\d{2})?)/);
+    const targetTime = timeMatch ? timeMatch[1] : raw;
+
+    if (this.viewerStream && this.viewerStream.loadedLines && this.viewerStream.loadedLines.length > 0) {
+      const { baseStartLine, loadedLines } = this.viewerStream;
+      let foundLine = 0;
+      for (let i = 0; i < loadedLines.length; i++) {
+        if (loadedLines[i].includes(targetTime)) {
+          foundLine = baseStartLine + i;
+          break;
+        }
+      }
+      if (foundLine > 0) {
+        const el = document.getElementById(`v-line-${foundLine}`);
+        document.querySelectorAll(".v-line.v-line-highlight").forEach(n => n.classList.remove("v-line-highlight"));
+        if (el) {
+          el.classList.add("v-line-highlight");
+          el.scrollIntoView({ block: "center", behavior: "smooth" });
+          return;
+        }
+      }
+    }
+
+    try {
+      const res = await this.api("/api/search", "POST", {
+        archive_id: this.currentViewingFile.archiveID,
+        keyword: targetTime,
+        file_path: this.currentViewingFile.relPath,
+        level: "ALL",
+        limit: 1
+      });
+      if (res && res.hits && res.hits.length > 0) {
+        const hitLine = res.hits[0].line_number;
+        this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, hitLine, targetTime);
+      } else if (this.toastInfo) {
+        this.toastInfo(`未在当前文件中找到时间点 "${targetTime}"`);
+      }
+    } catch (e) {
+      if (this.toastError) this.toastError(`时间点跳转失败: ${e.message}`);
+    }
+  },
+
   // 跨页面或从搜索结果中打开日志查看器并直达指定行
   async openViewerAndJump(archiveID, relPath, lineNo = 0, keyword = "", targetSubMatch = "") {
     if (!archiveID || !relPath) return;
@@ -2727,6 +2835,10 @@
     if (txtViewer) txtViewer.style.display = "none";
     if (csvWrapper) csvWrapper.style.display = "none";
     if (txtSearch) txtSearch.style.display = "none";
+    const floatNav = document.getElementById("viewer-floating-nav");
+    if (floatNav) floatNav.style.display = "none";
+    const filterBanner = document.getElementById("viewer-filter-status-banner");
+    if (filterBanner) filterBanner.style.display = "none";
     if (btnToggleCsv) btnToggleCsv.style.display = "none";
     if (btnChart) btnChart.style.display = "none";
     if (dlBtn) dlBtn.style.display = "none";
@@ -2835,6 +2947,10 @@
     if (csvWrapper) csvWrapper.style.display = "none";
     const txtSearch = document.getElementById("viewer-search-bar");
     if (txtSearch) txtSearch.style.display = "none";
+    const floatNav = document.getElementById("viewer-floating-nav");
+    if (floatNav) floatNav.style.display = "none";
+    const filterBanner = document.getElementById("viewer-filter-status-banner");
+    if (filterBanner) filterBanner.style.display = "none";
 
     const btnToggleCsv = document.getElementById("btn-toggle-csv-view");
     if (btnToggleCsv) btnToggleCsv.style.display = "none";

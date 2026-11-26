@@ -641,3 +641,17 @@ func TestJavaScript_ViewerUXBatch1(t *testing.T) {
 	}
 	t.Logf("✔ 日志浏览界面 Batch 1 优化看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerUXBatch2 看护悬浮导航胶囊、ERROR 跳转、时间点跳转与粘性行号
+func TestJavaScript_ViewerUXBatch2(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_ux_batch2.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志浏览界面 Batch 2 优化看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志浏览界面 Batch 2 优化看护测试 100%% 通过:\n%s", string(output))
+}

@@ -3026,7 +3026,7 @@
           <div class="file-browser-resizer" id="file-browser-resizer" title="拖拽调整左侧目录树宽度"></div>
 
           <!-- 右侧查看器 -->
-          <div class="file-viewer" style="flex: 1; display: flex; flex-direction: column; min-width: 0;">
+          <div class="file-viewer" style="flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative;">
             <!-- 顶栏 0: 多文件浏览标签栏 (Tabs Bar) -->
             <div class="file-viewer-tabs-bar" id="viewer-tabs-bar" style="display: none;">
               <button class="btn-tab-nav btn-tab-nav-prev" id="btn-tab-scroll-left" onclick="app.scrollTabsLeft()" title="向左滚动标签页 (或在标签栏滑动鼠标滚轮)">‹</button>
@@ -3123,6 +3123,8 @@
                 <span style="color: var(--text-dim); margin-left: 2px;">跳转:</span>
                 <input type="number" id="viewer-jump-lineno" class="form-control form-control-sm" style="width: 58px; padding: 2px 4px;" min="1" placeholder="行号" title="输入行号回车跳转 (Ctrl/Cmd+G)" onkeydown="if(event.key==='Enter') app.jumpToLineNo()">
                 <button class="btn btn-secondary btn-xs" onclick="app.jumpToLineNo()">跳转</button>
+                <input type="text" id="viewer-jump-time" class="form-control form-control-sm" style="width: 78px; padding: 2px 5px;" placeholder="HH:MM:SS" title="输入时间点 (如 14:23:00 或 14:23) 回车跳转" onkeydown="if(event.key==='Enter') app.jumpToTimestamp()">
+                <button class="btn btn-secondary btn-xs" onclick="app.jumpToTimestamp()" title="按时间点跳转">🕒</button>
                 <div class="viewer-view-settings-wrap" id="viewer-view-settings-wrap">
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-viewer-view-settings" onclick="app.toggleViewerViewSettings(event)" title="调整自动换行与字号等阅读偏好">⚙ 视图 ▾</button>
                   <div class="viewer-view-settings-menu" id="viewer-view-settings-menu" style="display: none;" onclick="event.stopPropagation()">
@@ -3150,6 +3152,15 @@
 
             <!-- 日志行容器 (支持无限滚动下拉自动加载与滑动窗口内存保护) -->
             <div class="file-viewer-content" id="viewer-content" onscroll="app.onViewerScroll()"></div>
+
+            <!-- 悬浮快捷导航胶囊 (顶部/尾部/上个错误/下个错误) -->
+            <div class="viewer-floating-nav" id="viewer-floating-nav" style="display: none;">
+              <button type="button" class="v-float-btn" onclick="app.scrollViewerToTop()" title="直达文件顶部">↑ 顶部</button>
+              <button type="button" class="v-float-btn" onclick="app.scrollViewerToBottom()" title="直达文件尾部 (Tail)">↓ 尾部</button>
+              <span class="v-float-sep"></span>
+              <button type="button" class="v-float-btn v-float-err" onclick="app.jumpToNextErrorLine(-1)" title="跳到上一个 ERROR 行">▲ 上个错误</button>
+              <button type="button" class="v-float-btn v-float-err" onclick="app.jumpToNextErrorLine(1)" title="跳到下一个 ERROR 行">▼ 下个错误</button>
+            </div>
 
             <!-- CSV 结构化数据表格容器 -->
             <div class="csv-viewer-wrapper" id="csv-viewer-wrapper" style="display: none;">
