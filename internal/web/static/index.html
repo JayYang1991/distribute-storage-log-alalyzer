@@ -119,7 +119,7 @@
     <!-- 主展示区 -->
     <main class="main-content">
       <!-- 访客分享模式横幅提示 -->
-      <div id="share-view-banner" style="display: none; background: linear-gradient(90deg, #1e293b, #0f172a); border-bottom: 1px solid var(--primary); padding: 8px 18px; color: #f8fafc; font-size: 13px; align-items: center; justify-content: space-between; z-index: 100;">
+      <div id="share-view-banner" style="display: none; background: linear-gradient(90deg, var(--bg-elevated), var(--bg-surface)); border-bottom: 1px solid var(--primary); padding: 8px 18px; color: var(--text-main); font-size: 13px; align-items: center; justify-content: space-between; z-index: 100;">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span>🔗</span>
           <span>您当前正通过<strong>分享链接</strong>只读查阅日志包：<strong id="share-banner-archive-name" style="color: var(--primary);"></strong><span id="share-banner-file-info"></span></span>
@@ -140,11 +140,11 @@
           </div>
         </div>
         <div class="top-actions">
-          <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: rgba(30,41,59,0.6); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
+          <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
             <span>🚨</span>
             <span id="alarm-top-text">告警: 正常</span>
           </div>
-          <div id="ha-top-indicator" data-role="admin" style="display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 12px; padding: 4px 10px; border-radius: 20px; background: rgba(30,41,59,0.6); border: 1px solid var(--border-color);">
+          <div id="ha-top-indicator" data-role="admin" style="display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 12px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);">
             <span class="status-dot online"></span>
             <span id="ha-top-text">HA: 检测中</span>
           </div>
@@ -243,7 +243,7 @@
         <section class="tab-pane" id="pane-nodes" style="display: none;">
           <!-- 管理组件高可用 (HA) 状态监控卡片 -->
           <div class="card" id="card-ha-status" style="margin-bottom: 20px; border: 1px solid rgba(59, 130, 246, 0.3);">
-            <div class="card-header" style="background: rgba(30, 41, 59, 0.4); display: flex; justify-content: space-between; align-items: center;">
+            <div class="card-header" style="background: var(--bg-card); display: flex; justify-content: space-between; align-items: center;">
               <span class="card-title" style="display: flex; align-items: center; gap: 8px;">
                 <span>🛡️ 管理组件高可用 (HA) 主备状态</span>
                 <span id="ha-role-badge" class="badge badge-info">检测中</span>
@@ -368,7 +368,7 @@
               <span class="card-title">⬆️ 上传系统日志压缩包 (.tar.gz, .zip, .7z, .rar, .tar.xz, .tar.zst, .tar, .gz, .bz2)</span>
             </div>
             <div class="card-body">
-              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; background: rgba(15, 23, 42, 0.4); padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; background: var(--bg-subtle); padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 <div>
                   <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: var(--primary);">🎯 存放业务存储节点:</label>
                   <select class="form-control" id="upload-target-node">
@@ -586,7 +586,7 @@
               <div style="display: flex; gap: 8px; flex-wrap: wrap;" id="admin-rule-actions">
                 <div class="dropdown" style="display: inline-block; position: relative;" id="dropdown-rule-export-container">
                   <button id="btn-rule-export" class="btn btn-secondary btn-sm dropdown-toggle" onclick="app.toggleRuleExportMenu(event);" title="导出全量规则文件（支持 CSV 表格与 JSON 配置，完整包含架构分层与因果角色）">📥 导出规则 ▾</button>
-                  <div id="rule-export-menu" class="dropdown-menu" style="display: none; position: absolute; left: 0; top: 100%; margin-top: 4px; min-width: 170px; z-index: 1050; background: var(--bg-card, #1e293b); border: 1px solid var(--border-color, #334155); border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.35); padding: 4px 0;">
+                  <div id="rule-export-menu" class="dropdown-menu" style="display: none; position: absolute; left: 0; top: 100%; margin-top: 4px; min-width: 170px; z-index: 1050; background: var(--bg-card, var(--bg-elevated)); border: 1px solid var(--border-color, #334155); border-radius: 4px; box-shadow: 0 4px 12px rgba(0,0,0,0.35); padding: 4px 0;">
                     <a href="javascript:void(0)" onclick="app.exportRules('csv'); app.closeRuleExportMenu();" style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--text-primary, #f1f5f9); text-decoration: none; font-size: 12px;">📊 导出 CSV (含分层/角色)</a>
                     <a href="javascript:void(0)" onclick="app.exportRules('json'); app.closeRuleExportMenu();" style="display: flex; align-items: center; gap: 6px; padding: 6px 12px; color: var(--text-primary, #f1f5f9); text-decoration: none; font-size: 12px;">📄 导出 JSON (含分层/角色)</a>
                   </div>
@@ -675,7 +675,7 @@
 
               <!-- 已生效规则视图 -->
               <div id="noise-rules-view">
-                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                   💡 <strong>误报消噪过滤引擎机制与特性：</strong><br>
                   • <strong>智能免疫机制：</strong>针对研发误打印的良性非致命 <code>WARN/ERR</code>（如周期性正常重试、缓存未命中回源、常规心跳探测短暂重连），在故障诊断与 AI 根因推演时自动过滤，杜绝假报警。<br>
                   • <strong>五大多级匹配引擎：</strong>支持 <code>Exact O(1)</code> 纳秒哈希、<code>Normalized O(1)</code> 模板泛化、<code>Contains</code> Aho-Corasick 流式多模扫描、<code>Prefix</code> 前缀与 <code>Regex</code> 正则表达式兜底。<br>
@@ -741,7 +741,7 @@
               </div>
             </div>
             <div class="card-body">
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 💡 <strong>预处理引擎机制与特性：</strong><br>
                 • <strong>原生缩写规范化：</strong>系统内置支持 <code>ERR → ERROR</code>、<code>CRIT/FTL → FATAL</code>、<code>WRN → WARN</code>、<code>INF → INFO</code>、<code>DBG → DEBUG</code> 等缩写自动纠偏。<br>
                 • <strong>变量掩码泛化 (Mask)：</strong>针对租户ID（如 <code>tenant-\d+</code>）、SessionToken 等高频变动参数，在 Drain 聚类前替换为 <code>&lt;*&gt;</code>，避免生成海量琐碎模板。<br>
@@ -778,7 +778,7 @@
               </div>
             </div>
             <div class="card-body">
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 💡 <strong>时序图表脚本引擎机制与特性：</strong><br>
                 • <strong>目标文件名匹配：</strong>支持配置正则表达式或通配符（如 <code>(?i).*iostat.*\.log$</code>、<code>**/vmstat*.txt</code>），当用户点击匹配文件时自动挂载图表视图。<br>
                 • <strong>支持本地脚本一键上传：</strong>管理员可直接上传写好的本地 <code>.py</code> / <code>.sh</code> 脚本文件，或直接在界面在线微调编写。<br>
@@ -819,7 +819,7 @@
               </div>
             </div>
             <div class="card-body">
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 💡 <strong>定制解压脚本引擎机制与安全规范：</strong><br>
                 • <strong>多层压缩包自动匹配：</strong>支持配置正则表达式（如 <code>(?i).*\.tar\.zst$</code>、<code>(?i).*\.tar\.xz$</code>），无论外层上传包还是内层解压出的嵌套子包，均按照优先级（数值越大越优先）匹配解压脚本。<br>
                 • <strong>严格沿用原有路径规则：</strong>内层子包解压后完全沿用原系统的同名内层提升、同前缀多卷合并至 <code>dir/prefix</code>、解压后源压缩包删除，不破坏原有目录树结构与时间序。<br>
@@ -886,7 +886,7 @@
               </div>
             </div>
             <div class="card-body">
-              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 💡 <strong>自定义工具机制与安全沙箱规范：</strong><br>
                 • <strong>运行环境自动装载：</strong>已分发工具统一存放于受控目录 <code>&lt;DataDir&gt;/tools/bin/</code> 并自动赋予 <code>0755</code> 可执行权限。脚本运行时会自动将该目录置顶加入 <code>PATH</code> 并导出 <code>TOOLS_DIR</code> 环境变量，脚本可直接通过命令名（如 <code>zstd -d "$ARCHIVE"</code>）或 <code>"$TOOLS_DIR/zstd"</code> 调用。<br>
                 • <strong>灵活分发范围：</strong>支持 <code>全部节点(Manager + Worker)</code>（默认）、<code>仅 Manager</code>、<code>全部 Worker</code> 或 <code>指定 Worker 节点</code>，确保按需部署。<br>
@@ -1059,7 +1059,7 @@
                     <p class="ma-hint" style="margin-top: 0; margin-bottom: 12px;">业务组件与业务流阶段一致；未填写组件时依次使用目标模块或阶段名称。支持为每个组件独立配置日志文件访问范围白名单与排除规则。点击右上角“＋ 添加组件分工”可在弹出窗口中编辑。</p>
 
                     <!-- 规则匹配预览与迁移对比面板 (可按需展开) -->
-                    <div id="ma-binding-preview-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid var(--border-color, #334155); background: rgba(15, 23, 42, 0.4);">
+                    <div id="ma-binding-preview-container" class="card" style="display: none; margin-bottom: 16px; border: 1px solid var(--border-color, #334155); background: var(--bg-subtle);">
                       <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                         <h5 class="card-title" style="margin: 0; font-size: 0.95rem;">🔍 文件访问匹配预览与迁移对比</h5>
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
@@ -1840,7 +1840,7 @@
               </div>
 
               <!-- 任务验收标准卡片 -->
-              <section class="card" id="ma-squad-detail-acceptance-card" style="margin-bottom: 14px; background: rgba(30, 41, 59, 0.35); border: 1px solid var(--border-color);" hidden>
+              <section class="card" id="ma-squad-detail-acceptance-card" style="margin-bottom: 14px; background: var(--bg-card); border: 1px solid var(--border-color);" hidden>
                 <div class="card-header" style="padding: 8px 12px; cursor: pointer; display: flex; justify-content: space-between; align-items: center;" onclick="app.toggleDetailSquadAcceptance()">
                   <div style="font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 6px;">
                     <span id="icon-detail-acceptance-toggle" style="font-size: 12px; color: var(--text-muted);">▸</span>
@@ -1866,7 +1866,7 @@
               <span class="card-title">⚖️ 双日志包横向基准差分对比 (Baseline Differential Analysis)</span>
             </div>
             <div class="card-body">
-              <div style="background: rgba(15, 23, 42, 0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px; font-size: 13px; color: var(--text-muted); line-height: 1.6;">
+              <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px; font-size: 13px; color: var(--text-muted); line-height: 1.6;">
                 💡 <strong>分布式运维专家排障法（控制变量差分法）：</strong><br>
                 选择一份“正常/健康基准日志包”与一份“故障/异常现场日志包”（或两台配置相同但吞吐异常的节点日志），系统将自动进行全方位特征差分比对：包括<strong>解压文件增减、告警激增率、以及基于 Drain 算法自动挖掘的全新突发异常模式（Zero-Shot Patterns）</strong>。
               </div>
@@ -1889,7 +1889,7 @@
               </div>
 
               <!-- ⚙️ 差分日志级别过滤控制条 (默认过滤: WARN, ERR, CRITIC) -->
-              <div class="diff-level-filter-bar" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 8px 14px; background: rgba(30, 41, 59, 0.45); border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+              <div class="diff-level-filter-bar" style="display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; padding: 8px 14px; background: var(--bg-card); border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 <div style="display: flex; align-items: center; gap: 14px; flex-wrap: wrap;">
                   <span style="font-size: 12.5px; font-weight: 600; color: var(--text-primary); display: flex; align-items: center; gap: 4px;">
                     <span>⚙️ 差分日志级别过滤:</span>
@@ -2191,7 +2191,7 @@
                 </div>
               </div>
 
-              <div id="diff-summary-alert" style="background: rgba(30, 41, 59, 0.7); border-left: 4px solid #38bdf8; padding: 12px 16px; border-radius: 4px; font-size: 13px; margin-bottom: 20px; white-space: pre-line;"></div>
+              <div id="diff-summary-alert" style="background: var(--bg-card); border-left: 4px solid #38bdf8; padding: 12px 16px; border-radius: 4px; font-size: 13px; margin-bottom: 20px; white-space: pre-line;"></div>
 
               <!-- 频次暴增异常模式卡片 (Surging Storm Patterns) -->
               <div id="diff-surging-templates-section" style="margin-bottom: 20px;">
@@ -2295,11 +2295,11 @@
 
               <!-- 文件增减清单 -->
               <div id="diff-files-section" style="display: grid; grid-template-columns: 1fr 1fr; gap: 16px;">
-                <div style="background: rgba(15, 23, 42, 0.4); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+                <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
                   <h5 style="color: #34d399; font-size: 13px; margin-bottom: 8px;">➕ 待测包新增文件 (<span id="diff-added-files-count">0</span>)</h5>
                   <div id="diff-added-files-list" style="max-height: 160px; overflow-y: auto; font-family: monospace; font-size: 12px; color: var(--text-dim);"></div>
                 </div>
-                <div style="background: rgba(15, 23, 42, 0.4); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+                <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
                   <h5 style="color: #f87171; font-size: 13px; margin-bottom: 8px;">➖ 待测包缺失文件 (<span id="diff-removed-files-count">0</span>)</h5>
                   <div id="diff-removed-files-list" style="max-height: 160px; overflow-y: auto; font-family: monospace; font-size: 12px; color: var(--text-dim);"></div>
                 </div>
@@ -2363,7 +2363,7 @@
           </div>
 
           <!-- 存放日志的硬盘选择与格式化 (强制选盘 & 支持多盘多进程) -->
-          <div style="background: rgba(15, 23, 42, 0.4); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 14px;">
+          <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px; margin-bottom: 14px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
               <label class="form-label" style="margin: 0; font-weight: 600; color: var(--primary);">💾 选择存放日志的物理硬盘 (必选，支持多盘多进程) *</label>
               <button type="button" class="btn btn-secondary btn-sm" id="btn-detect-disks" onclick="app.detectDisks()">🔍 探测目标磁盘</button>
@@ -2505,7 +2505,7 @@
             <button type="button" class="btn btn-secondary btn-sm" onclick="app.downloadCurrentNodeLogs()">⬇️ 下载</button>
           </div>
         </div>
-        <div class="terminal-output" id="node-log-terminal" style="height: clamp(240px, 48vh, 480px); font-size: 12px; line-height: 1.5; background: #080c14; border: 1px solid #1e293b; color: #38bdf8;">正在拉取节点日志，请稍候...</div>
+        <div class="terminal-output" id="node-log-terminal" style="height: clamp(240px, 48vh, 480px); font-size: 12px; line-height: 1.5; background: #080c14; border: 1px solid var(--bg-elevated); color: #38bdf8;">正在拉取节点日志，请稍候...</div>
       </div>
     </div>
   </div>
@@ -2588,7 +2588,7 @@
             <div id="user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
               🛡️ <strong>管理员角色</strong> 默认拥有系统全量功能与配置权限，无需单独配置细分权限。
             </div>
-            <div id="user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
+            <div id="user-perms-wrapper" style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
               <!-- 细分权限复选框容器 -->
             </div>
           </div>
@@ -2613,7 +2613,7 @@
         <form id="form-edit-user" onsubmit="event.preventDefault(); app.submitEditUser();">
           <div class="form-group">
             <label class="form-label">用户名 (登录标识)</label>
-            <input type="text" class="form-control" id="edit-user-username" readonly style="background: rgba(15, 23, 42, 0.6); color: var(--primary); font-weight: 600; cursor: not-allowed;">
+            <input type="text" class="form-control" id="edit-user-username" readonly style="background: var(--bg-subtle); color: var(--primary); font-weight: 600; cursor: not-allowed;">
           </div>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div class="form-group">
@@ -2673,7 +2673,7 @@
             <div id="edit-perms-admin-hint" class="edit-user-perms-admin-hint" style="display: none; background: rgba(59,130,246,0.1); border: 1px solid rgba(59,130,246,0.25); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px; color: var(--text-secondary); margin-bottom: 8px;">
               🛡️ <strong>管理员角色</strong> 默认拥有系统全量功能与配置权限，无需单独配置细分权限。
             </div>
-            <div id="edit-perms-wrapper" class="edit-user-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
+            <div id="edit-perms-wrapper" class="edit-user-perms-wrapper" style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 250px; overflow-y: auto;">
               <!-- 细分权限复选框容器 -->
             </div>
           </div>
@@ -2706,7 +2706,7 @@
 
           <div class="form-group" style="margin-bottom: 12px;">
             <label class="form-label" style="margin-bottom: 8px;">备份范围选择</label>
-            <div style="display: flex; flex-direction: column; gap: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+            <div style="display: flex; flex-direction: column; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
               <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
                 <input type="radio" name="export-config-scope" id="export-scope-full" value="full" checked style="margin-top: 3px;">
                 <div>
@@ -2726,7 +2726,7 @@
 
           <div class="form-group">
             <label class="form-label" style="margin-bottom: 8px;">备份安全模式选择</label>
-            <div style="display: flex; flex-direction: column; gap: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+            <div style="display: flex; flex-direction: column; gap: 10px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
               <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; margin-bottom: 0;">
                 <input type="radio" name="export-user-mode" id="export-user-mode-enc" value="encrypted" checked onchange="app.onExportUserModeChange('encrypted')" style="margin-top: 3px;">
                 <div>
@@ -2820,7 +2820,7 @@
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyTokenPreset('none')">清空</button>
               </div>
             </div>
-            <div id="token-perms-wrapper" style="background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 220px; overflow-y: auto;">
+            <div id="token-perms-wrapper" style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; max-height: 220px; overflow-y: auto;">
               <!-- 细分权限复选框容器 -->
             </div>
           </div>
@@ -2867,7 +2867,7 @@
               <span style="font-size: 12px; color: #38bdf8; font-weight: 500;">示例 1: CI/CD 上传日志压缩包</span>
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyTokenResult('token-curl-upload')">复制命令</button>
             </div>
-            <pre id="token-curl-upload" style="background: #080c14; border: 1px solid #1e293b; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
+            <pre id="token-curl-upload" style="background: #080c14; border: 1px solid var(--bg-elevated); padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
           </div>
 
           <div>
@@ -2875,7 +2875,7 @@
               <span style="font-size: 12px; color: #38bdf8; font-weight: 500;">示例 2: 自动化查询与检索日志归档</span>
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyTokenResult('token-curl-list')">复制命令</button>
             </div>
-            <pre id="token-curl-list" style="background: #080c14; border: 1px solid #1e293b; padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
+            <pre id="token-curl-list" style="background: #080c14; border: 1px solid var(--bg-elevated); padding: 10px 12px; border-radius: var(--radius-sm); font-size: 11px; line-height: 1.5; color: #94a3b8; overflow-x: auto; white-space: pre-wrap; margin: 0;"></pre>
           </div>
         </div>
 
@@ -2997,7 +2997,7 @@
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
                 <label class="form-label" style="margin: 0; font-size: 11px;">实时抽取结果预览 (<span id="pg-result-count">0</span> 项参数)</label>
               </div>
-              <div id="pg-result-container" style="height: 285px; overflow-y: auto; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px;">
+              <div id="pg-result-container" style="height: 285px; overflow-y: auto; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px;">
                 <div style="text-align: center; color: var(--text-dim); margin-top: 100px; font-size: 12px;">👈 在左侧粘贴样本并点击“立即试运行”查看抽取效果</div>
               </div>
             </div>
@@ -3016,7 +3016,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-append-archive')">&times;</button>
       </div>
       <div class="modal-body" style="display: flex; flex-direction: column; gap: 14px;">
-        <div style="padding: 10px 12px; background: rgba(15, 23, 42, 0.55); border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px;">
+        <div style="padding: 10px 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: 8px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
             <span>目标归档: <strong id="append-archive-target-name" style="color: var(--primary);">-</strong></span>
             <span id="append-archive-revision-badge" class="badge badge-info" style="font-size: 11px;">v1</span>
@@ -3044,7 +3044,7 @@
 
         <div>
           <div style="font-size: 12px; font-weight: 600; margin-bottom: 6px; color: var(--text-main);">📜 追加合并历史</div>
-          <div id="append-archive-history-list" style="max-height: 160px; overflow-y: auto; font-size: 11px; color: var(--text-dim); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; background: rgba(15, 23, 42, 0.35);">
+          <div id="append-archive-history-list" style="max-height: 160px; overflow-y: auto; font-size: 11px; color: var(--text-dim); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; background: var(--bg-subtle);">
             暂无追加记录
           </div>
         </div>
@@ -3093,7 +3093,7 @@
               <span class="file-browser-sidebar-title">📁 文件目录 (<span id="browser-file-count">0</span>)</span>
               <button class="btn btn-secondary btn-xs" id="btn-toggle-tree-collapse" onclick="app.toggleFileTreeCollapse()" title="收起左侧文件目录树，获得全屏日志查看空间" style="padding: 2px 6px; font-size: 11px;">◀ 收起</button>
             </div>
-            <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center; background: rgba(15, 23, 42, 0.4);">
+            <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center; background: var(--bg-subtle);">
               <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录..." oninput="app.filterFileTree(this.value)" style="flex: 1; min-width: 0;">
               <button class="btn btn-secondary btn-sm" onclick="app.expandAllTreeDirs()" title="全部展开" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">展开</button>
               <button class="btn btn-secondary btn-sm" onclick="app.collapseAllTreeDirs()" title="全部折叠" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">折叠</button>
@@ -3395,14 +3395,14 @@
               <select id="search-archive-select" style="display: none;"></select>
 
               <!-- 检索结果与时序直方图卡片 -->
-              <div class="card" id="search-results-card" style="display: none; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color);">
-                <div class="card-header" style="background: rgba(30, 41, 59, 0.7); padding: 10px 16px;">
+              <div class="card" id="search-results-card" style="display: none; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                <div class="card-header" style="background: var(--bg-card); padding: 10px 16px;">
                   <span class="card-title" id="search-result-title" style="font-size: 13px;">检索结果</span>
                   <span id="search-cost-badge" class="badge badge-info">耗时 0 ms</span>
                 </div>
                 <div class="card-body" style="padding: 14px 16px;">
                   <!-- 检索时序频次直方图卡片 -->
-                  <div id="search-histogram-card" style="display: none; background: rgba(15, 23, 42, 0.8); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px;">
+                  <div id="search-histogram-card" style="display: none; background: var(--bg-elevated); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px; margin-bottom: 16px;">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
                       <span style="font-size: 13px; font-weight: 600; color: var(--text-color);">📈 检索事件时序分布直方图</span>
                       <div style="display: flex; gap: 12px; font-size: 11px; align-items: center;">
@@ -4574,7 +4574,7 @@
             <input type="text" class="form-control" id="ha-cfg-vip-interface" placeholder="留空则自动探测当前默认网卡 (如 eth0, ens33)">
           </div>
 
-          <div style="background: rgba(15,23,42,0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 16px;">
+          <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 16px;">
             <div style="font-weight: 600; font-size: 13px; margin-bottom: 8px; color: var(--text-primary);">🛡️ 双重防脑裂保护机制开关</div>
             <div style="display: flex; flex-direction: column; gap: 8px;">
               <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer;">
@@ -4658,7 +4658,7 @@
           <div class="form-group">
             <label class="form-label" style="font-weight: 600;">日志数据处置策略 *</label>
             <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 6px;">
-              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: rgba(30,41,59,0.4);">
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card);">
                 <input type="radio" name="remove-node-action" value="migrate" checked onchange="app.onRemoveActionChange()" style="margin-top: 3px;">
                 <div>
                   <div style="font-weight: 600; color: var(--primary);">📦 迁移日志数据到其他节点 (推荐)</div>
@@ -4666,7 +4666,7 @@
                 </div>
               </label>
 
-              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: rgba(30,41,59,0.4);">
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card);">
                 <input type="radio" name="remove-node-action" value="retain" onchange="app.onRemoveActionChange()" style="margin-top: 3px;">
                 <div>
                   <div style="font-weight: 600; color: var(--text-primary);">💾 保留节点本地日志数据</div>
@@ -4674,7 +4674,7 @@
                 </div>
               </label>
 
-              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: rgba(30,41,59,0.4);">
+              <label style="display: flex; align-items: flex-start; gap: 8px; cursor: pointer; padding: 8px 10px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-card);">
                 <input type="radio" name="remove-node-action" value="delete" onchange="app.onRemoveActionChange()" style="margin-top: 3px;">
                 <div>
                   <div style="font-weight: 600; color: var(--danger);">🗑️ 彻底删除节点日志数据</div>
@@ -4756,7 +4756,7 @@
             <span id="archive-error-icon" style="font-size: 22px;">💾</span>
             <strong id="archive-error-title" style="font-size: 15px; color: #fca5a5;">磁盘存储空间不足</strong>
           </div>
-          <div id="archive-error-detail" style="font-size: 13px; color: #e2e8f0; line-height: 1.5; margin-left: 32px;"></div>
+          <div id="archive-error-detail" style="font-size: 13px; color: var(--text-main); line-height: 1.5; margin-left: 32px;"></div>
         </div>
 
         <div class="form-group">
@@ -4824,11 +4824,11 @@
         <!-- Tab 1: 流水线黑底终端日志 -->
         <div id="tab-pane-extract-pipeline" style="flex: 1; display: flex; flex-direction: column; gap: 8px;">
           <!-- 终端增强工具栏 -->
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px;">
             <!-- 搜索过滤 -->
             <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; max-width: 360px;">
               <span style="font-size: 12px; color: var(--text-dim);">🔍</span>
-              <input type="text" id="extract-log-filter-input" class="form-control" style="height: 28px; font-size: 11px; padding: 2px 8px; background: #090d16; border-color: #334155; color: #e2e8f0;" placeholder="快速过滤日志 (如: [RULE-MATCH]、.ios)..." oninput="app.onExtractLogFilterInput(this.value)">
+              <input type="text" id="extract-log-filter-input" class="form-control" style="height: 28px; font-size: 11px; padding: 2px 8px; background: #090d16; border-color: #334155; color: var(--text-main);" placeholder="快速过滤日志 (如: [RULE-MATCH]、.ios)..." oninput="app.onExtractLogFilterInput(this.value)">
               <button class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="清空过滤" onclick="app.clearExtractLogFilter()">✕</button>
             </div>
 
@@ -4863,7 +4863,7 @@
           </div>
 
           <!-- 终端虚拟滚动外层容器与视口切片 -->
-          <div id="extract-pipeline-scroll-container" style="flex: 1; position: relative; background: #080c14; border: 1px solid #1e293b; border-radius: 6px; overflow-y: auto; overflow-x: auto; min-height: 380px; max-height: 520px; contain: strict;">
+          <div id="extract-pipeline-scroll-container" style="flex: 1; position: relative; background: #080c14; border: 1px solid var(--bg-elevated); border-radius: 6px; overflow-y: auto; overflow-x: auto; min-height: 380px; max-height: 520px; contain: strict;">
             <div id="extract-pipeline-phantom" style="width: 1px; pointer-events: none; opacity: 0;"></div>
             <pre id="extract-pipeline-log-content" style="position: absolute; top: 0; left: 0; right: 0; margin: 0; padding: 12px 14px; font-family: 'JetBrains Mono', 'Fira Code', Menlo, Consolas, monospace; font-size: 12px; line-height: 1.6; color: #94a3b8; white-space: pre; pointer-events: auto; will-change: transform;"></pre>
           </div>
@@ -4872,17 +4872,17 @@
         <!-- Tab 2: 自定义解压脚本执行记录 -->
         <div id="tab-pane-extract-scripts" style="display: none; flex-direction: column; gap: 10px; flex: 1; min-height: 0;">
           <!-- 脚本审计专用多维搜索与控制工具栏 -->
-          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: 6px; padding: 6px 10px;">
             <!-- 全局搜索过滤 -->
             <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 260px; max-width: 460px;">
               <span style="font-size: 12px; color: var(--text-dim);">🔍</span>
-              <input type="text" id="extract-script-filter-input" class="form-control" style="height: 28px; font-size: 11px; padding: 2px 8px; background: #090d16; border-color: #334155; color: #e2e8f0;" placeholder="全局搜索脚本审计 (脚本名/匹配模式/命令/Stdout/Stderr)..." oninput="app.onExtractScriptFilterInput(this.value)">
+              <input type="text" id="extract-script-filter-input" class="form-control" style="height: 28px; font-size: 11px; padding: 2px 8px; background: #090d16; border-color: #334155; color: var(--text-main);" placeholder="全局搜索脚本审计 (脚本名/匹配模式/命令/Stdout/Stderr)..." oninput="app.onExtractScriptFilterInput(this.value)">
               <button class="btn btn-sm btn-secondary" style="padding: 2px 6px; font-size: 11px; height: 28px;" title="清空过滤" onclick="app.clearExtractScriptFilter()">✕</button>
             </div>
 
             <!-- 状态过滤与折叠控制 -->
             <div style="display: flex; align-items: center; gap: 6px;">
-              <select id="extract-script-status-filter" class="form-control" style="height: 28px; font-size: 11px; padding: 1px 6px; background: #090d16; border-color: #334155; color: #cbd5e1; width: auto;" onchange="app.onExtractScriptStatusFilterChange(this.value)">
+              <select id="extract-script-status-filter" class="form-control" style="height: 28px; font-size: 11px; padding: 1px 6px; background: #090d16; border-color: #334155; color: var(--text-muted); width: auto;" onchange="app.onExtractScriptStatusFilterChange(this.value)">
                 <option value="all">全部执行状态</option>
                 <option value="success">仅成功 (Exit 0)</option>
                 <option value="fail">仅异常退出 (Exit != 0)</option>
@@ -4920,7 +4920,7 @@
       </div>
       <div class="modal-body">
         <form data-config-permission="retention:manage" id="form-retention-settings" onsubmit="app.saveRetentionSettings(event)">
-          <div style="background: rgba(15, 23, 42, 0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 14px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
+          <div style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 14px; margin-bottom: 14px; font-size: 12px; color: var(--text-muted); line-height: 1.5;">
             💡 <strong>生命周期与自愈保护规范说明:</strong><br>
             • <strong>默认保留期 (TTL):</strong> 系统默认保留 <strong>6 个月 (180 天)</strong>。过期未受保护的日志包由后台自愈协程定期清理。<br>
             • <strong>管理员指定免清理:</strong> 支持单包点击“🔒 保护”锁定，或在下方配置<strong>免清理指导标签</strong>（命中标签绝不自动清理）。<br>
@@ -4995,7 +4995,7 @@
         </div>
 
         <form id="form-upgrade" onsubmit="app.submitUpgradePackage(event)">
-          <div style="display: flex; align-items: center; justify-content: space-between; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px;">
+          <div style="display: flex; align-items: center; justify-content: space-between; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px; margin-bottom: 14px;">
             <div style="font-size: 13px; color: var(--text-secondary);">当前集群运行版本</div>
             <div style="font-family: monospace; font-size: 13px; font-weight: 600; color: #4ade80;" id="upgrade-current-version">v1.1.4-0eb84b4</div>
           </div>
@@ -5007,7 +5007,7 @@
           </div>
 
           <!-- 上传与升级状态进度条 -->
-          <div id="upgrade-progress-box" style="display: none; margin-top: 16px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px;">
+          <div id="upgrade-progress-box" style="display: none; margin-top: 16px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px 16px;">
             <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px;">
               <span id="upgrade-status-text" style="color: #38bdf8; font-weight: 500;">准备就绪</span>
               <span id="upgrade-percentage-text" style="color: var(--text-dim); font-family: monospace;">0%</span>
@@ -5062,7 +5062,7 @@
 
         <div>
           <label class="form-label" style="font-size: 12px; font-weight: 600;">操作详情与请求参数快照</label>
-          <pre id="audit-detail-content" style="background: #0f172a; border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; font-size: 12px; color: #38bdf8; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin-bottom: 0;"></pre>
+          <pre id="audit-detail-content" style="background: var(--bg-surface); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px; font-size: 12px; color: #38bdf8; max-height: 240px; overflow: auto; white-space: pre-wrap; word-break: break-all; margin-bottom: 0;"></pre>
         </div>
 
         <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 14px; display: flex; justify-content: flex-end;">
@@ -5093,7 +5093,7 @@
         <!-- Manager 升级结果 -->
         <div style="margin-bottom: 14px;">
           <label class="form-label" style="font-size: 12px; font-weight: 600;">👑 管理节点 (Manager) 本地升级结果</label>
-          <div id="upgrade-detail-manager" style="background: rgba(15,23,42,0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;"></div>
+          <div id="upgrade-detail-manager" style="background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 10px 14px;"></div>
         </div>
 
         <!-- Worker 节点分发列表 -->
@@ -5140,7 +5140,7 @@
           </div>
         </div>
 
-        <div style="display: flex; flex-direction: column; gap: 10px; background: rgba(15, 23, 42, 0.45); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; font-size: 13px;">
+        <div style="display: flex; flex-direction: column; gap: 10px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 18px; font-size: 13px;">
           <div style="display: flex; justify-content: space-between;">
             <span style="color: var(--text-secondary);">发布主版本</span>
             <span id="about-base-version" style="font-family: monospace; font-weight: 600;">1.1.4</span>
@@ -5261,7 +5261,7 @@
         </div>
 
         <!-- 试算结果区域 -->
-        <div id="preprocess-test-result-box" style="display: none; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 16px;">
+        <div id="preprocess-test-result-box" style="display: none; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 14px 16px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 8px;">
             <span style="font-size: 13px; font-weight: 600; color: var(--text-color);">试算结果分析</span>
             <div id="preprocess-test-level-badge" style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;"></div>
@@ -5344,7 +5344,7 @@
           </div>
 
           <!-- PUMP 专属：服务进程文件名映射与点位聚类配置矩阵 -->
-          <div id="chart-script-pump-section" style="display: none; background: rgba(15, 23, 42, 0.7); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
+          <div id="chart-script-pump-section" style="display: none; background: var(--bg-subtle); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: 8px; padding: 12px; margin-bottom: 14px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
               <div>
                 <span style="font-weight: 600; font-size: 13px; color: #38bdf8;">🎯 服务进程文件名映射与点位聚类规则</span>
@@ -5366,7 +5366,7 @@
               <label class="form-label" style="margin-bottom: 0;">解析脚本代码 (接收参数 $1 为日志路径，输出标准 JSON) *</label>
               <button type="button" class="btn btn-xs btn-secondary" onclick="app.insertChartScriptSample()">📋 填入标准 iostat 样例代码</button>
             </div>
-            <textarea class="form-control" id="chart-script-content" rows="11" style="font-family: monospace; font-size: 12px; background: #090d16; color: #e2e8f0; line-height: 1.5;" placeholder="#!/usr/bin/env python3&#10;import sys, json&#10;log_file = sys.argv[1]&#10;# 解析并输出: { 'title': '...', 'x_axis': {'data': [...]}, 'series': [...], 'anomalies': [...] }" required></textarea>
+            <textarea class="form-control" id="chart-script-content" rows="11" style="font-family: monospace; font-size: 12px; background: #090d16; color: var(--text-main); line-height: 1.5;" placeholder="#!/usr/bin/env python3&#10;import sys, json&#10;log_file = sys.argv[1]&#10;# 解析并输出: { 'title': '...', 'x_axis': {'data': [...]}, 'series': [...], 'anomalies': [...] }" required></textarea>
           </div>
 
           <div class="form-group">
@@ -5394,7 +5394,7 @@
           </div>
 
           <div class="form-group" style="background: rgba(245, 158, 11, 0.05); border: 1px dashed rgba(245, 158, 11, 0.25); border-radius: 6px; padding: 10px 14px; margin-top: 6px; margin-bottom: 8px;">
-            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: 4px; color: #f1f5f9;">
+            <label style="display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; margin-bottom: 4px; color: var(--text-main);">
               <input type="checkbox" id="chart-script-enable-compare"> 🔥 允许跨节点共图对比 (Multi-Node Co-plotting)
             </label>
             <div style="font-size: 11px; color: var(--text-dim); line-height: 1.5;">
@@ -5468,7 +5468,7 @@
                 <button type="button" class="btn btn-xs btn-secondary" onclick="app.insertExtractScriptSample('xz')">📋 填入 tar.xz 模板</button>
               </div>
             </div>
-            <textarea class="form-control" id="extract-script-content" rows="10" style="font-family: monospace; font-size: 12px; background: #090d16; color: #e2e8f0; line-height: 1.5;" placeholder="#!/bin/bash&#10;ARCHIVE=$1&#10;OUT_DIR=$2&#10;tar --zstd -xf &quot;$ARCHIVE&quot; -C &quot;$OUT_DIR&quot;" required></textarea>
+            <textarea class="form-control" id="extract-script-content" rows="10" style="font-family: monospace; font-size: 12px; background: #090d16; color: var(--text-main); line-height: 1.5;" placeholder="#!/bin/bash&#10;ARCHIVE=$1&#10;OUT_DIR=$2&#10;tar --zstd -xf &quot;$ARCHIVE&quot; -C &quot;$OUT_DIR&quot;" required></textarea>
             <div style="font-size: 11px; color: #f59e0b; margin-top: 4px;">⚠️ 必须解压释放至 $2 (或 $EXTRACT_DIR)；严禁包含 rm -rf /、sudo、mkfs 等破坏性命令与跨目录 escape。</div>
           </div>
 
@@ -5546,7 +5546,7 @@
               <span id="tool-error-title">脚本校验或更新失败</span>
             </div>
             <div id="tool-error-detail" style="font-size: 12px; color: #fca5a5; font-family: monospace; white-space: pre-wrap; margin-top: 6px; background: rgba(0, 0, 0, 0.25); padding: 6px 8px; border-radius: 4px;"></div>
-            <div id="tool-error-solution" style="font-size: 11px; color: #cbd5e1; margin-top: 6px;"></div>
+            <div id="tool-error-solution" style="font-size: 11px; color: var(--text-muted); margin-top: 6px;"></div>
           </div>
 
           <div class="form-row" style="display: flex; gap: 12px; margin-bottom: 12px;">
@@ -5619,7 +5619,7 @@
         <button class="modal-close" onclick="app.closeModal('modal-tool-sync-detail')">&times;</button>
       </div>
       <div class="modal-body">
-        <div style="margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; background: rgba(15, 23, 42, 0.4); padding: 10px 14px; border-radius: 6px; border: 1px solid var(--border-color);">
+        <div style="margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; background: var(--bg-subtle); padding: 10px 14px; border-radius: 6px; border: 1px solid var(--border-color);">
           <div>
             <span id="sync-detail-tool-name" style="font-size: 15px; font-weight: 600; color: var(--text-primary);">-</span>
             <code id="sync-detail-tool-filename" style="font-size: 12px; color: #38bdf8; margin-left: 8px;">-</code>
@@ -5689,7 +5689,7 @@
         </div>
 
         <!-- 工具控制条: 设备模糊搜索、细分指标筛选、图例与全景按钮 -->
-        <div style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
+        <div style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <!-- 快速模糊搜索设备/指标 -->
             <div style="display: flex; align-items: center; gap: 6px;">
@@ -5757,7 +5757,7 @@
         </div>
 
         <!-- ⏱️ X 轴坐标范围指定栏 (默认全景起始与结束时间、支持年月日时分秒直接编辑、自动越界检测与全景双向联动) -->
-        <div id="chart-time-range-bar" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.45); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
+        <div id="chart-time-range-bar" style="flex-shrink: 0; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="display: flex; align-items: center; gap: 4px; color: var(--text-muted); font-weight: 500;">
               <span>⏱️ 指定时间段:</span>
@@ -5805,7 +5805,7 @@
         <div id="chart-drilldown-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; background: rgba(56, 189, 248, 0.12); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 6px 12px; font-size: 12px; color: #38bdf8;">
           <div style="display: flex; align-items: center; gap: 8px;">
             <span style="font-size: 14px;">🔬</span>
-            <span id="chart-drilldown-label">已下钻剖析详细指标: <strong id="chart-drilldown-core-name" style="color: #f1f5f9; font-family: monospace; font-size: 13px;">cpu0</strong> (一次性展示全部细分指标)</span>
+            <span id="chart-drilldown-label">已下钻剖析详细指标: <strong id="chart-drilldown-core-name" style="color: var(--text-main); font-family: monospace; font-size: 13px;">cpu0</strong> (一次性展示全部细分指标)</span>
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <button id="btn-chart-drilldown-toggle-metrics" type="button" class="btn btn-secondary btn-xs" onclick="app.toggleCpuDrilldownAllMetrics()" style="display: none; align-items: center; gap: 4px;">
@@ -5831,7 +5831,7 @@
         </div>
 
         <!-- 📦 核心分批切片与异常排序控制条 -->
-        <div id="chart-heatmap-batch-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
+        <div id="chart-heatmap-batch-bar" style="display: none; flex-shrink: 0; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid rgba(255,255,255,0.08); border-radius: var(--radius-sm); padding: 5px 12px; font-size: 12px;">
           <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
             <span id="chart-batch-bar-title" style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📦 核心分批:</span>
             <div id="chart-core-batch-pills" style="display: flex; gap: 4px; flex-wrap: wrap;">
@@ -5840,7 +5840,7 @@
           </div>
           <div style="display: flex; align-items: center; gap: 8px;">
             <span id="chart-sort-bar-title" style="font-size: 11px; color: var(--text-muted); font-weight: 500;">📶 核心排序:</span>
-            <select id="chart-core-sort-select" class="form-control form-control-sm" style="height: 24px; font-size: 11px; padding: 1px 6px; background: rgba(0,0,0,0.5); color: #f1f5f9; border-color: rgba(255,255,255,0.18);" onchange="app.onCoreSortChange(this.value)">
+            <select id="chart-core-sort-select" class="form-control form-control-sm" style="height: 24px; font-size: 11px; padding: 1px 6px; background: rgba(0,0,0,0.5); color: var(--text-main); border-color: rgba(255,255,255,0.18);" onchange="app.onCoreSortChange(this.value)">
               <option value="index">默认物理序号</option>
               <option value="peak">🔥 按峰值利用率倒序 (Top 异常置顶)</option>
               <option value="avg">📊 按平均负载倒序</option>
@@ -5858,7 +5858,7 @@
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 13px;">🧠</span>
-              <span style="font-weight: 600; color: #f1f5f9;">Top 异常核心根因深度图谱与智能诊断</span>
+              <span style="font-weight: 600; color: var(--text-main);">Top 异常核心根因深度图谱与智能诊断</span>
               <span style="font-size: 11px; color: var(--text-dim);">(实时推断全核峰值偏斜与主要瓶颈，点击卡片可立即单核下钻)</span>
             </div>
             <div style="display: flex; align-items: center; gap: 10px;">
@@ -5879,10 +5879,10 @@
           <canvas id="chart-overlay-canvas" style="display: block; position: absolute; left: 0; top: 0; width: 100%; height: 100%; pointer-events: none;"></canvas>
           
           <!-- 悬浮数据浮层面板 (GPU 合成器加速定位，支持锁定与展开更多) -->
-          <div id="chart-tooltip-bubble" style="display: none; position: absolute; left: 0; top: 0; z-index: 30; background: rgba(15, 23, 42, 0.95); border: 1px solid #38bdf8; border-radius: 8px; padding: 10px 14px; font-size: 12px; box-shadow: 0 8px 32px rgba(0,0,0,0.75); pointer-events: auto; min-width: 270px; max-width: 380px; backdrop-filter: blur(12px); will-change: transform;">
+          <div id="chart-tooltip-bubble" style="display: none; position: absolute; left: 0; top: 0; z-index: 30; background: var(--bg-elevated); border: 1px solid #38bdf8; border-radius: 8px; padding: 10px 14px; font-size: 12px; box-shadow: 0 8px 32px rgba(0,0,0,0.75); pointer-events: auto; min-width: 270px; max-width: 380px; backdrop-filter: blur(12px); will-change: transform;">
             <!-- 头部：时间戳与锁定/关闭按钮 -->
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; border-bottom: 1px solid rgba(255,255,255,0.12); padding-bottom: 4px; gap: 8px;">
-              <div id="chart-tooltip-time" style="font-weight: 600; color: #f1f5f9; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
+              <div id="chart-tooltip-time" style="font-weight: 600; color: var(--text-main); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;"></div>
               <div style="display: flex; gap: 4px; flex-shrink: 0;">
                 <button type="button" id="chart-tooltip-pin-btn" class="btn btn-secondary btn-xs" style="font-size: 10px; padding: 1px 6px; cursor: pointer;" onclick="app.toggleChartTooltipPin()" title="固定提示框，方便点击展开更多与复制数据">
                   📌 锁定
@@ -5895,7 +5895,7 @@
 
             <!-- 多指标微型即时检索栏 (指标 > 10 时动态呈现) -->
             <div id="chart-tooltip-search-box" style="display: none; margin-bottom: 6px;">
-              <input type="text" id="chart-tooltip-search-input" class="form-control" style="font-size: 11px; padding: 2px 8px; height: 24px; background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; color: #f1f5f9;" placeholder="🔍 快速过滤指标/设备..." oninput="app.onTooltipFilterChange(this.value)">
+              <input type="text" id="chart-tooltip-search-input" class="form-control" style="font-size: 11px; padding: 2px 8px; height: 24px; background: rgba(0,0,0,0.45); border: 1px solid rgba(255,255,255,0.15); border-radius: 4px; color: var(--text-main);" placeholder="🔍 快速过滤指标/设备..." oninput="app.onTooltipFilterChange(this.value)">
             </div>
 
             <!-- 可滚动指标列表区 (带精致微型滚动条) -->
@@ -5939,7 +5939,7 @@
         </div>
 
         <!-- 🔥 火焰图专属控制栏 (在 view_mode === 'flamegraph' 时展示) -->
-        <div id="chart-flamegraph-controls" style="display: none; flex-shrink: 0; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
+        <div id="chart-flamegraph-controls" style="display: none; flex-shrink: 0; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <input type="text" id="chart-flame-search-input" class="form-control form-control-sm" placeholder="🔍 搜索函数/符号 (如 vfs_read, malloc)..." style="width: 260px;" oninput="app.onFlameSearchInput(event)">
@@ -5966,15 +5966,15 @@
             <!-- 动态渲染层级矩形 -->
           </div>
           <!-- 悬浮提示 -->
-          <div id="chart-flamegraph-tooltip" style="display: none; position: fixed; z-index: 100; background: rgba(15, 23, 42, 0.96); border: 1px solid #38bdf8; border-radius: 6px; padding: 8px 12px; font-size: 12px; pointer-events: none; box-shadow: 0 4px 20px rgba(0,0,0,0.6); max-width: 420px; backdrop-filter: blur(8px);"></div>
+          <div id="chart-flamegraph-tooltip" style="display: none; position: fixed; z-index: 100; background: var(--bg-elevated); border: 1px solid #38bdf8; border-radius: 6px; padding: 8px 12px; font-size: 12px; pointer-events: none; box-shadow: 0 4px 20px rgba(0,0,0,0.6); max-width: 420px; backdrop-filter: blur(8px);"></div>
         </div>
 
         <!-- 📊 Top 性能热点函数抽屉面板 -->
-        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; overflow-x: auto; background: rgba(15, 23, 42, 0.95); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
+        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; overflow-x: auto; background: var(--bg-elevated); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
             <div style="display: flex; align-items: center; gap: 6px;">
               <span style="font-size: 13px;">📊</span>
-              <span style="font-weight: 600; color: #f1f5f9;">Top 20 性能热点函数排行榜</span>
+              <span style="font-weight: 600; color: var(--text-main);">Top 20 性能热点函数排行榜</span>
               <span style="font-size: 11px; color: var(--text-dim);">(点击函数名可快速在火焰图中高亮定位)</span>
             </div>
             <button type="button" class="btn-modal-action" style="font-size: 10px; padding: 1px 6px;" onclick="app.toggleFlameHotFuncsDrawer()">✕</button>
@@ -6036,7 +6036,7 @@
       <!-- 模态框 Body -->
       <div class="modal-body" style="flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 12px 18px; gap: 10px; overflow: hidden;">
         <!-- 顶栏双轴过滤工具条 -->
-        <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: rgba(15, 23, 42, 0.6); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
+        <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
           <!-- 维度 A: 图表分类 Pills -->
           <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
             <span style="font-size: 12px; color: var(--text-dim); font-weight: 500; flex-shrink: 0;">图表分类:</span>
@@ -6072,7 +6072,7 @@
         <!-- 视图 2: 跨节点共图对比工作台 (Compare View) -->
         <div id="gallery-view-compare" style="display: none; flex: 1; min-height: 0; flex-direction: column; gap: 10px; overflow: hidden;">
           <!-- 对比控制顶栏 -->
-          <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: rgba(30, 41, 59, 0.7); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
+          <div style="flex-shrink: 0; display: flex; flex-direction: column; gap: 8px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 8px 12px;">
             <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
               <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchGalleryActiveView('families')">◀ 返回图表列表</button>
@@ -6512,7 +6512,7 @@
       </div>
       <div class="modal-body" style="overflow-y: auto; display: flex; flex-direction: column; gap: 14px;">
         <!-- 1. 节点选择与宿主机体检 -->
-        <div style="background: rgba(30, 41, 59, 0.55); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+        <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px;">
             <strong style="font-size: 13px;">🖥️ 目标节点硬件与 TEI 运行时体检</strong>
             <div style="display: flex; align-items: center; gap: 8px;">
@@ -6526,7 +6526,7 @@
         </div>
 
         <!-- 2. 模型导入（分片上传 / 本地目录注册） -->
-        <div style="background: rgba(30, 41, 59, 0.55); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+        <div style="background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
           <strong style="font-size: 13px; display: block; margin-bottom: 10px;">📦 导入 HuggingFace Embedding 模型</strong>
           <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
             <div style="border: 1px dashed rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 10px;">
@@ -6549,7 +6549,7 @@
         </div>
 
         <!-- 3. 部署 TEI CPU 实例与运行列表 -->
-        <div style="background: rgba(15, 23, 42, 0.55); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 12px;">
+        <div style="background: var(--bg-subtle); border: 1px solid rgba(56, 189, 248, 0.25); border-radius: var(--radius-sm); padding: 12px;">
           <strong style="font-size: 13px; display: block; margin-bottom: 10px;">🚀 部署与托管 TEI CPU 服务</strong>
           <div style="display: grid; grid-template-columns: 2fr 1fr 1fr 1fr; gap: 8px; margin-bottom: 10px;">
             <div>
@@ -6577,7 +6577,7 @@
             <button type="button" class="btn btn-primary btn-sm" onclick="app.deployTEIService()">🚀 部署 TEI CPU 实例</button>
           </div>
           <div id="tei-deployments-list" style="display: flex; flex-direction: column; gap: 8px;"></div>
-          <pre id="tei-logs-box" style="display: none; margin-top: 8px; max-height: 160px; overflow-y: auto; background: #020617; padding: 8px; border-radius: 4px; font-size: 11px; color: #cbd5e1;"></pre>
+          <pre id="tei-logs-box" style="display: none; margin-top: 8px; max-height: 160px; overflow-y: auto; background: #020617; padding: 8px; border-radius: 4px; font-size: 11px; color: var(--text-muted);"></pre>
         </div>
       </div>
       <div class="modal-footer">
@@ -6675,7 +6675,7 @@
           </div>
 
           <!-- 多模型配置卡片列表 -->
-          <div class="form-group" style="margin-bottom: 16px; background: rgba(30, 41, 59, 0.5); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
+          <div class="form-group" style="margin-bottom: 16px; background: var(--bg-card); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 12px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 10px;">
               <div style="display: flex; align-items: center; gap: 8px;">
                 <strong style="font-size: 13px; color: var(--text-primary);">🗂️ 已保存的模型配置列表</strong>
@@ -6697,7 +6697,7 @@
           </div>
 
           <!-- 当前编辑的模型属性区域 -->
-          <div style="border: 1px solid rgba(56, 189, 248, 0.2); background: rgba(15, 23, 42, 0.4); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
+          <div style="border: 1px solid rgba(56, 189, 248, 0.2); background: var(--bg-subtle); border-radius: var(--radius-sm); padding: 12px; margin-bottom: 14px;">
             <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; padding-bottom: 6px; border-bottom: 1px solid rgba(255, 255, 255, 0.08);">
               <strong id="ai-model-form-title" style="font-size: 13px; color: #38bdf8;">📝 模型参数配置</strong>
               <span id="ai-model-form-editing-badge" class="badge" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; font-size: 11px;">编辑当前生效模型</span>
@@ -6802,7 +6802,7 @@
             </div>
 
             <!-- 模型采样温度调节 (支持滑动条与精确数值双向联动) -->
-            <div class="form-group" style="margin-top: 10px; margin-bottom: 12px; background: rgba(30, 41, 59, 0.4); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-sm); padding: 10px 12px;">
+            <div class="form-group" style="margin-top: 10px; margin-bottom: 12px; background: var(--bg-card); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: var(--radius-sm); padding: 10px 12px;">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                 <label class="form-label" style="margin-bottom: 0; display: flex; align-items: center; gap: 6px;" title="控制大模型生成的发散度与随机性（0.0 ~ 2.0，推荐 0.35）。数值越低结论越确定严谨。">
                   <span>🌡️ 模型采样温度 (Temperature)</span>
@@ -7173,7 +7173,7 @@
       <div class="modal-body" style="padding: 16px 20px; overflow-y: auto; flex: 1; display: flex; flex-direction: column; gap: 10px;">
         <div id="modal-generic-code-desc" style="font-size: 12.5px; color: var(--text-muted); line-height: 1.5;"></div>
         <div style="position: relative; flex: 1; min-height: 200px;">
-          <textarea id="modal-generic-code-content" readonly class="form-control" style="width: 100%; height: 100%; min-height: 280px; max-height: 55vh; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; white-space: pre; background: #0f172a; color: #e2e8f0; border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; resize: vertical; box-sizing: border-box;"></textarea>
+          <textarea id="modal-generic-code-content" readonly class="form-control" style="width: 100%; height: 100%; min-height: 280px; max-height: 55vh; font-family: var(--font-mono, monospace); font-size: 12px; line-height: 1.5; white-space: pre; background: var(--bg-surface); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 4px; padding: 10px; resize: vertical; box-sizing: border-box;"></textarea>
         </div>
       </div>
       <div class="modal-footer" style="padding: 12px 20px; display: flex; justify-content: space-between; align-items: center; border-top: 1px solid var(--border-color); flex-shrink: 0;">
@@ -7558,11 +7558,11 @@
             </label>
             <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 12.5px;">
               <input type="radio" name="ma-builtin-model-mode" id="ma-builtin-model-mode-specific" value="specific" onchange="app.onMultiAgentBuiltinModelModeChange()">
-              <span style="color: #cbd5e1; font-weight: 500;">🎯 定向指定特定模型</span>
+              <span style="color: var(--text-muted); font-weight: 500;">🎯 定向指定特定模型</span>
             </label>
             <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 12.5px;">
               <input type="radio" name="ma-builtin-model-mode" id="ma-builtin-model-mode-group" value="group" onchange="app.onMultiAgentBuiltinModelModeChange()">
-              <span style="color: #cbd5e1; font-weight: 500;">🔀 绑定模型并发容灾池</span>
+              <span style="color: var(--text-muted); font-weight: 500;">🔀 绑定模型并发容灾池</span>
             </label>
           </div>
 
@@ -7615,7 +7615,7 @@
               </label>
               <label style="display: flex; align-items: center; gap: 6px; cursor: pointer; margin: 0; font-size: 13px;">
                 <input type="radio" name="ma-remote-target-mode" id="ma-remote-mode-individual" value="individual" onchange="app.onMultiAgentRemoteTargetModeChange(true)">
-                <span style="color: #cbd5e1; font-weight: 500;">🎯 指定特定执行环境（固定节点白名单）</span>
+                <span style="color: var(--text-muted); font-weight: 500;">🎯 指定特定执行环境（固定节点白名单）</span>
               </label>
             </div>
           </div>
