@@ -831,7 +831,12 @@
       }
     }
 
-    lineDiv.innerHTML = `<span class="v-line-no" onclick="app.onLineNumberClick(event, ${lineNo})" title="点击复制当前行内容">${lineNo}</span><span class="v-line-text">${textHtml}</span>`;
+    const hasJsonLike = (text.includes("{") && text.includes("}")) || (text.includes("[") && text.includes("]"));
+    const jsonBtnHtml = hasJsonLike
+      ? `<button type="button" class="v-line-act-btn" onclick="event.stopPropagation(); app.toggleLineJsonPreview(this, ${lineNo})" title="格式化预览 JSON">{ }</button>`
+      : "";
+
+    lineDiv.innerHTML = `<span class="v-line-no" onclick="app.onLineNumberClick(event, ${lineNo})" title="点击复制当前行，Shift+点击连选多行">${lineNo}</span><span class="v-line-text">${textHtml}</span><span class="v-line-hover-actions"><button type="button" class="v-line-act-btn" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${lineNo})" title="复制此行">📋</button><button type="button" class="v-line-act-btn" onclick="event.stopPropagation(); app.copyLineReference(${lineNo})" title="复制 文件路径:行号">🔗</button>${jsonBtnHtml}</span>`;
     return lineDiv;
   },
 
@@ -1757,11 +1762,114 @@
     div.dataset.line = h.line_number;
     div.onclick = () => app.selectFilteredLine(idx);
     div.innerHTML = `
-      <span class="v-line-no" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${h.line_number})" title="点击复制行号">${h.line_number}</span>
+      <span class="v-line-no" onclick="event.stopPropagation(); app.onLineNumberClick(event, ${h.line_number})" title="点击复制当前行，Shift+点击连选多行">${h.line_number}</span>
       <span class="v-line-text">${replacedText}</span>
+      <span class="v-filter-ctx-btn" onclick="event.stopPropagation(); app.toggleInlineFilterContext(this, ${h.line_number})" title="在当前过滤结果中原位展开前后 3 行上下文">±3行</span>
       <span class="v-filter-ctx-btn" onclick="event.stopPropagation(); app.exitFilterAndJumpToLine(${h.line_number})" title="退出过滤模式并在连续日志中定位到此行">🔍 上下文</span>
     `;
     return div;
+  },
+
+  async toggleInlineFilterContext(btnEl, lineNo) {
+    const lineDiv = btnEl ? btnEl.closest(".v-line") : document.getElementById(`v-filter-line-${lineNo}`);
+    if (!lineDiv || !this.currentViewingFile) return;
+
+    const nextEl = lineDiv.nextElementSibling;
+    if (nextEl && nextEl.classList.contains("v-inline-ctx-block") && nextEl.dataset.line === String(lineNo)) {
+      nextEl.remove();
+      if (btnEl) btnEl.innerText = "±3行";
+      return;
+    }
+
+    const offset = Math.max(0, lineNo - 4);
+    const limit = 7;
+    try {
+      const params = new URLSearchParams({
+        archive_id: this.currentViewingFile.archiveID,
+        path: this.currentViewingFile.relPath,
+        offset: String(offset),
+        limit: String(limit)
+      });
+      const res = await this.api(`/api/files/content?${params.toString()}`);
+      const lines = (res && Array.isArray(res.lines)) ? res.lines : [];
+      if (lines.length === 0) return;
+
+      const block = document.createElement("div");
+      block.className = "v-inline-ctx-block";
+      block.dataset.line = String(lineNo);
+      block.innerHTML = lines.map((txt, idx) => {
+        const curNo = offset + idx + 1;
+        const isTarget = curNo === lineNo;
+        return `<div class="v-inline-ctx-row${isTarget ? " target" : ""}"><span class="v-inline-ctx-no">${curNo}</span><span>${this.escape(txt)}</span></div>`;
+      }).join("");
+      lineDiv.insertAdjacentElement("afterend", block);
+      if (btnEl) btnEl.innerText = "收起±3";
+    } catch (e) {
+      if (this.toastError) this.toastError(`加载上下文失败: ${e.message}`);
+    }
+  },
+
+  extractFormattedJson(text) {
+    if (!text) return null;
+    for (let i = 0; i < text.length; i++) {
+      const ch = text[i];
+      if (ch !== "{" && ch !== "[") continue;
+      const candidate = text.slice(i).trim();
+      try {
+        const parsed = JSON.parse(candidate);
+        if (parsed && typeof parsed === "object") {
+          return JSON.stringify(parsed, null, 2);
+        }
+      } catch (e) {
+        const endChar = ch === "{" ? "}" : "]";
+        const lastIdx = candidate.lastIndexOf(endChar);
+        if (lastIdx > 0) {
+          try {
+            const parsed = JSON.parse(candidate.slice(0, lastIdx + 1));
+            if (parsed && typeof parsed === "object") {
+              return JSON.stringify(parsed, null, 2);
+            }
+          } catch (_) {}
+        }
+      }
+    }
+    return null;
+  },
+
+  toggleLineJsonPreview(btnEl, lineNo) {
+    const lineDiv = (btnEl && btnEl.closest(".v-line")) || document.getElementById(`v-line-${lineNo}`);
+    if (!lineDiv) return;
+    const nextEl = lineDiv.nextElementSibling;
+    if (nextEl && nextEl.classList.contains("v-json-preview-box") && nextEl.dataset.line === String(lineNo)) {
+      nextEl.remove();
+      return;
+    }
+    const textEl = lineDiv.querySelector(".v-line-text");
+    const raw = textEl ? textEl.innerText : "";
+    const formatted = this.extractFormattedJson(raw);
+    if (!formatted) {
+      if (this.toastInfo) this.toastInfo("当前行未检测到完整的 JSON 对象或数组");
+      return;
+    }
+    const pre = document.createElement("pre");
+    pre.className = "v-json-preview-box";
+    pre.dataset.line = String(lineNo);
+    pre.textContent = formatted;
+    lineDiv.insertAdjacentElement("afterend", pre);
+  },
+
+  copyLineReference(lineNo) {
+    const relPath = this.currentViewingFile ? this.currentViewingFile.relPath : "";
+    const ref = relPath ? `${relPath}:${lineNo}` : `line:${lineNo}`;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(ref).then(() => {
+        if (this.toastSuccess) this.toastSuccess(`✔ 已复制引用: ${ref}`);
+      }).catch(() => {
+        if (this.toastInfo) this.toastInfo(ref);
+      });
+    } else if (this.toastInfo) {
+      this.toastInfo(ref);
+    }
   },
 
   renderViewerFilteredLines(filterKw) {

@@ -839,11 +839,49 @@ const app = {
   },
 
   onLineNumberClick(event, lineNo) {
-    event.stopPropagation();
-    const lineEl = document.getElementById(`v-line-${lineNo}`);
-    if (!lineEl) return;
-    const textEl = lineEl.querySelector(".v-line-text");
-    const content = textEl ? textEl.innerText : "";
+    if (event && event.stopPropagation) event.stopPropagation();
+    const getLineText = (ln) => {
+      if (this.viewerStream && Array.isArray(this.viewerStream.loadedLines) && ln >= this.viewerStream.baseStartLine) {
+        const idx = ln - this.viewerStream.baseStartLine;
+        if (idx >= 0 && idx < this.viewerStream.loadedLines.length) {
+          return this.viewerStream.loadedLines[idx];
+        }
+      }
+      const el = document.getElementById(`v-line-${ln}`) || document.getElementById(`v-filter-line-${ln}`);
+      const textEl = el ? el.querySelector(".v-line-text") : null;
+      return textEl ? textEl.innerText : "";
+    };
+
+    document.querySelectorAll(".v-line.v-line-selected").forEach(el => el.classList.remove("v-line-selected"));
+
+    if (event && event.shiftKey && this.viewerSelectionAnchorLine > 0) {
+      const start = Math.min(this.viewerSelectionAnchorLine, lineNo);
+      const end = Math.max(this.viewerSelectionAnchorLine, lineNo);
+      const lines = [];
+      for (let ln = start; ln <= end; ln++) {
+        const el = document.getElementById(`v-line-${ln}`) || document.getElementById(`v-filter-line-${ln}`);
+        if (el) el.classList.add("v-line-selected");
+        const txt = getLineText(ln);
+        if (txt !== "") lines.push(txt);
+      }
+      const joined = lines.join("\n");
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(joined).then(() => {
+          this.toastSuccess(`✔ 已连选并复制第 ${start} ~ ${end} 行 (共 ${end - start + 1} 行)`);
+        }).catch(() => {
+          this.toastInfo(`已连选第 ${start} ~ ${end} 行`);
+        });
+      } else {
+        this.toastInfo(`已连选第 ${start} ~ ${end} 行`);
+      }
+      return;
+    }
+
+    this.viewerSelectionAnchorLine = lineNo;
+    const lineEl = document.getElementById(`v-line-${lineNo}`) || document.getElementById(`v-filter-line-${lineNo}`);
+    if (lineEl) lineEl.classList.add("v-line-selected");
+    const content = getLineText(lineNo);
+    if (!lineEl && !content) return;
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(content).then(() => {
         this.toastSuccess(`✔ 已复制第 ${lineNo} 行日志到剪贴板`);

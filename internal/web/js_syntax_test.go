@@ -655,3 +655,17 @@ func TestJavaScript_ViewerUXBatch2(t *testing.T) {
 	}
 	t.Logf("✔ 日志浏览界面 Batch 2 优化看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerUXBatch3 看护过滤模式原位上下文展开、单行 JSON 格式化与 Shift+点击多行连选复制
+func TestJavaScript_ViewerUXBatch3(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_ux_batch3.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 日志浏览界面 Batch 3 优化看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 日志浏览界面 Batch 3 优化看护测试 100%% 通过:\n%s", string(output))
+}

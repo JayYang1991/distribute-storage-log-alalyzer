@@ -3009,6 +3009,84 @@ tr:hover td {
   background: rgba(245, 158, 11, 0.25) !important;
 }
 
+.v-line.v-line-selected {
+  background: rgba(56, 189, 248, 0.16) !important;
+}
+
+.v-line-hover-actions {
+  margin-left: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  opacity: 0;
+  flex-shrink: 0;
+  transition: opacity 0.12s ease;
+  user-select: none;
+}
+
+.v-line:hover .v-line-hover-actions {
+  opacity: 1;
+}
+
+.v-line-act-btn {
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  font-size: 10px;
+  padding: 0 5px;
+  border-radius: 4px;
+  cursor: pointer;
+  line-height: 1.5;
+}
+
+.v-line-act-btn:hover {
+  border-color: var(--primary);
+  color: #38bdf8;
+}
+
+.v-inline-ctx-block {
+  margin: 2px 12px 6px 60px;
+  padding: 6px 10px;
+  background: rgba(15, 23, 42, 0.88);
+  border-left: 3px solid rgba(56, 189, 248, 0.65);
+  border-radius: 0 6px 6px 0;
+  font-size: 11px;
+}
+
+.v-inline-ctx-row {
+  display: flex;
+  gap: 10px;
+  padding: 1px 4px;
+  color: #94a3b8;
+}
+
+.v-inline-ctx-row.target {
+  background: rgba(56, 189, 248, 0.15);
+  color: #f8fafc;
+  border-radius: 3px;
+}
+
+.v-inline-ctx-no {
+  min-width: 44px;
+  text-align: right;
+  color: #64748b;
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.v-json-preview-box {
+  margin: 2px 16px 8px 68px;
+  padding: 8px 12px;
+  background: #0f172a;
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  border-radius: 6px;
+  color: #bae6fd;
+  font-size: 11px;
+  line-height: 1.45;
+  overflow-x: auto;
+  white-space: pre;
+}
+
 .v-line-no {
   width: 48px;
   text-align: right;
