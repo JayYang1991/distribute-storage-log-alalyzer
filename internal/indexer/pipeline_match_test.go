@@ -90,6 +90,25 @@ func TestNewSearchLineMatcher_FromQuery(t *testing.T) {
 		t.Fatalf("OR 分词与操作符不符: %+v", lm2)
 	}
 
+	// 多关键词级联过滤 (&&): 先匹配 a 再在结果中匹配 b
+	qCascade := &model.SearchQuery{Keyword: "osd.12 && timeout", WholeWord: false}
+	lmCascade, err := NewSearchLineMatcher(qCascade)
+	if err != nil {
+		t.Fatalf("构建级联匹配器失败: %v", err)
+	}
+	if lmCascade.Operator != "AND" || len(lmCascade.Terms) != 2 {
+		t.Fatalf("级联分词与操作符不符: %+v", lmCascade)
+	}
+	if !lmCascade.MatchLineText("2026-11-26 ERROR osd.12 heartbeat timeout") {
+		t.Error("同时包含 osd.12 和 timeout 的日志应命中")
+	}
+	if lmCascade.MatchLineText("2026-11-26 ERROR osd.12 heartbeat ok") {
+		t.Error("仅包含 osd.12 不包含 timeout 的日志不应命中")
+	}
+	if lmCascade.MatchLineText("2026-11-26 ERROR osd.99 heartbeat timeout") {
+		t.Error("仅包含 timeout 不包含 osd.12 的日志不应命中")
+	}
+
 	// 非法正则报错
 	q3 := &model.SearchQuery{Keyword: "bad[regex", IsRegex: true}
 	if _, err := NewSearchLineMatcher(q3); err == nil {

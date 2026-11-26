@@ -574,6 +574,19 @@
     this.doSearch(1, false, overrides);
   },
 
+  _extractSearchHighlightTerms(keyword, isRegex = false) {
+    const raw = String(keyword || "").trim();
+    if (!raw) return [];
+    if (isRegex) return [raw];
+    if (raw.includes("&&")) {
+      return raw.split("&&").map(s => s.trim()).filter(Boolean);
+    }
+    if (raw.includes(" | ")) {
+      return raw.split(" | ").map(s => s.trim()).filter(Boolean);
+    }
+    return [raw];
+  },
+
   renderSearchHits(hits, keyword, isRegex = false, caseSensitive = false, wholeWord = false, append = false) {
     const container = document.getElementById("search-hits-container");
     if (!container) return;
@@ -600,14 +613,22 @@
 
       let highlighted = this.escape(h.content);
       if (keyword) {
-        let pattern = isRegex ? keyword : this.escapeRegex(keyword);
-        if (wholeWord) {
-          pattern = `\\b(?:${pattern})\\b`;
+        const highlightTerms = this._extractSearchHighlightTerms(keyword, isRegex);
+        let pattern = isRegex
+          ? keyword
+          : highlightTerms.map(t => this.escapeRegex(t)).join("|");
+        if (pattern) {
+          if (!isRegex && highlightTerms.length > 1) {
+            pattern = `(?:${pattern})`;
+          }
+          if (wholeWord) {
+            pattern = `\\b(?:${pattern})\\b`;
+          }
+          try {
+            const reg = new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
+            highlighted = highlighted.replace(reg, '<span class="highlight">$1</span>');
+          } catch (e) {}
         }
-        try {
-          const reg = new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
-          highlighted = highlighted.replace(reg, '<span class="highlight">$1</span>');
-        } catch (e) {}
       }
 
       let ctxHtml = "";

@@ -970,6 +970,17 @@ type SearchQuery struct {
 	ContextLines   int      `json:"context_lines"`   // 上下文前后行数，如 2
 }
 
+func splitTrimNonEmpty(s, sep string) []string {
+	parts := strings.Split(s, sep)
+	var res []string
+	for _, p := range parts {
+		if trimmed := strings.TrimSpace(p); trimmed != "" {
+			res = append(res, trimmed)
+		}
+	}
+	return res
+}
+
 // NormalizedTerms 获取归一化检索词列表 (兼容单 Keyword 与分词 Terms)
 func (q *SearchQuery) NormalizedTerms() []string {
 	if len(q.Terms) > 0 {
@@ -988,16 +999,11 @@ func (q *SearchQuery) NormalizedTerms() []string {
 	if kw == "" {
 		return nil
 	}
+	if !q.IsRegex && strings.Contains(kw, "&&") {
+		return splitTrimNonEmpty(kw, "&&")
+	}
 	if !q.IsRegex && strings.Contains(kw, " | ") {
-		parts := strings.Split(kw, " | ")
-		var res []string
-		for _, p := range parts {
-			trimmed := strings.TrimSpace(p)
-			if trimmed != "" {
-				res = append(res, trimmed)
-			}
-		}
-		return res
+		return splitTrimNonEmpty(kw, " | ")
 	}
 	return []string{kw}
 }
@@ -1007,6 +1013,9 @@ func (q *SearchQuery) NormalizedOperator() string {
 	op := strings.ToUpper(strings.TrimSpace(q.Operator))
 	if op == "OR" || op == "ANY" {
 		return "OR"
+	}
+	if !q.IsRegex && strings.Contains(q.Keyword, "&&") && (op == "" || op == "ALL" || op == "AND") {
+		return "AND"
 	}
 	if !q.IsRegex && strings.Contains(q.Keyword, " | ") && (op == "" || op == "ALL") {
 		return "OR"

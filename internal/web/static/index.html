@@ -3193,8 +3193,23 @@
                 <form id="form-viewer-archive-search" onsubmit="event.preventDefault(); app.doSearch();">
                   <div class="viewer-search-form-grid">
                     <div class="form-group" style="margin-bottom: 0;">
-                      <label class="form-label" style="font-size: 12px; margin-bottom: 4px;">🔍 关键词或正则表达式</label>
-                      <input type="text" class="form-control form-control-sm" id="search-keyword" placeholder="例如：osd down, slow request, ChecksumException..." onkeydown="if(event.key==='Enter') app.doSearch()">
+                      <label class="form-label" style="font-size: 12px; margin-bottom: 4px; display: inline-flex; align-items: center; gap: 6px;">
+                        <span>🔍 关键词或正则表达式</span>
+                        <span class="search-help-tooltip-wrap">
+                          <span class="search-help-icon" tabindex="0" aria-label="关键词与正则表达式检索说明">?</span>
+                          <div class="search-help-popover" role="tooltip">
+                            <div class="search-help-title">🔎 关键词与正则检索说明</div>
+                            <ul class="search-help-list">
+                              <li><b>普通关键词</b>：直接输入字符串或短语（如 <code>slow request</code>）。</li>
+                              <li><b>多关键词级联过滤（AND）</b>：使用 <code>&amp;&amp;</code> 分隔多个关键词（如 <code>osd.12 &amp;&amp; timeout</code>），按顺序先匹配前者，再在结果中过滤后续关键词。</li>
+                              <li><b>多关键词或匹配（OR）</b>：使用 <code> | </code>（前后带空格）分隔（如 <code>timeout | reset</code>），匹配任意一个即可。</li>
+                              <li><b>正则表达式</b>：勾选下方「正则表达式」后支持 Go/RE2 正则语法（如 <code>osd\.\d+.*timeout</code>），此时不会自动拆分 <code>&amp;&amp;</code> 与 <code>|</code>。</li>
+                              <li><b>组合选项</b>：可配合「区分大小写」、「全词匹配」及「上下文展开」精细控制检索结果。</li>
+                            </ul>
+                          </div>
+                        </span>
+                      </label>
+                      <input type="text" class="form-control form-control-sm" id="search-keyword" placeholder="例如：osd down 或 osd.12 && timeout（支持 && 级联过滤、 | 或匹配）" onkeydown="if(event.key==='Enter') app.doSearch()">
                       <div id="search-recent-chips" class="search-recent-container" style="display: none; margin-top: 6px;"></div>
                     </div>
                     <div class="form-group" style="margin-bottom: 0;">

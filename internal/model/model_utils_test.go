@@ -16,7 +16,9 @@ func TestSearchQuery_NormalizedTerms(t *testing.T) {
 		{"分词优先", SearchQuery{Keyword: "全部忽略", Terms: []string{"", " disk ", "", "error"}}, []string{"disk", "error"}},
 		{"分词全空回退 Keyword", SearchQuery{Keyword: "fallback", Terms: []string{"", " "}}, []string{"fallback"}},
 		{"OR 分隔符拆分", SearchQuery{Keyword: "io | latency | stall"}, []string{"io", "latency", "stall"}},
+		{"级联 AND 分隔符拆分", SearchQuery{Keyword: "osd.12 && timeout && error"}, []string{"osd.12", "timeout", "error"}},
 		{"正则模式不拆分", SearchQuery{Keyword: "osd | disk", IsRegex: true}, []string{"osd | disk"}},
+		{"正则模式不拆分级联符号", SearchQuery{Keyword: "osd && disk", IsRegex: true}, []string{"osd && disk"}},
 		{"普通关键词", SearchQuery{Keyword: "single_word"}, []string{"single_word"}},
 		{"空白关键词", SearchQuery{Keyword: "   ", Terms: nil}, nil},
 	}
@@ -46,6 +48,8 @@ func TestSearchQuery_NormalizedOperator(t *testing.T) {
 		{"Keyword 含分隔符隐式 OR", SearchQuery{Keyword: "x | y"}, "OR"},
 		{"默认 AND", SearchQuery{Operator: "and", Keyword: "plain"}, "AND"},
 		{"分隔符但显式 AND", SearchQuery{Operator: "and", Keyword: "x | y"}, "AND"},
+		{"级联 AND 分隔符默认 AND", SearchQuery{Keyword: "a && b"}, "AND"},
+		{"级联 AND 分隔符显式 ALL", SearchQuery{Operator: "ALL", Keyword: "a && b"}, "AND"},
 	}
 	for _, c := range cases {
 		if got := c.q.NormalizedOperator(); got != c.want {
