@@ -3241,11 +3241,14 @@
                       <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
                         <input type="checkbox" id="search-whole-word"> 全词匹配
                       </label>
-                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;">
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;" title="紧凑单行模式按文件分组展示，强制关闭上下文展开以提升一屏信息密度；取消勾选后可自定义上下文展开行数">
+                        <input type="checkbox" id="search-compact-mode" checked onchange="app.onSearchCompactModeChange(this.checked)"> 紧凑单行模式
+                      </label>
+                      <label style="display: flex; align-items: center; gap: 5px; cursor: pointer;" id="search-context-lines-wrap">
                         上下文展开:
-                        <select id="search-context-lines" class="form-control form-control-sm" style="width: 95px; padding: 2px 6px; font-size: 11px; height: 26px;">
-                          <option value="0">无</option>
-                          <option value="2" selected>前后 2 行</option>
+                        <select id="search-context-lines" class="form-control form-control-sm" style="width: 95px; padding: 2px 6px; font-size: 11px; height: 26px;" disabled title="紧凑单行模式下强制为“无”，取消勾选“紧凑单行模式”后可选择展开行数">
+                          <option value="0" selected>无</option>
+                          <option value="2">前后 2 行</option>
                           <option value="5">前后 5 行</option>
                           <option value="10">前后 10 行</option>
                         </select>

@@ -25,7 +25,8 @@
     isRegex: false,
     caseSensitive: false,
     wholeWord: false,
-    contextLines: 2,
+    compactMode: true,
+    contextLines: 0,
     currentPage: 1,
     pageSize: 50,
     totalHits: 0,
@@ -34,13 +35,51 @@
     hasMore: false,
   },
   _searchScrollTicking: false,
+  _lastExpandedContextLines: 2,
 
-  _resolveContextLines(raw, fallback = 2) {
+  _resolveContextLines(raw, fallback = 0) {
     if (raw === undefined || raw === null || raw === "") {
       return fallback;
     }
     const parsed = parseInt(raw, 10);
     return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
+  },
+
+  isSearchCompactMode() {
+    const compactElem = document.getElementById("search-compact-mode");
+    if (compactElem) return !!compactElem.checked;
+    if (this.searchState && typeof this.searchState.compactMode === "boolean") {
+      return this.searchState.compactMode;
+    }
+    return true;
+  },
+
+  onSearchCompactModeChange(isCompact, triggerSearch = true) {
+    const compact = !!isCompact;
+    const compactElem = document.getElementById("search-compact-mode");
+    const ctxElem = document.getElementById("search-context-lines");
+    if (compactElem) compactElem.checked = compact;
+    if (this.searchState) this.searchState.compactMode = compact;
+
+    if (ctxElem) {
+      if (compact) {
+        const prev = this._resolveContextLines(ctxElem.value, 0);
+        if (prev > 0) this._lastExpandedContextLines = prev;
+        ctxElem.value = "0";
+        ctxElem.disabled = true;
+      } else {
+        ctxElem.disabled = false;
+        const cur = this._resolveContextLines(ctxElem.value, 0);
+        if (cur === 0) {
+          ctxElem.value = String(this._lastExpandedContextLines > 0 ? this._lastExpandedContextLines : 2);
+        }
+      }
+    }
+
+    const resCard = document.getElementById("search-results-card");
+    if (triggerSearch && resCard && resCard.style.display !== "none" && this.searchState && this.searchState.archiveID) {
+      this.doSearch(1, false);
+    }
   },
 
   async doSearch(page = 1, append = false, overrides = null) {
@@ -62,6 +101,7 @@
     const caseElem = document.getElementById("search-case-sensitive");
     const wholeElem = document.getElementById("search-whole-word");
     const ctxElem = document.getElementById("search-context-lines");
+    const compactElem = document.getElementById("search-compact-mode");
 
     let keyword = "";
     let terms = [];
@@ -74,7 +114,8 @@
     let isRegex = false;
     let caseSensitive = false;
     let wholeWord = false;
-    let contextLines = 2;
+    let compactMode = true;
+    let contextLines = 0;
 
     if (append) {
       // 触底流式翻页：严格沿用已提交的当前查询上下文
@@ -90,7 +131,8 @@
       isRegex = !!this.searchState.isRegex;
       caseSensitive = !!this.searchState.caseSensitive;
       wholeWord = !!this.searchState.wholeWord;
-      contextLines = this._resolveContextLines(this.searchState.contextLines, 2);
+      compactMode = typeof this.searchState.compactMode === "boolean" ? this.searchState.compactMode : true;
+      contextLines = compactMode ? 0 : this._resolveContextLines(this.searchState.contextLines, 0);
     } else if (overrides) {
       // Agent 或程序化调起：优先使用 overrides，允许空值彻底清空
       archiveID = overrides.archive_id || (this.currentViewingArchiveID) || (sel ? sel.value : "");
@@ -105,7 +147,9 @@
       isRegex = (overrides.is_regex !== undefined) ? !!overrides.is_regex : false;
       caseSensitive = (overrides.case_sensitive !== undefined) ? !!overrides.case_sensitive : false;
       wholeWord = (overrides.whole_word !== undefined) ? !!overrides.whole_word : false;
-      contextLines = this._resolveContextLines(overrides.context_lines, 2);
+      contextLines = this._resolveContextLines(overrides.context_lines, 0);
+      compactMode = (overrides.compact_mode !== undefined) ? !!overrides.compact_mode : (contextLines === 0);
+      if (compactMode) contextLines = 0;
 
       // 同步回显到 UI 控件
       if (kwElem) {
@@ -130,7 +174,13 @@
       if (regexElem && overrides.is_regex !== undefined) regexElem.checked = isRegex;
       if (caseElem && overrides.case_sensitive !== undefined) caseElem.checked = caseSensitive;
       if (wholeElem && overrides.whole_word !== undefined) wholeElem.checked = wholeWord;
-      if (ctxElem && overrides.context_lines !== undefined) ctxElem.value = contextLines;
+      if (compactElem) compactElem.checked = compactMode;
+      if (ctxElem) {
+        ctxElem.disabled = compactMode;
+        if (compactMode || overrides.context_lines !== undefined) {
+          ctxElem.value = String(contextLines);
+        }
+      }
     } else {
       // 用户手动点击检索或按回车
       const curArchiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
@@ -140,7 +190,13 @@
       const curIsRegex = regexElem ? !!regexElem.checked : false;
       const curCaseSensitive = caseElem ? !!caseElem.checked : false;
       const curWholeWord = wholeElem ? !!wholeElem.checked : false;
-      const curContextLines = this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 2);
+      const curCompactMode = compactElem ? !!compactElem.checked : true;
+      const rawCtx = this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 0);
+      const curContextLines = curCompactMode ? 0 : rawCtx;
+      if (curCompactMode && ctxElem) {
+        ctxElem.value = "0";
+        ctxElem.disabled = true;
+      }
 
       const prevSnap = this.activeFormSnapshot;
       const isUnmodified = !!prevSnap &&
@@ -151,6 +207,7 @@
         prevSnap.isRegex === curIsRegex &&
         prevSnap.caseSensitive === curCaseSensitive &&
         prevSnap.wholeWord === curWholeWord &&
+        prevSnap.compactMode === curCompactMode &&
         prevSnap.contextLines === curContextLines;
 
       if (isUnmodified && this.searchState && (
@@ -171,6 +228,7 @@
         isRegex = curIsRegex;
         caseSensitive = curCaseSensitive;
         wholeWord = curWholeWord;
+        compactMode = curCompactMode;
         contextLines = curContextLines;
       } else {
         // 用户修改了表单控件或首次手动检索：明确切换为普通关键词查询，彻底清除旧 Agent 残留！
@@ -181,6 +239,7 @@
         isRegex = curIsRegex;
         caseSensitive = curCaseSensitive;
         wholeWord = curWholeWord;
+        compactMode = curCompactMode;
         contextLines = curContextLines;
         terms = []; // 彻底清除结构化多词残留，由用户输入的真实 keyword 生效
         operator = "OR";
@@ -213,6 +272,7 @@
         isRegex,
         caseSensitive,
         wholeWord,
+        compactMode,
         contextLines,
         currentPage: 1,
         pageSize: 50,
@@ -230,7 +290,8 @@
         isRegex: regexElem ? !!regexElem.checked : false,
         caseSensitive: caseElem ? !!caseElem.checked : false,
         wholeWord: wholeElem ? !!wholeElem.checked : false,
-        contextLines: this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 2),
+        compactMode,
+        contextLines,
       };
       if (sentinel) {
         sentinel.style.display = "none";
@@ -602,33 +663,73 @@
       return;
     }
 
-    const frag = document.createDocumentFragment();
-    hits.forEach(h => {
-      const div = document.createElement("div");
-      div.className = "search-hit-item";
+    const highlightTerms = keyword ? this._extractSearchHighlightTerms(keyword, isRegex) : [];
+    let highlightReg = null;
+    if (highlightTerms.length > 0) {
+      let pattern = isRegex
+        ? keyword
+        : highlightTerms.map(t => this.escapeRegex(t)).join("|");
+      if (pattern) {
+        if (!isRegex && highlightTerms.length > 1) {
+          pattern = `(?:${pattern})`;
+        }
+        if (wholeWord) {
+          pattern = `\\b(?:${pattern})\\b`;
+        }
+        try {
+          highlightReg = new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
+        } catch (e) {}
+      }
+    }
 
-      // 自动提取 TraceID
-      const traceMatch = h.content.match(/(?:trace_?id|request_?id|req_?id)[=:]\s*([a-zA-Z0-9_-]+)/i);
+    const defaultArchID = document.getElementById("search-archive-select")?.value || "";
+    const existingGroups = new Map();
+    if (append && typeof container.querySelectorAll === "function") {
+      container.querySelectorAll(".search-file-group").forEach(g => {
+        const fp = g.getAttribute?.("data-file-path");
+        if (fp) existingGroups.set(fp, g);
+      });
+    }
+
+    const groupedHits = new Map();
+    hits.forEach(h => {
+      const fp = h.file_path || "(未知文件)";
+      if (!groupedHits.has(fp)) groupedHits.set(fp, []);
+      groupedHits.get(fp).push(h);
+    });
+
+    const renderHitRowHtml = (h) => {
+      const traceMatch = (h.content || "").match(/(?:trace_?id|request_?id|req_?id)[=:]\s*([a-zA-Z0-9_-]+)/i);
       const traceID = traceMatch ? traceMatch[1] : "";
 
       let highlighted = this.escape(h.content);
-      if (keyword) {
-        const highlightTerms = this._extractSearchHighlightTerms(keyword, isRegex);
-        let pattern = isRegex
-          ? keyword
-          : highlightTerms.map(t => this.escapeRegex(t)).join("|");
-        if (pattern) {
-          if (!isRegex && highlightTerms.length > 1) {
-            pattern = `(?:${pattern})`;
-          }
-          if (wholeWord) {
-            pattern = `\\b(?:${pattern})\\b`;
-          }
-          try {
-            const reg = new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
-            highlighted = highlighted.replace(reg, '<span class="highlight">$1</span>');
-          } catch (e) {}
-        }
+      if (highlightReg) {
+        highlighted = highlighted.replace(highlightReg, '<span class="highlight">$1</span>');
+      }
+
+      const searchArchID = h.archive_id || defaultArchID;
+      const lvl = (h.level || "INFO").toUpperCase();
+      const levelClass = (lvl === "ERROR" || lvl === "FATAL" || lvl === "CRITICAL")
+        ? "level-danger"
+        : (lvl === "WARN" || lvl === "WARNING" ? "level-warning" : "level-info");
+      const levelShort = lvl === "FATAL" || lvl === "CRITICAL" ? "F" : lvl === "ERROR" ? "E" : (lvl === "WARN" || lvl === "WARNING" ? "W" : "I");
+      const hasContext = (Array.isArray(h.context_before) && h.context_before.length > 0) ||
+        (Array.isArray(h.context_after) && h.context_after.length > 0);
+      const jumpAttrs = `data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" data-line="${h.line_number || 1}" data-kw="${this.escape(keyword || '')}" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10), this.dataset.kw)"`;
+
+      if (!hasContext) {
+        return `
+          <div class="search-hit-row compact ${levelClass}">
+            <span class="hit-lineno-link" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}>:${h.line_number || 1}</span>
+            <span class="hit-level-dot ${levelClass}" title="${this.escape(lvl)}">${levelShort}</span>
+            ${h.timestamp ? `<span class="hit-compact-time">${this.escape(h.timestamp)}</span>` : ""}
+            <span class="hit-compact-text" title="点击定位原文" ${searchArchID ? jumpAttrs : ""}>${highlighted}</span>
+            <div class="hit-row-actions">
+              ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="event.stopPropagation(); app.drillDownTrace(this.dataset.trace)">🔗 ${this.escape(traceID)}</button>` : ""}
+              ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位</button>` : ""}
+            </div>
+          </div>
+        `;
       }
 
       let ctxHtml = "";
@@ -640,25 +741,59 @@
         ctxHtml += `<div class="hit-context">${h.context_after.map(l => this.escape(l)).join("<br>")}</div>`;
       }
 
-      const searchArchID = h.archive_id || document.getElementById("search-archive-select")?.value || "";
-      div.innerHTML = `
-        <div class="hit-header">
-          <span><code>${this.escape(h.file_path)} : 第 ${h.line_number} 行</code></span>
-          <div style="display: flex; align-items: center; gap: 6px;">
-            ${traceID ? `
-              <button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="app.drillDownTrace(this.dataset.trace)">🔗 Trace: ${this.escape(traceID)}</button>
-            ` : ''}
-            ${searchArchID ? `
-              <button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10), this.dataset.kw)" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" data-line="${h.line_number || 1}" data-kw="${this.escape(keyword || '')}">👁️ 定位查看</button>
-              <button class="btn btn-secondary btn-xs" title="下载此日志文件" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" onclick="app.downloadFile(this.dataset.arch, this.dataset.path)">📥 下载日志</button>
-            ` : ''}
-            <span class="badge ${h.level === "ERROR" || h.level === "FATAL" ? "badge-danger" : h.level === "WARN" ? "badge-warning" : "badge-muted"}">${h.level}</span>
-            <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">${h.timestamp || ""}</span>
+      return `
+        <div class="search-hit-row with-context ${levelClass}">
+          <div class="hit-header">
+            <span class="hit-lineno-link" style="text-align: left; min-width: auto;" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}><code>第 ${h.line_number || 1} 行</code></span>
+            <div style="display: flex; align-items: center; gap: 6px;">
+              ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="app.drillDownTrace(this.dataset.trace)">🔗 Trace: ${this.escape(traceID)}</button>` : ""}
+              ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位查看</button>` : ""}
+              <span class="badge ${levelClass === "level-danger" ? "badge-danger" : levelClass === "level-warning" ? "badge-warning" : "badge-muted"}">${this.escape(lvl)}</span>
+              <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">${this.escape(h.timestamp || "")}</span>
+            </div>
           </div>
+          ${ctxHtml}
         </div>
-        ${ctxHtml}
       `;
-      frag.appendChild(div);
+    };
+
+    const frag = document.createDocumentFragment();
+    groupedHits.forEach((fileHits, filePath) => {
+      const rowsHtml = fileHits.map(renderHitRowHtml).join("");
+      const existingGroup = existingGroups.get(filePath);
+      if (existingGroup) {
+        const bodyEl = existingGroup.querySelector?.(".search-file-group-body");
+        if (bodyEl) {
+          bodyEl.insertAdjacentHTML("beforeend", rowsHtml);
+        }
+        const countEl = existingGroup.querySelector?.(".search-file-group-count");
+        if (countEl) {
+          const prevCount = parseInt(countEl.getAttribute?.("data-count") || "0", 10) || 0;
+          const nextCount = prevCount + fileHits.length;
+          countEl.setAttribute?.("data-count", String(nextCount));
+          countEl.innerText = `${nextCount} 条`;
+        }
+        return;
+      }
+
+      const groupDiv = document.createElement("div");
+      groupDiv.className = "search-file-group";
+      groupDiv.setAttribute?.("data-file-path", filePath);
+      const groupArchID = fileHits[0]?.archive_id || defaultArchID;
+
+      groupDiv.innerHTML = `
+        <div class="search-file-group-header" onclick="this.parentElement.classList.toggle('collapsed')">
+          <div class="search-file-group-title">
+            <span class="search-file-group-chevron">▾</span>
+            <span>📄</span>
+            <span class="search-file-group-path" title="${this.escape(filePath)}">${this.escape(filePath)}</span>
+            <span class="search-file-group-count" data-count="${fileHits.length}">${fileHits.length} 条</span>
+          </div>
+          ${groupArchID ? `<button type="button" class="btn btn-secondary btn-xs" title="下载此日志文件" data-arch="${this.escape(groupArchID)}" data-path="${this.escape(filePath)}" onclick="event.stopPropagation(); app.downloadFile(this.dataset.arch, this.dataset.path)">📥 下载日志</button>` : ""}
+        </div>
+        <div class="search-file-group-body">${rowsHtml}</div>
+      `;
+      frag.appendChild(groupDiv);
     });
     container.appendChild(frag);
   },

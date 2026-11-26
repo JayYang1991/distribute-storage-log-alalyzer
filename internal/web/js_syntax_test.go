@@ -599,3 +599,17 @@ func TestJavaScript_ShareGuestViewAndDownload(t *testing.T) {
 	}
 	t.Logf("✔ 分享链接免登录查看与下载前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SearchCompactGroupedView 看护全局检索按文件分组、默认紧凑单行模式强制上下文为无及自适应上下文块视图
+func TestJavaScript_SearchCompactGroupedView(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_compact_grouped_view.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 全局检索紧凑分组视图前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 全局检索紧凑分组视图前端看护测试 100%% 通过:\n%s", string(output))
+}

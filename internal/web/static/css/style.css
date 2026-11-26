@@ -3617,7 +3617,179 @@ mark.csv-match {
   font-size: 12px;
 }
 
-/* 日志检索命中条目 */
+/* 日志检索命中条目 (按文件分组 + 紧凑单行 / 自适应上下文块) */
+.search-file-group {
+  background: rgba(15, 23, 42, 0.55);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.search-file-group-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 12px;
+  background: rgba(30, 41, 59, 0.85);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.search-file-group-header:hover {
+  background: rgba(30, 41, 59, 1);
+}
+
+.search-file-group-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1;
+}
+
+.search-file-group-path {
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+  color: #e2e8f0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.search-file-group-count {
+  flex-shrink: 0;
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 10px;
+  background: rgba(56, 189, 248, 0.14);
+  color: #38bdf8;
+}
+
+.search-file-group.collapsed .search-file-group-body {
+  display: none;
+}
+
+.search-file-group.collapsed .search-file-group-chevron {
+  transform: rotate(-90deg);
+}
+
+.search-file-group-chevron {
+  display: inline-block;
+  transition: transform 0.15s ease;
+  color: var(--text-dim);
+  font-size: 11px;
+}
+
+.search-hit-row.compact {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  border-left: 3px solid transparent;
+  font-family: "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  transition: background 0.12s ease;
+}
+
+.search-hit-row.compact:last-child {
+  border-bottom: none;
+}
+
+.search-hit-row.compact:hover {
+  background: rgba(56, 189, 248, 0.08);
+}
+
+.search-hit-row.level-danger { border-left-color: #ef4444; }
+.search-hit-row.level-warning { border-left-color: #f59e0b; }
+.search-hit-row.level-info { border-left-color: #38bdf8; }
+
+.hit-lineno-link {
+  flex-shrink: 0;
+  min-width: 52px;
+  text-align: right;
+  color: var(--text-dim);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.hit-lineno-link:hover {
+  color: #38bdf8;
+  text-decoration: underline;
+}
+
+.hit-level-dot {
+  flex-shrink: 0;
+  width: 16px;
+  text-align: center;
+  font-size: 10px;
+  font-weight: 700;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.hit-level-dot.level-danger { background: rgba(239, 68, 68, 0.2); color: #fca5a5; }
+.hit-level-dot.level-warning { background: rgba(245, 158, 11, 0.2); color: #fcd34d; }
+.hit-level-dot.level-info { background: rgba(148, 163, 184, 0.16); color: #94a3b8; }
+
+.hit-compact-time {
+  flex-shrink: 0;
+  color: var(--text-dim);
+  font-size: 11px;
+  opacity: 0.75;
+}
+
+.hit-compact-text {
+  flex: 1;
+  min-width: 0;
+  color: #f1f5f9;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.hit-row-actions {
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-left: 16px;
+  background: linear-gradient(90deg, rgba(15, 23, 42, 0), rgba(15, 23, 42, 0.96) 24%);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.12s ease;
+}
+
+.search-hit-row.compact:hover .hit-row-actions,
+.search-hit-row.compact:focus-within .hit-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.search-hit-row.with-context {
+  padding: 10px 12px;
+  margin: 8px;
+  background: rgba(9, 13, 22, 0.65);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-left: 3px solid transparent;
+  border-radius: var(--radius-sm);
+}
+
+.search-hit-row.with-context.level-danger { border-left-color: #ef4444; }
+.search-hit-row.with-context.level-warning { border-left-color: #f59e0b; }
+.search-hit-row.with-context.level-info { border-left-color: #38bdf8; }
+
 .search-hit-item {
   background: rgba(15, 23, 42, 0.6);
   border: 1px solid var(--border-color);
@@ -3647,16 +3819,21 @@ mark.csv-match {
   border-radius: 4px;
   color: #f1f5f9;
   overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .hit-context {
-  margin-top: 8px;
+  margin-top: 6px;
+  margin-bottom: 6px;
   padding: 6px 12px;
   background: rgba(0, 0, 0, 0.2);
   border-left: 2px solid var(--border-color);
   font-family: monospace;
   font-size: 11px;
   color: var(--text-dim);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .highlight {
