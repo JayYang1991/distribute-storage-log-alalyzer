@@ -557,3 +557,17 @@ func TestJavaScript_SearchContextLinesPagination(t *testing.T) {
 	}
 	t.Logf("✔ 全包检索上下文展开翻页前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerDefaultSearchView 看护打开浏览日志时不默认打开文件，初始仅展示全局检索界面
+func TestJavaScript_ViewerDefaultSearchView(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_default_search_view.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 浏览日志默认展示全局检索界面前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 浏览日志默认展示全局检索界面前端看护测试 100%% 通过:\n%s", string(output))
+}

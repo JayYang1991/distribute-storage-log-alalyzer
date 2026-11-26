@@ -66,7 +66,7 @@
       isLoadingNextPage: false,
     };
     this.openedTabs = [];
-    this.isArchiveSearchTabActive = (targetFilePath === "__search__");
+    this.isArchiveSearchTabActive = (!targetFilePath || targetFilePath === "__search__");
     this.renderViewerTabs();
 
     this.viewerStream = {
@@ -114,16 +114,13 @@
         });
       }
 
-      // 若指定了目标文件，则优先打开目标文件；否则默认打开第一个非目录文件
+      // 若指定了具体目标文件，则打开该目标文件；否则默认不打开任何文件，仅展示全局检索界面
       let fileToOpen = null;
-      if (targetFilePath) {
+      if (targetFilePath && targetFilePath !== "__search__") {
         fileToOpen = this.browserFiles.find(f => !f.is_directory && f.relative_path === targetFilePath);
         if (!fileToOpen) {
           fileToOpen = this.browserFiles.find(f => !f.is_directory && (f.relative_path.endsWith(targetFilePath) || targetFilePath.endsWith(f.relative_path)));
         }
-      }
-      if (!fileToOpen) {
-        fileToOpen = this.browserFiles.find(f => !f.is_directory);
       }
 
       if (fileToOpen) {
@@ -132,14 +129,14 @@
 
       this.renderFileTree(archiveID, this.browserFiles);
 
-      if (targetFilePath === "__search__" || !fileToOpen) {
+      if (!fileToOpen) {
         this.switchToArchiveSearchTab();
         if (keyword) {
           const kwEl = document.getElementById("search-keyword");
           if (kwEl) kwEl.value = keyword;
           this.doSearch(1);
         }
-      } else if (fileToOpen) {
+      } else {
         this.isArchiveSearchTabActive = false;
         this.loadFileContent(archiveID, fileToOpen.relative_path, fileToOpen.size, targetLine, keyword, 1, 500, targetSubMatch);
       }
