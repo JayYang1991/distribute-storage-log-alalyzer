@@ -962,9 +962,14 @@ func NewSearchLineMatcher(q *model.SearchQuery) (*SearchLineMatcher, error) {
 
 // Match 判断指定字节流日志行是否符合检索条件
 func (lm *SearchLineMatcher) Match(lineBytes []byte) bool {
+	return lm.MatchWithRef(lineBytes, time.Time{})
+}
+
+// MatchWithRef 判断指定字节流日志行是否符合检索条件，并基于参考时间 (如文件 ModTime) 为无年份时间戳 (如 syslog) 推测年份
+func (lm *SearchLineMatcher) MatchWithRef(lineBytes []byte, refTime time.Time) bool {
 	// 1. 时间范围过滤
 	if lm.HasStartTime || lm.HasEndTime {
-		t, _, ok := ExtractSearchTimestamp(string(lineBytes))
+		t, _, ok := ExtractSearchTimestampWithRef(string(lineBytes), refTime)
 		if !ok {
 			// 明确时间未知处理策略：当用户显式指定时间范围过滤时，未识别时间的记录不视为在时间窗口内，防止前缀日志或非时间日志绕过过滤
 			// 仅当该行日志满足关键词/正则等其他检索条件时，累加 ExcludedNoTimeCount 统计
@@ -1227,6 +1232,8 @@ func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
 		"Jan 02 15:04:05.999999",
 		"Jan 02 15:04:05.999",
 		"Jan 02 15:04:05",
+		"Jan  2 15:04:05.999999",
+		"Jan  2 15:04:05.999",
 		"Jan  2 15:04:05",
 	}
 	for _, layout := range layouts {
@@ -1235,6 +1242,34 @@ func ParseLogTimeToTime(tsStr string) (time.Time, bool) {
 		}
 	}
 	return time.Time{}, false
+}
+
+// InferYearFromRefTime 当解析出的时间戳缺少显式年份 (Year == 0，如 syslog "Nov 26 17:33:52") 时，
+// 基于参考时间 (如日志文件的 ModTime) 推测年份；若候选时间明显晚于参考时间 (+48h 容错)，则回退至前一年以处理跨年日志。
+func InferYearFromRefTime(t, refTime time.Time) time.Time {
+	if t.IsZero() || t.Year() != 0 || refTime.IsZero() {
+		return t
+	}
+	ref := refTime.In(t.Location())
+	year := ref.Year()
+	candidate := time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
+	if candidate.Month() != t.Month() || candidate.After(ref.Add(48*time.Hour)) {
+		year--
+		candidate = time.Date(year, t.Month(), t.Day(), t.Hour(), t.Minute(), t.Second(), t.Nanosecond(), t.Location())
+	}
+	return candidate
+}
+
+// ParseLogTimeToTimeWithRef 解析日志时间戳，并在缺少显式年份时基于参考时间推测年份
+func ParseLogTimeToTimeWithRef(tsStr string, refTime time.Time) (time.Time, bool) {
+	t, ok := ParseLogTimeToTime(tsStr)
+	if !ok {
+		return time.Time{}, false
+	}
+	if t.Year() == 0 && !refTime.IsZero() {
+		t = InferYearFromRefTime(t, refTime)
+	}
+	return t, true
 }
 
 // MatchLogLevel 比较日志级别是否匹配目标过滤级别 (支持 ERR vs ERROR, WARN vs WARNING 等兼容)
@@ -1352,6 +1387,11 @@ var searchTimeRegexList = []*regexp.Regexp{
 
 // ExtractSearchTimestamp 从日志行文本中提取并解析时间戳 (兼顾行首高性能快路径与带前缀的深层正则提取，完整保留时区与小数秒)
 func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
+	return ExtractSearchTimestampWithRef(line, time.Time{})
+}
+
+// ExtractSearchTimestampWithRef 从日志行文本中提取并解析时间戳，并在缺少显式年份时基于参考时间推测年份
+func ExtractSearchTimestampWithRef(line string, refTime time.Time) (time.Time, string, bool) {
 	if len(line) < 15 {
 		return time.Time{}, "", false
 	}
@@ -1377,7 +1417,7 @@ func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
 				end += tzLen
 			}
 			tsStr := line[:end]
-			if t, ok := ParseLogTimeToTime(tsStr); ok {
+			if t, ok := ParseLogTimeToTimeWithRef(tsStr, refTime); ok {
 				return t, tsStr, true
 			}
 		}
@@ -1393,7 +1433,7 @@ func ExtractSearchTimestamp(line string) (time.Time, string, bool) {
 	for _, reg := range searchTimeRegexList {
 		if loc := reg.FindStringIndex(scanHeader); loc != nil {
 			tsStr := scanHeader[loc[0]:loc[1]]
-			if t, ok := ParseLogTimeToTime(tsStr); ok {
+			if t, ok := ParseLogTimeToTimeWithRef(tsStr, refTime); ok {
 				return t, tsStr, true
 			}
 		}

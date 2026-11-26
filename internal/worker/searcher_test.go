@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/model"
 )
@@ -1095,6 +1097,62 @@ func TestSearchLogs_HistogramBucketTimeWindowAndDrilldown(t *testing.T) {
 	}
 	if sbDrillResp.TotalHits != 2 {
 		t.Fatalf("单桶下钻期望命中 2 条，实际命中 %d 条", sbDrillResp.TotalHits)
+	}
+}
+
+func TestSearchLogs_SyslogMessagesYearInference(t *testing.T) {
+	tempDir := t.TempDir()
+	msgPath := filepath.Join(tempDir, "messages")
+	content := strings.Join([]string{
+		"Dec 31 23:59:50 host1 kernel: [ERROR] disk timeout on sda",
+		"Jan  5 09:00:00 host1 kernel: [ERROR] disk timeout recovered",
+	}, "\n") + "\n"
+	if err := os.WriteFile(msgPath, []byte(content), 0644); err != nil {
+		t.Fatalf("WriteFile 失败: %v", err)
+	}
+	modTime := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+	if err := os.Chtimes(msgPath, modTime, modTime); err != nil {
+		t.Fatalf("Chtimes 失败: %v", err)
+	}
+
+	// 1. 全局检索 (FilePath 为空): 验证无年份 messages 日志自动推测出年份并构建真实年份直方图
+	globalResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID: "test_messages_year",
+		Keyword:   "disk timeout",
+		Page:      1,
+		PageSize:  20,
+	})
+	if err != nil {
+		t.Fatalf("全局检索失败: %v", err)
+	}
+	if globalResp.TotalHits != 2 {
+		t.Fatalf("期望命中 2 条，实际 %d 条", globalResp.TotalHits)
+	}
+	if globalResp.Hits[0].Timestamp != "2025-12-31 23:59:50" {
+		t.Fatalf("跨年记录期望推测为 2025-12-31 23:59:50，实际 %q", globalResp.Hits[0].Timestamp)
+	}
+	if globalResp.Hits[1].Timestamp != "2026-01-05 09:00:00" {
+		t.Fatalf("同年记录期望推测为 2026-01-05 09:00:00，实际 %q", globalResp.Hits[1].Timestamp)
+	}
+	if len(globalResp.Histogram) == 0 || !strings.HasPrefix(globalResp.Histogram[0].StartTime, "2025-12-31") {
+		t.Fatalf("直方图首桶应包含推测后的 2025-12-31 年份，实际: %+v", globalResp.Histogram)
+	}
+
+	// 2. 单日志检索 + 时间范围过滤: 仅匹配 2026-01-05 时段
+	singleResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID: "test_messages_year",
+		FilePath:  "messages",
+		Keyword:   "disk timeout",
+		StartTime: "2026-01-05 00:00:00",
+		EndTime:   "2026-01-05 23:59:59",
+		Page:      1,
+		PageSize:  20,
+	})
+	if err != nil {
+		t.Fatalf("单日志时间范围检索失败: %v", err)
+	}
+	if singleResp.TotalHits != 1 || singleResp.Hits[0].Timestamp != "2026-01-05 09:00:00" {
+		t.Fatalf("单日志时间过滤期望仅命中 2026-01-05 09:00:00，实际: %+v", singleResp.Hits)
 	}
 }
 

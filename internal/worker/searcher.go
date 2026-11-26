@@ -689,6 +689,10 @@ func calculateFileChunks(fullPath string, fileSize int64, numChunks int) ([]file
 }
 
 func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int) chunkResult {
+	return searchChunkWithMatcherWithRef(ctx, fullPath, relPath, chunk, matcher, levelFilter, contextLines, time.Time{})
+}
+
+func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int, fileModTime time.Time) chunkResult {
 	res := chunkResult{index: chunk.index}
 
 	f, err := os.Open(fullPath)
@@ -748,7 +752,7 @@ func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk
 
 		matched := true
 		if matcher != nil {
-			matched = matcher.Match(lineBytes)
+			matched = matcher.MatchWithRef(lineBytes, fileModTime)
 		}
 
 		if !matched {
@@ -767,7 +771,7 @@ func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk
 			LineNumber:    lineNum, // 相对本分块的局部行号
 			Content:       lineText,
 			Level:         lineLevel,
-			Timestamp:     extractTimestamp(lineText),
+			Timestamp:     extractTimestampWithRef(lineText, fileModTime),
 			ContextBefore: contextBefore,
 			ContextAfter:  make([]string, 0, contextLines),
 		}
@@ -816,6 +820,10 @@ func searchInSingleFileParallel(ctx context.Context, fullPath, relPath string, f
 }
 
 func searchInSingleFileParallelWithMatcher(ctx context.Context, fullPath, relPath string, fileSize int64, matcher *lineMatcher, levelFilter string, contextLines int, maxHits int) ([]model.SearchHit, error) {
+	var fileModTime time.Time
+	if fi, statErr := os.Stat(fullPath); statErr == nil {
+		fileModTime = fi.ModTime()
+	}
 	workerCount := runtime.NumCPU()
 	if workerCount < 2 {
 		workerCount = 2
@@ -895,7 +903,7 @@ func searchInSingleFileParallelWithMatcher(ctx context.Context, fullPath, relPat
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				res := searchChunkWithMatcher(ctx, fullPath, relPath, item.c, matcher, levelFilter, contextLines)
+				res := searchChunkWithMatcherWithRef(ctx, fullPath, relPath, item.c, matcher, levelFilter, contextLines, fileModTime)
 				if res.err != nil && res.err != context.Canceled {
 					errOnce.Do(func() { firstErr = res.err })
 				}
@@ -973,6 +981,11 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 	defer f.Close()
 	adviseSequential(f)
 
+	var fileModTime time.Time
+	if fi, statErr := f.Stat(); statErr == nil {
+		fileModTime = fi.ModTime()
+	}
+
 	scanner := bufio.NewScanner(f)
 	bufPtr := searchBufPool.Get().(*[]byte)
 	defer searchBufPool.Put(bufPtr)
@@ -1032,7 +1045,7 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 		// 3. 检查关键词与多词条件匹配
 		matched := true
 		if matcher != nil {
-			matched = matcher.Match(lineBytes)
+			matched = matcher.MatchWithRef(lineBytes, fileModTime)
 		}
 
 		if !matched {
@@ -1055,7 +1068,7 @@ func searchInSingleFileWithMatcher(ctx context.Context, fullPath, relPath string
 			LineNumber:    lineNum,
 			Content:       lineText,
 			Level:         lineLevel,
-			Timestamp:     extractTimestamp(lineText),
+			Timestamp:     extractTimestampWithRef(lineText, fileModTime),
 			ContextBefore: contextBefore,
 			ContextAfter:  make([]string, 0, contextLines),
 		}
@@ -1301,6 +1314,21 @@ func isDigit(b byte) bool {
 }
 
 func extractTimestamp(line string) string {
-	_, tsStr, _ := indexer.ExtractSearchTimestamp(line)
+	return extractTimestampWithRef(line, time.Time{})
+}
+
+func extractTimestampWithRef(line string, refTime time.Time) string {
+	t, tsStr, ok := indexer.ExtractSearchTimestampWithRef(line, refTime)
+	if !ok || tsStr == "" {
+		return ""
+	}
+	if !refTime.IsZero() && t.Year() != 0 {
+		if rawT, rawOk := indexer.ParseLogTimeToTime(tsStr); rawOk && rawT.Year() == 0 {
+			if t.Nanosecond() > 0 {
+				return t.Format("2006-01-02 15:04:05.999999999")
+			}
+			return t.Format("2006-01-02 15:04:05")
+		}
+	}
 	return tsStr
 }

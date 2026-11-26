@@ -697,3 +697,41 @@ func TestExecuteChunkedPipeline_ByteOffsetsExactEquality(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractSearchTimestampWithRef_SyslogYearInference(t *testing.T) {
+	refJan2026 := time.Date(2026, 1, 5, 10, 0, 0, 0, time.UTC)
+
+	// 1. 同年日志: Jan  5 08:01:02 -> 2026-01-05 08:01:02
+	tSame, rawSame, ok := ExtractSearchTimestampWithRef("Jan  5 08:01:02 node1 kernel: link up", refJan2026)
+	if !ok || rawSame != "Jan  5 08:01:02" {
+		t.Fatalf("syslog 单日格式提取失败: ok=%v raw=%q", ok, rawSame)
+	}
+	if tSame.Year() != 2026 || tSame.Month() != time.January || tSame.Day() != 5 {
+		t.Fatalf("同年年份推测错误: %v", tSame)
+	}
+
+	// 2. 跨年回绕: 2026-01-05 采集的文件里包含 Dec 31 23:59:50 -> 2025-12-31 23:59:50
+	tWrap, rawWrap, ok := ExtractSearchTimestampWithRef("Dec 31 23:59:50 node1 kernel: link down", refJan2026)
+	if !ok || rawWrap != "Dec 31 23:59:50" {
+		t.Fatalf("跨年 syslog 提取失败: ok=%v raw=%q", ok, rawWrap)
+	}
+	if tWrap.Year() != 2025 || tWrap.Month() != time.December || tWrap.Day() != 31 {
+		t.Fatalf("跨年年份推测错误: 期望 2025-12-31，实际 %v", tWrap)
+	}
+
+	// 3. SearchLineMatcher.MatchWithRef 时间窗口过滤
+	lm, err := NewSearchLineMatcher(&model.SearchQuery{
+		Keyword:   "kernel",
+		StartTime: "2025-12-31 23:59:00",
+		EndTime:   "2026-01-01 00:05:00",
+	})
+	if err != nil {
+		t.Fatalf("NewSearchLineMatcher 失败: %v", err)
+	}
+	if !lm.MatchWithRef([]byte("Dec 31 23:59:50 node1 kernel: link down"), refJan2026) {
+		t.Error("跨年窗口内 syslog 应命中")
+	}
+	if lm.MatchWithRef([]byte("Jan  5 08:01:02 node1 kernel: link up"), refJan2026) {
+		t.Error("窗口外 syslog 不应命中")
+	}
+}
