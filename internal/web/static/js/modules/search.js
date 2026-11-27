@@ -73,8 +73,12 @@
     const fpEl = document.getElementById("search-filepath");
     if (fpEl) fpEl.value = "";
 
+    const emptyState = document.getElementById("search-empty-state");
+    if (emptyState) emptyState.style.display = "flex";
     const resCard = document.getElementById("search-results-card");
     if (resCard) resCard.style.display = "none";
+    const toggleHistBtn = document.getElementById("btn-toggle-search-histogram");
+    if (toggleHistBtn) toggleHistBtn.style.display = "none";
     const hitsContainer = document.getElementById("search-hits-container");
     if (hitsContainer) hitsContainer.innerHTML = "";
     const histCard = document.getElementById("search-histogram-card");
@@ -395,6 +399,10 @@
       }
 
       const data = await res.json();
+      const emptyState = document.getElementById("search-empty-state");
+      if (emptyState) emptyState.style.display = "none";
+      const optsPopover = document.getElementById("search-options-popover");
+      if (optsPopover) optsPopover.style.display = "none";
       if (resCard) resCard.style.display = "block";
       const costBadge = document.getElementById("search-cost-badge");
       if (costBadge) costBadge.innerText = `耗时 ${data.cost_ms} ms`;
@@ -487,7 +495,7 @@
   },
 
   handleSearchScroll() {
-    const view = document.getElementById("viewer-search-view");
+    const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
     if (!view || !this.searchState) return;
     if (!this.searchState.hasMore || this.searchState.isLoadingMore) return;
 
@@ -504,8 +512,48 @@
     this.doSearch(nextPage, true);
   },
 
+  isSearchHistogramCollapsed() {
+    try {
+      return typeof localStorage !== "undefined" && localStorage.getItem("searchHistogramCollapsed") === "1";
+    } catch (_) {
+      return false;
+    }
+  },
+
+  toggleSearchHistogram(forceCollapsed) {
+    const histCard = document.getElementById("search-histogram-card");
+    const btn = document.getElementById("btn-toggle-search-histogram");
+    if (!histCard) return;
+    const nextCollapsed = forceCollapsed !== undefined ? !!forceCollapsed : histCard.style.display !== "none";
+    histCard.style.display = nextCollapsed ? "none" : "block";
+    if (btn) {
+      btn.innerText = nextCollapsed ? "📈 展开时序图 ▾" : "📈 隐藏时序图 ▴";
+    }
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("searchHistogramCollapsed", nextCollapsed ? "1" : "0");
+      }
+    } catch (_) {}
+  },
+
+  toggleSearchOptionsPopover(event) {
+    if (event) event.stopPropagation();
+    const popover = document.getElementById("search-options-popover");
+    if (!popover) return;
+    const isHidden = popover.style.display === "none" || !popover.style.display;
+    popover.style.display = isHidden ? "flex" : "none";
+    if (isHidden && !this._searchOptionsOutsideBound) {
+      this._searchOptionsOutsideBound = true;
+      document.addEventListener("click", () => {
+        const p = document.getElementById("search-options-popover");
+        if (p) p.style.display = "none";
+      });
+    }
+  },
+
   renderSearchHistogram(histogram, traces) {
     const histCard = document.getElementById("search-histogram-card");
+    const toggleBtn = document.getElementById("btn-toggle-search-histogram");
     const chart = document.getElementById("search-histogram-chart");
     const traceChips = document.getElementById("search-trace-chips");
     const traceList = document.getElementById("search-trace-list");
@@ -513,10 +561,16 @@
 
     if (!histogram || histogram.length === 0) {
       histCard.style.display = "none";
+      if (toggleBtn) toggleBtn.style.display = "none";
       return;
     }
 
-    histCard.style.display = "block";
+    const collapsed = this.isSearchHistogramCollapsed();
+    histCard.style.display = collapsed ? "none" : "block";
+    if (toggleBtn) {
+      toggleBtn.style.display = "inline-flex";
+      toggleBtn.innerText = collapsed ? "📈 展开时序图 ▾" : "📈 隐藏时序图 ▴";
+    }
     const filterBar = document.getElementById("search-histogram-filter-bar");
     const filterText = document.getElementById("search-histogram-filter-text");
     if (filterBar && filterText) {
@@ -539,7 +593,7 @@
     // 动态确定刻度标签显示步长，确保展示 4~5 个关键时间点且每个点有充裕宽度排版年月日
     const labelStep = totalBuckets <= 4 ? 1 : Math.max(1, Math.floor((totalBuckets - 1) / 4));
 
-    let barsHtml = `<div style="display: flex; align-items: flex-end; width: 100%; height: 110px; gap: 3px; padding-bottom: 35px; box-sizing: border-box; position: relative;">`;
+    let barsHtml = `<div style="display: flex; align-items: flex-end; width: 100%; height: 68px; gap: 3px; padding-bottom: 24px; box-sizing: border-box; position: relative;">`;
 
     histogram.forEach((b, i) => {
       const heightPercent = Math.max(8, Math.round((b.total_count / maxCount) * 100));
@@ -879,7 +933,7 @@
           <span style="color: var(--text-muted); font-size: 11px;">(已呈现 ${this.searchState ? this.searchState.renderedCount.toLocaleString() : 0} / ${totalHits.toLocaleString()} 条)</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
-          <button class="btn btn-secondary btn-xs" onclick="document.getElementById('viewer-search-view')?.scrollTo({top: 0, behavior: 'smooth'})" title="平滑滚动回到顶部">⬆ 回到顶部</button>
+          <button class="btn btn-secondary btn-xs" onclick="(document.getElementById('search-results-region') || document.getElementById('viewer-search-view'))?.scrollTo({top: 0, behavior: 'smooth'})" title="平滑滚动回到顶部">⬆ 回到顶部</button>
           ${currentPage < totalPages ? `
             <button class="btn btn-primary btn-xs" onclick="app.loadNextSearchPage()">加载下一批 (第 ${currentPage + 1} 页) ▶</button>
           ` : `

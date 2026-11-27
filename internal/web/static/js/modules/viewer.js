@@ -502,6 +502,8 @@
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
     const txtViewer = document.getElementById("viewer-content");
     const txtSearch = document.getElementById("viewer-search-bar");
+    const headerEl = document.getElementById("file-viewer-header");
+    if (headerEl) headerEl.style.display = "flex";
     const searchView = document.getElementById("viewer-search-view");
 
     if (searchView) searchView.style.display = "none";
@@ -2942,6 +2944,8 @@
     const shareFileBtn = document.getElementById("btn-share-current-file");
     const singleFileAiBtn = document.getElementById("btn-single-file-ai");
 
+    const headerEl = document.getElementById("file-viewer-header");
+    if (headerEl) headerEl.style.display = "none";
     if (txtViewer) txtViewer.style.display = "none";
     if (csvWrapper) csvWrapper.style.display = "none";
     if (txtSearch) txtSearch.style.display = "none";
@@ -2985,6 +2989,8 @@
     if (!this.openedTabs || index < 0 || index >= this.openedTabs.length) return;
     const tab = this.openedTabs[index];
     if (this.currentViewingFile && this.currentViewingFile.archiveID === tab.archiveID && this.currentViewingFile.relPath === tab.relPath) {
+      const headerEl = document.getElementById("file-viewer-header");
+      if (headerEl) headerEl.style.display = "flex";
       const searchView = document.getElementById("viewer-search-view");
       if (searchView) searchView.style.display = "none";
       const txtViewer = document.getElementById("viewer-content");
@@ -3085,10 +3091,14 @@
   toggleFileTreeCollapse() {
     const sidebar = document.querySelector(".file-browser-sidebar");
     const expandBtn = document.getElementById("btn-expand-tree-bar");
+    const expandSearchBtn = document.getElementById("btn-expand-tree-search");
     if (!sidebar) return;
     const isCollapsed = sidebar.classList.toggle("collapsed");
     if (expandBtn) {
       expandBtn.style.display = isCollapsed ? "inline-flex" : "none";
+    }
+    if (expandSearchBtn) {
+      expandSearchBtn.style.display = isCollapsed ? "inline-flex" : "none";
     }
     setTimeout(() => {
       window.dispatchEvent(new Event("resize"));

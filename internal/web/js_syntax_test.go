@@ -753,3 +753,17 @@ func TestJavaScript_ThemePolishPhase4(t *testing.T) {
 	}
 	t.Logf("✔ 多套配色方案精修看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SearchCompactLayoutMentalModel 看护全包检索单行紧凑命令栏、独立滚动与可折叠直方图布局
+func TestJavaScript_SearchCompactLayoutMentalModel(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_compact_layout_mental_model.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 全包检索紧凑布局与心智模型看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 全包检索紧凑布局与心智模型看护测试 100%% 通过:\n%s", string(output))
+}
