@@ -837,6 +837,7 @@
     if (!this.currentViewingFile || !this.currentViewingFile.relPath.toLowerCase().endsWith(".csv")) return;
     const isCurrentlyTable = this.csvState && this.csvState.active;
     const wrapper = document.getElementById("csv-viewer-wrapper");
+    const panesContainer = document.getElementById("viewer-panes-container");
     const txtViewer = document.getElementById("viewer-content");
     const txtSearch = document.getElementById("viewer-search-bar");
     const btn = document.getElementById("btn-toggle-csv-view");
@@ -845,6 +846,7 @@
       // 切换至纯文本查看器模式
       this.csvState.active = false;
       if (wrapper) wrapper.style.display = "none";
+      if (panesContainer) panesContainer.style.display = "flex";
       if (txtViewer) {
         txtViewer.style.display = "flex";
         txtViewer.style.flexDirection = "column";
@@ -864,6 +866,7 @@
       // 切换至表格模式
       this.csvState.active = true;
       if (wrapper) wrapper.style.display = "flex";
+      if (panesContainer) panesContainer.style.display = "none";
       if (txtViewer) txtViewer.style.display = "none";
       if (txtSearch) txtSearch.style.display = "none";
       if (btn) {

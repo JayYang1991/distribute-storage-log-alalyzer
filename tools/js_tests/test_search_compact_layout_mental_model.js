@@ -54,6 +54,7 @@ function makeElement(initial = {}) {
 
 const elements = {
   'file-viewer-header': makeElement({ display: 'flex' }),
+  'viewer-panes-container': makeElement({ display: 'flex' }),
   'viewer-search-view': makeElement({ display: 'none' }),
   'viewer-content': makeElement({ display: 'flex' }),
   'csv-viewer-wrapper': makeElement({ display: 'none' }),
@@ -159,13 +160,15 @@ vm.runInContext(viewerCode, sandbox);
 vm.runInContext(searchCode, sandbox);
 
 (async () => {
-  // 2. 切换至全包检索 Tab 时隐藏冗余 file-viewer-header，切回文件 Tab 时恢复
+  // 2. 切换至全包检索 Tab 时隐藏冗余 file-viewer-header 与空的 viewer-panes-container，切回文件 Tab 时恢复
   app.switchToArchiveSearchTab();
   assert.strictEqual(elements['file-viewer-header'].style.display, 'none', 'file-viewer-header must be hidden in archive search tab');
+  assert.strictEqual(elements['viewer-panes-container'].style.display, 'none', 'viewer-panes-container must be hidden in archive search tab to avoid blank space above search');
   assert.strictEqual(elements['viewer-search-view'].style.display, 'block', 'viewer-search-view must be block');
 
   app.switchToTab(0);
   assert.strictEqual(elements['file-viewer-header'].style.display, 'flex', 'file-viewer-header must be restored when switching back to file tab');
+  assert.strictEqual(elements['viewer-panes-container'].style.display, 'flex', 'viewer-panes-container must be restored when switching back to file tab');
 
   // 3. 执行全包检索：隐藏引导空态、展示结果与可折叠直方图
   app.switchToArchiveSearchTab();

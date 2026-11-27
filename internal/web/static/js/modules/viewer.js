@@ -46,6 +46,8 @@
     if (btnToggleCsv) btnToggleCsv.style.display = "none";
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
     if (csvWrapper) csvWrapper.style.display = "none";
+    const panesContainer = document.getElementById("viewer-panes-container");
+    if (panesContainer) panesContainer.style.display = "flex";
     const txtViewer = document.getElementById("viewer-content");
     if (txtViewer) {
       txtViewer.style.display = "flex";
@@ -500,6 +502,7 @@
     const isCsvFile = relPath.toLowerCase().endsWith(".csv");
     const btnToggleCsv = document.getElementById("btn-toggle-csv-view");
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
+    const panesContainer = document.getElementById("viewer-panes-container");
     const txtViewer = document.getElementById("viewer-content");
     const txtSearch = document.getElementById("viewer-search-bar");
     const headerEl = document.getElementById("file-viewer-header");
@@ -515,6 +518,7 @@
         btnToggleCsv.className = "btn btn-secondary btn-sm";
       }
       if (csvWrapper) csvWrapper.style.display = "flex";
+      if (panesContainer) panesContainer.style.display = "none";
       if (txtViewer) txtViewer.style.display = "none";
       if (txtSearch) txtSearch.style.display = "none";
       limit = 0; // 传入 0 表示全量读取 CSV，最高支持 10 万行，避免分页切片截断破坏表格
@@ -522,6 +526,7 @@
     } else {
       if (btnToggleCsv) btnToggleCsv.style.display = "none";
       if (csvWrapper) csvWrapper.style.display = "none";
+      if (panesContainer) panesContainer.style.display = "flex";
       if (txtViewer) {
         txtViewer.style.display = "flex";
         txtViewer.style.flexDirection = "column";
@@ -2946,6 +2951,8 @@
 
     const headerEl = document.getElementById("file-viewer-header");
     if (headerEl) headerEl.style.display = "none";
+    const panesContainer = document.getElementById("viewer-panes-container");
+    if (panesContainer) panesContainer.style.display = "none";
     if (txtViewer) txtViewer.style.display = "none";
     if (csvWrapper) csvWrapper.style.display = "none";
     if (txtSearch) txtSearch.style.display = "none";
@@ -2993,6 +3000,8 @@
       if (headerEl) headerEl.style.display = "flex";
       const searchView = document.getElementById("viewer-search-view");
       if (searchView) searchView.style.display = "none";
+      const panesContainer = document.getElementById("viewer-panes-container");
+      if (panesContainer) panesContainer.style.display = "flex";
       const txtViewer = document.getElementById("viewer-content");
       if (txtViewer) txtViewer.style.display = "flex";
       const txtSearch = document.getElementById("viewer-search-bar");
@@ -3056,6 +3065,8 @@
     const metaEl = document.getElementById("viewer-meta");
     if (metaEl) metaEl.innerText = "";
 
+    const panesContainer = document.getElementById("viewer-panes-container");
+    if (panesContainer) panesContainer.style.display = "flex";
     const txtViewer = document.getElementById("viewer-content");
     if (txtViewer) {
       txtViewer.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 80px 20px; font-size: 13px;">请从左侧文件树选择文件或点击已打开的标签</div>`;

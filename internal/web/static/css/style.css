@@ -6669,10 +6669,9 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .search-empty-state {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   justify-content: center;
-  min-height: 240px;
-  padding: 24px 16px;
+  padding: 20px 16px;
 }
 
 .search-empty-card {
