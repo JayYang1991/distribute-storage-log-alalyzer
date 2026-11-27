@@ -3479,6 +3479,13 @@
                     <div id="search-pagination" style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 10px;"></div>
                   </div>
                 </div>
+
+                <!-- 全包检索悬浮快捷导航胶囊 (顶部 / 底部) -->
+                <div class="viewer-floating-nav" id="search-floating-nav" style="display: none;">
+                  <button type="button" class="v-float-btn" id="btn-search-float-top" onclick="app.scrollSearchResultsTo('top')" title="回到检索结果顶部">↑ 顶部</button>
+                  <span class="v-float-sep"></span>
+                  <button type="button" class="v-float-btn" id="btn-search-float-bottom" onclick="app.scrollSearchResultsTo('bottom')" title="直达检索结果底部">↓ 底部</button>
+                </div>
               </div>
             </div>
           </div>

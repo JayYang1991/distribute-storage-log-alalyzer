@@ -81,6 +81,8 @@
     if (resCard) resCard.style.display = "none";
     const toggleHistBtn = document.getElementById("btn-toggle-search-histogram");
     if (toggleHistBtn) toggleHistBtn.style.display = "none";
+    const floatNav = document.getElementById("search-floating-nav");
+    if (floatNav) floatNav.style.display = "none";
     const hitsContainer = document.getElementById("search-hits-container");
     if (hitsContainer) hitsContainer.innerHTML = "";
     const histCard = document.getElementById("search-histogram-card");
@@ -450,6 +452,7 @@
 
       this.updateSearchSentinel();
       this.renderSearchPagination(this.searchState.totalHits, page, 50);
+      this.updateSearchFloatingNav();
       return true;
     } catch (e) {
       this.toastError("检索失败: " + e.message);
@@ -501,14 +504,42 @@
 
   handleSearchScroll() {
     const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
-    if (!view || !this.searchState) return;
-    if (!this.searchState.hasMore || this.searchState.isLoadingMore) return;
+    if (!view) return;
+    this.updateSearchFloatingNav();
+    if (!this.searchState || !this.searchState.hasMore || this.searchState.isLoadingMore) return;
 
     const { scrollTop, clientHeight, scrollHeight } = view;
     // 离底部小于 450px 时提前预加载下一批，实现无缝连贯滚动
     if (scrollHeight - (scrollTop + clientHeight) < 450) {
       this.loadNextSearchPage();
     }
+  },
+
+  scrollSearchResultsTo(target) {
+    const region = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
+    if (!region || typeof region.scrollTo !== "function") return;
+    const top = target === "bottom" ? region.scrollHeight : 0;
+    region.scrollTo({ top, behavior: "smooth" });
+  },
+
+  updateSearchFloatingNav() {
+    const nav = document.getElementById("search-floating-nav");
+    const region = document.getElementById("search-results-region");
+    const resCard = document.getElementById("search-results-card");
+    if (!nav || !region) return;
+
+    const hasVisibleResults = !resCard || resCard.style.display !== "none";
+    const isScrollable = region.scrollHeight > region.clientHeight + 40;
+    if (!hasVisibleResults || !isScrollable) {
+      nav.style.display = "none";
+      return;
+    }
+
+    nav.style.display = "inline-flex";
+    const btnTop = document.getElementById("btn-search-float-top");
+    const btnBottom = document.getElementById("btn-search-float-bottom");
+    if (btnTop) btnTop.disabled = region.scrollTop < 80;
+    if (btnBottom) btnBottom.disabled = (region.scrollHeight - region.scrollTop - region.clientHeight) < 60;
   },
 
   loadNextSearchPage() {

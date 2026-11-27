@@ -3428,6 +3428,12 @@ tr:hover td {
   background: rgba(255, 255, 255, 0.14);
 }
 
+.v-float-btn:disabled {
+  opacity: 0.35;
+  cursor: default;
+  pointer-events: none;
+}
+
 .viewer-panes-container {
   flex: 1;
   display: flex;
@@ -6542,6 +6548,7 @@ th.sortable-th.sorted-desc .sort-indicator {
 }
 
 .viewer-search-layout {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
@@ -6730,7 +6737,7 @@ th.sortable-th.sorted-desc .sort-indicator {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 10px 14px 16px;
+  padding: 10px 14px 52px;
 }
 
 .search-empty-state {

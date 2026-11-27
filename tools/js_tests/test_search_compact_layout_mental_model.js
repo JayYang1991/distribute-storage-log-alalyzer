@@ -20,6 +20,7 @@ assert.ok(indexHtml.includes('id="btn-search-quick-presets"'), 'quick presets bu
 assert.ok(indexHtml.includes('id="search-quick-popover"'), 'quick presets popover must exist');
 assert.ok(indexHtml.includes('id="btn-clear-search-keyword"'), 'clear keyword button must exist');
 assert.ok(indexHtml.includes('id="search-empty-presets"'), 'search-empty-presets must exist');
+assert.ok(indexHtml.includes('id="search-floating-nav"'), 'search-floating-nav must exist');
 assert.ok(styleCss.includes('.viewer-search-layout'), 'CSS must define .viewer-search-layout');
 assert.ok(styleCss.includes('.search-results-region'), 'CSS must define .search-results-region');
 
@@ -92,6 +93,9 @@ const elements = {
   'btn-clear-search-keyword': makeElement({ display: 'none' }),
   'search-results-card': makeElement({ display: 'none' }),
   'search-results-region': makeElement({ scrollTop: 700, clientHeight: 400, scrollHeight: 1000 }),
+  'search-floating-nav': makeElement({ display: 'none' }),
+  'btn-search-float-top': makeElement(),
+  'btn-search-float-bottom': makeElement(),
   'search-options-popover': makeElement({ display: 'none' }),
   'search-hits-container': makeElement(),
   'search-scroll-sentinel': makeElement(),
@@ -256,6 +260,25 @@ vm.runInContext(searchCode, sandbox);
   });
   await app.loadFileContent('arc_1', 'var/log/osd.log', 100, 42, 'ERROR');
   assert.strictEqual(app.isArchiveSearchTabActive, false, 'loadFileContent must deactivate search tab so target file tab activates');
+
+  // 9. 智能悬浮导航胶囊显隐与顶部/底部禁用状态
+  elements['search-results-card'].style.display = 'block';
+  elements['search-results-region'].scrollHeight = 1200;
+  elements['search-results-region'].clientHeight = 400;
+  elements['search-results-region'].scrollTop = 0;
+  app.updateSearchFloatingNav();
+  assert.strictEqual(elements['search-floating-nav'].style.display, 'inline-flex', 'floating nav must show when results overflow');
+  assert.strictEqual(elements['btn-search-float-top'].disabled, true, 'top button disabled at top');
+  assert.strictEqual(elements['btn-search-float-bottom'].disabled, false, 'bottom button enabled at top');
+
+  elements['search-results-region'].scrollTop = 400;
+  app.updateSearchFloatingNav();
+  assert.strictEqual(elements['btn-search-float-top'].disabled, false, 'top button enabled in middle');
+  assert.strictEqual(elements['btn-search-float-bottom'].disabled, false, 'bottom button enabled in middle');
+
+  elements['search-results-region'].scrollTop = 780;
+  app.updateSearchFloatingNav();
+  assert.strictEqual(elements['btn-search-float-bottom'].disabled, true, 'bottom button disabled near bottom');
 
   console.log('PASS: test_search_compact_layout_mental_model.js');
 })().catch(err => {
