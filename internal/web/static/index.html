@@ -3350,8 +3350,9 @@
                       <button type="button" id="btn-expand-tree-search" class="btn btn-secondary btn-xs" style="display: none; padding: 3px 8px; font-size: 11px; flex-shrink: 0;" onclick="app.toggleFileTreeCollapse()" title="展开左侧文件目录树">▶ 目录</button>
                       <div class="search-keyword-box">
                         <span class="sr-only">🔍 关键词或正则表达式</span>
-                        <input type="text" class="form-control form-control-sm search-keyword-input" id="search-keyword" placeholder="🔍 关键词或正则（支持 && 级联、 | 或匹配）" onkeydown="if(event.key==='Enter') app.doSearch()">
+                        <input type="text" class="form-control form-control-sm search-keyword-input" id="search-keyword" placeholder="🔍 关键词或正则（支持 && 级联、 | 或匹配）" oninput="app.onSearchKeywordInput(this.value)" onkeydown="if(event.key==='Enter') app.doSearch()">
                         <div class="search-inline-controls">
+                          <button type="button" class="search-inline-clear" id="btn-clear-search-keyword" style="display: none;" onclick="app.clearAndResetArchiveSearch()" title="清空条件并返回快速开始">✕</button>
                           <label class="search-inline-toggle" title="区分大小写">
                             <input type="checkbox" id="search-case-sensitive" class="search-inline-cb">
                             <span>Aa</span>
@@ -3389,6 +3390,10 @@
                       </select>
                       <button type="submit" class="btn btn-primary btn-sm" id="btn-exec-search" style="flex-shrink: 0;">🔎 执行全包检索</button>
                       <div class="search-options-popover-wrap">
+                        <button type="button" class="btn btn-secondary btn-sm" id="btn-search-quick-presets" onclick="app.toggleSearchQuickPopover(event)" title="快速开始预设与最近检索历史">⚡ 预设 ▾</button>
+                        <div class="search-quick-popover" id="search-quick-popover" style="display: none;" onclick="event.stopPropagation()"></div>
+                      </div>
+                      <div class="search-options-popover-wrap">
                         <button type="button" class="btn btn-secondary btn-sm" id="btn-search-more-options" onclick="app.toggleSearchOptionsPopover(event)" title="显示模式与上下文展开行数">⚙️ 选项 ▾</button>
                         <div class="search-options-popover" id="search-options-popover" style="display: none;" onclick="event.stopPropagation()">
                           <label class="search-option-row" title="紧凑单行模式按文件分组展示，强制关闭上下文展开以提升一屏信息密度；取消勾选后可自定义上下文展开行数">
@@ -3423,7 +3428,7 @@
                     <div class="search-empty-card">
                       <div class="search-empty-title">🔍 全包毫秒级检索 · 快速开始</div>
                       <div class="search-empty-subtitle">输入关键词按 Enter 检索，或点击下方高频排障预设一键排查：</div>
-                      <div class="search-empty-presets">
+                      <div class="search-empty-presets" id="search-empty-presets">
                         <button type="button" class="search-preset-chip" onclick="app.fillAndSearch('ERROR | FATAL')">🚨 ERROR / FATAL</button>
                         <button type="button" class="search-preset-chip" onclick="app.fillAndSearch('timeout | slow request')">⏱️ 超时与慢请求</button>
                         <button type="button" class="search-preset-chip" onclick="app.fillAndSearch('panic | segfault | backtrace')">💥 崩溃与堆栈</button>

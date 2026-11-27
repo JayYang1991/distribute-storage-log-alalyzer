@@ -72,6 +72,8 @@
     if (kwEl) kwEl.value = "";
     const fpEl = document.getElementById("search-filepath");
     if (fpEl) fpEl.value = "";
+    this.onSearchKeywordInput("");
+    this.renderSearchQuickPresets();
 
     const emptyState = document.getElementById("search-empty-state");
     if (emptyState) emptyState.style.display = "flex";
@@ -403,6 +405,9 @@
       if (emptyState) emptyState.style.display = "none";
       const optsPopover = document.getElementById("search-options-popover");
       if (optsPopover) optsPopover.style.display = "none";
+      const quickPopover = document.getElementById("search-quick-popover");
+      if (quickPopover) quickPopover.style.display = "none";
+      this.onSearchKeywordInput(keyword);
       if (resCard) resCard.style.display = "block";
       const costBadge = document.getElementById("search-cost-badge");
       if (costBadge) costBadge.innerText = `耗时 ${data.cost_ms} ms`;
@@ -536,8 +541,104 @@
     } catch (_) {}
   },
 
+  SEARCH_QUICK_PRESETS: [
+    { label: "🚨 ERROR / FATAL", query: "ERROR | FATAL", title: "检索所有错误与致命崩溃日志" },
+    { label: "⏱️ 超时与慢请求", query: "timeout | slow request", title: "检索超时与慢请求告警" },
+    { label: "💥 崩溃与堆栈", query: "panic | segfault | backtrace", title: "检索进程崩溃、段错误与调用栈" },
+    { label: "🔌 断连与异常", query: "down | disconnect | failed", title: "检索节点掉线、断连与失败事件" },
+  ],
+
+  renderSearchQuickPresetsHtml() {
+    return this.SEARCH_QUICK_PRESETS.map(p => `
+      <button type="button" class="search-preset-chip" data-kw="${this.escape(p.query)}" title="${this.escape(p.title)}" onclick="app.applySearchPreset(this.dataset.kw)">${this.escape(p.label)}</button>
+    `).join("");
+  },
+
+  renderSearchQuickPresets() {
+    const emptyPresets = document.getElementById("search-empty-presets");
+    if (emptyPresets) {
+      emptyPresets.innerHTML = this.renderSearchQuickPresetsHtml();
+    }
+  },
+
+  applySearchPreset(kw) {
+    const quickPopover = document.getElementById("search-quick-popover");
+    if (quickPopover) quickPopover.style.display = "none";
+    this.onSearchKeywordInput(kw);
+    if (typeof this.fillAndSearch === "function") {
+      this.fillAndSearch(kw);
+    } else {
+      const input = document.getElementById("search-keyword");
+      if (input) input.value = kw;
+      this.doSearch(1);
+    }
+  },
+
+  onSearchKeywordInput(val) {
+    const clearBtn = document.getElementById("btn-clear-search-keyword");
+    if (clearBtn) {
+      clearBtn.style.display = (val && String(val).trim()) ? "inline-flex" : "none";
+    }
+  },
+
+  clearAndResetArchiveSearch() {
+    const quickPopover = document.getElementById("search-quick-popover");
+    if (quickPopover) quickPopover.style.display = "none";
+    const levelEl = document.getElementById("search-level");
+    if (levelEl) levelEl.value = "ALL";
+    const archID = this.currentViewingArchiveID || document.getElementById("search-archive-select")?.value || "";
+    this.resetArchiveSearchState(archID);
+    const kwEl = document.getElementById("search-keyword");
+    if (kwEl) kwEl.focus();
+  },
+
+  toggleSearchQuickPopover(event) {
+    if (event) event.stopPropagation();
+    const popover = document.getElementById("search-quick-popover");
+    const optsPopover = document.getElementById("search-options-popover");
+    if (optsPopover) optsPopover.style.display = "none";
+    if (!popover) return;
+
+    const isHidden = popover.style.display === "none" || !popover.style.display;
+    if (isHidden) {
+      const recents = Array.isArray(this.recentSearches) ? this.recentSearches : [];
+      const recentHtml = recents.length > 0
+        ? `
+          <div>
+            <div class="search-quick-section-title" style="display: flex; justify-content: space-between; align-items: center;">
+              <span>⏱️ 最近检索</span>
+              <span class="search-chip-clear" onclick="app.clearRecentSearches(); app.toggleSearchQuickPopover()" title="清空搜索历史">清空</span>
+            </div>
+            <div class="search-quick-chips-wrap">
+              ${recents.map(kw => `<span class="search-chip" data-kw="${this.escape(kw)}" onclick="app.applySearchPreset(this.dataset.kw)">${this.escape(kw)}</span>`).join("")}
+            </div>
+          </div>
+        `
+        : "";
+      popover.innerHTML = `
+        <div>
+          <div class="search-quick-section-title">⚡ 高频排障预设</div>
+          <div class="search-quick-chips-wrap">${this.renderSearchQuickPresetsHtml()}</div>
+        </div>
+        ${recentHtml}
+      `;
+      popover.style.display = "flex";
+      if (!this._searchQuickOutsideBound) {
+        this._searchQuickOutsideBound = true;
+        document.addEventListener("click", () => {
+          const p = document.getElementById("search-quick-popover");
+          if (p) p.style.display = "none";
+        });
+      }
+    } else {
+      popover.style.display = "none";
+    }
+  },
+
   toggleSearchOptionsPopover(event) {
     if (event) event.stopPropagation();
+    const quickPopover = document.getElementById("search-quick-popover");
+    if (quickPopover) quickPopover.style.display = "none";
     const popover = document.getElementById("search-options-popover");
     if (!popover) return;
     const isHidden = popover.style.display === "none" || !popover.style.display;
@@ -780,7 +881,12 @@
 
     if (!hits || hits.length === 0) {
       if (!append) {
-        container.innerHTML = `<p style="text-align: center; color: var(--text-dim); padding: 30px;">未匹配到符合条件的日志行</p>`;
+        container.innerHTML = `
+          <div style="text-align: center; color: var(--text-dim); padding: 28px 16px;">
+            <div style="margin-bottom: 12px;">未匹配到符合条件的日志行，可尝试放宽条件或使用高频排障预设：</div>
+            <div class="search-empty-presets">${this.renderSearchQuickPresetsHtml()}</div>
+          </div>
+        `;
       }
       return;
     }

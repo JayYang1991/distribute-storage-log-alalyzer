@@ -16,6 +16,10 @@ assert.ok(indexHtml.includes('id="search-results-region"'), 'search-results-regi
 assert.ok(indexHtml.includes('id="search-empty-state"'), 'search-empty-state must exist');
 assert.ok(indexHtml.includes('id="btn-toggle-search-histogram"'), 'histogram toggle button must exist');
 assert.ok(indexHtml.includes('id="search-options-popover"'), 'search options popover must exist');
+assert.ok(indexHtml.includes('id="btn-search-quick-presets"'), 'quick presets button must exist');
+assert.ok(indexHtml.includes('id="search-quick-popover"'), 'quick presets popover must exist');
+assert.ok(indexHtml.includes('id="btn-clear-search-keyword"'), 'clear keyword button must exist');
+assert.ok(indexHtml.includes('id="search-empty-presets"'), 'search-empty-presets must exist');
 assert.ok(styleCss.includes('.viewer-search-layout'), 'CSS must define .viewer-search-layout');
 assert.ok(styleCss.includes('.search-results-region'), 'CSS must define .search-results-region');
 
@@ -83,6 +87,9 @@ const elements = {
   'search-context-lines': makeElement({ value: '0', disabled: true }),
   'btn-exec-search': makeElement(),
   'search-empty-state': makeElement({ display: 'flex' }),
+  'search-empty-presets': makeElement(),
+  'search-quick-popover': makeElement({ display: 'none' }),
+  'btn-clear-search-keyword': makeElement({ display: 'none' }),
   'search-results-card': makeElement({ display: 'none' }),
   'search-results-region': makeElement({ scrollTop: 700, clientHeight: 400, scrollHeight: 1000 }),
   'search-options-popover': makeElement({ display: 'none' }),
@@ -194,6 +201,22 @@ vm.runInContext(searchCode, sandbox);
   app.resetArchiveSearchState('arc_1');
   assert.strictEqual(elements['search-empty-state'].style.display, 'flex', 'empty state must restore on reset');
   assert.strictEqual(elements['search-results-card'].style.display, 'none', 'results card must hide on reset');
+
+  // 7. 预设浮层、清空按钮与零结果兜底联动
+  app.recentSearches = ['osd down'];
+  app.toggleSearchQuickPopover();
+  assert.strictEqual(elements['search-quick-popover'].style.display, 'flex', 'quick popover must open');
+  assert.ok(elements['search-quick-popover'].innerHTML.includes('ERROR | FATAL'), 'quick popover must render presets');
+  assert.ok(elements['search-quick-popover'].innerHTML.includes('osd down'), 'quick popover must render recent searches');
+
+  app.onSearchKeywordInput('timeout');
+  assert.strictEqual(elements['btn-clear-search-keyword'].style.display, 'inline-flex', 'clear button must show when keyword non-empty');
+  app.clearAndResetArchiveSearch();
+  assert.strictEqual(elements['btn-clear-search-keyword'].style.display, 'none', 'clear button must hide after reset');
+  assert.strictEqual(elements['search-empty-state'].style.display, 'flex', 'empty state must restore after clearAndResetArchiveSearch');
+
+  app.renderSearchHits([], 'notfound', false, false, false, false);
+  assert.ok(elements['search-hits-container'].innerHTML.includes('search-preset-chip'), 'zero-hits view must offer quick presets');
 
   console.log('PASS: test_search_compact_layout_mental_model.js');
 })().catch(err => {
