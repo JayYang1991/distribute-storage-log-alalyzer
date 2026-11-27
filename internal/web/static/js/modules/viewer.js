@@ -491,6 +491,7 @@
 
   // 加载具体文件内容 (支持跳转至指定行及高亮搜索词)
   async loadFileContent(archiveID, relPath, size = 0, targetLine = 0, highlightKeyword = "", startLine = 1, limit = 500, targetSubMatch = "") {
+    this.isArchiveSearchTabActive = false;
     // 兼容重载：若第 6 个参数传入的是 string 类型的 targetSubMatch (如 loadFileContent(id, path, size, line, kw, core))
     if (typeof startLine === "string") {
       targetSubMatch = startLine;

@@ -910,7 +910,7 @@
       }
     }
 
-    const defaultArchID = document.getElementById("search-archive-select")?.value || "";
+    const defaultArchID = (this.searchState && this.searchState.archiveID) || this.currentViewingArchiveID || document.getElementById("search-archive-select")?.value || "";
     const existingGroups = new Map();
     if (append && typeof container.querySelectorAll === "function") {
       container.querySelectorAll(".search-file-group").forEach(g => {

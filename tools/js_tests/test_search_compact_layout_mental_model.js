@@ -218,6 +218,45 @@ vm.runInContext(searchCode, sandbox);
   app.renderSearchHits([], 'notfound', false, false, false, false);
   assert.ok(elements['search-hits-container'].innerHTML.includes('search-preset-chip'), 'zero-hits view must offer quick presets');
 
+  // 8. 定位原文跳转回归看护：即使 #search-archive-select 为空，也必须从 searchState/currentViewingArchiveID 兜底注入 jumpAttrs，且 loadFileContent 必须取消 isArchiveSearchTabActive
+  elements['search-archive-select'].value = '';
+  app.searchState = { archiveID: 'arc_1' };
+  app.currentViewingArchiveID = 'arc_1';
+  let renderedGroupEl = null;
+  const origCreateElement = sandbox.document.createElement;
+  sandbox.document.createElement = (tag) => {
+    const el = origCreateElement(tag);
+    el.querySelector = () => null;
+    return el;
+  };
+  elements['search-hits-container'].appendChild = (frag) => {
+    if (frag && frag._children && frag._children[0]) renderedGroupEl = frag._children[0];
+  };
+  sandbox.document.createDocumentFragment = () => {
+    const frag = { _children: [], appendChild(c) { this._children.push(c); } };
+    return frag;
+  };
+  app.renderSearchHits(
+    [{ file_path: 'var/log/osd.log', line_number: 42, content: 'ERROR osd.1 down', level: 'ERROR' }],
+    'ERROR', false, false, false, false
+  );
+  assert.ok(renderedGroupEl && renderedGroupEl.innerHTML.includes('data-arch="arc_1"'), 'jumpAttrs must include data-arch fallback');
+  assert.ok(renderedGroupEl.innerHTML.includes('openViewerAndJump'), 'jumpAttrs must bind openViewerAndJump');
+
+  app.isArchiveSearchTabActive = true;
+  app.csvState = { active: false };
+  app.checkFileChartRule = () => {};
+  app.updateViewerStatusUI = () => {};
+  app.applyViewerSearchHighlights = () => {};
+  app.jumpToMatchLine = () => {};
+  app.api = async () => ({
+    ok: true,
+    async json() { return { lines: ['ERROR osd.1 down'], total_lines: 1, start_line: 1 }; },
+    async text() { return ''; },
+  });
+  await app.loadFileContent('arc_1', 'var/log/osd.log', 100, 42, 'ERROR');
+  assert.strictEqual(app.isArchiveSearchTabActive, false, 'loadFileContent must deactivate search tab so target file tab activates');
+
   console.log('PASS: test_search_compact_layout_mental_model.js');
 })().catch(err => {
   console.error(err);
