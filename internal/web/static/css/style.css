@@ -3151,6 +3151,20 @@ tr:hover td {
   min-height: 38px;
 }
 
+.viewer-search-keyword-box {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: 1;
+  min-width: 220px;
+  max-width: 390px;
+}
+
+.viewer-search-kw-input {
+  width: 100%;
+  padding-right: 112px !important;
+}
+
 .viewer-mode-segmented {
   display: inline-flex;
   align-items: center;

@@ -3172,20 +3172,40 @@
             <!-- 顶栏 2: 文件内搜索工具栏 (In-File Search Toolbar) -->
             <div class="file-viewer-search-bar" id="viewer-search-bar">
               <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; flex-wrap: wrap;">
-                <span style="font-size: 13px;">🔍</span>
-                <input type="text" id="viewer-search-kw" class="form-control form-control-sm" style="flex: 1; min-width: 150px; max-width: 280px;" placeholder="全文件搜索 (Enter 下一个, Shift+Enter 上一个)..." oninput="app.onViewerSearchInput()" onkeydown="app.onViewerSearchKeydown(event)">
+                <div class="viewer-search-keyword-box">
+                  <span style="font-size: 13px; margin-right: 4px; flex-shrink: 0;">🔍</span>
+                  <input type="text" id="viewer-search-kw" class="form-control form-control-sm viewer-search-kw-input" placeholder="全文件搜索 (支持 && 级联、 | 或匹配, Enter 下一个)..." oninput="app.onViewerSearchInput()" onkeydown="app.onViewerSearchKeydown(event)">
+                  <div class="search-inline-controls">
+                    <label class="search-inline-toggle" title="区分大小写">
+                      <input type="checkbox" id="viewer-search-case" class="search-inline-cb" onchange="app.onViewerSearchInput()">
+                      <span>Aa</span>
+                    </label>
+                    <label class="search-inline-toggle" title="全词匹配">
+                      <input type="checkbox" id="viewer-search-whole-word" class="search-inline-cb" onchange="app.onViewerSearchInput()">
+                      <span>\b</span>
+                    </label>
+                    <label class="search-inline-toggle" title="正则表达式 (Go/RE2)">
+                      <input type="checkbox" id="viewer-search-regex" class="search-inline-cb" onchange="app.onViewerSearchInput()">
+                      <span>.*</span>
+                    </label>
+                    <span class="search-help-tooltip-wrap">
+                      <span class="search-help-icon" tabindex="0" aria-label="单文件全文件检索语法说明">?</span>
+                      <div class="search-help-popover" role="tooltip">
+                        <div class="search-help-title">🔎 单文件全文件检索说明</div>
+                        <ul class="search-help-list">
+                          <li><b>普通关键词</b>：直接输入字符串或短语（如 <code>slow request</code>）。</li>
+                          <li><b>多关键词级联过滤（AND）</b>：使用 <code>&amp;&amp;</code> 分隔多个条件（如 <code>osd.12 &amp;&amp; timeout</code>），匹配同一行内同时包含所有条件的日志。</li>
+                          <li><b>多关键词或匹配（OR）</b>：使用 <code> | </code>（前后带空格）分隔（如 <code>timeout | reset</code>），匹配任意一个即可。</li>
+                          <li><b>正则表达式</b>：勾选「<code>.*</code>」后支持 Go/RE2 正则语法，此时不会自动拆分 <code>&amp;&amp;</code> 与 <code>|</code>。</li>
+                          <li><b>快捷键与模式</b>：<code>Enter</code> 下一个、<code>Shift+Enter</code> 上一个；支持切换「仅看匹配」过滤整文件并二次检索。</li>
+                        </ul>
+                      </div>
+                    </span>
+                  </div>
+                </div>
                 <span id="viewer-search-counter" class="badge badge-muted" style="font-size: 11px;">0 / 0</span>
                 <button class="btn btn-secondary btn-xs" title="上一个匹配 (Shift+Enter)" onclick="app.viewerSearchPrev()">⬆️</button>
                 <button class="btn btn-secondary btn-xs" title="下一个匹配 (Enter)" onclick="app.viewerSearchNext()">⬇️</button>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer; margin-left: 4px;">
-                  <input type="checkbox" id="viewer-search-case" onchange="app.onViewerSearchInput()"> 大小写
-                </label>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer;">
-                  <input type="checkbox" id="viewer-search-whole-word" onchange="app.onViewerSearchInput()"> 全词
-                </label>
-                <label style="font-size: 11px; display: flex; align-items: center; gap: 3px; cursor: pointer;">
-                  <input type="checkbox" id="viewer-search-regex" onchange="app.onViewerSearchInput()"> 正则
-                </label>
                 <div class="viewer-mode-segmented" title="切换高亮定位模式与仅显示匹配行过滤模式">
                   <button type="button" class="v-mode-btn active" id="btn-mode-highlight" onclick="app.setViewerSearchMode(false)">高亮定位</button>
                   <button type="button" class="v-mode-btn" id="btn-mode-filter" onclick="app.setViewerSearchMode(true)">仅看匹配</button>
@@ -3193,7 +3213,7 @@
                 </div>
                 <div id="viewer-filter-input-wrap" style="display: none; align-items: center; gap: 4px; margin-left: 2px;">
                   <span style="font-size: 11px; color: var(--text-dim);">过滤:</span>
-                  <input type="text" id="viewer-filter-kw" class="form-control form-control-sm" style="width: 150px; font-size: 11px; padding: 2px 6px;" placeholder="过滤行关键字 (如 ERROR)..." oninput="app.onViewerFilterInput()" onkeydown="app.onViewerFilterKeydown(event)">
+                  <input type="text" id="viewer-filter-kw" class="form-control form-control-sm" style="width: 175px; font-size: 11px; padding: 2px 6px;" placeholder="过滤关键字 (支持 && / | )..." oninput="app.onViewerFilterInput()" onkeydown="app.onViewerFilterKeydown(event)">
                   <button class="btn btn-secondary btn-xs" onclick="app.clearViewerFilter()" title="清空过滤词" style="padding: 1px 5px;">✕</button>
                   <span id="viewer-filter-badge" class="badge badge-info" style="font-size: 10px; display: none;"></span>
                 </div>

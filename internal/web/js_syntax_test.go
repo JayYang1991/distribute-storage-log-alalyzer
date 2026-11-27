@@ -767,3 +767,17 @@ func TestJavaScript_SearchCompactLayoutMentalModel(t *testing.T) {
 	}
 	t.Logf("✔ 全包检索紧凑布局与心智模型看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerSingleFileCascadeSearch 看护单文件全文件检索多关键词级联过滤、高亮与帮助说明
+func TestJavaScript_ViewerSingleFileCascadeSearch(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_single_file_cascade_search.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 单文件级联检索与帮助说明看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 单文件级联检索与帮助说明看护测试 100%% 通过:\n%s", string(output))
+}

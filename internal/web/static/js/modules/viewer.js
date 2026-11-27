@@ -1285,8 +1285,8 @@
       }
       this.viewerFileAllHits = this.viewerFileSearchHits;
 
-      // 若未搜到且关键词为时间格式，自动尝试 12h/24h 备选格式重试检索
-      if (initialHits.length === 0 && !isRegex && !isFilter) {
+      // 若未搜到且关键词为纯时间格式，自动尝试 12h/24h 备选格式重试检索
+      if (initialHits.length === 0 && !isRegex && !isFilter && !keyword.includes("&&") && !keyword.includes(" | ")) {
         const altKws = this.getAlternateTimeKeywords(keyword);
         for (const altKw of altKws) {
           payload.keyword = altKw;
@@ -1438,7 +1438,7 @@
     if (isFilter) {
       if (filterWrap) filterWrap.style.display = "inline-flex";
       if (searchInput) {
-        searchInput.placeholder = "在过滤行中搜索关键字 (Enter 下一个)...";
+        searchInput.placeholder = "在过滤行中搜索 (支持 && 级联、 | 或匹配, Enter 下一个)...";
       }
 
       if (filterInput && !filterInput.value) {
@@ -1451,7 +1451,7 @@
       // 取消过滤模式：恢复常规连续滚动日志视图
       if (filterWrap) filterWrap.style.display = "none";
       if (searchInput) {
-        searchInput.placeholder = "全文件搜索 (Enter 下一个, Shift+Enter 上一个)...";
+        searchInput.placeholder = "全文件搜索 (支持 && 级联、 | 或匹配, Enter 下一个)...";
       }
       this.viewerLevelFilter = "ALL";
       document.querySelectorAll(".v-level-pill").forEach(p => {
@@ -1681,22 +1681,17 @@
       return;
     }
 
-    let reg = null;
+    // 内存级极速扫描 (支持 && 级联过滤与 | 或匹配，严格防御稀疏数组空洞)
+    const matches = [];
     try {
-      let pattern = isRegex ? searchKw : this.escapeRegex(searchKw);
-      if (isWholeWord) pattern = `\\b(?:${pattern})\\b`;
-      reg = new RegExp(pattern, isCase ? "" : "i");
+      for (let i = 0; i < hits.length; i++) {
+        if (hits[i] && hits[i].content && this.matchTextWithSearchQuery(hits[i].content, searchKw, isCase, isRegex, isWholeWord)) {
+          matches.push(i);
+        }
+      }
     } catch (e) {
       if (counter) counter.innerText = "正则错误";
       return;
-    }
-
-    // 内存级极速扫描 (严格防御稀疏数组空洞，杜绝未捕获异常)
-    const matches = [];
-    for (let i = 0; i < hits.length; i++) {
-      if (hits[i] && hits[i].content && reg.test(hits[i].content)) {
-        matches.push(i);
-      }
     }
     this.viewerFilterSearchMatches = matches;
 
@@ -1717,35 +1712,72 @@
     }
   },
 
-  getFilterAndSearchRegexes() {
-    let filterReg = null;
-    let searchReg = null;
+  parseSearchQueryExpression(keyword, isRegex = false) {
+    const raw = String(keyword || "").trim();
+    if (!raw) return { mode: "EMPTY", terms: [] };
+    if (isRegex) return { mode: "REGEX", terms: [raw] };
+    if (raw.includes("&&")) {
+      const terms = raw.split("&&").map(s => s.trim()).filter(Boolean);
+      return { mode: terms.length > 1 ? "AND" : "SINGLE", terms };
+    }
+    if (raw.includes(" | ")) {
+      const terms = raw.split(" | ").map(s => s.trim()).filter(Boolean);
+      return { mode: terms.length > 1 ? "OR" : "SINGLE", terms };
+    }
+    return { mode: "SINGLE", terms: [raw] };
+  },
 
+  buildSearchHighlightRegex(keyword, isCase = false, isRegex = false, isWholeWord = false) {
+    const { terms } = this.parseSearchQueryExpression(keyword, isRegex);
+    if (!terms || terms.length === 0) return null;
+    try {
+      let pattern = isRegex
+        ? String(keyword || "").trim()
+        : terms.map(t => this.escapeRegex(t)).join("|");
+      if (!pattern) return null;
+      if (!isRegex && terms.length > 1) {
+        pattern = `(?:${pattern})`;
+      }
+      if (isWholeWord) {
+        pattern = `\\b(?:${pattern})\\b`;
+      }
+      return new RegExp(`(${pattern})`, isCase ? "g" : "gi");
+    } catch (e) {
+      return null;
+    }
+  },
+
+  matchTextWithSearchQuery(text, keyword, isCase = false, isRegex = false, isWholeWord = false) {
+    const { mode, terms } = this.parseSearchQueryExpression(keyword, isRegex);
+    if (!terms || terms.length === 0) return false;
+    const makeReg = (term, asRegex) => {
+      let pattern = asRegex ? term : this.escapeRegex(term);
+      if (isWholeWord) pattern = `\\b(?:${pattern})\\b`;
+      return new RegExp(pattern, isCase ? "" : "i");
+    };
+    if (mode === "REGEX" || mode === "SINGLE") {
+      return makeReg(terms[0], mode === "REGEX").test(text);
+    }
+    if (mode === "AND") {
+      return terms.every(t => makeReg(t, false).test(text));
+    }
+    if (mode === "OR") {
+      return terms.some(t => makeReg(t, false).test(text));
+    }
+    return false;
+  },
+
+  getFilterAndSearchRegexes() {
     const filterInput = document.getElementById("viewer-filter-kw");
     const filterKw = (filterInput ? filterInput.value : "").trim();
-    if (filterKw) {
-      try {
-        const pattern = this.escapeRegex(filterKw);
-        filterReg = new RegExp(`(${pattern})`, "gi");
-      } catch (e) {
-        filterReg = null;
-      }
-    }
+    const filterReg = filterKw ? this.buildSearchHighlightRegex(filterKw, false, false, false) : null;
 
     const searchInput = document.getElementById("viewer-search-kw");
     const searchKw = (searchInput ? searchInput.value : "").trim();
     const isCase = !!document.getElementById("viewer-search-case")?.checked;
     const isRegex = !!document.getElementById("viewer-search-regex")?.checked;
     const isWholeWord = !!document.getElementById("viewer-search-whole-word")?.checked;
-    if (searchKw) {
-      try {
-        let pattern = isRegex ? searchKw : this.escapeRegex(searchKw);
-        if (isWholeWord) pattern = `\\b(?:${pattern})\\b`;
-        searchReg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
-      } catch (e) {
-        searchReg = null;
-      }
-    }
+    const searchReg = searchKw ? this.buildSearchHighlightRegex(searchKw, isCase, isRegex, isWholeWord) : null;
 
     return { filterReg, searchReg };
   },
@@ -2381,16 +2413,8 @@
     this.clearViewerDOMHighlights();
     if (!keyword) return;
 
-    let reg;
-    try {
-      let pattern = isRegex ? keyword : this.escapeRegex(keyword);
-      if (isWholeWord) {
-        pattern = `\\b(?:${pattern})\\b`;
-      }
-      reg = new RegExp(`(${pattern})`, isCase ? "g" : "gi");
-    } catch (e) {
-      return;
-    }
+    const reg = this.buildSearchHighlightRegex(keyword, isCase, isRegex, isWholeWord);
+    if (!reg) return;
 
     const lines = document.querySelectorAll("#v-lines-container .v-line");
     lines.forEach((lineEl) => {

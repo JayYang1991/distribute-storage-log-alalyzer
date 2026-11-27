@@ -755,6 +755,9 @@
   },
 
   _extractSearchHighlightTerms(keyword, isRegex = false) {
+    if (typeof this.parseSearchQueryExpression === "function") {
+      return this.parseSearchQueryExpression(keyword, isRegex).terms;
+    }
     const raw = String(keyword || "").trim();
     if (!raw) return [];
     if (isRegex) return [raw];
