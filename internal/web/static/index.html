@@ -1646,121 +1646,138 @@
           </div>
         </section>
 
-        <!-- 8. AI 小队任务 Tab (整合原 Agent 与协作中的小队与任务) -->
+        <!-- 8. AI 小队任务 Tab (任务中心 + 小队编排) -->
         <section class="tab-pane" id="pane-squad-tasks" style="display: none;">
           <section id="ma-panel-squads" aria-label="AI 小队任务与协同中心">
-            <!-- 小队态势 KPI 概览胶囊栏 -->
-            <div id="ma-squad-kpi-ribbon" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
-              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(99, 102, 241, 0.04); border: 1px solid rgba(99, 102, 241, 0.2); border-radius: var(--radius-sm);">
-                <span style="font-size: 22px;">👥</span>
-                <div>
-                  <div style="font-size: 11px; color: var(--text-muted);">已配置小队</div>
-                  <div style="font-size: 16px; font-weight: 700; color: #6366f1;" id="ma-kpi-squads-count">0</div>
-                </div>
-              </div>
-              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(16, 185, 129, 0.04); border: 1px solid rgba(16, 185, 129, 0.2); border-radius: var(--radius-sm);">
-                <span style="font-size: 22px;">⚡</span>
-                <div>
-                  <div style="font-size: 11px; color: var(--text-muted);">进行中任务</div>
-                  <div style="font-size: 16px; font-weight: 700; color: #10b981;" id="ma-kpi-tasks-running">0</div>
-                </div>
-              </div>
-              <div class="card card-body" style="flex: 1; min-width: 160px; padding: 10px 14px; display: flex; align-items: center; gap: 10px; background: rgba(14, 165, 233, 0.04); border: 1px solid rgba(14, 165, 233, 0.2); border-radius: var(--radius-sm);">
-                <span style="font-size: 22px;">✅</span>
-                <div>
-                  <div style="font-size: 11px; color: var(--text-muted);">已完成任务</div>
-                  <div style="font-size: 16px; font-weight: 700; color: #0284c7;" id="ma-kpi-tasks-done">0</div>
-                </div>
-              </div>
-            </div>
-
-            <!-- 协作与诊断小队自适应卡片网格 -->
-            <div class="card" style="margin-bottom: 16px;">
-              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <h4 class="card-title" style="margin: 0;">👥 协作与诊断小队</h4>
-                  <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
-                </div>
-                <button class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button>
-              </div>
-              <div class="card-body" style="padding: 14px;">
-                <div id="ma-squad-list" class="ma-squad-card-grid"></div>
-              </div>
-            </div>
-
-            <!-- 小队任务现代化数据表格 -->
-            <div class="card" style="margin-bottom: 16px;">
-              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <h4 class="card-title" style="margin: 0;">📋 小队协同任务档案</h4>
+            <!-- 顶部双子视图切换条：任务中心（高频主视角） / 小队编排（低频资产配置） -->
+            <div id="ma-squad-subview-bar" class="ma-squad-subview-bar">
+              <div class="ma-squad-subview-tabs" role="tablist" aria-label="小队任务中心视图切换">
+                <button type="button" id="btn-squad-subview-tasks" class="squad-subview-tab active" role="tab" aria-selected="true" onclick="app.switchSquadTasksSubview('tasks')">
+                  <span>📋 任务中心</span>
                   <span id="ma-squad-tasks-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 条任务</span>
-                </div>
-                <div style="display: flex; gap: 8px; align-items: center;">
-                  <button class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
-                  <button class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
-                </div>
+                </button>
+                <button type="button" id="btn-squad-subview-squads" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('squads')">
+                  <span>👥 小队编排</span>
+                  <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
+                </button>
               </div>
-              <div class="card-body" style="padding: 12px 14px;">
-                <!-- 搜索与筛选工具栏 -->
-                <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
-                  <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 快速搜索任务标题、ID、小队、归档、创建者..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
-                  <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 140px; font-size: 12px; padding: 5px 10px;">
-                    <option value="all">全部执行状态</option>
-                    <option value="in_progress">🟢 执行中</option>
-                    <option value="done">⚪ 已完成</option>
-                    <option value="todo">⏳ 待执行</option>
-                    <option value="blocked">⚠️ 等待人工处理 (阻塞)</option>
-                    <option value="failed">🔴 失败</option>
-                    <option value="cancelled">⏹️ 已停止</option>
-                  </select>
-                </div>
-                <!-- 表格容器 -->
-                <div class="table-responsive" style="margin: 0; border: 1px solid var(--border-color); border-radius: 4px;">
-                  <table class="data-table" id="ma-squad-task-table" style="width: 100%; font-size: 12.5px; border-collapse: collapse;">
-                    <thead>
-                      <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
-                        <th style="padding: 8px 12px; width: 130px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务 ID</th>
-                        <th style="padding: 8px 12px; min-width: 200px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务标题与目标</th>
-                        <th style="padding: 8px 12px; width: 150px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行小队</th>
-                        <th style="padding: 8px 12px; width: 160px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">关联归档</th>
-                        <th style="padding: 8px 12px; width: 90px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态</th>
-                        <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行耗时</th>
-                        <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">创建时间</th>
-                        <th style="padding: 8px 12px; width: 200px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
-                      </tr>
-                    </thead>
-                    <tbody id="ma-squad-tasks">
-                      <!-- JS 动态渲染行 -->
-                    </tbody>
-                  </table>
-                  <div id="ma-squad-tasks-empty" style="display: none; padding: 36px 20px; text-align: center;">
-                    <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
-                    <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
-                    <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
-                  </div>
-                  <!-- 表格内置现代化分页工具栏 -->
-                  <div id="ma-squad-tasks-pagination" style="display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-color); background: var(--bg-secondary); font-size: 12px; flex-wrap: wrap; gap: 8px;">
-                    <div style="display: flex; align-items: center; gap: 8px;">
-                      <button id="ma-squad-tasks-prev" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(-1)">上一页</button>
-                      <span id="ma-squad-tasks-page" style="color: var(--text-muted); font-size: 11.5px;">第 1 / 1 页 · 共 0 条任务</span>
-                      <button id="ma-squad-tasks-next" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(1)">下一页</button>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                      <span style="color: var(--text-muted); font-size: 11.5px;">每页显示:</span>
-                      <select id="ma-squad-tasks-page-size" class="form-control" style="width: auto; padding: 2px 6px; font-size: 11.5px;" onchange="app.changeSquadTasksPageSize(this.value)">
-                        <option value="10">10 条</option>
-                        <option value="25" selected>25 条</option>
-                        <option value="50">50 条</option>
-                        <option value="100">100 条</option>
-                      </select>
-                    </div>
-                  </div>
-                </div>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
               </div>
             </div>
 
-            <!-- 任务详情与执行结果 -->
-            <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 沉浸式大窗查看</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button></div></div><div class="card-body">
+            <!-- 子视图 A：任务中心（默认首屏） -->
+            <div id="ma-squad-subview-tasks">
+              <!-- 小队态势 KPI 可交互胶囊栏（点击联动筛选） -->
+              <div id="ma-squad-kpi-ribbon" style="display: flex; gap: 12px; margin-bottom: 14px; flex-wrap: wrap;">
+                <button type="button" id="ma-kpi-card-running" class="card card-body squad-kpi-card squad-kpi-running" onclick="app.toggleSquadKpiFilter('in_progress')" title="点击仅查看进行中任务">
+                  <span style="font-size: 22px;">⚡</span>
+                  <div>
+                    <div style="font-size: 11px; color: var(--text-muted);">进行中任务</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #38bdf8;" id="ma-kpi-tasks-running">0</div>
+                  </div>
+                </button>
+                <button type="button" id="ma-kpi-card-attention" class="card card-body squad-kpi-card squad-kpi-attention" onclick="app.toggleSquadKpiFilter('attention')" title="点击立即筛选待人工介入或执行失败的任务">
+                  <span style="font-size: 22px;">⚠️</span>
+                  <div>
+                    <div style="font-size: 11px; color: var(--text-muted);">待介入 / 失败</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #f59e0b;" id="ma-kpi-tasks-attention">0</div>
+                  </div>
+                </button>
+                <button type="button" id="ma-kpi-card-done" class="card card-body squad-kpi-card squad-kpi-done" onclick="app.toggleSquadKpiFilter('done')" title="点击仅查看已交付任务">
+                  <span style="font-size: 22px;">✅</span>
+                  <div>
+                    <div style="font-size: 11px; color: var(--text-muted);">已交付任务</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #10b981;" id="ma-kpi-tasks-done">0</div>
+                  </div>
+                </button>
+                <button type="button" id="ma-kpi-card-squads" class="card card-body squad-kpi-card squad-kpi-squads" onclick="app.switchSquadTasksSubview('squads')" title="前往小队编排与角色配置">
+                  <span style="font-size: 22px;">👥</span>
+                  <div>
+                    <div style="font-size: 11px; color: var(--text-muted);">已配置小队</div>
+                    <div style="font-size: 16px; font-weight: 700; color: #6366f1;" id="ma-kpi-squads-count">0</div>
+                  </div>
+                </button>
+              </div>
+
+              <!-- 小队任务现代化数据表格 -->
+              <div class="card" style="margin-bottom: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 class="card-title" style="margin: 0;">📋 小队协同任务档案</h4>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">点击任意行直接进入协同工作台</span>
+                  </div>
+                </div>
+                <div class="card-body" style="padding: 12px 14px;">
+                  <!-- 搜索与多维筛选工具栏 -->
+                  <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
+                    <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 搜索任务标题、ID、小队、归档、创建者..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
+                    <select id="ma-squad-tasks-filter-squad" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 155px; font-size: 12px; padding: 5px 10px;" aria-label="按小队筛选">
+                      <option value="all">全部执行小队</option>
+                    </select>
+                    <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 155px; font-size: 12px; padding: 5px 10px;" aria-label="按状态筛选">
+                      <option value="all">全部执行状态</option>
+                      <option value="attention">⚠️ 待介入 / 失败</option>
+                      <option value="in_progress">🔵 进行中</option>
+                      <option value="done">✅ 已交付</option>
+                      <option value="todo">⏳ 待执行</option>
+                      <option value="blocked">⚠️ 等待人工处理 (阻塞)</option>
+                      <option value="failed">🔴 失败</option>
+                      <option value="cancelled">⏹️ 已停止</option>
+                    </select>
+                    <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer; user-select: none; padding: 4px 8px; border: 1px solid var(--border-color); border-radius: var(--radius-sm); background: var(--bg-secondary);">
+                      <input type="checkbox" id="ma-squad-tasks-filter-mine" onchange="app.filterSquadTasksTable()">
+                      <span>仅看我创建的</span>
+                    </label>
+                  </div>
+                  <!-- 表格容器 -->
+                  <div class="table-responsive" style="margin: 0; border: 1px solid var(--border-color); border-radius: 4px;">
+                    <table class="data-table" id="ma-squad-task-table" style="width: 100%; font-size: 12.5px; border-collapse: collapse;">
+                      <thead>
+                        <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
+                          <th style="padding: 8px 12px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态与进度</th>
+                          <th style="padding: 8px 12px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务标题与目标</th>
+                          <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行小队</th>
+                          <th style="padding: 8px 12px; width: 150px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">关联归档</th>
+                          <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">验收进度</th>
+                          <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行耗时</th>
+                          <th style="padding: 8px 12px; width: 115px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">创建时间</th>
+                          <th style="padding: 8px 12px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 11.5px; text-align: center;">操作</th>
+                        </tr>
+                      </thead>
+                      <tbody id="ma-squad-tasks">
+                        <!-- JS 动态渲染行 -->
+                      </tbody>
+                    </table>
+                    <div id="ma-squad-tasks-empty" style="display: none; padding: 36px 20px; text-align: center;">
+                      <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
+                      <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
+                      <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
+                    </div>
+                    <!-- 表格内置现代化分页工具栏 -->
+                    <div id="ma-squad-tasks-pagination" style="display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-color); background: var(--bg-secondary); font-size: 12px; flex-wrap: wrap; gap: 8px;">
+                      <div style="display: flex; align-items: center; gap: 8px;">
+                        <button id="ma-squad-tasks-prev" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(-1)">上一页</button>
+                        <span id="ma-squad-tasks-page" style="color: var(--text-muted); font-size: 11.5px;">第 1 / 1 页 · 共 0 条任务</span>
+                        <button id="ma-squad-tasks-next" class="btn btn-secondary btn-xs" onclick="app.changeSquadTasksPage(1)">下一页</button>
+                      </div>
+                      <div style="display: flex; align-items: center; gap: 6px;">
+                        <span style="color: var(--text-muted); font-size: 11.5px;">每页显示:</span>
+                        <select id="ma-squad-tasks-page-size" class="form-control" style="width: auto; padding: 2px 6px; font-size: 11.5px;" onchange="app.changeSquadTasksPageSize(this.value)">
+                          <option value="10">10 条</option>
+                          <option value="25" selected>25 条</option>
+                          <option value="50">50 条</option>
+                          <option value="100">100 条</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- 任务快速摘要预览卡片（仅从菜单触发，可关闭） -->
+              <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 进入完整工作台</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button><button type="button" class="btn btn-secondary btn-sm" id="btn-squad-detail-close" onclick="app.closeSquadTaskDetailPreview()" title="收起摘要预览">✕ 关闭预览</button></div></div><div class="card-body">
               <p id="ma-squad-task-status" role="status"></p>
               <div id="ma-squad-task-result-box" class="ma-squad-result-collapsible" style="position: relative; margin-bottom: 14px;">
                 <div id="ma-squad-task-result-content" class="ma-squad-task-markdown collapsed" style="transition: max-height 0.25s ease;">
@@ -1862,6 +1879,26 @@
               <div id="ma-squad-task-stages"></div>
               <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
             </div></div>
+            </div>
+
+            <!-- 子视图 B：小队编排（低频资产配置） -->
+            <div id="ma-squad-subview-squads" style="display: none;">
+              <div class="card" style="margin-bottom: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 class="card-title" style="margin: 0;">👥 协作与诊断小队</h4>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">配置队长、专家成员与调度策略；点击卡片“🚀 派发任务”可直接下单</span>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSquadTasksSubview('tasks')">← 返回任务中心</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.editAgentSquad('')">＋ 创建小队</button>
+                  </div>
+                </div>
+                <div class="card-body" style="padding: 14px;">
+                  <div id="ma-squad-list" class="ma-squad-card-grid"></div>
+                </div>
+              </div>
+            </div>
           </section>
         </section>
 
@@ -3890,7 +3927,7 @@
               <div id="ma-dag-nodes" class="ma-dag-nodes"></div>
             </div>
 
-            <div class="ma-canvas-grid">
+            <div class="ma-canvas-grid" id="ma-canvas-grid">
             <!-- 上部：任务看板与协同流转 (DAG 拓扑树 / Multica 看板) -->
             <section class="ma-card-panel" id="ma-issues-panel">
               <div class="ma-panel-header" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()">
@@ -3938,6 +3975,19 @@
                 </button>
               </nav>
               <div class="ma-panel-body" id="ma-detail" style="flex: 1; padding: 14px; min-height: 280px;"></div>
+              <!-- 小队工作台底部统一交互指令栏 (Sticky Composer) -->
+              <div id="ma-squad-unified-composer" class="ma-squad-unified-composer" hidden>
+                <div class="ma-composer-mode-bar" role="group" aria-label="小队指令交互模式">
+                  <button type="button" id="btn-composer-mode-discuss" class="ma-composer-mode-btn active" onclick="app.setSquadComposerMode('discuss')">💬 补充线索 / 讨论</button>
+                  <button type="button" id="btn-composer-mode-directive" class="ma-composer-mode-btn" onclick="app.setSquadComposerMode('directive')">🎯 约束下一轮分派</button>
+                  <button type="button" id="btn-composer-mode-inject" class="ma-composer-mode-btn" onclick="app.setSquadComposerMode('inject')">⚡ 立即插单</button>
+                  <span id="ma-squad-composer-hint" class="ma-composer-hint">发送后将记录至协同对话，运行中任务会在后续阶段读取</span>
+                </div>
+                <div class="ma-composer-input-row">
+                  <input type="text" id="ma-squad-composer-input" class="form-control" maxlength="4000" placeholder="输入现场线索、追问或补充说明（Enter 发送）..." onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); app.submitUnifiedSquadComposer();}">
+                  <button type="button" id="ma-squad-composer-submit" class="btn btn-primary btn-sm" onclick="app.submitUnifiedSquadComposer()" style="white-space: nowrap;">发送讨论</button>
+                </div>
+              </div>
             </section>
           </div>
 
@@ -7305,13 +7355,13 @@
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
               执行小队 <span style="color: var(--danger-color, #ef4444);">*</span>
             </label>
-            <select id="ma-squad-task-squad" class="form-control" style="width: 100%; font-size: 13px;" required></select>
+            <select id="ma-squad-task-squad" class="form-control" style="width: 100%; font-size: 13px;" onchange="app.onSquadTaskSquadChange()" required></select>
             <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">任务将交给小队队长（默认接收者）自主统筹与分派。</span>
           </div>
 
           <div class="form-group" style="margin-bottom: 16px;">
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
-              关联日志归档 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(诊断流程小队必选，通用协作小队可选)</span>
+              关联日志归档 <span id="ma-squad-task-archive-req-hint" style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(诊断流程小队必选，通用协作小队可选)</span>
             </label>
             <select id="ma-squad-task-archive" class="form-control" style="width: 100%; font-size: 13px;"></select>
           </div>
@@ -7366,6 +7416,38 @@
             <button type="submit" class="btn btn-primary btn-sm" id="ma-squad-task-submit">🚀 立即派发小队任务</button>
           </div>
         </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 单步阶段纠偏与追加排查 -->
+  <div class="modal-overlay" id="modal-squad-steer-stage" data-single-step-steer="1" style="z-index: 1200;">
+    <div class="modal-content" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="ma-steer-stage-modal-title">⚡ 阶段纠偏与指令注入</h3>
+        <button type="button" class="modal-close" onclick="app.closeSquadSteerModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 18px 22px;">
+        <p id="ma-steer-stage-modal-desc" style="font-size: 12.5px; color: var(--text-secondary); margin-top: 0; margin-bottom: 12px;"></p>
+        <div id="ma-steer-stage-mode-group" style="margin-bottom: 14px; display: flex; flex-direction: column; gap: 8px;" hidden>
+          <div style="font-size: 12px; font-weight: 600; color: var(--text-primary);">执行策略：</div>
+          <label class="ma-steer-mode-option">
+            <input type="radio" name="ma-steer-preempt-mode" id="ma-steer-mode-gentle" value="gentle" checked>
+            <span><strong>🌱 温和补充（不中断当前执行）</strong><span style="display: block; font-size: 11px; color: var(--text-muted);">将新指引写入在航上下文，待本轮自然延续或下一轮采纳</span></span>
+          </label>
+          <label class="ma-steer-mode-option">
+            <input type="radio" name="ma-steer-preempt-mode" id="ma-steer-mode-preempt" value="preempt">
+            <span><strong>⚡ 抢占重跑（立即中止当前执行）</strong><span style="display: block; font-size: 11px; color: var(--text-muted);">立即中断当前运行并重置该阶段，按新指令重新执行</span></span>
+          </label>
+        </div>
+        <label class="ma-field" style="margin-bottom: 0;">
+          <span style="font-size: 12px; font-weight: 600; color: var(--text-primary); display: block; margin-bottom: 6px;">排查指引 / 追问内容 <span style="color: #ef4444;">*</span></span>
+          <textarea id="ma-steer-stage-guidance" class="form-control" rows="4" maxlength="8000" placeholder="请输入排查思路、重点关注指标或日志分析方向..."></textarea>
+        </label>
+      </div>
+      <div class="modal-footer" style="padding: 12px 22px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeSquadSteerModal()">取消</button>
+        <button type="button" class="btn btn-primary btn-sm" id="ma-steer-stage-submit" onclick="app.submitSquadSteerModal()">确认注入</button>
       </div>
     </div>
   </div>

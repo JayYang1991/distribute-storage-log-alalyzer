@@ -314,3 +314,87 @@ func TestSquadTask_ArchiveTagAndLabelEnrichment(t *testing.T) {
 		t.Errorf("expected ArchiveID 'arc_prod_ceph', got '%s'", jobDetail.ArchiveID)
 	}
 }
+
+func TestSquadTasksListIncludesProgressAndAcceptanceSummary(t *testing.T) {
+	s, cfg := squadServer(t)
+	now := time.Now().UTC()
+	job := model.DiagnosisJob{
+		ID:                   "squad-progress-1",
+		Kind:                 "squad",
+		Owner:                "admin",
+		Symptom:              "OSD 心跳超时与延迟飙升",
+		TaskDescription:      "排查 10:00 ~ 10:15 节点间心跳丢包",
+		WindowStart:          "2026-11-27 10:00:00",
+		WindowEnd:            "2026-11-27 10:15:00",
+		EnableLogKBPreTriage: true,
+		CreatedAt:            now.Add(-3 * time.Minute),
+		UpdatedAt:            now,
+		Config:               cfg,
+		Squad:                &cfg.Squads[0],
+		Issues: []model.DiagnosisIssue{
+			{ID: "root", Kind: "root", Status: "in_progress", Phase: "dispatch"},
+			{ID: "st-1", Kind: "squad_leader", AgentID: "leader", Title: "制定验收标准", Status: "done"},
+			{ID: "st-2", Kind: "squad_member", AgentID: "worker", Title: "检查 OSD 网络丢包", Status: "in_progress"},
+			{ID: "st-3", Kind: "squad_member", AgentID: "worker", Title: "核验磁盘队列", Status: "blocked"},
+		},
+		Acceptance: &model.SquadAcceptance{
+			Version: 1,
+			Status:  "pending",
+			Criteria: []model.SquadAcceptanceCriterion{
+				{ID: "C1", Description: "定位网络抖动源", Verification: "netstat"},
+				{ID: "C2", Description: "验证磁盘队列深度", Verification: "iostat"},
+			},
+			Checks: []model.SquadAcceptanceCheck{
+				{CriterionID: "C1", Status: "passed", Reason: "已确认交换机端口丢包"},
+			},
+		},
+	}
+	if err := s.store.CreateDiagnosis(&job); err != nil {
+		t.Fatalf("create diagnosis: %v", err)
+	}
+
+	w := diagnosisRequest(s, "GET", "squad-tasks", "admin-token", nil)
+	if w.Code != 200 {
+		t.Fatalf("GET squad-tasks failed: %d %s", w.Code, w.Body)
+	}
+	var list []map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &list); err != nil {
+		t.Fatalf("unmarshal squad-tasks: %v", err)
+	}
+	var item map[string]interface{}
+	for _, entry := range list {
+		if entry["id"] == job.ID {
+			item = entry
+			break
+		}
+	}
+	if item == nil {
+		t.Fatalf("expected job %s in squad-tasks list", job.ID)
+	}
+	if item["description"] != job.TaskDescription {
+		t.Errorf("expected description %q, got %v", job.TaskDescription, item["description"])
+	}
+	if item["window_start"] != job.WindowStart || item["window_end"] != job.WindowEnd {
+		t.Errorf("expected time window %s~%s, got %v~%v", job.WindowStart, job.WindowEnd, item["window_start"], item["window_end"])
+	}
+	if item["enable_logkb_pre_triage"] != true {
+		t.Errorf("expected enable_logkb_pre_triage true, got %v", item["enable_logkb_pre_triage"])
+	}
+	if item["active_stage_title"] != "Worker · 检查 OSD 网络丢包" {
+		t.Errorf("expected active_stage_title %q, got %v", "Worker · 检查 OSD 网络丢包", item["active_stage_title"])
+	}
+	prog, ok := item["stage_progress"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing stage_progress: %+v", item["stage_progress"])
+	}
+	if prog["total"] != float64(3) || prog["done"] != float64(1) || prog["running"] != float64(1) || prog["blocked"] != float64(1) {
+		t.Errorf("unexpected stage_progress: %+v", prog)
+	}
+	acc, ok := item["acceptance_summary"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing acceptance_summary: %+v", item["acceptance_summary"])
+	}
+	if acc["status"] != "pending" || acc["passed"] != float64(1) || acc["total"] != float64(2) {
+		t.Errorf("unexpected acceptance_summary: %+v", acc)
+	}
+}

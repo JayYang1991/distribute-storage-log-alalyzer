@@ -42,6 +42,77 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if len(j.Issues) > 0 {
 					status, phase = j.Issues[0].Status, j.Issues[0].Phase
 				}
+				agentNames := make(map[string]string, len(j.Config.Agents))
+				for _, ag := range j.Config.Agents {
+					if ag.ID != "" {
+						agentNames[ag.ID] = ag.Name
+					}
+				}
+				stageTotal, stageDone, stageRunning, stageFailed, stageBlocked := 0, 0, 0, 0, 0
+				var activeRunning, activeProblem *model.DiagnosisIssue
+				for idx := range j.Issues {
+					iss := &j.Issues[idx]
+					if iss.Kind == "root" {
+						continue
+					}
+					stageTotal++
+					switch iss.Status {
+					case "done":
+						stageDone++
+					case "in_progress":
+						stageRunning++
+						activeRunning = iss
+					case "failed":
+						stageFailed++
+						activeProblem = iss
+					case "blocked":
+						stageBlocked++
+						activeProblem = iss
+					}
+				}
+				activeStageTitle := ""
+				activeIssue := activeRunning
+				if activeIssue == nil {
+					activeIssue = activeProblem
+				}
+				if activeIssue != nil {
+					agentLabel := agentNames[activeIssue.AgentID]
+					if agentLabel == "" {
+						agentLabel = activeIssue.AgentID
+					}
+					if agentLabel != "" && activeIssue.Title != "" {
+						activeStageTitle = agentLabel + " · " + activeIssue.Title
+					} else if activeIssue.Title != "" {
+						activeStageTitle = activeIssue.Title
+					} else {
+						activeStageTitle = agentLabel
+					}
+				}
+				stageProgress := map[string]int{
+					"total":   stageTotal,
+					"done":    stageDone,
+					"running": stageRunning,
+					"failed":  stageFailed,
+					"blocked": stageBlocked,
+				}
+				var acceptanceSummary map[string]interface{}
+				if j.Acceptance != nil {
+					accPassed, accFailed := 0, 0
+					for _, chk := range j.Acceptance.Checks {
+						switch chk.Status {
+						case "passed":
+							accPassed++
+						case "failed":
+							accFailed++
+						}
+					}
+					acceptanceSummary = map[string]interface{}{
+						"status": j.Acceptance.Status,
+						"passed": accPassed,
+						"failed": accFailed,
+						"total":  len(j.Acceptance.Criteria),
+					}
+				}
 				durationMs := j.ComputeDurationMs()
 				archiveTag, archiveName := j.ArchiveTag, j.ArchiveName
 				archiveTags := j.ArchiveTags
@@ -56,22 +127,32 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 						}
 					}
 				}
-				out = append(out, map[string]interface{}{
-					"id":           j.ID,
-					"archive_id":   j.ArchiveID,
-					"archive_tag":  archiveTag,
-					"archive_tags": archiveTags,
-					"archive_name": archiveName,
-					"title":        j.Symptom,
-					"squad":        j.Squad,
-					"status":       status,
-					"phase":        phase,
-					"created_at":   j.CreatedAt,
-					"updated_at":   j.UpdatedAt,
-					"duration_ms":  durationMs,
-					"owner":        j.Owner,
-					"can_manage":   canManageSquadTask(u, &j),
-				})
+				item := map[string]interface{}{
+					"id":                      j.ID,
+					"archive_id":              j.ArchiveID,
+					"archive_tag":             archiveTag,
+					"archive_tags":            archiveTags,
+					"archive_name":            archiveName,
+					"title":                   j.Symptom,
+					"description":             j.TaskDescription,
+					"window_start":            j.WindowStart,
+					"window_end":              j.WindowEnd,
+					"enable_logkb_pre_triage": j.EnableLogKBPreTriage,
+					"squad":                   j.Squad,
+					"status":                  status,
+					"phase":                   phase,
+					"stage_progress":          stageProgress,
+					"active_stage_title":      activeStageTitle,
+					"created_at":              j.CreatedAt,
+					"updated_at":              j.UpdatedAt,
+					"duration_ms":             durationMs,
+					"owner":                   j.Owner,
+					"can_manage":              canManageSquadTask(u, &j),
+				}
+				if acceptanceSummary != nil {
+					item["acceptance_summary"] = acceptanceSummary
+				}
+				out = append(out, item)
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:

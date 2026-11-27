@@ -935,6 +935,26 @@ body {
   flex-shrink: 0;
 }
 
+@media (min-width: 1100px) {
+  .ma-canvas-grid.ma-canvas-master-detail {
+    display: grid;
+    grid-template-columns: minmax(320px, 36%) minmax(0, 1fr);
+    align-items: start;
+    gap: 14px;
+  }
+  .ma-canvas-grid.ma-canvas-master-detail #ma-issues-panel {
+    position: sticky;
+    top: 8px;
+    max-height: calc(100vh - 210px);
+  }
+  .ma-canvas-grid.ma-canvas-master-detail #ma-issues-body {
+    max-height: calc(100vh - 280px);
+  }
+  .ma-canvas-grid.ma-canvas-master-detail #ma-inspector-panel {
+    min-height: 540px;
+  }
+}
+
 #ma-issues-panel {
   width: 100%;
   flex-shrink: 0;
@@ -7646,6 +7666,294 @@ th.sortable-th.sorted-desc .sort-indicator {
 .squad-dropdown-item.danger:hover {
   background: rgba(239, 68, 68, 0.15);
   color: #ef4444;
+}
+
+/* 小队任务中心：双视图切换与可交互态势 KPI */
+.ma-squad-subview-bar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+  padding: 8px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+}
+
+.ma-squad-subview-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: var(--bg-secondary);
+  padding: 3px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+}
+
+.squad-subview-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: transparent;
+  border: none;
+  border-radius: calc(var(--radius-sm) - 2px);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.squad-subview-tab:hover {
+  color: var(--text-primary);
+  background: rgba(99, 102, 241, 0.08);
+}
+
+.squad-subview-tab.active {
+  color: var(--text-primary);
+  font-weight: 600;
+  background: var(--bg-card);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.squad-kpi-card {
+  flex: 1;
+  min-width: 160px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  cursor: pointer;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  transition: transform 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.squad-kpi-card:hover {
+  transform: translateY(-1px);
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+.squad-kpi-card.squad-kpi-running {
+  background: rgba(14, 165, 233, 0.05);
+  border-color: rgba(14, 165, 233, 0.25);
+}
+
+.squad-kpi-card.squad-kpi-attention {
+  background: rgba(245, 158, 11, 0.05);
+  border-color: rgba(245, 158, 11, 0.25);
+}
+
+.squad-kpi-card.squad-kpi-attention.has-alert {
+  background: rgba(245, 158, 11, 0.12);
+  border-color: rgba(245, 158, 11, 0.6);
+  box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.25);
+}
+
+.squad-kpi-card.squad-kpi-done {
+  background: rgba(16, 185, 129, 0.05);
+  border-color: rgba(16, 185, 129, 0.25);
+}
+
+.squad-kpi-card.squad-kpi-squads {
+  background: rgba(99, 102, 241, 0.05);
+  border-color: rgba(99, 102, 241, 0.25);
+}
+
+.squad-kpi-card.active {
+  border-color: var(--primary, #38bdf8);
+  box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.25);
+}
+
+/* 语义化任务状态胶囊与阶段微型进度 */
+.squad-status-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.squad-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  width: fit-content;
+  line-height: 1.4;
+}
+
+.squad-status-pill.is-running {
+  background: rgba(14, 165, 233, 0.15);
+  color: #0284c7;
+}
+
+.squad-status-pill.is-done {
+  background: rgba(16, 185, 129, 0.15);
+  color: #059669;
+}
+
+.squad-status-pill.is-blocked {
+  background: rgba(245, 158, 11, 0.18);
+  color: #d97706;
+}
+
+.squad-status-pill.is-failed {
+  background: rgba(239, 68, 68, 0.16);
+  color: #dc2626;
+}
+
+.squad-status-pill.is-todo {
+  background: rgba(168, 85, 247, 0.15);
+  color: #9333ea;
+}
+
+.squad-status-pill.is-cancelled {
+  background: rgba(107, 114, 128, 0.15);
+  color: #6b7280;
+}
+
+.squad-pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0ea5e9;
+  box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.6);
+  animation: squadPulse 1.6s infinite;
+}
+
+@keyframes squadPulse {
+  0% { box-shadow: 0 0 0 0 rgba(14, 165, 233, 0.55); }
+  70% { box-shadow: 0 0 0 6px rgba(14, 165, 233, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(14, 165, 233, 0); }
+}
+
+.squad-stage-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.squad-stage-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-muted);
+}
+
+.squad-stage-bar {
+  flex: 1;
+  max-width: 72px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.2);
+  overflow: hidden;
+}
+
+.squad-stage-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, #0ea5e9, #6366f1);
+  transition: width 0.25s ease;
+}
+
+.squad-stage-bar-fill.is-done {
+  background: #10b981;
+}
+
+.squad-stage-bar-fill.is-alert {
+  background: #f59e0b;
+}
+
+.squad-active-stage-hint {
+  font-size: 10.5px;
+  color: var(--text-muted);
+  max-width: 145px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.squad-row-attention {
+  background: rgba(245, 158, 11, 0.04);
+}
+
+/* 工作台底部统一交互指令栏 */
+.ma-squad-unified-composer {
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  padding: 10px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ma-composer-mode-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ma-composer-mode-btn {
+  padding: 3px 10px;
+  font-size: 11.5px;
+  font-weight: 500;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ma-composer-mode-btn:hover {
+  border-color: rgba(99, 102, 241, 0.5);
+  color: var(--text-primary);
+}
+
+.ma-composer-mode-btn.active {
+  background: rgba(99, 102, 241, 0.16);
+  border-color: rgba(99, 102, 241, 0.55);
+  color: #818cf8;
+  font-weight: 600;
+}
+
+.ma-composer-hint {
+  font-size: 11px;
+  color: var(--text-muted);
+  margin-left: auto;
+}
+
+.ma-composer-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.ma-steer-mode-option {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-secondary);
+  cursor: pointer;
+  font-size: 12.5px;
+}
+
+.ma-steer-mode-option:has(input:checked) {
+  border-color: rgba(99, 102, 241, 0.6);
+  background: rgba(99, 102, 241, 0.08);
 }
 
 

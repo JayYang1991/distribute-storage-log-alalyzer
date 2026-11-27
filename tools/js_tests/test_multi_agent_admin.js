@@ -842,7 +842,8 @@ async function run() {
     assert(row0.textContent.includes("存储内核诊断组"));
     assert(row0.textContent.includes("cluster-log-202"));
     assert(row0.textContent.includes("进行中"));
-    assert(row0.textContent.includes("看板与讨论"));
+    assert(row0.textContent.includes("进入工作台"));
+    assert(row0.textContent.includes("协同看板"));
     assert(row0.textContent.includes("阶段摘要"));
 
     // 5. Test filterSquadTasksTable by status and query
