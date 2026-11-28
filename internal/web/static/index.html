@@ -7356,7 +7356,25 @@
               执行小队 <span style="color: var(--danger-color, #ef4444);">*</span>
             </label>
             <select id="ma-squad-task-squad" class="form-control" style="width: 100%; font-size: 13px;" onchange="app.onSquadTaskSquadChange()" required></select>
-            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">任务将交给小队队长（默认接收者）自主统筹与分派。</span>
+            <span id="ma-squad-task-squad-hint" style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">任务将交给小队队长（默认接收者）自主统筹与分派。</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
+              任务下发模式
+            </label>
+            <select id="ma-squad-task-execution-mode" class="form-control" style="width: 100%; font-size: 13px;" onchange="app.onSquadTaskExecutionModeChange()">
+              <option value="orchestrated">🧭 标准小队协同（队长规划与验收）</option>
+              <option value="direct">⚡ 专家直达（指定专家直接执行 · 免验收）</option>
+            </select>
+          </div>
+
+          <div class="form-group" id="ma-squad-task-direct-agent-group" style="margin-bottom: 16px;" hidden>
+            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
+              直达目标专家 <span style="color: var(--danger-color, #ef4444);">*</span>
+            </label>
+            <select id="ma-squad-task-direct-agent" class="form-control" style="width: 100%; font-size: 13px;"></select>
+            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">跳过验收标准生成与队长复核，目标专家执行完成后直接交付结果。</span>
           </div>
 
           <div class="form-group" style="margin-bottom: 16px;">

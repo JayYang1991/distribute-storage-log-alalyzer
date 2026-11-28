@@ -54,6 +54,13 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 	return nil
 }
 
+type SquadJobOptions struct {
+	ExecutionMode      string
+	DirectAgentID      string
+	DirectComponent    string
+	EscalatedFromJobID string
+}
+
 func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
 	return NewSquadJobWithArchive(owner, title, description, squadID, "", cfg)
 }
@@ -61,8 +68,21 @@ func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisC
 // NewSquadJobWithArchive opts into the selected archive and snapshots only the
 // participating agents' component bindings. Generic squads keep no file access.
 func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
+	return NewSquadJobWithOptions(owner, title, description, squadID, archiveID, cfg, SquadJobOptions{})
+}
+
+// NewSquadJobWithOptions creates a squad job in orchestrated mode (default) or
+// direct single-expert mode (skipping acceptance criteria and leader review).
+func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string, cfg model.DiagnosisConfig, opts SquadJobOptions) (*model.DiagnosisJob, error) {
 	if err := ValidateConfig(cfg); err != nil {
 		return nil, err
+	}
+	mode := strings.TrimSpace(opts.ExecutionMode)
+	if mode == "" {
+		mode = "orchestrated"
+	}
+	if mode != "orchestrated" && mode != "direct" {
+		return nil, errors.New("execution_mode 只能为 orchestrated 或 direct")
 	}
 	title = strings.TrimSpace(title)
 	description = strings.TrimSpace(description)
@@ -83,6 +103,15 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	if squad.EffectiveWorkflowType() == "diagnostic" && archiveID == "" {
 		return nil, errors.New("专业日志诊断流程小队必须关联具体的日志归档")
 	}
+	directAgentID := strings.TrimSpace(opts.DirectAgentID)
+	if mode == "direct" {
+		if directAgentID == "" {
+			return nil, errors.New("专家直达模式必须指定目标专家")
+		}
+		if !containsString(squad.MemberIDs, directAgentID) {
+			return nil, errors.New("指定的直达专家必须属于当前小队成员")
+		}
+	}
 	// Detach slices and maps so later config edits cannot alter an active workflow.
 	data, _ := json.Marshal(cfg)
 	var snapshot model.DiagnosisConfig
@@ -99,12 +128,20 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	members := []model.DiagnosisAgent{}
 	skillIDs := map[string]bool{}
 	for _, a := range snapshot.Agents {
-		if containsString(squad.MemberIDs, a.ID) {
-			members = append(members, a)
-			for _, id := range a.SkillIDs {
-				skillIDs[id] = true
+		if mode == "direct" {
+			if a.ID != directAgentID {
+				continue
 			}
+		} else if !containsString(squad.MemberIDs, a.ID) {
+			continue
 		}
+		members = append(members, a)
+		for _, id := range a.SkillIDs {
+			skillIDs[id] = true
+		}
+	}
+	if mode == "direct" && len(members) == 0 {
+		return nil, errors.New("指定的直达专家不存在")
 	}
 	skills := []model.DiagnosisSkill{}
 	for _, s := range snapshot.Skills {
@@ -118,6 +155,8 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	bindings := snapshot.Bindings
 	snapshot.Bindings = nil
 	if archiveID != "" {
+		var directBindings []model.DiagnosisBinding
+		var fallbackSquadBindings []model.DiagnosisBinding
 		for _, binding := range bindings {
 			if !containsString(squad.MemberIDs, binding.AgentID) {
 				continue
@@ -125,13 +164,68 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 			if !containsString(squad.MemberIDs, binding.FallbackAgentID) {
 				binding.FallbackAgentID = ""
 			}
-			snapshot.Bindings = append(snapshot.Bindings, binding)
+			if mode == "direct" {
+				if binding.AgentID == directAgentID {
+					if binding.FallbackAgentID != directAgentID {
+						binding.FallbackAgentID = ""
+					}
+					directBindings = append(directBindings, binding)
+				} else {
+					fallbackSquadBindings = append(fallbackSquadBindings, binding)
+				}
+			} else {
+				snapshot.Bindings = append(snapshot.Bindings, binding)
+			}
+		}
+		if mode == "direct" {
+			if len(directBindings) > 0 {
+				snapshot.Bindings = directBindings
+			} else {
+				snapshot.Bindings = fallbackSquadBindings
+			}
 		}
 	}
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
-	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ArchiveID: archiveID, Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
+	if mode == "direct" {
+		comp := strings.TrimSpace(opts.DirectComponent)
+		if comp == "" {
+			var agentComps []string
+			for _, b := range snapshot.Bindings {
+				if b.AgentID == directAgentID && b.Component != "" && !containsString(agentComps, b.Component) {
+					agentComps = append(agentComps, b.Component)
+				}
+			}
+			if len(agentComps) == 1 {
+				comp = agentComps[0]
+			} else if len(agentComps) > 1 {
+				comp = strings.Join(agentComps, ", ")
+			}
+		}
+		j := &model.DiagnosisJob{
+			ID:                 ID("task-"),
+			Kind:               "squad",
+			ExecutionMode:      "direct",
+			DirectAgentID:      directAgentID,
+			DirectComponent:    comp,
+			EscalatedFromJobID: strings.TrimSpace(opts.EscalatedFromJobID),
+			ArchiveID:          archiveID,
+			Acceptance:         nil,
+			Owner:              owner,
+			Symptom:            title,
+			TaskDescription:    description,
+			Squad:              squad,
+			Config:             snapshot,
+			CreatedAt:          now,
+		}
+		root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: directAgentID, Status: "in_progress", Phase: "direct_execution", StartedAt: now}
+		member := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_member", AgentID: directAgentID, Component: comp, Title: title, Question: description, Status: "todo", Phase: "queued", QueuedAt: now}
+		j.Issues = []model.DiagnosisIssue{root, member}
+		Event(j, root.ID, "squad.created", "任务已直发给指定专家（免验收模式），专家执行完成后将直接交付")
+		return j, nil
+	}
+	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ExecutionMode: "orchestrated", EscalatedFromJobID: strings.TrimSpace(opts.EscalatedFromJobID), ArchiveID: archiveID, Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow", StartedAt: now}
 	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
@@ -194,6 +288,7 @@ type SquadContext struct {
 	Name              string                      `json:"name"`
 	LeaderAgentID     string                      `json:"leader_agent_id"`
 	WorkflowType      string                      `json:"workflow_type,omitempty"`
+	ExecutionMode     string                      `json:"execution_mode,omitempty"`
 	Instructions      string                      `json:"instructions,omitempty"`
 	TaskDescription   string                      `json:"task_description"`
 	Members           []model.DiagnosisAgent      `json:"members"`
@@ -288,7 +383,7 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	if i.Kind == "squad_leader" {
 		squadAcceptance = j.Acceptance
 	}
-	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds, LogKBPreTriage: j.LogKBPreTriage}
+	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), ExecutionMode: j.EffectiveExecutionMode(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds, LogKBPreTriage: j.LogKBPreTriage}
 	if i.Kind == "squad_leader" {
 		for _, stage := range j.Issues {
 			sc.PendingOperations += stage.UnverifiedOperations
@@ -300,6 +395,17 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 			}
 			sc.Instructions += kbHint
 		}
+	} else if j.IsDirectSquad() {
+		var parts []string
+		if strings.TrimSpace(j.Squad.Instructions) != "" {
+			parts = append(parts, j.Squad.Instructions)
+		}
+		if strings.TrimSpace(i.Component) != "" {
+			if kbHint := formatLogKBPreTriageGuidance(j.LogKBPreTriage, i.Component); kbHint != "" {
+				parts = append(parts, kbHint)
+			}
+		}
+		sc.Instructions = strings.Join(parts, "\n\n")
 	} else if i.Kind == "squad_member" && strings.TrimSpace(i.Component) != "" {
 		if kbHint := formatLogKBPreTriageGuidance(j.LogKBPreTriage, i.Component); kbHint != "" {
 			sc.Instructions = kbHint
@@ -521,6 +627,29 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
 - task.tools 中公布的工具具有权威性。仅当 task.archive_id 存在且列在 task.tools 中时归档日志工具才可用；各成员严格受限于自身配置的组件。
 - 【授权越界容错】：若分析中发现关键证据超出当前授权日志或工具范围，请在 report 中客观说明已分析范围及外部依赖，严禁凭空臆测，严禁隐瞒伪造。
 - 使用 post_squad_message 记录阶段进度与提问。`
+
+const squadDirectMemberExecutorInstructions = `证据与执行真实性：report 必须区分“建议步骤”“文档结构检查”“模拟推演”“实际执行”。编写发布清单仅能验证文档内容，不能据此声称备份已生成、哈希或 checksum 已匹配、回滚已演练、磁盘或服务已检查。没有真实工具回执的环境操作必须明确写“未执行，仅列为建议步骤”，即使任务名称含“模拟”“合成”也不能编造模拟执行结果。工具回执只证明工具确实返回了该内容，不证明推论正确。
+真实阻塞请提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource（具体资源或问题），不可虚构通过。
+
+当前任务处于【专家直达模式（Direct Dispatch · 免验收）】，由用户直接下发给你独立执行与最终交付，无需队长生成验收标准或二次复核。
+
+【直达专家执行职责】：
+1. 专注完成 task.issue.title 与 task.issue.question 中指定的目标；你的最终输出将直接面向用户交付。
+2. 双引擎自主探索与证据登记：
+   • 宿主本地能力完全自由：可自由使用宿主 Shell、Python 脚本或 rg 分析已下载在 ../inputs/ 中的日志文件；
+   • 平台工具调用协议：平台工具（如 read_log_context、search_logs、register_local_evidence 等）运行在日志分析服务端，不在你本地沙箱环境。切勿在本地环境使用 ToolSearch、ExecuteTool 或搜索 MCP 寻找这些平台工具；
+   • 若任务关联了日志归档（task.archive_id 非空）且定位到物理日志异常行号，应在当前任务内完成权威证据登记（在最终 complete JSON 中携带 register_evidences 数组，或调用 register_local_evidence 工具信封）。
+3. 将完整的排查过程、物理日志证据/行号与结论写入 report 字段中；本地临时工作区在运行结束后会自动清理，report 是最终交付给用户的唯一永久报告。
+4. 执行完成后，仅返回单个标准 JSON 对象：
+   {"result":{"summary":"成果简述","memory":"上下文记录","report":"面向用户的完整分析报告与结论","workflow_action":"complete"}}
+   或调用工具信封：{"tool":{"name":"..."},"memory":"..."}。
+5. 仅当遇到必须等待人工介入的不可恢复外部阻塞（如关键输入缺失或需求严重矛盾）时，方可返回：
+   {"result":{"summary":"受阻原因","memory":"备忘","report":"阶段进展","workflow_action":"blocked","blocking_reason":"missing_input","blocking_resource":"缺少的文件或资源"}}
+
+【直达模式红线约束】：
+- 当前为免验收直发模式，严禁输出 acceptance_criteria 或 acceptance_checks。
+- 严禁输出 workflow_action="plan" 或 "dispatch"，严禁输出 assignments 或 followups 数组。
+- task.tools 中公布的工具具有权威性。仅当 task.archive_id 存在且列在 task.tools 中时归档日志工具才可用；严格遵守自身组件访问范围，发现关键线索超出授权范围时在 report 中客观说明以便用户后续升级为完整小队协同。`
 
 func isSquadFalseTruncationBlockedFinding(summary, memory, report string) bool {
 	combined := strings.ToLower(summary + " " + memory + " " + report)
@@ -898,6 +1027,32 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 			j.Issues[0].Error = f.Summary
 			Event(j, id, "squad.blocked", "队长判定任务受阻，等待人工介入: "+f.Summary)
 		}
+	} else if j.IsDirectSquad() {
+		switch f.WorkflowAction {
+		case "complete":
+			hasPendingMember := false
+			for idx := range j.Issues {
+				other := &j.Issues[idx]
+				if other.ID != id && other.Kind == "squad_member" && !squadTerminal(other.Status) {
+					hasPendingMember = true
+					break
+				}
+			}
+			if !hasPendingMember {
+				j.Issues[0].Status = "done"
+				j.Issues[0].Phase = "delivered"
+				j.Issues[0].Result = &f
+				Event(j, j.Issues[0].ID, "squad.delivered", f.Summary)
+			}
+		case "blocked":
+			i.Status = "failed"
+			i.Phase = "member_blocked"
+			i.Error = f.Summary
+			j.Issues[0].Status = "blocked"
+			j.Issues[0].Phase = "human_input_required"
+			j.Issues[0].Error = f.Summary
+			Event(j, id, "squad.blocked", "直发专家判定任务受阻，等待人工介入: "+f.Summary)
+		}
 	} else if f.WorkflowAction == "blocked" {
 		i.Status = "failed"
 		i.Phase = "member_blocked"
@@ -907,6 +1062,16 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	squadMessage(j, id, j.Issues[0].ID, id, Issue(j, id).AgentID, "", "result", f.Summary+"\n"+f.Report, now)
 	RefreshSquadReportHierarchy(j)
 	Event(j, id, "run.completed", f.Summary)
+	return nil
+}
+
+func latestCompletedMemberArtifactIDs(j *model.DiagnosisJob) []string {
+	for n := len(j.Issues) - 1; n >= 0; n-- {
+		s := &j.Issues[n]
+		if s.Kind == "squad_member" && s.Status == "done" && s.Result != nil && s.Result.Report != "" {
+			return []string{s.ID}
+		}
+	}
 	return nil
 }
 
@@ -937,7 +1102,26 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	}
 	j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: author, Content: guidance, CreatedAt: now})
 	squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", author, "comment", "恢复任务："+guidance, now)
-	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+	if j.IsDirectSquad() {
+		j.Issues[0].Phase = "direct_execution"
+		j.Issues = append(j.Issues, model.DiagnosisIssue{
+			ID:               ID("issue-"),
+			ParentID:         j.Issues[0].ID,
+			Kind:             "squad_member",
+			Title:            "根据人工补充继续处理",
+			Question:         guidance,
+			AgentID:          j.DirectAgentID,
+			Component:        j.DirectComponent,
+			Status:           "todo",
+			Phase:            "queued",
+			QueuedAt:         now,
+			WindowStart:      j.WindowStart,
+			WindowEnd:        j.WindowEnd,
+			ArtifactIssueIDs: latestCompletedMemberArtifactIDs(j),
+		})
+	} else {
+		j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+	}
 	Event(j, j.Issues[0].ID, "squad.resumed", guidance)
 	return nil
 }
@@ -1076,6 +1260,26 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 	if continuationMsg == "" {
 		continuationMsg = "用户请求继续执行小队任务"
 	}
+	if j.IsDirectSquad() {
+		j.Issues[0].Phase = "direct_execution"
+		j.Issues = append(j.Issues, model.DiagnosisIssue{
+			ID:               ID("issue-"),
+			ParentID:         j.Issues[0].ID,
+			Kind:             "squad_member",
+			Title:            "根据人工补充继续处理",
+			Question:         continuationMsg,
+			AgentID:          j.DirectAgentID,
+			Component:        j.DirectComponent,
+			Status:           "todo",
+			Phase:            "queued",
+			QueuedAt:         now,
+			WindowStart:      j.WindowStart,
+			WindowEnd:        j.WindowEnd,
+			ArtifactIssueIDs: latestCompletedMemberArtifactIDs(j),
+		})
+		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试直发专家任务，已追加专家执行阶段")
+		return nil
+	}
 	j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: continuationMsg, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
 	Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务，已追加队长协调阶段")
 	return nil
@@ -1126,7 +1330,7 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 			}
 		}
 		if i.Status == "blocked" {
-			if i.Kind == "squad_leader" {
+			if i.Kind == "squad_leader" || j.IsDirectSquad() {
 				j.Issues[0].Status = "blocked"
 				j.Issues[0].Phase = "human_input_required"
 				j.Issues[0].Error = i.Error
@@ -1147,6 +1351,9 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 func AddSquadLeaderDirective(j *model.DiagnosisJob, directive string, requireAgents, excludeAgents, requireComponents []string, author string, now time.Time) (*model.SquadLeaderDirective, error) {
 	if j.Kind != "squad" {
 		return nil, errors.New("仅小队任务支持添加队长调度指令")
+	}
+	if j.IsDirectSquad() {
+		return nil, errors.New("专家直达（免验收）任务不支持添加队长调度指令")
 	}
 	if len(j.Issues) == 0 || j.Issues[0].Status == "cancelled" {
 		return nil, errors.New("小队任务已取消，无法添加调度指令")
@@ -1305,7 +1512,9 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 		}
 	}
 	j.Issues = append(j.Issues, child)
-	if waitingLeader != nil {
+	if j.IsDirectSquad() {
+		j.Issues[0].Phase = "direct_execution"
+	} else if waitingLeader != nil {
 		waitingLeader.Dependencies = append(waitingLeader.Dependencies, childID)
 	} else {
 		// 当前无等待中的队长（例如流程此前已 blocked 或已 done 结案），自动配套追加后置队长复核阶段
@@ -1356,6 +1565,19 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 
 	// 场景 A：针对 root 或 squad_leader 节点发起追问/纠偏
 	if target.Kind == "root" || target.Kind == "squad_leader" {
+		if j.IsDirectSquad() {
+			_, err := InjectSquadStage(j, model.SquadInjectStageRequest{
+				AgentID:          j.DirectAgentID,
+				Component:        j.DirectComponent,
+				Title:            "根据人工追问继续深入排查",
+				Instructions:     guidance,
+				WindowStart:      j.WindowStart,
+				WindowEnd:        j.WindowEnd,
+				ArtifactIssueIDs: latestCompletedMemberArtifactIDs(j),
+				Author:           author,
+			}, now)
+			return err
+		}
 		if target.Kind == "squad_leader" && target.Status == "todo" {
 			target.Question += fmt.Sprintf("\n\n【人工专家补充追问/指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
 		} else {

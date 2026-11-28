@@ -64,7 +64,14 @@ func IsSquadArchiveTool(name string) bool {
 }
 
 func SquadTaskToolCatalog(j *model.DiagnosisJob, issue *model.DiagnosisIssue) []ToolDefinition {
-	tools := SquadToolCatalog()
+	var tools []ToolDefinition
+	isDirect := j != nil && j.IsDirectSquad()
+	for _, tool := range SquadToolCatalog() {
+		if isDirect && (tool.Name == "list_squad_members" || tool.Name == "read_squad_report_group") {
+			continue
+		}
+		tools = append(tools, tool)
+	}
 	if len(SquadArchiveBindings(j, issue)) == 0 {
 		return tools
 	}

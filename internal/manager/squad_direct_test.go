@@ -1,0 +1,89 @@
+package manager
+
+import (
+	"encoding/json"
+	"testing"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
+	s, _ := squadServer(t)
+
+	// Invalid non-member direct agent must fail
+	w := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]any{
+		"squad_id":        "delivery",
+		"title":           "Direct bad agent",
+		"execution_mode":  "direct",
+		"direct_agent_id": "nonexistent",
+	})
+	if w.Code != 400 {
+		t.Fatalf("expected 400 for invalid direct_agent_id, got %d %s", w.Code, w.Body)
+	}
+
+	// Create direct squad task targeting worker (skipping leader)
+	w = diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]any{
+		"squad_id":        "delivery",
+		"title":           "Direct checklist task",
+		"description":     "Produce checklist directly",
+		"execution_mode":  "direct",
+		"direct_agent_id": "worker",
+	})
+	var job model.DiagnosisJob
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+		t.Fatalf("create direct squad task failed: %d %s", w.Code, w.Body)
+	}
+	if job.ExecutionMode != "direct" || job.DirectAgentID != "worker" || job.Acceptance != nil {
+		t.Fatalf("unexpected direct job fields: mode=%q agent=%q acceptance=%+v", job.ExecutionMode, job.DirectAgentID, job.Acceptance)
+	}
+
+	// List API includes execution_mode & direct_agent_id and nil acceptance_summary
+	w = diagnosisRequest(s, "GET", "squad-tasks", "admin-token", nil)
+	if w.Code != 200 {
+		t.Fatalf("list squad-tasks failed: %d", w.Code)
+	}
+	var items []map[string]any
+	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || len(items) != 1 {
+		t.Fatalf("decode list failed: %v %s", err, w.Body)
+	}
+	if items[0]["execution_mode"] != "direct" || items[0]["direct_agent_id"] != "worker" {
+		t.Fatalf("expected execution_mode=direct and direct_agent_id=worker in list item, got %+v", items[0])
+	}
+	if _, hasAcc := items[0]["acceptance_summary"]; hasAcc {
+		t.Fatalf("expected no acceptance_summary for direct task, got %+v", items[0]["acceptance_summary"])
+	}
+
+	// Claim and complete directly by worker (no leader planning or review turn)
+	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	var task diagnosis.Task
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task) != nil {
+		t.Fatalf("claim failed: %d %s", w.Code, w.Body)
+	}
+	if task.Agent.ID != "worker" || task.Squad.ExecutionMode != "direct" {
+		t.Fatalf("expected worker direct task, got agent=%q mode=%q", task.Agent.ID, task.Squad.ExecutionMode)
+	}
+
+	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{
+		"job_id":   job.ID,
+		"run_id":   task.Run.ID,
+		"revision": task.Issue.MemoryRevision,
+		"result": model.DiagnosisFinding{
+			Summary:        "Checklist delivered directly",
+			Memory:         "checklist ready",
+			Report:         "1. Backup\n2. Verify",
+			WorkflowAction: "complete",
+		},
+	})
+	if w.Code != 200 {
+		t.Fatalf("direct complete failed: %d %s", w.Code, w.Body)
+	}
+
+	stored, err := s.store.GetDiagnosis(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Issues[0].Status != "done" || stored.Issues[0].Phase != "delivered" {
+		t.Fatalf("expected root delivered immediately, got %+v", stored.Issues[0])
+	}
+}

@@ -479,6 +479,8 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	if t.Kind == "squad" {
 		if t.Issue.Kind == "squad_leader" {
 			instructions = squadLeaderExecutorInstructions
+		} else if t.Squad != nil && t.Squad.ExecutionMode == "direct" {
+			instructions = squadDirectMemberExecutorInstructions
 		} else {
 			instructions = squadMemberExecutorInstructions
 		}

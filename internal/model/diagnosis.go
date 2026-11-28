@@ -292,6 +292,10 @@ type DiagnosisJob struct {
 	LogAnalyses                []LogAnalysisRecord               `json:"log_analyses,omitempty"`
 	Acceptance                 *SquadAcceptance                  `json:"acceptance,omitempty"`
 	Kind                       string                            `json:"kind,omitempty"`
+	ExecutionMode              string                            `json:"execution_mode,omitempty"`
+	DirectAgentID              string                            `json:"direct_agent_id,omitempty"`
+	DirectComponent            string                            `json:"direct_component,omitempty"`
+	EscalatedFromJobID         string                            `json:"escalated_from_job_id,omitempty"`
 	Squad                      *AgentSquad                       `json:"squad,omitempty"`
 	TaskDescription            string                            `json:"task_description,omitempty"`
 	CanManage                  bool                              `json:"can_manage"`
@@ -337,6 +341,17 @@ func (j *DiagnosisJob) EffectiveWorkflowType() string {
 		return j.Squad.EffectiveWorkflowType()
 	}
 	return "generic"
+}
+
+func (j *DiagnosisJob) EffectiveExecutionMode() string {
+	if j != nil && j.ExecutionMode == "direct" {
+		return "direct"
+	}
+	return "orchestrated"
+}
+
+func (j *DiagnosisJob) IsDirectSquad() bool {
+	return j != nil && j.Kind == "squad" && j.EffectiveExecutionMode() == "direct"
 }
 
 // ComputeDurationMs 计算任务执行累计耗时（毫秒）；执行中任务根据当前时间计算，已完成任务根据完成时间计算。

@@ -743,6 +743,8 @@
       if (select && squadId) {
         select.value = squadId;
       }
+      const modeEl = el("ma-squad-task-execution-mode");
+      if (modeEl) modeEl.value = "orchestrated";
       this.onSquadTaskSquadChange();
       const msg = el("ma-squad-task-message");
       if (msg) msg.textContent = "";
@@ -762,9 +764,68 @@
       await archiveLoadPromise;
     },
 
+    populateSquadTaskDirectAgents(squad, preferredAgentID = "") {
+      const select = el("ma-squad-task-direct-agent");
+      if (!select) return;
+      const prev = preferredAgentID || select.value || "";
+      select.replaceChildren();
+      const agents = this.multiAgentConfig?.agents || [];
+      const bindings = this.multiAgentConfig?.bindings || [];
+      const memberIDs = Array.isArray(squad?.member_ids) ? squad.member_ids : [];
+      const members = memberIDs.map(id => agents.find(a => a.id === id)).filter(Boolean);
+      if (!members.length) {
+        const emptyOpt = text("option", "该小队暂无可选专家");
+        emptyOpt.value = "";
+        select.append(emptyOpt);
+        return;
+      }
+      members.forEach(agent => {
+        const comps = [...new Set(bindings.filter(b => b.agent_id === agent.id && b.component).map(b => b.component))];
+        const skillCount = Array.isArray(agent.skill_ids) ? agent.skill_ids.length : 0;
+        const metaParts = [];
+        if (comps.length) metaParts.push(comps.join("/"));
+        if (skillCount > 0) metaParts.push(`${skillCount}项技能`);
+        const label = metaParts.length ? `${agent.name} (${metaParts.join(" · ")})` : agent.name;
+        const option = text("option", label);
+        option.value = agent.id;
+        select.append(option);
+      });
+      if (members.some(m => m.id === prev)) {
+        select.value = prev;
+      } else {
+        select.value = members[0].id;
+      }
+    },
+
+    onSquadTaskExecutionModeChange() {
+      const mode = el("ma-squad-task-execution-mode")?.value === "direct" ? "direct" : "orchestrated";
+      const isDirect = mode === "direct";
+      const directGroup = el("ma-squad-task-direct-agent-group");
+      if (directGroup) directGroup.hidden = !isDirect;
+      const squadHint = el("ma-squad-task-squad-hint");
+      if (squadHint) {
+        squadHint.textContent = isDirect
+          ? "专家直达模式：跳过队长规划验收标准与复核，直接下发给所选专家执行并交付。"
+          : "任务将交给小队队长（默认接收者）自主统筹与分派。";
+      }
+      const submitBtn = el("ma-squad-task-submit");
+      if (submitBtn) {
+        submitBtn.textContent = isDirect ? "⚡ 立即直发专家执行" : "🚀 立即派发小队任务";
+      }
+      const timeBadge = el("ma-squad-task-time-badge-text");
+      const hasManualTime = Boolean(el("ma-squad-task-window-start")?.value?.trim() || el("ma-squad-task-window-end")?.value?.trim());
+      if (timeBadge && !this.inferredSquadTimeWindow && !hasManualTime) {
+        timeBadge.textContent = isDirect
+          ? "⏱️ 智能推导时间: 未显式指定时，将自动从任务描述推导时间窗口"
+          : "⏱️ 智能推导时间: 未显式指定时，将自动从任务描述推导或由队长规划切片";
+      }
+    },
+
     onSquadTaskSquadChange() {
       const squadID = el("ma-squad-task-squad")?.value || "";
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadID);
+      this.populateSquadTaskDirectAgents(squad);
+      this.onSquadTaskExecutionModeChange();
       const hint = el("ma-squad-task-archive-req-hint");
       if (!hint) return;
       if (squad && squad.workflow_type === "diagnostic") {
@@ -781,6 +842,11 @@
     async cloneSquadTask(job) {
       if (!job) return;
       await this.openCreateSquadTaskModal(job.squad?.id || "");
+      const modeEl = el("ma-squad-task-execution-mode");
+      if (modeEl) modeEl.value = job.execution_mode === "direct" ? "direct" : "orchestrated";
+      const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === (job.squad?.id || ""));
+      this.populateSquadTaskDirectAgents(squad, job.direct_agent_id || "");
+      this.onSquadTaskExecutionModeChange();
       const archiveEl = el("ma-squad-task-archive");
       if (archiveEl && job.archive_id) {
         archiveEl.value = job.archive_id;
@@ -1043,15 +1109,25 @@
       if (this.multiAgentConfigDirty) { message.textContent = "请先同步小队和智能体配置。"; return; }
       const winStart = el("ma-squad-task-window-start")?.value?.trim() || "";
       const winEnd = el("ma-squad-task-window-end")?.value?.trim() || "";
+      const executionMode = el("ma-squad-task-execution-mode")?.value === "direct" ? "direct" : "orchestrated";
+      const directAgentId = el("ma-squad-task-direct-agent")?.value || "";
       const body = {
         squad_id: el("ma-squad-task-squad").value,
         archive_id: el("ma-squad-task-archive").value,
         title: el("ma-squad-task-title").value.trim(),
         description: el("ma-squad-task-description").value.trim(),
+        execution_mode: executionMode,
         window_start: winStart,
         window_end: winEnd,
         enable_logkb_pre_triage: Boolean(el("ma-squad-task-logkb-pretriage")?.checked)
       };
+      if (executionMode === "direct") {
+        if (!directAgentId) {
+          message.textContent = "专家直达模式请选择目标专家。";
+          return;
+        }
+        body.direct_agent_id = directAgentId;
+      }
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === body.squad_id);
       if (squad && squad.workflow_type === "diagnostic" && !body.archive_id) {
@@ -1064,11 +1140,11 @@
       try {
         const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": this.squadSubmission.key } });
         this.squadTaskID = job.id; this.squadSubmission = null;
-        message.textContent = "任务已交给默认接收者，由其决定后续分派。";
+        message.textContent = executionMode === "direct" ? "任务已直发给指定专家执行（免验收模式）。" : "任务已交给默认接收者，由其决定后续分派。";
         el("ma-squad-task-title").value = ""; el("ma-squad-task-description").value = "";
         this.closeModal("modal-create-squad-task");
         if (typeof this.showNotification === "function") {
-          this.showNotification("小队协同任务已创建并分派给队长", "success");
+          this.showNotification(executionMode === "direct" ? "专家直达任务已创建并直接下发" : "小队协同任务已创建并分派给队长", "success");
         }
         await this.loadSquadTasks();
         await this.openSquadWorkbench(job.id);
@@ -1445,6 +1521,14 @@
         squadBadge.style.fontSize = "11px";
         squadBadge.textContent = "👥 " + (job.squad?.name || "未知小队");
         tdSquad.append(squadBadge);
+        if (job.execution_mode === "direct") {
+          const directBadge = document.createElement("span");
+          directBadge.className = "badge";
+          directBadge.style.cssText = "margin-left:4px;background:rgba(14,165,233,0.14);color:#0ea5e9;font-size:10.5px;";
+          directBadge.textContent = "⚡ 直达";
+          directBadge.title = `专家直达 · 免验收 (${job.direct_agent_id || ""})`;
+          tdSquad.append(directBadge);
+        }
         tr.append(tdSquad);
 
         // 4. Archive (保留第 4 列位置与 arcSpan 首子节点契约)
@@ -1470,7 +1554,12 @@
         const accSpan = document.createElement("span");
         accSpan.className = "badge";
         accSpan.style.fontSize = "11px";
-        if (acc && acc.total > 0) {
+        if (job.execution_mode === "direct") {
+          accSpan.style.background = "rgba(14, 165, 233, 0.12)";
+          accSpan.style.color = "#0ea5e9";
+          accSpan.textContent = "⚡ 免验收";
+          accSpan.title = "专家直达模式：跳过验收标准生成与队长复核";
+        } else if (acc && acc.total > 0) {
           if (acc.status === "passed" || (acc.passed === acc.total && !acc.failed)) {
             accSpan.style.background = "rgba(16, 185, 129, 0.14)";
             accSpan.style.color = "#10b981";
@@ -1674,7 +1763,9 @@
       const durStr = dur.text !== "-" ? ` · ⏱️ 耗时 ${dur.text}` : "";
       const meta = this.getArchiveDisplayMeta ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id || "通用任务（无日志归档）" };
       const arcDesc = meta.isGeneric ? "通用任务（无日志归档）" : `关联日志 ${meta.label}`;
-      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr} · 配置版本 ${job.config?.revision ?? "-"} · ${arcDesc} · ${job.id}`;
+      const agentName = id => job.config?.agents?.find(agent => agent.id === id)?.name || id;
+      const modeDesc = job.execution_mode === "direct" ? ` · ⚡ 专家直达(${agentName(job.direct_agent_id)}) · 免验收` : "";
+      el("ma-squad-task-status").textContent = `${states[root.status] || root.status}${durStr}${modeDesc} · 配置版本 ${job.config?.revision ?? "-"} · ${arcDesc} · ${job.id}`;
       if (dur.ms > 0 && job.created_at) {
         el("ma-squad-task-status").title = dur.isRunning
           ? `任务开始: ${new Date(job.created_at).toLocaleString()} | 当前耗时: ${dur.rawText}`
@@ -1684,7 +1775,7 @@
       const contentEl = el("ma-squad-task-result-content");
       const maskEl = el("ma-squad-task-result-mask");
       const toggleBtn = el("btn-toggle-squad-task-expand");
-      const rawReport = root.result?.report || root.result?.summary || root.error || "默认接收者正在协调此任务。";
+      const rawReport = root.result?.report || root.result?.summary || root.error || (job.execution_mode === "direct" ? "指定专家正在直接执行此任务（免验收模式）。" : "默认接收者正在协调此任务。");
 
       if (taskResultEl) {
         if (root.error && ["failed", "blocked"].includes(root.status)) {
@@ -1715,7 +1806,6 @@
       this.renderDetailSquadAcceptance(job);
 
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
-      const agentName = id => job.config?.agents?.find(agent => agent.id === id)?.name || id;
       (job.issues || []).filter(issue => issue.kind !== "root").forEach(issue => {
         const card = document.createElement("details"); card.className = "card card-body";
         const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";

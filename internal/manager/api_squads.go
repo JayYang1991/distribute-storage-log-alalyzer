@@ -135,6 +135,10 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					"archive_name":            archiveName,
 					"title":                   j.Symptom,
 					"description":             j.TaskDescription,
+					"execution_mode":          j.EffectiveExecutionMode(),
+					"direct_agent_id":         j.DirectAgentID,
+					"direct_component":        j.DirectComponent,
+					"escalated_from_job_id":   j.EscalatedFromJobID,
 					"window_start":            j.WindowStart,
 					"window_end":              j.WindowEnd,
 					"enable_logkb_pre_triage": j.EnableLogKBPreTriage,
@@ -162,6 +166,9 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				Title                string `json:"title"`
 				Description          string `json:"description"`
 				WorkflowType         string `json:"workflow_type,omitempty"`
+				ExecutionMode        string `json:"execution_mode,omitempty"`
+				DirectAgentID        string `json:"direct_agent_id,omitempty"`
+				DirectComponent      string `json:"direct_component,omitempty"`
 				Priority             int    `json:"priority"`
 				WindowStart          string `json:"window_start,omitempty"`
 				WindowEnd            string `json:"window_end,omitempty"`
@@ -199,7 +206,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				diagnosisError(w, err)
 				return
 			}
-			job, err := diagnosis.NewSquadJobWithArchive(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg)
+			job, err := diagnosis.NewSquadJobWithOptions(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg, diagnosis.SquadJobOptions{
+				ExecutionMode:   body.ExecutionMode,
+				DirectAgentID:   body.DirectAgentID,
+				DirectComponent: body.DirectComponent,
+			})
 			if err != nil {
 				diagnosisError(w, err)
 				return

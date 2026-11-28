@@ -795,3 +795,16 @@ func TestJavaScript_SquadUIMentalModel(t *testing.T) {
 	}
 	t.Logf("✔ 小队任务界面心智模型优化看护测试 100%% 通过:\n%s", string(output))
 }
+
+func TestJavaScript_SquadDirectDispatch(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_direct_dispatch.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 小队专家直达免验收前端看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 小队专家直达免验收前端看护测试 100%% 通过:\n%s", string(output))
+}
