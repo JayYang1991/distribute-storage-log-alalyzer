@@ -571,20 +571,27 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	var lastActivity atomic.Int64
 	lastActivity.Store(time.Now().UnixNano())
 
+	tracker := c
+	if tracker == nil && session != nil {
+		tracker = session.c
+	}
+	var onAction func(string)
+	if tracker != nil && runID != "" {
+		onAction = func(action string) {
+			tracker.trackTaskUpdate(runID, func(t *ActiveTask) {
+				t.CurrentAction = action
+			})
+		}
+	}
+
+	isProxy, _ := ctx.Value(modelProxyContextKey{}).(bool)
+	outputsDir := ""
+	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
+		outputsDir = meta.Workspace.OutputsDir
+	}
+
 	var tap *executorEventTap
 	if reporter != nil && !e.DisableLiveTrace && (e.Kind == "claude" || e.Kind == "codex" || e.Kind == "opencode" || e.Kind == "agy") {
-		tracker := c
-		if tracker == nil && session != nil {
-			tracker = session.c
-		}
-		var onAction func(string)
-		if tracker != nil && runID != "" {
-			onAction = func(action string) {
-				tracker.trackTaskUpdate(runID, func(t *ActiveTask) {
-					t.CurrentAction = action
-				})
-			}
-		}
 		tap = newExecutorEventTap(e.Kind, reporter, onAction, &lastActivity)
 	}
 
@@ -647,6 +654,34 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		session.activeCmd = cmd
 	}
 
+	stopSidecar := func() {}
+	if reporter != nil && !e.DisableLiveTrace && !isProxy && cmd.Process != nil {
+		var telemetryInterval, stallAfter time.Duration
+		var token string
+		var logf func(string, ...any)
+		if tracker != nil {
+			telemetryInterval = tracker.TelemetryInterval
+			stallAfter = tracker.StallWarningAfter
+			token = tracker.Token
+			logf = tracker.logf
+		} else if c != nil {
+			token = c.Token
+		}
+		stopSidecar = startSidecarTelemetry(ctx, sidecarTelemetryConfig{
+			RootPID:      cmd.Process.Pid,
+			Token:        token,
+			OutputsDir:   outputsDir,
+			ExecutorID:   execIdentifier,
+			Reporter:     reporter,
+			LastActivity: &lastActivity,
+			Interval:     telemetryInterval,
+			StallAfter:   stallAfter,
+			OnAction:     onAction,
+			Logf:         logf,
+		})
+	}
+	defer stopSidecar()
+
 	if reporter != nil {
 		flushDone := make(chan struct{})
 		defer close(flushDone)
@@ -667,6 +702,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	err = waitExecutor(cmd)
+	stopSidecar()
 	if session != nil {
 		session.activeCmd = nil
 	}

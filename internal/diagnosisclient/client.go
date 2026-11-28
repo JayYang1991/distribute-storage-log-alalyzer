@@ -100,6 +100,8 @@ type Client struct {
 	MaxRetries             int
 	MaxConcurrency         int
 	MaxDownloadConcurrency int
+	TelemetryInterval      time.Duration
+	StallWarningAfter      time.Duration
 	OnState                func(string)
 	Logger                 *log.Logger
 	ConfigPath             string
