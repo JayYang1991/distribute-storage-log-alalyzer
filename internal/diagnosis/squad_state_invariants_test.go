@@ -318,3 +318,210 @@ func TestRetrySquadJobHealsBlockedPassedStuckState(t *testing.T) {
 		t.Fatalf("expected healed job to complete cleanly, got root=%s acc=%s", job.Issues[0].Status, job.Acceptance.Status)
 	}
 }
+
+func TestSteerSquadStagePreemptCancelsTargetRun(t *testing.T) {
+	now := time.Now().UTC()
+	job := completedOrchestratedSquadForInvariantTest(t, now)
+
+	injected, err := InjectSquadStage(job, model.SquadInjectStageRequest{
+		AgentID:      "worker",
+		Title:        "Investigate disk",
+		Instructions: "Scan all disks",
+		Author:       "admin",
+	}, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRun, err := Claim(job, "builtin", now.Add(11*time.Second), nil)
+	if err != nil || oldRun.IssueID != injected.ID {
+		t.Fatalf("expected Claim on injected member, got %+v err=%v", oldRun, err)
+	}
+	oldRev := Issue(job, injected.ID).MemoryRevision
+
+	if err := SteerSquadStage(job, injected.ID, "Focus on nvme0 only", true, now.Add(12*time.Second), "admin"); err != nil {
+		t.Fatalf("SteerSquadStage preempt failed: %v", err)
+	}
+
+	target := Issue(job, injected.ID)
+	if target.Status != "todo" || target.MemoryRevision != oldRev+1 {
+		t.Fatalf("expected preempted target reset to todo with incremented MemoryRevision, got status=%s rev=%d (old=%d)", target.Status, target.MemoryRevision, oldRev)
+	}
+	for _, r := range job.Runs {
+		if r.ID == oldRun.ID && r.Status != "cancelled" {
+			t.Fatalf("expected old running run %s to be cancelled on preempt, got %s", oldRun.ID, r.Status)
+		}
+	}
+	// Late completion from preempted oldRun must be rejected
+	if err := CompleteSquad(job, oldRun.ID, "builtin", model.DiagnosisFinding{
+		Summary:        "stale result",
+		Memory:         "stale",
+		Report:         "stale",
+		WorkflowAction: "complete",
+	}, oldRev, now.Add(13*time.Second)); err == nil {
+		t.Fatal("expected late completion from preempted run to be rejected")
+	}
+}
+
+func TestResumeSquadWakesSuspendedMembersWithoutDuplicateLeader(t *testing.T) {
+	now := time.Now().UTC()
+	job := completedOrchestratedSquadForInvariantTest(t, now)
+
+	injected, err := InjectSquadStage(job, model.SquadInjectStageRequest{
+		AgentID:      "worker",
+		Title:        "Follow-up check",
+		Instructions: "Check osd.3",
+		Author:       "admin",
+	}, now.Add(10*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate root blocked while member was running -> member suspended, waiting leader remains todo
+	for idx := range job.Issues {
+		if job.Issues[idx].ID == injected.ID {
+			job.Issues[idx].Status = "in_progress"
+		}
+	}
+	suspendActiveMemberRunsOnRootBlocked(job, "", now.Add(11*time.Second))
+	job.Issues[0].Status = "blocked"
+	job.Issues[0].Phase = "human_input_required"
+
+	leaderCountBefore := 0
+	for _, iss := range job.Issues {
+		if iss.Kind == "squad_leader" {
+			leaderCountBefore++
+		}
+	}
+
+	if err := ResumeSquad(job, "Please continue verification", now.Add(12*time.Second), "admin"); err != nil {
+		t.Fatalf("ResumeSquad failed: %v", err)
+	}
+
+	leaderCountAfter := 0
+	for _, iss := range job.Issues {
+		if iss.Kind == "squad_leader" {
+			leaderCountAfter++
+		}
+	}
+	if leaderCountAfter != leaderCountBefore {
+		t.Fatalf("expected ResumeSquad not to spawn duplicate squad_leader (before=%d after=%d)", leaderCountBefore, leaderCountAfter)
+	}
+	member := Issue(job, injected.ID)
+	if member.Status != "todo" || member.Phase != "retry_queued" {
+		t.Fatalf("expected suspended member woken to todo/retry_queued, got %+v", member)
+	}
+
+	// Claim and complete woken member + waiting review leader without deadlock
+	runM, err := Claim(job, "builtin", now.Add(13*time.Second), nil)
+	if err != nil || runM.IssueID != injected.ID {
+		t.Fatalf("expected woken member claimed, got %+v err=%v", runM, err)
+	}
+	if err := CompleteSquad(job, runM.ID, "builtin", model.DiagnosisFinding{
+		Summary:        "member done",
+		Memory:         "member done",
+		Report:         "osd.3 verified",
+		WorkflowAction: "complete",
+	}, Issue(job, injected.ID).MemoryRevision, now.Add(14*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	runL, err := Claim(job, "builtin", now.Add(15*time.Second), nil)
+	if err != nil {
+		t.Fatalf("expected waiting review leader claimed: %v", err)
+	}
+	if err := CompleteSquad(job, runL.ID, "builtin", model.DiagnosisFinding{
+		Summary:        "delivered",
+		Memory:         "delivered",
+		Report:         "final resumed report",
+		WorkflowAction: "complete",
+		AcceptanceChecks: []model.SquadAcceptanceCheck{{
+			CriterionID:      "C1",
+			Status:           "passed",
+			Reason:           "verified after resume",
+			EvidenceIssueIDs: []string{injected.ID},
+		}},
+	}, Issue(job, runL.IssueID).MemoryRevision, now.Add(16*time.Second)); err != nil {
+		t.Fatalf("expected waiting leader completion to succeed without duplicate leader deadlock: %v", err)
+	}
+	if job.Issues[0].Status != "done" || job.Acceptance.Status != "passed" {
+		t.Fatalf("expected resumed squad delivered, got root=%s acc=%s", job.Issues[0].Status, job.Acceptance.Status)
+	}
+}
+
+func TestSteerInProgressLeaderDoesNotSpawnConcurrentLeader(t *testing.T) {
+	now := time.Now().UTC()
+	cfg := model.DiagnosisConfig{
+		SREAgentID: "leader",
+		Agents: []model.DiagnosisAgent{
+			{ID: "leader", Name: "Lead", Executor: "builtin", Instructions: "coordinate"},
+			{ID: "worker", Name: "Worker", Executor: "builtin", Instructions: "investigate"},
+		},
+		Squads: []model.AgentSquad{
+			{ID: "sq", Name: "Squad", LeaderAgentID: "leader", MemberIDs: []string{"leader", "worker"}},
+		},
+	}
+	job, err := NewSquadJob("admin", "Check failure", "Initial request", "sq", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runL, err := Claim(job, "builtin", now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leaderID := runL.IssueID
+
+	// Gentle steer on in_progress leader must not spawn a second leader
+	if err := SteerSquadStage(job, leaderID, "include timeout threshold", false, now.Add(time.Second), "admin"); err != nil {
+		t.Fatalf("gentle steer failed: %v", err)
+	}
+	leaderCount := 0
+	for _, iss := range job.Issues {
+		if iss.Kind == "squad_leader" {
+			leaderCount++
+		}
+	}
+	if leaderCount != 1 {
+		t.Fatalf("expected exactly 1 squad_leader after gentle steer, got %d", leaderCount)
+	}
+
+	// Preemptive steer on in_progress leader cancels its running run and re-queues without spawning a second leader
+	if err := SteerSquadStage(job, leaderID, "restart planning with new scope", true, now.Add(2*time.Second), "admin"); err != nil {
+		t.Fatalf("preempt steer failed: %v", err)
+	}
+	leaderCount = 0
+	for _, iss := range job.Issues {
+		if iss.Kind == "squad_leader" {
+			leaderCount++
+		}
+	}
+	if leaderCount != 1 {
+		t.Fatalf("expected exactly 1 squad_leader after preempt steer, got %d", leaderCount)
+	}
+	leader := Issue(job, leaderID)
+	if leader.Status != "todo" || leader.Phase != "retry_queued" {
+		t.Fatalf("expected preempted leader reset to todo/retry_queued, got %+v", leader)
+	}
+	if job.Runs[0].Status != "cancelled" {
+		t.Fatalf("expected preempted leader run cancelled, got %s", job.Runs[0].Status)
+	}
+}
+
+func TestMaintainSquadQueuesDetectsStalledAllTerminalJob(t *testing.T) {
+	now := time.Now().UTC()
+	job := completedOrchestratedSquadForInvariantTest(t, now)
+
+	// Simulate abnormal state where root=in_progress but all non-root stages are terminal (done/failed)
+	job.Issues[0].Status = "in_progress"
+	job.Issues[0].Phase = "waiting_members"
+	job.Acceptance.Status = "passed"
+	job.Issues[1].Status = "failed"
+
+	changed := MaintainSquadQueues(job, now.Add(time.Minute), func(model.DiagnosisAgent) string { return "offline" })
+	if !changed {
+		t.Fatal("expected MaintainSquadQueues to detect stalled all-terminal job")
+	}
+	if job.Issues[0].Status != "blocked" || job.Issues[0].Phase != "human_input_required" {
+		t.Fatalf("expected stalled job transitioned to blocked/human_input_required, got %+v", job.Issues[0])
+	}
+	if job.Acceptance.Status != "pending" {
+		t.Fatalf("expected acceptance reset from passed to pending on stalled transition, got %s", job.Acceptance.Status)
+	}
+}

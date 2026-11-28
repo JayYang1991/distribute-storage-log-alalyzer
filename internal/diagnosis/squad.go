@@ -1149,6 +1149,19 @@ func hasActiveSquadWork(j *model.DiagnosisJob, excludeIssueID string) bool {
 	return false
 }
 
+func cancelRunningIssueRuns(j *model.DiagnosisJob, issueID string, now time.Time) {
+	if j == nil {
+		return
+	}
+	for n := range j.Runs {
+		run := &j.Runs[n]
+		if run.IssueID == issueID && run.Status == "running" {
+			run.Status = "cancelled"
+			run.CompletedAt = now
+		}
+	}
+}
+
 func suspendActiveMemberRunsOnRootBlocked(j *model.DiagnosisJob, sourceIssueID string, now time.Time) {
 	if j == nil {
 		return
@@ -1203,6 +1216,7 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "resumed"
 	j.Issues[0].Error = ""
+	Reap(j, now)
 	resetPassedAcceptanceForReopenedSquad(j)
 	author := "admin"
 	if len(authors) > 0 && authors[0] != "" {
@@ -1228,7 +1242,60 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 			ArtifactIssueIDs: latestCompletedMemberArtifactIDs(j),
 		})
 	} else {
-		j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+		liveRunning := map[string]bool{}
+		for _, run := range j.Runs {
+			if run.Status == "running" {
+				liveRunning[run.IssueID] = true
+			}
+		}
+		wokeSuspendedMember := false
+		for n := range j.Issues {
+			k := &j.Issues[n]
+			if k.Kind == "squad_member" && (k.Status == "blocked" || (k.Status == "in_progress" && !liveRunning[k.ID])) {
+				k.Status = "todo"
+				k.Phase = "retry_queued"
+				k.Error = ""
+				k.Attempts = 0
+				k.QueuedAt = now
+				k.UnverifiedOperations = 0
+				invalidateSquadConsumers(j, k.ID, now)
+				wokeSuspendedMember = true
+				Event(j, k.ID, "squad.stage_retried", "恢复执行挂起的队员阶段: "+k.Title)
+			}
+		}
+		if wokeSuspendedMember {
+			for n := range j.Issues {
+				k := &j.Issues[n]
+				if k.Kind == "squad_member" && k.Phase == "dependency_failed" {
+					k.Status = "todo"
+					k.Phase = "queued"
+					k.Error = ""
+					k.QueuedAt = time.Time{}
+				}
+			}
+		}
+		hasMemberWork := false
+		var waitingLeader *model.DiagnosisIssue
+		for n := range j.Issues {
+			k := &j.Issues[n]
+			if k.Kind == "squad_member" && (k.Status == "todo" || k.Status == "in_progress") {
+				hasMemberWork = true
+			} else if k.Kind == "squad_leader" && k.Status == "todo" {
+				waitingLeader = k
+			}
+		}
+		if waitingLeader != nil && (hasMemberWork || waitingLeader.Phase == "waiting_members") {
+			waitingLeader.Question += fmt.Sprintf("\n\n【人工补充恢复指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+			if hasMemberWork {
+				waitingLeader.QueuedAt = time.Time{}
+				j.Issues[0].Phase = "waiting_members"
+			} else {
+				waitingLeader.QueuedAt = now
+			}
+			RefreshSquadReportHierarchy(j)
+		} else {
+			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "根据人工补充继续处理", Question: guidance, AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
+		}
 	}
 	Event(j, j.Issues[0].ID, "squad.resumed", guidance)
 	return nil
@@ -1501,6 +1568,29 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 			changed = true
 		}
 	}
+	if j.Issues[0].Status == "in_progress" {
+		hasNonRoot := false
+		hasActiveOrTodo := false
+		for n := range j.Issues {
+			s := &j.Issues[n]
+			if s.Kind == "root" {
+				continue
+			}
+			hasNonRoot = true
+			if s.Status == "in_progress" || s.Status == "todo" {
+				hasActiveOrTodo = true
+				break
+			}
+		}
+		if hasNonRoot && !hasActiveOrTodo {
+			j.Issues[0].Status = "blocked"
+			j.Issues[0].Phase = "human_input_required"
+			j.Issues[0].Error = "小队流程无可继续执行的阶段（所有子阶段均已终止），请重试或人工介入"
+			resetPassedAcceptanceForReopenedSquad(j)
+			Event(j, j.Issues[0].ID, "squad.stalled", j.Issues[0].Error)
+			changed = true
+		}
+	}
 	return changed
 }
 
@@ -1738,6 +1828,23 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 		}
 		if target.Kind == "squad_leader" && target.Status == "todo" {
 			target.Question += fmt.Sprintf("\n\n【人工专家补充追问/指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+		} else if target.Kind == "squad_leader" && target.Status == "in_progress" {
+			resetPassedAcceptanceForReopenedSquad(j)
+			if preempt {
+				target.Question += fmt.Sprintf("\n\n【人工专家抢占重跑纠偏命令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+				cancelRunningIssueRuns(j, target.ID, now)
+				target.Status = "todo"
+				target.Phase = "retry_queued"
+				target.Error = ""
+				target.Attempts = 0
+				target.QueuedAt = now
+				target.UnverifiedOperations = 0
+				target.MemoryRevision++
+				pauseRecovery(target, "preempted by human steer", now)
+				invalidateSquadConsumers(j, target.ID, now)
+			} else {
+				target.Question += fmt.Sprintf("\n\n【人工专家在航补充提示】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+			}
 		} else {
 			// 唤醒主任务并追加新一轮队长协调节点（或挂入已有的 waiting_members 队长）
 			if j.Issues[0].Status != "in_progress" {
@@ -1804,12 +1911,15 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 	case "in_progress":
 		if preempt {
 			target.Question += fmt.Sprintf("\n\n【人工专家抢占重跑纠偏命令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
+			cancelRunningIssueRuns(j, target.ID, now)
 			target.Status = "todo"
 			target.Phase = "retry_queued"
 			target.Error = ""
 			target.Attempts = 0
 			target.QueuedAt = now
 			target.UnverifiedOperations = 0
+			target.MemoryRevision++
+			pauseRecovery(target, "preempted by human steer", now)
 			invalidateSquadConsumers(j, target.ID, now)
 			RefreshSquadReportHierarchy(j)
 			j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
