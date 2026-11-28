@@ -95,13 +95,31 @@ function setupApp() {
   return { app: context.window.app, get };
 }
 
-(function run() {
+(async function run() {
   const { app, get } = setupApp();
   app.currentUser = { username: "admin", role: "admin" };
   app.clientUpgradeEligible = () => false;
   app.clientUpgradeDescription = () => "v1.1.6";
   app.getRuntimeGroups = rt => rt.groups || [];
   app.formatBytes = b => `${b}B`;
+
+  const apiCalls = [];
+  app.multiAgentRequest = async (endpoint, method, body) => {
+    apiCalls.push({ endpoint, method, body: body ? JSON.parse(JSON.stringify(body)) : null });
+    if (method === "GET") {
+      return {
+        id: "rt-node-1",
+        name: "storage-node-01",
+        online: true,
+        remote_config_policy: "safe_only",
+        executor: app.multiAgentRuntimes[0].agents[0]
+      };
+    }
+    if (method === "PATCH") {
+      return { status: "queued", request_id: "cfg-req-1" };
+    }
+    return {};
+  };
 
   app.multiAgentRuntimes = [
     {
@@ -169,6 +187,38 @@ function setupApp() {
   assert(bodyText.includes("OPENAI_API_KEY"), "expected env key rendered");
   assert(bodyText.includes("已脱敏"), "expected redacted mask rendered");
   assert(bodyText.includes("已配置 (•••••• 已脱敏)"), "expected inline API key status rendered");
+
+  // Verify edit mode under safe_only allows args/resume_args for command and preserves kept redacted env.
+  const agent = app.multiAgentRuntimes[0].agents[0];
+  app._executorDrawerState.editing = true;
+  app._executorEditDraft = app._buildExecutorEditDraft(agent, "safe_only");
+  app._executorEditDraft.name = "Python Analyzer Pro";
+  app._executorEditDraft.argsText = "--fast\n--deep";
+  app._executorEditDraft.resumeArgsText = "--resume\n{session_id}\n--compact";
+  app._executorEditDraft.disable_live_trace = true;
+  app._executorEditDraft.command = "/tmp/tampered"; // safe_only must omit command changes
+  app._executorEditDraft.envRows.push({ key: "NEW_MODE", value: "strict", redacted: false, mode: "set", isNew: true });
+
+  const built = app.buildRuntimeExecutorPatch(agent, app._executorEditDraft, "safe_only");
+  assert.strictEqual(built.isEmpty, false, "expected non-empty patch");
+  assert.strictEqual(built.patch.command, undefined, "safe_only must not include command in patch");
+  assert.strictEqual(JSON.stringify(built.patch.args), JSON.stringify(["--fast", "--deep"]));
+  assert.strictEqual(JSON.stringify(built.patch.resume_args), JSON.stringify(["--resume", "{session_id}", "--compact"]));
+  assert.strictEqual(built.patch.disable_live_trace, true);
+  assert.strictEqual(built.patch.env.set.OPENAI_API_KEY, undefined, "unchanged redacted key must not be overwritten");
+  assert.strictEqual(built.patch.env.set.NEW_MODE, "strict");
+
+  // Verify submit sends PATCH with base_config_hash.
+  await app.submitRuntimeExecutorEdit();
+  const patchCall = apiCalls.find(c => c.method === "PATCH");
+  assert(patchCall, "expected PATCH API call");
+  assert.strictEqual(patchCall.endpoint, "runtimes/rt-node-1/executors/py-analyzer");
+  assert.strictEqual(patchCall.body.base_config_hash, "abcd1234ef567890");
+  assert.strictEqual(JSON.stringify(patchCall.body.patch.args), JSON.stringify(["--fast", "--deep"]));
+  if (app._executorDrawerPollTimer) {
+    clearTimeout(app._executorDrawerPollTimer);
+    app._executorDrawerPollTimer = null;
+  }
 
   // Switch to legacy executor without config snapshot.
   app.selectRuntimeExecutorInDrawer("legacy-opencode");

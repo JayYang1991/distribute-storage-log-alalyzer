@@ -110,7 +110,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			permission = model.PermRuntimeManage
 		}
 		storageGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "storage" && r.Method == http.MethodGet
-		readOnly := (len(parts) == 1 || storageGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		executorGet := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "executors" && r.Method == http.MethodGet
+		readOnly := (len(parts) == 1 || storageGet || executorGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
 		upgrade := parts[0] == "runtimes" && len(parts) > 1 && parts[1] == "upgrade"
 		if (!readOnly && !u.HasPermission(permission)) || (upgrade && u.Role != "admin") {
 			http.Error(w, "无此配置的变更权限", http.StatusForbidden)
@@ -546,6 +547,10 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		s.handleRuntimeStorageClean(w, r, parts[1], u)
 		return
 	}
+	if len(parts) == 4 && parts[0] == "runtimes" && parts[2] == "executors" {
+		s.handleRuntimeExecutorConfig(w, r, parts[1], parts[3], u)
+		return
+	}
 
 	if parts[0] == "config" && len(parts) == 2 && parts[1] == "skill-design" {
 		s.handleSkillDesign(w, r, u)
@@ -640,6 +645,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		now := time.Now().UTC()
 		for i := range runtimes {
 			runtimes[i].Online = !runtimes[i].LastSeen.IsZero() && now.Sub(runtimes[i].LastSeen) <= 90*time.Second
+			runtimes[i] = sanitizeRuntimeForAdmin(runtimes[i])
 		}
 		s.decorateClientVersions(runtimes)
 		diagnosisJSON(w, 200, runtimes)
@@ -741,6 +747,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 					return
 				}
 				rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
+				rt = sanitizeRuntimeForAdmin(rt)
 				s.decorateClientVersions([]model.DiagnosisRuntime{rt})
 				diagnosisJSON(w, 200, rt)
 				return
@@ -877,6 +884,324 @@ func (s *Server) handleCleanReport(w http.ResponseWriter, r *http.Request, rt mo
 	latest.CleanRequest = nil
 	if report.Storage != nil {
 		latest.Storage = report.Storage
+	}
+	latest.LastSeen = time.Now().UTC()
+	if err := s.store.SaveDiagnosisRuntime(latest); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	diagnosisJSON(w, 200, map[string]interface{}{"status": "ok"})
+}
+
+func isSensitiveManagerEnvKey(key string) bool {
+	upper := strings.ToUpper(strings.TrimSpace(key))
+	for _, marker := range []string{"KEY", "TOKEN", "SECRET", "PASS", "PWD", "AUTH", "CRED", "COOKIE", "PRIVATE"} {
+		if strings.Contains(upper, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func isDangerousManagerEnvKey(key string) bool {
+	switch strings.ToUpper(strings.TrimSpace(key)) {
+	case "PATH", "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+		"BASH_ENV", "ENV", "NODE_OPTIONS", "PYTHONSTARTUP", "PYTHONPATH", "PERL5OPT", "RUBYOPT", "GCONV_PATH", "IFS":
+		return true
+	default:
+		return false
+	}
+}
+
+func isGenericShellExecutableName(cmd string) bool {
+	trimmed := strings.TrimSpace(cmd)
+	if trimmed == "" {
+		return false
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	if idx := strings.LastIndexByte(normalized, '/'); idx >= 0 {
+		normalized = normalized[idx+1:]
+	}
+	switch strings.ToLower(normalized) {
+	case "sh", "bash", "zsh", "dash", "ash", "fish", "ksh", "csh", "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe":
+		return true
+	default:
+		return false
+	}
+}
+
+func sanitizeRuntimeForAdmin(rt model.DiagnosisRuntime) model.DiagnosisRuntime {
+	if rt.ConfigUpdateRequest == nil {
+		return rt
+	}
+	reqCopy := *rt.ConfigUpdateRequest
+	reqCopy.Patch.APIKey = nil
+	if reqCopy.Patch.Env != nil {
+		envCopy := model.ExecutorEnvPatch{}
+		if len(reqCopy.Patch.Env.Delete) > 0 {
+			envCopy.Delete = append([]string(nil), reqCopy.Patch.Env.Delete...)
+		}
+		if len(reqCopy.Patch.Env.Set) > 0 {
+			envCopy.Set = make(map[string]string, len(reqCopy.Patch.Env.Set))
+			for k, v := range reqCopy.Patch.Env.Set {
+				if isSensitiveManagerEnvKey(k) {
+					envCopy.Set[k] = "[REDACTED]"
+				} else {
+					envCopy.Set[k] = v
+				}
+			}
+		}
+		reqCopy.Patch.Env = &envCopy
+	}
+	rt.ConfigUpdateRequest = &reqCopy
+	return rt
+}
+
+func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
+	var fields []string
+	if p.Name != nil {
+		fields = append(fields, "name")
+	}
+	if p.Command != nil {
+		fields = append(fields, "command")
+	}
+	if p.InputMode != nil {
+		fields = append(fields, "input_mode")
+	}
+	if p.Args != nil {
+		fields = append(fields, "args")
+	}
+	if p.ResumeArgs != nil {
+		fields = append(fields, "resume_args")
+	}
+	if p.Env != nil {
+		fields = append(fields, "env")
+	}
+	if p.Model != nil {
+		fields = append(fields, "model")
+	}
+	if p.BaseURL != nil {
+		fields = append(fields, "base_url")
+	}
+	if p.MaxTokens != nil {
+		fields = append(fields, "max_tokens")
+	}
+	if p.APIKey != nil {
+		fields = append(fields, "api_key")
+	}
+	if p.ClearAPIKey != nil && *p.ClearAPIKey {
+		fields = append(fields, "clear_api_key")
+	}
+	if p.APIKeyEnv != nil {
+		fields = append(fields, "api_key_env")
+	}
+	if p.ForwardOnly != nil {
+		fields = append(fields, "forward_only")
+	}
+	if p.DisableLiveTrace != nil {
+		fields = append(fields, "disable_live_trace")
+	}
+	return fields
+}
+
+func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Request, runtimeID, executorID string, u *model.User) {
+	if r.Method != http.MethodGet && r.Method != http.MethodPatch {
+		w.Header().Set("Allow", http.MethodGet+", "+http.MethodPatch)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	if r.Method == http.MethodGet {
+		s.diagnosisMu.Lock()
+		defer s.diagnosisMu.Unlock()
+
+		rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+		if err != nil {
+			http.NotFound(w, r)
+			return
+		}
+		now := time.Now().UTC()
+		rt.Online = !rt.LastSeen.IsZero() && now.Sub(rt.LastSeen) <= 90*time.Second
+		rt = sanitizeRuntimeForAdmin(rt)
+
+		var target *model.DiagnosisCapability
+		for i := range rt.Agents {
+			if rt.Agents[i].ID == executorID {
+				capCopy := rt.Agents[i]
+				target = &capCopy
+				break
+			}
+		}
+		if target == nil {
+			http.Error(w, "未找到指定执行器: "+executorID, http.StatusNotFound)
+			return
+		}
+		policy := strings.TrimSpace(rt.RemoteConfigPolicy)
+		if policy == "" && target.Config != nil {
+			policy = target.Config.RemoteConfigPolicy
+		}
+		if policy == "" {
+			policy = "safe_only"
+		}
+		diagnosisJSON(w, 200, map[string]interface{}{
+			"id":                    rt.ID,
+			"name":                  rt.Name,
+			"online":                rt.Online,
+			"remote_config_policy":  policy,
+			"executor":              target,
+			"config_update_request": rt.ConfigUpdateRequest,
+			"config_update_result":  rt.ConfigUpdateResult,
+		})
+		return
+	}
+
+	var body struct {
+		BaseConfigHash string                           `json:"base_config_hash"`
+		Patch          model.RuntimeExecutorConfigPatch `json:"patch"`
+	}
+	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	rt.Online = !rt.LastSeen.IsZero() && now.Sub(rt.LastSeen) <= 90*time.Second
+	if !rt.Online {
+		http.Error(w, "运行环境离线，无法下发配置更新指令", http.StatusBadRequest)
+		return
+	}
+
+	var target *model.DiagnosisCapability
+	for i := range rt.Agents {
+		if rt.Agents[i].ID == executorID {
+			capCopy := rt.Agents[i]
+			target = &capCopy
+			break
+		}
+	}
+	if target == nil {
+		http.Error(w, "未找到指定执行器: "+executorID, http.StatusNotFound)
+		return
+	}
+
+	policy := strings.ToLower(strings.TrimSpace(rt.RemoteConfigPolicy))
+	if policy == "" && target.Config != nil {
+		policy = strings.ToLower(strings.TrimSpace(target.Config.RemoteConfigPolicy))
+	}
+	if policy == "" {
+		policy = "safe_only"
+	}
+	if policy == "disabled" {
+		http.Error(w, "该节点已禁用远程配置修改 (remote_config_policy=disabled)", http.StatusForbidden)
+		return
+	}
+
+	if body.BaseConfigHash != "" && target.Config != nil && target.Config.ConfigHash != "" && body.BaseConfigHash != target.Config.ConfigHash {
+		http.Error(w, "执行器配置已被修改 (config_hash 冲突)，请刷新最新配置后重试", http.StatusConflict)
+		return
+	}
+
+	if (body.Patch.Args != nil || body.Patch.ResumeArgs != nil) && target.Kind != "command" {
+		http.Error(w, fmt.Sprintf("执行器类型 %q 使用内置固定协议参数，不支持自定义 args 或 resume_args", target.Kind), http.StatusBadRequest)
+		return
+	}
+	if body.Patch.Name != nil && strings.TrimSpace(*body.Patch.Name) == "" {
+		http.Error(w, "执行器名称不能为空", http.StatusBadRequest)
+		return
+	}
+	if body.Patch.MaxTokens != nil && *body.Patch.MaxTokens < 0 {
+		http.Error(w, "max_tokens 不能为负数", http.StatusBadRequest)
+		return
+	}
+
+	if policy == "safe_only" {
+		currentCmd := ""
+		if target.Config != nil {
+			currentCmd = strings.TrimSpace(target.Config.Command)
+		}
+		if body.Patch.Command != nil && strings.TrimSpace(*body.Patch.Command) != currentCmd {
+			http.Error(w, "安全策略 safe_only 不允许远程修改 command 可执行文件路径", http.StatusForbidden)
+			return
+		}
+		if (body.Patch.Args != nil || body.Patch.ResumeArgs != nil) && target.Kind == "command" {
+			effCmd := currentCmd
+			if effCmd == "" {
+				effCmd = target.Kind
+			}
+			if isGenericShellExecutableName(effCmd) {
+				http.Error(w, fmt.Sprintf("安全策略 safe_only 禁止远程修改通用 Shell (%s) 执行器的启动参数", effCmd), http.StatusForbidden)
+				return
+			}
+		}
+		if body.Patch.Env != nil {
+			for k := range body.Patch.Env.Set {
+				if isDangerousManagerEnvKey(k) {
+					http.Error(w, "安全策略 safe_only 禁止修改受保护的环境变量: "+k, http.StatusForbidden)
+					return
+				}
+			}
+			for _, k := range body.Patch.Env.Delete {
+				if isDangerousManagerEnvKey(k) {
+					http.Error(w, "安全策略 safe_only 禁止删除受保护的环境变量: "+k, http.StatusForbidden)
+					return
+				}
+			}
+		}
+	}
+
+	updateReq := model.RuntimeConfigUpdateRequest{
+		RequestID:      diagnosis.ID("cfg-"),
+		ExecutorID:     executorID,
+		BaseConfigHash: strings.TrimSpace(body.BaseConfigHash),
+		Patch:          body.Patch,
+		RequestedBy:    u.Username,
+		CreatedAt:      now,
+	}
+	rt.ConfigUpdateRequest = &updateReq
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+
+	changedFields := strings.Join(changedPatchFields(body.Patch), ",")
+	if changedFields == "" {
+		changedFields = "none"
+	}
+	s.RecordAuditLog(r, u, "diagnosis", "update_runtime_executor", rt.ID+"/"+executorID, "运行环境执行器配置", fmt.Sprintf("下发执行器配置更新: runtime=%s, executor=%s, fields=[%s]", rt.Name, executorID, changedFields), "success", "", 0)
+
+	sanitized := sanitizeRuntimeForAdmin(rt)
+	diagnosisJSON(w, 200, map[string]interface{}{
+		"status":                "queued",
+		"request_id":            updateReq.RequestID,
+		"config_update_request": sanitized.ConfigUpdateRequest,
+	})
+}
+
+func (s *Server) handleConfigUpdateReport(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	var report model.RuntimeConfigUpdateResult
+	if err := diagnosisDecode(w, r, &report); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	latest, err := s.store.GetDiagnosisRuntime(rt.ID)
+	if err != nil {
+		latest = rt
+	}
+	latest.ConfigUpdateResult = &report
+	latest.ConfigUpdateRequest = nil
+	if len(report.Agents) > 0 {
+		latest.Agents = report.Agents
 	}
 	latest.LastSeen = time.Now().UTC()
 	if err := s.store.SaveDiagnosisRuntime(latest); err != nil {
@@ -1232,10 +1557,17 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.handleCleanReport(w, r, rt)
 		return
 	}
+	if parts[0] == "config-report" && r.Method == http.MethodPost {
+		s.handleConfigUpdateReport(w, r, rt)
+		return
+	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
 		if rt.CleanRequest != nil {
 			w.Header().Set("X-Has-Clean-Request", "true")
+		}
+		if rt.ConfigUpdateRequest != nil {
+			w.Header().Set("X-Has-Config-Update", "true")
 		}
 		waitMs := 0
 		if v := r.Header.Get("X-Wait-MS"); v != "" {

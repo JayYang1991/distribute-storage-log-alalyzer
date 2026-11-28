@@ -8760,6 +8760,30 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 }
 
+.ma-drawer-field-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ma-drawer-diff-box {
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.08);
+  border-radius: 6px;
+  padding: 10px 12px;
+  font-size: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ma-drawer-env-edit-row {
+  display: grid;
+  grid-template-columns: 1fr 1.2fr auto;
+  gap: 6px;
+  align-items: center;
+}
+
 /* 打印与导出 PDF 专属排版样式 */
 @media print {
   .sidebar,

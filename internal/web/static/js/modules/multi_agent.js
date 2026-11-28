@@ -7821,13 +7821,20 @@
       this._executorDrawerState = {
         runtimeId: runtimeID,
         executorId: chosenID,
-        editing: false
+        editing: false,
+        showDiffPreview: false
       };
+      this._executorEditDraft = null;
+      this._executorDrawerStatusText = "";
+      this._executorDrawerStatusTone = "";
       this.renderRuntimeExecutorDrawer();
       const backdrop = el("ma-executor-drawer-backdrop");
       if (backdrop) {
         backdrop.style.display = "flex";
         backdrop.hidden = false;
+      }
+      if (chosenID && typeof this.multiAgentRequest === "function") {
+        this.refreshRuntimeExecutorDrawer();
       }
     },
 
@@ -7845,9 +7852,301 @@
 
     selectRuntimeExecutorInDrawer(executorID) {
       if (!this._executorDrawerState) return;
+      if (this._executorDrawerPollTimer) {
+        clearTimeout(this._executorDrawerPollTimer);
+        this._executorDrawerPollTimer = null;
+      }
       this._executorDrawerState.executorId = executorID;
       this._executorDrawerState.editing = false;
+      this._executorDrawerState.showDiffPreview = false;
+      this._executorEditDraft = null;
+      this._executorDrawerStatusText = "";
       this.renderRuntimeExecutorDrawer();
+      if (executorID && typeof this.multiAgentRequest === "function") {
+        this.refreshRuntimeExecutorDrawer();
+      }
+    },
+
+    _setExecutorDrawerStatus(message, tone) {
+      this._executorDrawerStatusText = message || "";
+      this._executorDrawerStatusTone = tone || "";
+      const statusEl = el("ma-executor-drawer-status");
+      if (statusEl) {
+        statusEl.textContent = this._executorDrawerStatusText;
+        if (tone === "error") statusEl.style.color = "var(--danger, #ef4444)";
+        else if (tone === "success") statusEl.style.color = "var(--success, #10b981)";
+        else if (tone === "warning") statusEl.style.color = "var(--warning, #f59e0b)";
+        else statusEl.style.color = "var(--text-dim)";
+      }
+    },
+
+    async refreshRuntimeExecutorDrawer() {
+      const state = this._executorDrawerState;
+      if (!state || !state.runtimeId || !state.executorId || typeof this.multiAgentRequest !== "function") return;
+      try {
+        const data = await this.multiAgentRequest(
+          `runtimes/${encodeURIComponent(state.runtimeId)}/executors/${encodeURIComponent(state.executorId)}`,
+          "GET"
+        );
+        if (!data || !this._executorDrawerState) return;
+        const runtime = (this.multiAgentRuntimes || []).find(r => r.id === state.runtimeId);
+        if (runtime) {
+          runtime.online = data.online;
+          if (data.remote_config_policy) runtime.remote_config_policy = data.remote_config_policy;
+          runtime.config_update_request = data.config_update_request || null;
+          runtime.config_update_result = data.config_update_result || null;
+          if (data.executor && Array.isArray(runtime.agents)) {
+            const idx = runtime.agents.findIndex(a => a.id === data.executor.id);
+            if (idx >= 0) runtime.agents[idx] = data.executor;
+            else runtime.agents.push(data.executor);
+          }
+        }
+        if (data.config_update_request && data.config_update_request.executor_id === state.executorId) {
+          this._setExecutorDrawerStatus(`⏳ 配置变更待节点同步 (${data.config_update_request.request_id})...`, "warning");
+        } else if (data.config_update_result && data.config_update_result.executor_id === state.executorId && data.config_update_result.status === "failed") {
+          this._setExecutorDrawerStatus(`❌ 最近一次配置更新失败: ${data.config_update_result.message || "未知错误"}`, "error");
+        }
+        if (!state.editing) {
+          this.renderRuntimeExecutorDrawer();
+        }
+      } catch (_) {
+        // Keep cached view intact when background refresh fails.
+      }
+    },
+
+    _buildExecutorEditDraft(agent, policy) {
+      const cfg = agent.config || {};
+      const envEntries = Array.isArray(cfg.env) ? cfg.env : [];
+      return {
+        name: agent.name || agent.id || "",
+        disable_live_trace: Boolean(cfg.disable_live_trace),
+        forward_only: Boolean(cfg.forward_only),
+        model: cfg.model?.model || "",
+        base_url: cfg.model?.base_url || "",
+        max_tokens: cfg.model?.max_tokens ? String(cfg.model.max_tokens) : "",
+        api_key_env: cfg.api_key_env || "",
+        new_api_key: "",
+        clear_api_key: false,
+        command: cfg.command || "",
+        input_mode: cfg.input_mode || "",
+        argsText: Array.isArray(cfg.args) ? cfg.args.join("\n") : "",
+        resumeArgsText: Array.isArray(cfg.resume_args) ? cfg.resume_args.join("\n") : "",
+        policy: policy || cfg.remote_config_policy || "safe_only",
+        envRows: envEntries.map(entry => ({
+          key: entry.key,
+          value: entry.redacted ? "" : (entry.value || ""),
+          redacted: Boolean(entry.redacted),
+          mode: entry.redacted ? "keep" : "set",
+          isNew: false
+        }))
+      };
+    },
+
+    buildRuntimeExecutorPatch(agent, draft, policy) {
+      const cfg = agent?.config || {};
+      const patch = {};
+      const diffLines = [];
+      const effectivePolicy = String(policy || cfg.remote_config_policy || "safe_only").toLowerCase();
+
+      const nextName = String(draft.name || "").trim();
+      if (nextName && nextName !== (agent.name || agent.id)) {
+        patch.name = nextName;
+        diffLines.push(`名称: "${agent.name || agent.id}" -> "${nextName}"`);
+      }
+
+      if (Boolean(draft.disable_live_trace) !== Boolean(cfg.disable_live_trace)) {
+        patch.disable_live_trace = Boolean(draft.disable_live_trace);
+        diffLines.push(`实时过程追踪: ${cfg.disable_live_trace ? "关闭" : "开启"} -> ${draft.disable_live_trace ? "关闭" : "开启"}`);
+      }
+
+      if (agent.kind === "api" && Boolean(draft.forward_only) !== Boolean(cfg.forward_only)) {
+        patch.forward_only = Boolean(draft.forward_only);
+        diffLines.push(`仅模型透传: ${Boolean(cfg.forward_only)} -> ${Boolean(draft.forward_only)}`);
+      }
+
+      const nextModel = String(draft.model || "").trim();
+      if (nextModel !== (cfg.model?.model || "")) {
+        patch.model = nextModel;
+        diffLines.push(`Model: "${cfg.model?.model || "未设置"}" -> "${nextModel || "清空"}"`);
+      }
+
+      const nextBaseURL = String(draft.base_url || "").trim();
+      if (nextBaseURL !== (cfg.model?.base_url || "")) {
+        patch.base_url = nextBaseURL;
+        diffLines.push(`Base URL: "${cfg.model?.base_url || "未设置"}" -> "${nextBaseURL || "清空"}"`);
+      }
+
+      const origMaxTokens = cfg.model?.max_tokens ? String(cfg.model.max_tokens) : "";
+      const nextMaxTokensStr = String(draft.max_tokens || "").trim();
+      if (nextMaxTokensStr !== origMaxTokens) {
+        const parsed = nextMaxTokensStr === "" ? 0 : parseInt(nextMaxTokensStr, 10);
+        if (Number.isNaN(parsed) || parsed < 0) {
+          throw new Error("Max Tokens 必须为非负整数");
+        }
+        patch.max_tokens = parsed;
+        diffLines.push(`Max Tokens: ${origMaxTokens || "默认"} -> ${parsed || "默认"}`);
+      }
+
+      const nextApiKeyEnv = String(draft.api_key_env || "").trim();
+      if (nextApiKeyEnv !== (cfg.api_key_env || "")) {
+        patch.api_key_env = nextApiKeyEnv;
+        diffLines.push(`API Key Env: "${cfg.api_key_env || "无"}" -> "${nextApiKeyEnv || "清空"}"`);
+      }
+
+      if (draft.clear_api_key) {
+        patch.clear_api_key = true;
+        diffLines.push("内联 API Key: 清除已配置密钥");
+      } else if (String(draft.new_api_key || "").trim() !== "") {
+        patch.api_key = String(draft.new_api_key).trim();
+        diffLines.push("内联 API Key: 更新为新密钥 (••••••)");
+      }
+
+      if (agent.kind !== "api") {
+        const nextCmd = String(draft.command || "").trim();
+        if (effectivePolicy === "full" && nextCmd !== (cfg.command || "")) {
+          patch.command = nextCmd;
+          diffLines.push(`command: "${cfg.command || ""}" -> "${nextCmd}"`);
+        }
+        const nextInputMode = String(draft.input_mode || "").trim();
+        if (nextInputMode !== (cfg.input_mode || "")) {
+          patch.input_mode = nextInputMode;
+          diffLines.push(`input_mode: "${cfg.input_mode || "默认"}" -> "${nextInputMode || "默认"}"`);
+        }
+      }
+
+      if (agent.kind === "command") {
+        const parseLines = raw => String(raw || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+        const origArgs = Array.isArray(cfg.args) ? cfg.args : [];
+        const nextArgs = parseLines(draft.argsText);
+        if (JSON.stringify(origArgs) !== JSON.stringify(nextArgs)) {
+          patch.args = nextArgs;
+          diffLines.push(`args: [${origArgs.join(" ")}] -> [${nextArgs.join(" ")}]`);
+        }
+        const origResume = Array.isArray(cfg.resume_args) ? cfg.resume_args : [];
+        const nextResume = parseLines(draft.resumeArgsText);
+        if (JSON.stringify(origResume) !== JSON.stringify(nextResume)) {
+          patch.resume_args = nextResume;
+          diffLines.push(`resume_args: [${origResume.join(" ")}] -> [${nextResume.join(" ")}]`);
+        }
+      }
+
+      const origEnvMap = new Map();
+      (Array.isArray(cfg.env) ? cfg.env : []).forEach(e => origEnvMap.set(e.key, e));
+      const envSet = {};
+      const envDelete = [];
+      (draft.envRows || []).forEach(row => {
+        const key = String(row.key || "").trim();
+        if (!key) return;
+        if (row.mode === "delete") {
+          if (origEnvMap.has(key)) {
+            envDelete.push(key);
+            diffLines.push(`ENV 删除: ${key}`);
+          }
+          return;
+        }
+        if (row.redacted && row.mode === "keep") {
+          return;
+        }
+        const orig = origEnvMap.get(key);
+        const nextVal = String(row.value ?? "");
+        if (!orig || orig.redacted || nextVal !== (orig.value || "")) {
+          envSet[key] = nextVal;
+          const displayVal = /(KEY|TOKEN|SECRET|PASS|PWD|AUTH|CRED|COOKIE|PRIVATE)/i.test(key) ? "••••••" : nextVal;
+          diffLines.push(`ENV 设置: ${key}=${displayVal}`);
+        }
+      });
+      if (Object.keys(envSet).length > 0 || envDelete.length > 0) {
+        patch.env = {};
+        if (Object.keys(envSet).length > 0) patch.env.set = envSet;
+        if (envDelete.length > 0) patch.env.delete = envDelete;
+      }
+
+      return { patch, diffLines, isEmpty: diffLines.length === 0 };
+    },
+
+    async submitRuntimeExecutorEdit() {
+      const state = this._executorDrawerState;
+      const draft = this._executorEditDraft;
+      if (!state || !draft) return;
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === state.runtimeId);
+      const agent = (runtime?.agents || []).find(a => a.id === state.executorId);
+      if (!runtime || !agent || !agent.config) return;
+      const policy = agent.config.remote_config_policy || runtime.remote_config_policy || "safe_only";
+
+      let built;
+      try {
+        built = this.buildRuntimeExecutorPatch(agent, draft, policy);
+      } catch (err) {
+        this._setExecutorDrawerStatus(`校验失败: ${err.message}`, "error");
+        return;
+      }
+      if (built.isEmpty) {
+        this._setExecutorDrawerStatus("未检测到任何配置变更。", "warning");
+        return;
+      }
+
+      try {
+        const resp = await this.multiAgentRequest(
+          `runtimes/${encodeURIComponent(runtime.id)}/executors/${encodeURIComponent(agent.id)}`,
+          "PATCH",
+          {
+            base_config_hash: agent.config.config_hash || "",
+            patch: built.patch
+          }
+        );
+        state.editing = false;
+        state.showDiffPreview = false;
+        this._executorEditDraft = null;
+        const reqID = resp?.request_id || "";
+        this._setExecutorDrawerStatus(`⏳ 已下发修改请求 ${reqID}，正在等待客户端热更新...`, "warning");
+        this.renderRuntimeExecutorDrawer();
+        if (reqID) {
+          this.pollRuntimeExecutorUpdate(runtime.id, agent.id, reqID, 0);
+        }
+      } catch (err) {
+        this._setExecutorDrawerStatus(`提交失败: ${err.message}`, "error");
+      }
+    },
+
+    pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt) {
+      if (this._executorDrawerPollTimer) {
+        clearTimeout(this._executorDrawerPollTimer);
+        this._executorDrawerPollTimer = null;
+      }
+      if (attempt >= 12 || !this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID) {
+        return;
+      }
+      this._executorDrawerPollTimer = setTimeout(async () => {
+        try {
+          const data = await this.multiAgentRequest(
+            `runtimes/${encodeURIComponent(runtimeID)}/executors/${encodeURIComponent(executorID)}`,
+            "GET"
+          );
+          if (data?.config_update_result?.request_id === requestID) {
+            const res = data.config_update_result;
+            if (res.status === "applied") {
+              this._setExecutorDrawerStatus(`✅ 配置已热更新并写入客户端 (${res.message || "applied"})`, "success");
+              if (typeof this.loadMultiAgentRuntimes === "function") {
+                await this.loadMultiAgentRuntimes();
+              } else {
+                const rt = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+                if (rt && data.executor) {
+                  const idx = (rt.agents || []).findIndex(a => a.id === data.executor.id);
+                  if (idx >= 0) rt.agents[idx] = data.executor;
+                }
+              }
+              this.renderRuntimeExecutorDrawer();
+              return;
+            }
+            this._setExecutorDrawerStatus(`❌ 客户端应用失败: ${res.message || "unknown error"}`, "error");
+            this.renderRuntimeExecutorDrawer();
+            return;
+          }
+        } catch (_) {
+          // Ignore transient poll error and keep polling within budget.
+        }
+        this.pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt + 1);
+      }, 1500);
     },
 
     _makeDrawerKV(label, value) {
@@ -7913,7 +8212,54 @@
       }
 
       const actionsEl = el("ma-executor-drawer-actions");
-      if (actionsEl) actionsEl.replaceChildren();
+      const seenAt = runtime?.last_seen ? new Date(runtime.last_seen).getTime() : 0;
+      const isOnline = typeof runtime?.online === "boolean" ? runtime.online : (seenAt > 0 && Math.abs(Date.now() - seenAt) < 90000);
+      const isAdmin = this.currentUser?.role === "admin" || Boolean(this.hasPermission?.("runtime:manage"));
+      if (actionsEl) {
+        actionsEl.replaceChildren();
+        if (runtime && agent) {
+          if (!state.editing && typeof this.multiAgentRequest === "function") {
+            const refreshBtn = button("🔄 刷新", () => this.refreshRuntimeExecutorDrawer());
+            refreshBtn.className = "btn btn-secondary btn-xs";
+            actionsEl.append(refreshBtn);
+          }
+          if (isAdmin) {
+            if (!state.editing) {
+              const editBtn = button("✏️ 编辑配置", () => {
+                state.editing = true;
+                state.showDiffPreview = false;
+                this._executorEditDraft = this._buildExecutorEditDraft(agent, policy);
+                this._setExecutorDrawerStatus("", "");
+                this.renderRuntimeExecutorDrawer();
+              });
+              editBtn.id = "ma-executor-drawer-edit-btn";
+              editBtn.className = "btn btn-primary btn-xs";
+              if (!agent.config) {
+                editBtn.disabled = true;
+                editBtn.title = "客户端版本暂未上报配置快照";
+              } else if (!isOnline) {
+                editBtn.disabled = true;
+                editBtn.title = "节点当前离线，暂无法下发远程配置修改";
+              } else if (String(policy).toLowerCase() === "disabled") {
+                editBtn.disabled = true;
+                editBtn.title = "节点策略为 disabled，禁止远程修改配置";
+              }
+              actionsEl.append(editBtn);
+            } else {
+              const cancelBtn = button("取消编辑", () => {
+                state.editing = false;
+                state.showDiffPreview = false;
+                this._executorEditDraft = null;
+                this._setExecutorDrawerStatus("", "");
+                this.renderRuntimeExecutorDrawer();
+              });
+              cancelBtn.className = "btn btn-secondary btn-xs";
+              actionsEl.append(cancelBtn);
+            }
+          }
+        }
+      }
+      this._setExecutorDrawerStatus(this._executorDrawerStatusText, this._executorDrawerStatusTone);
 
       body.replaceChildren();
       if (!runtime) {
@@ -7922,6 +8268,11 @@
       }
       if (!agent) {
         body.append(text("p", "该执行环境尚未上报任何执行器能力。"));
+        return;
+      }
+
+      if (state.editing && this._executorEditDraft) {
+        this._renderRuntimeExecutorEditForm(body, runtime, agent, policy);
         return;
       }
 
@@ -8054,6 +8405,307 @@
         envSec.append(table);
       }
       body.append(envSec);
+    },
+
+    _renderRuntimeExecutorEditForm(body, runtime, agent, policy) {
+      const draft = this._executorEditDraft;
+      const state = this._executorDrawerState;
+      const effectivePolicy = String(policy || "safe_only").toLowerCase();
+
+      const infoNote = document.createElement("div");
+      infoNote.className = "ma-drawer-section";
+      infoNote.textContent = "编辑提交后将通过心跳下发至宿主机 agent-cli，校验通过后原子写入 config.json 并内存热更新；运行中的任务继续沿用旧配置。";
+      body.append(infoNote);
+
+      const makeInputField = (labelText, value, opts = {}) => {
+        const wrap = document.createElement("div");
+        wrap.className = "ma-drawer-field-row";
+        const lbl = document.createElement("label");
+        lbl.className = "ma-drawer-kv-label";
+        lbl.textContent = labelText;
+        const input = document.createElement(opts.textarea ? "textarea" : "input");
+        if (!opts.textarea) input.type = opts.type || "text";
+        else input.rows = opts.rows || 3;
+        input.className = "form-control";
+        input.value = value || "";
+        if (opts.placeholder) input.placeholder = opts.placeholder;
+        if (opts.disabled) input.disabled = true;
+        if (opts.id) input.id = opts.id;
+        input.oninput = () => opts.onChange(input.value);
+        wrap.append(lbl, input);
+        return wrap;
+      };
+
+      const makeToggle = (labelText, checked, onChange, id) => {
+        const lbl = document.createElement("label");
+        lbl.style.cssText = "display: flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer;";
+        const cb = document.createElement("input");
+        cb.type = "checkbox";
+        cb.checked = Boolean(checked);
+        if (id) cb.id = id;
+        cb.onchange = () => onChange(cb.checked);
+        const span = document.createElement("span");
+        span.textContent = labelText;
+        lbl.append(cb, span);
+        return lbl;
+      };
+
+      // 1. 基础与开关
+      const basicSec = document.createElement("div");
+      basicSec.className = "ma-drawer-section";
+      const basicTitle = document.createElement("h4");
+      basicTitle.className = "ma-drawer-section-title";
+      basicTitle.textContent = "基础信息与行为开关";
+      basicSec.append(
+        basicTitle,
+        makeInputField("显示名称 (name)", draft.name, {
+          id: "ma-exec-edit-name",
+          onChange: v => { draft.name = v; }
+        }),
+        makeToggle("关闭实时过程流 (disable_live_trace，保持仅结果模式)", draft.disable_live_trace, v => {
+          draft.disable_live_trace = v;
+        }, "ma-exec-edit-disable-live-trace")
+      );
+      if (agent.kind === "api") {
+        basicSec.append(makeToggle("仅模型透传 (forward_only)", draft.forward_only, v => {
+          draft.forward_only = v;
+        }, "ma-exec-edit-forward-only"));
+      }
+      body.append(basicSec);
+
+      // 2. 模型与凭证
+      const modelSec = document.createElement("div");
+      modelSec.className = "ma-drawer-section";
+      const modelTitle = document.createElement("h4");
+      modelTitle.className = "ma-drawer-section-title";
+      modelTitle.textContent = "模型与凭证配置";
+      modelSec.append(
+        modelTitle,
+        makeInputField("模型名称 (model)", draft.model, {
+          id: "ma-exec-edit-model",
+          onChange: v => { draft.model = v; }
+        }),
+        makeInputField("Base URL", draft.base_url, {
+          id: "ma-exec-edit-baseurl",
+          onChange: v => { draft.base_url = v; }
+        }),
+        makeInputField("Max Tokens (留空或 0 为默认)", draft.max_tokens, {
+          id: "ma-exec-edit-maxtokens",
+          onChange: v => { draft.max_tokens = v; }
+        }),
+        makeInputField("API Key 环境变量名 (api_key_env)", draft.api_key_env, {
+          id: "ma-exec-edit-apikeyenv",
+          onChange: v => { draft.api_key_env = v; }
+        }),
+        makeInputField("更新内联 API Key (只写不读，留空保持不变)", draft.new_api_key, {
+          id: "ma-exec-edit-apikey",
+          type: "password",
+          placeholder: agent.config?.model?.has_api_key ? "当前已配置密钥，留空则保持不变" : "未配置内联密钥",
+          onChange: v => { draft.new_api_key = v; }
+        }),
+        makeToggle("清除已存内联 API Key (clear_api_key)", draft.clear_api_key, v => {
+          draft.clear_api_key = v;
+        }, "ma-exec-edit-clear-apikey")
+      );
+      body.append(modelSec);
+
+      // 3. 进程与参数
+      if (agent.kind !== "api") {
+        const procSec = document.createElement("div");
+        procSec.className = "ma-drawer-section";
+        const procTitle = document.createElement("h4");
+        procTitle.className = "ma-drawer-section-title";
+        procTitle.textContent = "进程与参数配置";
+        procSec.append(
+          procTitle,
+          makeInputField(
+            effectivePolicy === "safe_only" ? "可执行命令 (command，safe_only 策略已锁定)" : "可执行命令 (command)",
+            draft.command,
+            {
+              id: "ma-exec-edit-command",
+              disabled: effectivePolicy === "safe_only",
+              onChange: v => { draft.command = v; }
+            }
+          )
+        );
+        if (agent.kind === "command") {
+          const imWrap = document.createElement("div");
+          imWrap.className = "ma-drawer-field-row";
+          const imLabel = document.createElement("label");
+          imLabel.className = "ma-drawer-kv-label";
+          imLabel.textContent = "输入模式 (input_mode)";
+          const imSelect = document.createElement("select");
+          imSelect.id = "ma-exec-edit-inputmode";
+          imSelect.className = "form-control";
+          ["", "stdin", "prompt_stdin", "arg"].forEach(optVal => {
+            const opt = document.createElement("option");
+            opt.value = optVal;
+            opt.textContent = optVal || "默认 (stdin JSON)";
+            opt.selected = draft.input_mode === optVal;
+            imSelect.append(opt);
+          });
+          imSelect.onchange = () => { draft.input_mode = imSelect.value; };
+          imWrap.append(imLabel, imSelect);
+          procSec.append(
+            imWrap,
+            makeInputField("启动参数 (args，每行一个参数)", draft.argsText, {
+              id: "ma-exec-edit-args",
+              textarea: true,
+              rows: 3,
+              placeholder: "--fast\n--json",
+              onChange: v => { draft.argsText = v; }
+            }),
+            makeInputField("会话恢复参数 (resume_args，每行一个参数)", draft.resumeArgsText, {
+              id: "ma-exec-edit-resumeargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--resume\n{session_id}",
+              onChange: v => { draft.resumeArgsText = v; }
+            })
+          );
+        } else {
+          const adapterNote = document.createElement("div");
+          adapterNote.style.cssText = "font-size: 11.5px; color: var(--text-dim);";
+          adapterNote.textContent = `内置 ${agent.kind} 适配器使用受控协议参数，不支持自定义 args / resume_args。`;
+          procSec.append(adapterNote);
+        }
+        body.append(procSec);
+      }
+
+      // 4. 环境变量编辑器 (含敏感键保持/覆盖/删除三态)
+      const envSec = document.createElement("div");
+      envSec.className = "ma-drawer-section";
+      const envTitleRow = document.createElement("h4");
+      envTitleRow.className = "ma-drawer-section-title";
+      envTitleRow.textContent = "环境变量 (Env)";
+      const addEnvBtn = button("+ 添加变量", () => {
+        draft.envRows.push({ key: "", value: "", redacted: false, mode: "set", isNew: true });
+        this.renderRuntimeExecutorDrawer();
+      });
+      addEnvBtn.className = "btn btn-secondary btn-xs";
+      envTitleRow.append(addEnvBtn);
+      envSec.append(envTitleRow);
+
+      if (!draft.envRows.length) {
+        const empty = document.createElement("span");
+        empty.style.cssText = "font-size: 11.5px; color: var(--text-dim);";
+        empty.textContent = "暂无环境变量，点击右上角添加。";
+        envSec.append(empty);
+      } else {
+        draft.envRows.forEach((row, idx) => {
+          const rowEl = document.createElement("div");
+          rowEl.className = "ma-drawer-env-edit-row";
+
+          const keyInput = document.createElement("input");
+          keyInput.type = "text";
+          keyInput.className = "form-control";
+          keyInput.placeholder = "变量名 (如 LOG_LEVEL)";
+          keyInput.value = row.key;
+          keyInput.disabled = !row.isNew;
+          keyInput.oninput = () => { row.key = keyInput.value; };
+
+          const valInput = document.createElement("input");
+          valInput.type = row.redacted ? "password" : "text";
+          valInput.className = "form-control";
+          if (row.mode === "delete") {
+            valInput.value = "";
+            valInput.placeholder = "将在保存后删除";
+            valInput.disabled = true;
+          } else if (row.redacted && row.mode === "keep") {
+            valInput.value = "";
+            valInput.placeholder = "•••••• (保持宿主机原值)";
+            valInput.disabled = true;
+          } else {
+            valInput.value = row.value || "";
+            valInput.placeholder = row.redacted ? "输入新的敏感值" : "变量值";
+            valInput.oninput = () => { row.value = valInput.value; };
+          }
+
+          const ctrlWrap = document.createElement("div");
+          ctrlWrap.style.cssText = "display: flex; gap: 4px; align-items: center;";
+          if (row.redacted) {
+            const modeSel = document.createElement("select");
+            modeSel.className = "form-control";
+            modeSel.style.cssText = "font-size: 11px; padding: 3px 6px; width: auto;";
+            [
+              ["keep", "保持原值"],
+              ["override", "覆盖新值"],
+              ["delete", "删除"]
+            ].forEach(([mVal, mLbl]) => {
+              const opt = document.createElement("option");
+              opt.value = mVal;
+              opt.textContent = mLbl;
+              opt.selected = row.mode === mVal;
+              modeSel.append(opt);
+            });
+            modeSel.onchange = () => {
+              row.mode = modeSel.value;
+              this.renderRuntimeExecutorDrawer();
+            };
+            ctrlWrap.append(modeSel);
+          } else {
+            const delBtn = button(row.mode === "delete" ? "撤销删除" : "删除", () => {
+              if (row.isNew) {
+                draft.envRows.splice(idx, 1);
+              } else {
+                row.mode = row.mode === "delete" ? "set" : "delete";
+              }
+              this.renderRuntimeExecutorDrawer();
+            });
+            delBtn.className = "btn btn-secondary btn-xs";
+            ctrlWrap.append(delBtn);
+          }
+
+          rowEl.append(keyInput, valInput, ctrlWrap);
+          envSec.append(rowEl);
+        });
+      }
+      body.append(envSec);
+
+      // 5. Diff Preview & 提交区
+      if (state.showDiffPreview) {
+        const previewBox = document.createElement("div");
+        previewBox.className = "ma-drawer-diff-box";
+        try {
+          const built = this.buildRuntimeExecutorPatch(agent, draft, effectivePolicy);
+          const title = document.createElement("strong");
+          title.textContent = built.isEmpty ? "当前未产生变更" : `变更预览 (${built.diffLines.length} 项):`;
+          previewBox.append(title);
+          built.diffLines.forEach(line => {
+            const item = document.createElement("div");
+            item.textContent = "• " + line;
+            previewBox.append(item);
+          });
+          if (!built.isEmpty) {
+            const btnRow = document.createElement("div");
+            btnRow.style.cssText = "display: flex; gap: 8px; margin-top: 4px;";
+            const confirmBtn = button("确认下发并热更新", () => this.submitRuntimeExecutorEdit());
+            confirmBtn.id = "ma-exec-edit-confirm-btn";
+            confirmBtn.className = "btn btn-primary btn-sm";
+            const backBtn = button("继续修改", () => {
+              state.showDiffPreview = false;
+              this.renderRuntimeExecutorDrawer();
+            });
+            backBtn.className = "btn btn-secondary btn-sm";
+            btnRow.append(confirmBtn, backBtn);
+            previewBox.append(btnRow);
+          }
+        } catch (err) {
+          previewBox.textContent = "配置校验失败: " + err.message;
+        }
+        body.append(previewBox);
+      } else {
+        const submitRow = document.createElement("div");
+        submitRow.style.cssText = "display: flex; justify-content: flex-end; gap: 8px;";
+        const previewBtn = button("检查变更预览", () => {
+          state.showDiffPreview = true;
+          this.renderRuntimeExecutorDrawer();
+        });
+        previewBtn.id = "ma-exec-edit-preview-btn";
+        previewBtn.className = "btn btn-primary btn-sm";
+        submitRow.append(previewBtn);
+        body.append(submitRow);
+      }
     }
   });
 })();

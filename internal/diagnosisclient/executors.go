@@ -56,8 +56,11 @@ func issueUUID(id string) string {
 }
 
 func (c *Client) localExecutors() []Executor {
-	if len(c.Executors) > 0 {
-		return c.Executors
+	c.executorsMu.RLock()
+	items := cloneExecutors(c.Executors)
+	c.executorsMu.RUnlock()
+	if len(items) > 0 {
+		return items
 	}
 	return []Executor{{ID: "api", Name: "Model API", Kind: "api", Model: c.Model}}
 }

@@ -111,7 +111,9 @@ type Client struct {
 	UpgradeReport          func() *model.ClientUpgradeReport
 	OnRegistered           func(model.DiagnosisRuntime)
 	OnRegistrationError    func(error)
+	OnExecutorsUpdated     func([]Executor) error
 
+	executorsMu sync.RWMutex
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
 
@@ -123,6 +125,8 @@ type Client struct {
 	cleanRequested          atomic.Bool
 	isCleaning              atomic.Bool
 	storageRefreshRequested atomic.Bool
+	configUpdateRequested   atomic.Bool
+	isUpdatingConfig        atomic.Bool
 }
 
 type completionValidationError struct{ detail string }
@@ -340,6 +344,9 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		}
 		if resp.Header.Get("X-Has-Clean-Request") == "true" {
 			c.cleanRequested.Store(true)
+		}
+		if resp.Header.Get("X-Has-Config-Update") == "true" {
+			c.configUpdateRequested.Store(true)
 		}
 		if resp.StatusCode != 200 {
 			// Read bounded response body for diagnostic context instead of hiding the cause
@@ -671,7 +678,7 @@ func (c *Client) Run(ctx context.Context) error {
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
-		if c.cleanRequested.Swap(false) || c.storageRefreshRequested.Swap(false) {
+		if c.cleanRequested.Swap(false) || c.storageRefreshRequested.Swap(false) || c.configUpdateRequested.Swap(false) {
 			lastRegistration = time.Time{}
 		}
 		regInterval := 30 * time.Second
@@ -748,6 +755,14 @@ func (c *Client) Run(ctx context.Context) error {
 							defer c.isCleaning.Store(false)
 							c.processCleanRequest(ctx, req)
 						}(rt.CleanRequest)
+					}
+				}
+				if rt.ConfigUpdateRequest != nil && rt.ConfigUpdateRequest.RequestID != "" {
+					if c.isUpdatingConfig.CompareAndSwap(false, true) {
+						go func(req *model.RuntimeConfigUpdateRequest) {
+							defer c.isUpdatingConfig.Store(false)
+							c.processConfigUpdateRequest(ctx, req)
+						}(rt.ConfigUpdateRequest)
 					}
 				}
 			}
@@ -2292,5 +2307,47 @@ func (c *Client) processCleanRequest(ctx context.Context, req *model.RuntimeClea
 	}
 	if err := c.call(ctx, "clean-report", report, nil); err != nil {
 		c.logf("[AgentClient] 上报清理结果失败: %v", err)
+	}
+}
+
+func (c *Client) processConfigUpdateRequest(ctx context.Context, req *model.RuntimeConfigUpdateRequest) {
+	if req == nil || req.RequestID == "" {
+		return
+	}
+	c.logf("[AgentClient] 收到远程执行器配置更新请求 %s (executor=%s)", req.RequestID, req.ExecutorID)
+
+	report := model.RuntimeConfigUpdateResult{
+		RequestID:  req.RequestID,
+		ExecutorID: req.ExecutorID,
+		AppliedAt:  time.Now().UTC(),
+	}
+
+	c.executorsMu.Lock()
+	current := cloneExecutors(c.Executors)
+	if len(current) == 0 {
+		current = []Executor{{ID: "api", Name: "Model API", Kind: "api", Model: c.Model}}
+	}
+	updated, err := applyExecutorConfigPatch(current, *req, c.RemoteConfigPolicy)
+	if err == nil && c.OnExecutorsUpdated != nil {
+		err = c.OnExecutorsUpdated(cloneExecutors(updated))
+	}
+	if err == nil {
+		c.Executors = updated
+	}
+	c.executorsMu.Unlock()
+
+	if err != nil {
+		report.Status = "failed"
+		report.Message = err.Error()
+		c.logf("[AgentClient] 应用执行器配置失败 (%s): %v", req.RequestID, err)
+	} else {
+		report.Status = "applied"
+		report.Message = fmt.Sprintf("执行器 %s 配置已热更新并写入本地配置", req.ExecutorID)
+		report.Agents = c.Discover(ctx)
+		c.logf("[AgentClient] 执行器配置已生效并完成热重载: executor=%s, request=%s", req.ExecutorID, req.RequestID)
+	}
+
+	if callErr := c.call(ctx, "config-report", report, nil); callErr != nil {
+		c.logf("[AgentClient] 上报配置更新结果失败: %v", callErr)
 	}
 }

@@ -155,6 +155,26 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 		WorkDir:                cfg.StatePath(configPath),
 		ConfigPath:             configPath,
 		Version:                version,
+		OnExecutorsUpdated: func(updated []diagnosisclient.Executor) error {
+			loaded, err := LoadConfig(configPath)
+			if err != nil {
+				loaded = cfg
+			}
+			prevByID := make(map[string]diagnosisclient.Executor, len(loaded.Executors))
+			for _, ex := range loaded.Executors {
+				prevByID[ex.ID] = ex
+			}
+			for i := range updated {
+				if updated[i].APIKeyEnv != "" {
+					if prev, ok := prevByID[updated[i].ID]; ok && prev.Model.APIKey == "" && updated[i].Model.APIKey == os.Getenv(updated[i].APIKeyEnv) {
+						// Do not serialize env-resolved secrets back onto config.json.
+						updated[i].Model.APIKey = ""
+					}
+				}
+			}
+			loaded.Executors = updated
+			return SaveConfig(configPath, loaded)
+		},
 		OnTokenReceived: func(tok string) error {
 			loaded, err := LoadConfig(configPath)
 			if err != nil {

@@ -593,26 +593,28 @@ type DiagnosisRuntime struct {
 	UpgradeAvailable    bool           `json:"upgrade_available,omitempty"`
 	Upgrade             *ClientUpgrade `json:"upgrade,omitempty"`
 
-	ModelProxy          bool                     `json:"model_proxy,omitempty"`
-	RemoteConfigPolicy  string                   `json:"remote_config_policy,omitempty"`
-	ID                  string                   `json:"id"`
-	Name                string                   `json:"name"`
-	Group               string                   `json:"group,omitempty"`
-	Groups              []string                 `json:"groups,omitempty"`
-	Tags                []string                 `json:"tags,omitempty"`
-	Approved            bool                     `json:"approved"`
-	Online              bool                     `json:"online"`
-	TokenHash           string                   `json:"-"`
-	ApprovedToken       string                   `json:"-"`
-	RegistrationKeyHash string                   `json:"-"`
-	LastSeen            time.Time                `json:"last_seen"`
-	Platform            string                   `json:"platform,omitempty"`
-	ClientVersion       string                   `json:"client_version,omitempty"`
-	Agents              []DiagnosisCapability    `json:"agents,omitempty"`
-	HostCapability      *HostExecutionCapability `json:"host_capability,omitempty"`
-	Storage             *DiagnosisRuntimeStorage `json:"storage,omitempty"`
-	CleanRequest        *RuntimeCleanRequest     `json:"clean_request,omitempty"`
-	CleanResult         *RuntimeCleanResult      `json:"clean_result,omitempty"`
+	ModelProxy          bool                        `json:"model_proxy,omitempty"`
+	RemoteConfigPolicy  string                      `json:"remote_config_policy,omitempty"`
+	ID                  string                      `json:"id"`
+	Name                string                      `json:"name"`
+	Group               string                      `json:"group,omitempty"`
+	Groups              []string                    `json:"groups,omitempty"`
+	Tags                []string                    `json:"tags,omitempty"`
+	Approved            bool                        `json:"approved"`
+	Online              bool                        `json:"online"`
+	TokenHash           string                      `json:"-"`
+	ApprovedToken       string                      `json:"-"`
+	RegistrationKeyHash string                      `json:"-"`
+	LastSeen            time.Time                   `json:"last_seen"`
+	Platform            string                      `json:"platform,omitempty"`
+	ClientVersion       string                      `json:"client_version,omitempty"`
+	Agents              []DiagnosisCapability       `json:"agents,omitempty"`
+	HostCapability      *HostExecutionCapability    `json:"host_capability,omitempty"`
+	Storage             *DiagnosisRuntimeStorage    `json:"storage,omitempty"`
+	CleanRequest        *RuntimeCleanRequest        `json:"clean_request,omitempty"`
+	CleanResult         *RuntimeCleanResult         `json:"clean_result,omitempty"`
+	ConfigUpdateRequest *RuntimeConfigUpdateRequest `json:"config_update_request,omitempty"`
+	ConfigUpdateResult  *RuntimeConfigUpdateResult  `json:"config_update_result,omitempty"`
 }
 
 // DiagnosisRuntimeStorage reports the host filesystem capacity and client task disk usage.
@@ -741,6 +743,50 @@ type ExecutorConfigSnapshot struct {
 	ConfigHash         string                 `json:"config_hash,omitempty"`
 	RemoteConfigPolicy string                 `json:"remote_config_policy,omitempty"`
 	CommandPreview     string                 `json:"command_preview,omitempty"`
+}
+
+// ExecutorEnvPatch describes targeted key updates and deletions for executor environment variables.
+type ExecutorEnvPatch struct {
+	Set    map[string]string `json:"set,omitempty"`
+	Delete []string          `json:"delete,omitempty"`
+}
+
+// RuntimeExecutorConfigPatch carries partial remote configuration updates for a single executor.
+type RuntimeExecutorConfigPatch struct {
+	Name             *string           `json:"name,omitempty"`
+	Command          *string           `json:"command,omitempty"`
+	InputMode        *string           `json:"input_mode,omitempty"`
+	Args             *[]string         `json:"args,omitempty"`
+	ResumeArgs       *[]string         `json:"resume_args,omitempty"`
+	Env              *ExecutorEnvPatch `json:"env,omitempty"`
+	Model            *string           `json:"model,omitempty"`
+	BaseURL          *string           `json:"base_url,omitempty"`
+	MaxTokens        *int              `json:"max_tokens,omitempty"`
+	APIKey           *string           `json:"api_key,omitempty"`
+	ClearAPIKey      *bool             `json:"clear_api_key,omitempty"`
+	APIKeyEnv        *string           `json:"api_key_env,omitempty"`
+	ForwardOnly      *bool             `json:"forward_only,omitempty"`
+	DisableLiveTrace *bool             `json:"disable_live_trace,omitempty"`
+}
+
+// RuntimeConfigUpdateRequest encapsulates a Manager-queued executor config change for an agent-cli node.
+type RuntimeConfigUpdateRequest struct {
+	RequestID      string                     `json:"request_id"`
+	ExecutorID     string                     `json:"executor_id"`
+	BaseConfigHash string                     `json:"base_config_hash,omitempty"`
+	Patch          RuntimeExecutorConfigPatch `json:"patch"`
+	RequestedBy    string                     `json:"requested_by,omitempty"`
+	CreatedAt      time.Time                  `json:"created_at"`
+}
+
+// RuntimeConfigUpdateResult reports the outcome after agent-cli applies and hot-reloads a config patch.
+type RuntimeConfigUpdateResult struct {
+	RequestID  string                `json:"request_id"`
+	ExecutorID string                `json:"executor_id"`
+	Status     string                `json:"status"` // applied, failed
+	Message    string                `json:"message,omitempty"`
+	AppliedAt  time.Time             `json:"applied_at"`
+	Agents     []DiagnosisCapability `json:"agents,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.
