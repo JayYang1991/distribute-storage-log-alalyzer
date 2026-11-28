@@ -220,6 +220,7 @@ type taskMetaContextKey struct{}
 // TaskMeta carries task telemetry through context for executor execution.
 type TaskMeta struct {
 	Workspace  *TaskWorkspace
+	SkillRoot  string
 	JobID      string
 	RunID      string
 	IssueID    string
@@ -326,6 +327,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"NOTE: Platform tools (register_local_evidence, read_log_context, etc.) are handled by the platform runner protocol, NOT as local binaries or MCP tools. Do NOT search for them via local ToolSearch or ExecuteTool; emit the JSON envelope to invoke them.\n"
 	if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 		readmeContent = "This is an isolated text-completion workspace. Follow system.txt and prompt.txt and return the requested model response. No diagnostic platform tools, archive inputs, or diagnosis session are available.\n"
+	} else if meta := getTaskMeta(ctx); meta != nil && meta.SkillRoot != "" {
+		readmeContent += fmt.Sprintf("\n[INSTALLED SKILLS]:\n"+
+			"Assigned domain skills are materialized under %s/<skill_id>/ (also exported as $TASK_SKILLS/<skill_id>/).\n"+
+			"Relative paths inside a skill's SKILL.md (such as references/... or scripts/...) resolve relative to that skill's directory (%s/<skill_id>/), not this workspace root.\n",
+			meta.SkillRoot, meta.SkillRoot)
 	}
 	_ = os.WriteFile(readmeFile, []byte(readmeContent), 0600)
 
@@ -488,6 +494,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		ws := meta.Workspace
 		for key, value := range map[string]string{"TASK_WORKSPACE": ws.WorkspaceDir, "TASK_INPUTS": ws.InputsDir, "TASK_OUTPUTS": ws.OutputsDir, "TASK_INSTANCE_ID": ws.InstanceID, "TMPDIR": ws.TmpDir, "TEMP": ws.TmpDir, "TMP": ws.TmpDir} {
 			cmd.Env = replaceEnvironment(cmd.Env, key, value)
+		}
+		if meta.SkillRoot != "" {
+			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SKILLS", filepath.Join(ws.WorkspaceDir, filepath.FromSlash(meta.SkillRoot)))
 		}
 		if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
 			cmd.Env = replaceEnvironment(cmd.Env, "TASK_LOG_ANALYZER", executable)

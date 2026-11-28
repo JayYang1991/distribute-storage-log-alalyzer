@@ -1066,10 +1066,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}()
 
 	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
-	if err := InstallTaskSkills(ws, t.Skills, func(chunk string) {
+	skillRoot, skillErr := InstallTaskSkillsForExecutor(ws, execKind, t.Skills, func(chunk string) {
 		echo(chunk)
-	}); err != nil {
-		echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", err))
+	})
+	if skillErr != nil {
+		echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", skillErr))
 		_ = ws.Cleanup()
 		failParent := parent
 		if failParent == nil || failParent.Err() != nil {
@@ -1077,9 +1078,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
 		defer failCancel()
-		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + err.Error()}, nil)
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + skillErr.Error()}, nil)
 		return
 	}
+	t.SkillRoot = skillRoot
 	echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
 
 	cleaner := NewTaskCleaner(c)
@@ -1179,6 +1181,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			AgentID:    t.Agent.ID,
 			ExecutorID: execID,
 			Workspace:  ws,
+			SkillRoot:  skillRoot,
 			Revision:   revision,
 		})
 		if executor.Kind != "api" {

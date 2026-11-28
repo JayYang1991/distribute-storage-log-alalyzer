@@ -320,7 +320,12 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 		if hierarchy != nil {
 			roleLimit = 200
 		}
-		sc.Members = append(sc.Members, model.DiagnosisAgent{ID: a.ID, Name: a.Name, Instructions: boundedText(a.Instructions, roleLimit)})
+		sc.Members = append(sc.Members, model.DiagnosisAgent{
+			ID:           a.ID,
+			Name:         a.Name,
+			Instructions: boundedText(a.Instructions, roleLimit),
+			SkillIDs:     append([]string(nil), a.SkillIDs...),
+		})
 	}
 	for _, stage := range j.Issues {
 		if stage.Kind == "root" {

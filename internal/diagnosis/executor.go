@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 
@@ -67,6 +68,7 @@ type Task struct {
 	LocalInputs             []model.MaterializationManifest    `json:"local_inputs,omitempty"`
 	UnmaterializedFiles     []string                           `json:"unmaterialized_files,omitempty"`
 	NativeLocalShell        bool                               `json:"-"`
+	SkillRoot               string                             `json:"-"`
 }
 
 type IssueReport struct {
@@ -86,12 +88,13 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
 	reactPol := j.Config.EffectiveReActPolicy(&t.Agent)
 	t.ReActPolicy = &reactPol
+	skillByID := make(map[string]model.DiagnosisSkill, len(j.Config.Skills))
 	for _, skill := range j.Config.Skills {
-		for _, id := range t.Agent.SkillIDs {
-			if skill.ID == id {
-				t.Skills = append(t.Skills, skill)
-				break
-			}
+		skillByID[skill.ID] = skill
+	}
+	for _, id := range t.Agent.SkillIDs {
+		if skill, ok := skillByID[id]; ok {
+			t.Skills = append(t.Skills, skill)
 		}
 	}
 	if j.Kind == "squad" {
@@ -450,6 +453,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		skillsCopy := make([]model.DiagnosisSkill, len(modelTask.Skills))
 		for n, sk := range modelTask.Skills {
 			sk.Content = ""
+			sk.Files = nil
 			skillsCopy[n] = sk
 		}
 		modelTask.Skills = skillsCopy
@@ -492,7 +496,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		"\n\n---\n## [专家角色与职责 / EXPERT ROLE]\n" + t.Agent.Instructions +
 		"\n\n---\n## [参考知识快照 / KNOWLEDGE SNAPSHOT]\n" + knowledgeSnapshot
 	for _, skill := range t.Skills {
-		system += "\n\n---\n## [共享技能 / SHARED SKILL: " + skill.Name + " (" + skill.ID + ")]\n" + skill.Content
+		system += "\n\n---\n" + formatSharedSkillSection(skill, t.SkillRoot)
 	}
 
 	renderTaskPrompt := func(taskData []byte) string {
@@ -899,4 +903,58 @@ func (c *squadJSONCodec) FormatIncompleteCorrection(reason string, isPlanning bo
 		}
 	}
 	return correction
+}
+
+func formatSharedSkillSection(skill model.DiagnosisSkill, skillRoot string) string {
+	var b strings.Builder
+	b.WriteString("## [共享技能 / SHARED SKILL: ")
+	b.WriteString(skill.Name)
+	b.WriteString(" (")
+	b.WriteString(skill.ID)
+	b.WriteString(")]\n")
+
+	if skillRoot != "" {
+		skillDir := strings.TrimRight(skillRoot, "/") + "/" + skill.ID + "/"
+		b.WriteString("Skill 目录: ")
+		b.WriteString(skillDir)
+		b.WriteString(" (环境变量: $TASK_SKILLS/")
+		b.WriteString(skill.ID)
+		b.WriteString("/)\n")
+		b.WriteString("注: 技能正文中引用的相对路径（如 references/...、scripts/...）均相对于 ")
+		b.WriteString(skillDir)
+		b.WriteString("，而非工作区根目录。\n")
+		if len(skill.Files) > 0 {
+			names := make([]string, 0, len(skill.Files))
+			for name := range skill.Files {
+				names = append(names, name)
+			}
+			sort.Strings(names)
+			b.WriteString("附属文件:\n")
+			for _, name := range names {
+				b.WriteString("  - ")
+				b.WriteString(skillDir)
+				b.WriteString(name)
+				b.WriteByte('\n')
+			}
+		}
+		b.WriteByte('\n')
+		b.WriteString(skill.Content)
+		return b.String()
+	}
+
+	b.WriteString(skill.Content)
+	if len(skill.Files) > 0 {
+		names := make([]string, 0, len(skill.Files))
+		for name := range skill.Files {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			b.WriteString("\n\n### [技能附属文件: ")
+			b.WriteString(name)
+			b.WriteString("]\n")
+			b.WriteString(skill.Files[name])
+		}
+	}
+	return b.String()
 }
