@@ -594,6 +594,7 @@ type DiagnosisRuntime struct {
 	Upgrade             *ClientUpgrade `json:"upgrade,omitempty"`
 
 	ModelProxy          bool                     `json:"model_proxy,omitempty"`
+	RemoteConfigPolicy  string                   `json:"remote_config_policy,omitempty"`
 	ID                  string                   `json:"id"`
 	Name                string                   `json:"name"`
 	Group               string                   `json:"group,omitempty"`
@@ -707,6 +708,39 @@ type DiagnosisCapability struct {
 	Kind                   string                   `json:"kind"`
 	Available              bool                     `json:"available"`
 	Version                string                   `json:"version,omitempty"`
+	Config                 *ExecutorConfigSnapshot  `json:"config,omitempty"`
+}
+
+// ExecutorEnvEntry represents a single environment variable entry with optional secret redaction.
+type ExecutorEnvEntry struct {
+	Key      string `json:"key"`
+	Value    string `json:"value,omitempty"`
+	Redacted bool   `json:"redacted,omitempty"`
+}
+
+// ExecutorModelSnapshot exposes non-secret model binding fields for an executor.
+type ExecutorModelSnapshot struct {
+	Provider  string `json:"provider,omitempty"`
+	BaseURL   string `json:"base_url,omitempty"`
+	Model     string `json:"model,omitempty"`
+	MaxTokens int    `json:"max_tokens,omitempty"`
+	HasAPIKey bool   `json:"has_api_key,omitempty"`
+}
+
+// ExecutorConfigSnapshot captures a sanitized, read-only view of an executor's active configuration.
+type ExecutorConfigSnapshot struct {
+	Command            string                 `json:"command,omitempty"`
+	InputMode          string                 `json:"input_mode,omitempty"`
+	Args               []string               `json:"args,omitempty"`
+	ResumeArgs         []string               `json:"resume_args,omitempty"`
+	Env                []ExecutorEnvEntry     `json:"env,omitempty"`
+	Model              *ExecutorModelSnapshot `json:"model,omitempty"`
+	APIKeyEnv          string                 `json:"api_key_env,omitempty"`
+	ForwardOnly        bool                   `json:"forward_only,omitempty"`
+	DisableLiveTrace   bool                   `json:"disable_live_trace,omitempty"`
+	ConfigHash         string                 `json:"config_hash,omitempty"`
+	RemoteConfigPolicy string                 `json:"remote_config_policy,omitempty"`
+	CommandPreview     string                 `json:"command_preview,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.

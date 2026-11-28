@@ -808,3 +808,16 @@ func TestJavaScript_SquadDirectDispatch(t *testing.T) {
 	}
 	t.Logf("✔ 小队专家直达免验收前端看护测试 100%% 通过:\n%s", string(output))
 }
+
+func TestJavaScript_RuntimeExecutorDrawer(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "runtime_executor_drawer_test.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 运行环境执行器配置抽屉看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 运行环境执行器配置抽屉看护测试 100%% 通过:\n%s", string(output))
+}

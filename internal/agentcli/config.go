@@ -23,6 +23,7 @@ type Config struct {
 	MaxRetries             int                        `json:"max_retries,omitempty"`
 	MaxConcurrency         int                        `json:"max_concurrency,omitempty"`
 	MaxDownloadConcurrency int                        `json:"max_download_concurrency,omitempty"`
+	RemoteConfigPolicy     string                     `json:"remote_config_policy,omitempty"`
 	Executors              []diagnosisclient.Executor `json:"executors"`
 }
 
@@ -150,6 +151,7 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 		MaxRetries:             cfg.MaxRetries,
 		MaxConcurrency:         cfg.MaxConcurrency,
 		MaxDownloadConcurrency: cfg.MaxDownloadConcurrency,
+		RemoteConfigPolicy:     cfg.RemoteConfigPolicy,
 		WorkDir:                cfg.StatePath(configPath),
 		ConfigPath:             configPath,
 		Version:                version,

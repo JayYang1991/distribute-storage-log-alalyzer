@@ -64,8 +64,16 @@ func (c *Client) localExecutors() []Executor {
 
 func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 	items := []model.DiagnosisCapability{}
+	policy := normalizeRemoteConfigPolicy(c.RemoteConfigPolicy)
 	for _, e := range c.localExecutors() {
-		cap := model.DiagnosisCapability{ContextProtocolVersion: diagnosis.ContextProtocolVersion, ID: e.ID, Name: e.Name, Kind: e.Kind, ContextSupport: executorContextSupport(e)}
+		cap := model.DiagnosisCapability{
+			ContextProtocolVersion: diagnosis.ContextProtocolVersion,
+			ID:                     e.ID,
+			Name:                   e.Name,
+			Kind:                   e.Kind,
+			ContextSupport:         executorContextSupport(e),
+			Config:                 buildExecutorConfigSnapshot(e, policy),
+		}
 		if e.Kind == "api" {
 			cap.APIForward = true
 			cap.APIStream = true

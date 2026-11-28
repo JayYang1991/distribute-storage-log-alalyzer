@@ -6903,8 +6903,7 @@
         version.className = "ma-multiline";
         if (runtime.upgrade_available) version.style.color = "var(--warning, #f59e0b)";
 
-        const capabilities = text("td", (runtime.agents || []).map(agent => `${agent.name || agent.id} · ${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"}${agent.version ? " · " + agent.version : ""}`).join("\n") || "尚未上报执行器，请启动客户端完成注册");
-        capabilities.className = "ma-multiline";
+        const capabilities = this.renderRuntimeExecutorChipsCell(runtime);
 
         // 存储与任务空间列
         const storageCell = document.createElement("td");
@@ -6942,6 +6941,12 @@
         storageBtn.style.cssText = "font-size: 11px; padding: 2px 6px; margin-right: 4px;";
         storageBtn.title = "查看客户端磁盘容量与任务空间占用，并支持在线清理";
         actions.append(storageBtn);
+
+        const execBtn = button("⚙️ 执行器", () => this.openRuntimeExecutorDrawer(runtime.id));
+        execBtn.className = "btn btn-secondary btn-xs";
+        execBtn.style.cssText = "font-size: 11px; padding: 2px 6px; margin-right: 4px;";
+        execBtn.title = "查看该执行环境上已注册执行器的运行配置";
+        actions.append(execBtn);
 
         if (isAdmin) {
           const tagBtn = button("🏷️ 分组/标签", () => this.openRuntimeGroupModal(runtime.id));
@@ -7754,6 +7759,301 @@
       } catch (err) {
         alert("上传安装包失败: " + err.message);
       }
+    },
+
+    renderRuntimeExecutorChipsCell(runtime) {
+      const cell = document.createElement("td");
+      const agents = Array.isArray(runtime?.agents) ? runtime.agents : [];
+      if (!agents.length) {
+        const emptySpan = document.createElement("span");
+        emptySpan.style.cssText = "color: var(--text-dim); font-size: 11.5px;";
+        emptySpan.textContent = "尚未上报执行器，请启动客户端完成注册";
+        cell.append(emptySpan);
+        return cell;
+      }
+
+      const wrap = document.createElement("div");
+      wrap.className = "ma-executor-chips";
+      agents.forEach(agent => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "ma-executor-chip";
+
+        const dot = document.createElement("span");
+        dot.className = "ma-executor-chip-dot " + (agent.available ? "is-available" : "is-unavailable");
+
+        const label = document.createElement("span");
+        label.textContent = agent.name || agent.id;
+
+        const kindTag = document.createElement("span");
+        kindTag.className = "ma-executor-chip-kind";
+        kindTag.textContent = agent.kind || "unknown";
+
+        chip.append(dot, label, kindTag);
+        const modelName = agent.config?.model?.model;
+        if (modelName) {
+          const modelSpan = document.createElement("span");
+          modelSpan.className = "ma-executor-chip-model";
+          modelSpan.textContent = modelName;
+          chip.append(modelSpan);
+        }
+        const traceState = agent.config?.disable_live_trace ? "结果模式" : "实时追踪";
+        const preview = agent.config?.command_preview ? `\n命令预览: ${agent.config.command_preview}` : "";
+        chip.title = `${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"} · ${traceState}${preview}`;
+        chip.onclick = () => this.openRuntimeExecutorDrawer(runtime.id, agent.id);
+        wrap.append(chip);
+      });
+      cell.append(wrap);
+      return cell;
+    },
+
+    formatRemoteConfigPolicyLabel(policy) {
+      const normalized = String(policy || "safe_only").toLowerCase();
+      if (normalized === "disabled") return "只读 (disabled)";
+      if (normalized === "full") return "完全托管 (full)";
+      return "安全托管 (safe_only)";
+    },
+
+    openRuntimeExecutorDrawer(runtimeID, executorID) {
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+      const agents = Array.isArray(runtime?.agents) ? runtime.agents : [];
+      const chosenID = executorID || agents[0]?.id || "";
+      this._executorDrawerState = {
+        runtimeId: runtimeID,
+        executorId: chosenID,
+        editing: false
+      };
+      this.renderRuntimeExecutorDrawer();
+      const backdrop = el("ma-executor-drawer-backdrop");
+      if (backdrop) {
+        backdrop.style.display = "flex";
+        backdrop.hidden = false;
+      }
+    },
+
+    closeRuntimeExecutorDrawer() {
+      const backdrop = el("ma-executor-drawer-backdrop");
+      if (backdrop) {
+        backdrop.style.display = "none";
+        backdrop.hidden = true;
+      }
+      if (this._executorDrawerPollTimer) {
+        clearTimeout(this._executorDrawerPollTimer);
+        this._executorDrawerPollTimer = null;
+      }
+    },
+
+    selectRuntimeExecutorInDrawer(executorID) {
+      if (!this._executorDrawerState) return;
+      this._executorDrawerState.executorId = executorID;
+      this._executorDrawerState.editing = false;
+      this.renderRuntimeExecutorDrawer();
+    },
+
+    _makeDrawerKV(label, value) {
+      const item = document.createElement("div");
+      item.className = "ma-drawer-kv-item";
+      const lbl = document.createElement("span");
+      lbl.className = "ma-drawer-kv-label";
+      lbl.textContent = label;
+      const val = document.createElement("span");
+      val.className = "ma-drawer-kv-value";
+      val.textContent = value === undefined || value === null || value === "" ? "—" : String(value);
+      item.append(lbl, val);
+      return item;
+    },
+
+    renderRuntimeExecutorDrawer() {
+      const state = this._executorDrawerState;
+      const body = el("ma-executor-drawer-body");
+      if (!state || !body) return;
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === state.runtimeId);
+      const agents = Array.isArray(runtime?.agents) ? runtime.agents : [];
+      let agent = agents.find(a => a.id === state.executorId) || agents[0] || null;
+      if (agent && state.executorId !== agent.id) {
+        state.executorId = agent.id;
+      }
+
+      const nodeBadge = el("ma-executor-drawer-node-badge");
+      if (nodeBadge) {
+        nodeBadge.textContent = runtime ? (runtime.name || runtime.id) : state.runtimeId;
+      }
+      const onlineBadge = el("ma-executor-drawer-online-badge");
+      if (onlineBadge) {
+        const seen = runtime?.last_seen ? new Date(runtime.last_seen).getTime() : 0;
+        const online = typeof runtime?.online === "boolean" ? runtime.online : (seen > 0 && Math.abs(Date.now() - seen) < 90000);
+        onlineBadge.textContent = online ? "在线" : "离线";
+        onlineBadge.className = online ? "badge badge-success" : "badge badge-secondary";
+      }
+      const policy = agent?.config?.remote_config_policy || runtime?.remote_config_policy || "safe_only";
+      const policyBadge = el("ma-executor-drawer-policy-badge");
+      if (policyBadge) {
+        policyBadge.textContent = this.formatRemoteConfigPolicyLabel(policy);
+      }
+
+      const select = el("ma-executor-drawer-select");
+      if (select) {
+        select.replaceChildren();
+        if (!agents.length) {
+          const opt = document.createElement("option");
+          opt.value = "";
+          opt.textContent = "暂无已注册执行器";
+          select.append(opt);
+          select.disabled = true;
+        } else {
+          select.disabled = false;
+          agents.forEach(a => {
+            const opt = document.createElement("option");
+            opt.value = a.id;
+            opt.textContent = `${a.name || a.id} (${a.kind})`;
+            opt.selected = a.id === state.executorId;
+            select.append(opt);
+          });
+        }
+      }
+
+      const actionsEl = el("ma-executor-drawer-actions");
+      if (actionsEl) actionsEl.replaceChildren();
+
+      body.replaceChildren();
+      if (!runtime) {
+        body.append(text("p", "未找到对应的执行环境节点，请刷新环境列表后重试。"));
+        return;
+      }
+      if (!agent) {
+        body.append(text("p", "该执行环境尚未上报任何执行器能力。"));
+        return;
+      }
+
+      const cfg = agent.config;
+      if (!cfg) {
+        const warn = document.createElement("div");
+        warn.className = "ma-drawer-section";
+        warn.textContent = "当前客户端版本尚未上报详细配置快照（agent.config）。请升级 agent-cli 后查看完整参数、环境变量与在线修改。";
+        body.append(warn);
+      }
+
+      const basicSec = document.createElement("div");
+      basicSec.className = "ma-drawer-section";
+      const basicTitle = document.createElement("h4");
+      basicTitle.className = "ma-drawer-section-title";
+      basicTitle.textContent = "基础信息与运行策略";
+      const basicGrid = document.createElement("div");
+      basicGrid.className = "ma-drawer-kv-grid";
+      basicGrid.append(
+        this._makeDrawerKV("执行器 ID", agent.id),
+        this._makeDrawerKV("显示名称", agent.name || agent.id),
+        this._makeDrawerKV("执行器类型 (kind)", agent.kind),
+        this._makeDrawerKV("当前状态", agent.available ? "可执行" : "不可用"),
+        this._makeDrawerKV("实时过程追踪", cfg ? (cfg.disable_live_trace ? "已关闭（仅展示结果）" : "已开启（流式 + 遥测）") : "未知"),
+        this._makeDrawerKV("仅模型透传 (forward_only)", cfg ? (cfg.forward_only ? "是" : "否") : "未知"),
+        this._makeDrawerKV("客户端版本号", agent.version || "—"),
+        this._makeDrawerKV("配置指纹 (config_hash)", cfg?.config_hash || "—")
+      );
+      basicSec.append(basicTitle, basicGrid);
+      body.append(basicSec);
+
+      if (cfg?.command_preview) {
+        const previewSec = document.createElement("div");
+        previewSec.className = "ma-drawer-section";
+        const previewTitle = document.createElement("h4");
+        previewTitle.className = "ma-drawer-section-title";
+        previewTitle.textContent = "调用命令预览";
+        const code = document.createElement("pre");
+        code.className = "ma-drawer-code";
+        code.textContent = cfg.command_preview;
+        previewSec.append(previewTitle, code);
+        body.append(previewSec);
+      }
+
+      const modelSec = document.createElement("div");
+      modelSec.className = "ma-drawer-section";
+      const modelTitle = document.createElement("h4");
+      modelTitle.className = "ma-drawer-section-title";
+      modelTitle.textContent = "模型与凭证绑定";
+      const modelGrid = document.createElement("div");
+      modelGrid.className = "ma-drawer-kv-grid";
+      modelGrid.append(
+        this._makeDrawerKV("Model", cfg?.model?.model),
+        this._makeDrawerKV("Provider", cfg?.model?.provider),
+        this._makeDrawerKV("Base URL", cfg?.model?.base_url),
+        this._makeDrawerKV("Max Tokens", cfg?.model?.max_tokens ? String(cfg.model.max_tokens) : "默认"),
+        this._makeDrawerKV("API Key 环境变量 (api_key_env)", cfg?.api_key_env),
+        this._makeDrawerKV("内联 API Key 状态", cfg?.model?.has_api_key ? "已配置 (•••••• 已脱敏)" : "未配置")
+      );
+      modelSec.append(modelTitle, modelGrid);
+      body.append(modelSec);
+
+      if (agent.kind !== "api") {
+        const procSec = document.createElement("div");
+        procSec.className = "ma-drawer-section";
+        const procTitle = document.createElement("h4");
+        procTitle.className = "ma-drawer-section-title";
+        procTitle.textContent = "进程与参数配置";
+        const procGrid = document.createElement("div");
+        procGrid.className = "ma-drawer-kv-grid";
+        procGrid.append(
+          this._makeDrawerKV("可执行命令 (command)", cfg?.command || agent.kind),
+          this._makeDrawerKV("输入模式 (input_mode)", cfg?.input_mode || "默认协议")
+        );
+        procSec.append(procTitle, procGrid);
+
+        const appendArgList = (labelText, arr) => {
+          const wrap = document.createElement("div");
+          const lbl = document.createElement("div");
+          lbl.className = "ma-drawer-kv-label";
+          lbl.textContent = labelText;
+          wrap.append(lbl);
+          if (Array.isArray(arr) && arr.length > 0) {
+            const list = document.createElement("div");
+            list.className = "ma-drawer-tag-list";
+            arr.forEach(item => {
+              const pill = document.createElement("span");
+              pill.className = "ma-drawer-arg-pill";
+              pill.textContent = item;
+              list.append(pill);
+            });
+            wrap.append(list);
+          } else {
+            const none = document.createElement("span");
+            none.style.cssText = "font-size: 11.5px; color: var(--text-dim);";
+            none.textContent = "未配置";
+            wrap.append(none);
+          }
+          procSec.append(wrap);
+        };
+        appendArgList("启动参数 (args)", cfg?.args);
+        appendArgList("会话恢复参数 (resume_args)", cfg?.resume_args);
+        body.append(procSec);
+      }
+
+      const envSec = document.createElement("div");
+      envSec.className = "ma-drawer-section";
+      const envTitle = document.createElement("h4");
+      envTitle.className = "ma-drawer-section-title";
+      envTitle.textContent = "环境变量 (Env)";
+      envSec.append(envTitle);
+      const envEntries = Array.isArray(cfg?.env) ? cfg.env : [];
+      if (!envEntries.length) {
+        const emptyEnv = document.createElement("span");
+        emptyEnv.style.cssText = "font-size: 11.5px; color: var(--text-dim);";
+        emptyEnv.textContent = "未配置额外环境变量";
+        envSec.append(emptyEnv);
+      } else {
+        const table = document.createElement("table");
+        table.style.cssText = "width: 100%; font-size: 11.5px; border-collapse: collapse;";
+        envEntries.forEach(entry => {
+          const tr = document.createElement("tr");
+          const tdKey = text("td", entry.key);
+          tdKey.style.cssText = "padding: 4px 6px; border-bottom: 1px solid var(--border-color); font-family: monospace; width: 42%;";
+          const tdVal = text("td", entry.redacted ? "•••••• (已脱敏)" : (entry.value || ""));
+          tdVal.style.cssText = "padding: 4px 6px; border-bottom: 1px solid var(--border-color); font-family: monospace; color: " + (entry.redacted ? "var(--warning, #f59e0b)" : "var(--text-primary)") + ";";
+          tr.append(tdKey, tdVal);
+          table.append(tr);
+        });
+        envSec.append(table);
+      }
+      body.append(envSec);
     }
   });
 })();

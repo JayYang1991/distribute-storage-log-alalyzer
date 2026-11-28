@@ -4398,6 +4398,32 @@
     </div>
   </div>
 
+  <!-- 右侧滑出抽屉: 执行器配置查看与托管编辑 -->
+  <div id="ma-executor-drawer-backdrop" class="ma-executor-drawer-backdrop" style="display: none;" onclick="if (event.target === this) app.closeRuntimeExecutorDrawer()">
+    <aside id="ma-executor-drawer" class="ma-executor-drawer" role="dialog" aria-modal="true" aria-labelledby="ma-executor-drawer-title">
+      <div class="ma-executor-drawer-header">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0;">
+          <h3 id="ma-executor-drawer-title" style="margin: 0; font-size: 15px;">⚙️ 执行器配置详情</h3>
+          <span id="ma-executor-drawer-node-badge" class="badge"></span>
+          <span id="ma-executor-drawer-online-badge" class="badge"></span>
+          <span id="ma-executor-drawer-policy-badge" class="badge"></span>
+        </div>
+        <button type="button" class="modal-close" aria-label="关闭执行器配置抽屉" onclick="app.closeRuntimeExecutorDrawer()">&times;</button>
+      </div>
+      <div class="ma-executor-drawer-toolbar">
+        <label for="ma-executor-drawer-select" style="font-size: 12px; color: var(--text-dim); margin: 0;">执行器:</label>
+        <select id="ma-executor-drawer-select" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 180px;" onchange="app.selectRuntimeExecutorInDrawer(this.value)"></select>
+        <div id="ma-executor-drawer-actions" style="margin-left: auto; display: flex; gap: 6px; align-items: center;"></div>
+      </div>
+      <div id="ma-executor-drawer-status" role="status" style="padding: 0 18px; font-size: 12px;"></div>
+      <div id="ma-executor-drawer-body" class="ma-executor-drawer-body"></div>
+      <div id="ma-executor-drawer-footer" class="ma-executor-drawer-footer">
+        <span style="font-size: 11px; color: var(--text-dim);">密钥字段已在客户端上报前脱敏，不会回传或展示明文。</span>
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeRuntimeExecutorDrawer()">关闭</button>
+      </div>
+    </aside>
+  </div>
+
   <!-- 模态框: 诊断执行器前置存活预检警告与确认 -->
   <div class="modal-overlay" id="modal-diagnosis-preflight" style="z-index: 10010;">
     <div class="modal-content" style="max-width: 680px; width: 95vw; display: flex; flex-direction: column;">

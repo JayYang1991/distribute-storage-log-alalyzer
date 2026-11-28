@@ -919,15 +919,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		AutoUpgrade   bool                       `json:"auto_upgrade"`
 		UpgradeReport *model.ClientUpgradeReport `json:"upgrade_report,omitempty"`
 
-		ModelProxy      bool                           `json:"model_proxy"`
-		ClientID        string                         `json:"client_id,omitempty"`
-		Name            string                         `json:"name,omitempty"`
-		RegistrationKey string                         `json:"registration_key,omitempty"`
-		Platform        string                         `json:"platform"`
-		Version         string                         `json:"client_version"`
-		Agents          []model.DiagnosisCapability    `json:"agents"`
-		HostCapability  *model.HostExecutionCapability `json:"host_capability,omitempty"`
-		Storage         *model.DiagnosisRuntimeStorage `json:"storage,omitempty"`
+		ModelProxy         bool                           `json:"model_proxy"`
+		RemoteConfigPolicy string                         `json:"remote_config_policy,omitempty"`
+		ClientID           string                         `json:"client_id,omitempty"`
+		Name               string                         `json:"name,omitempty"`
+		RegistrationKey    string                         `json:"registration_key,omitempty"`
+		Platform           string                         `json:"platform"`
+		Version            string                         `json:"client_version"`
+		Agents             []model.DiagnosisCapability    `json:"agents"`
+		HostCapability     *model.HostExecutionCapability `json:"host_capability,omitempty"`
+		Storage            *model.DiagnosisRuntimeStorage `json:"storage,omitempty"`
 	}
 	if parts[0] == "register" && r.Method == http.MethodPost {
 		if e := diagnosisDecode(w, r, &registration); e != nil {
@@ -966,6 +967,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			rt.Platform, rt.ClientVersion, rt.Agents = registration.Platform, registration.Version, registration.Agents
 			rt.ModelProxy = registration.ModelProxy
+			rt.RemoteConfigPolicy = strings.TrimSpace(registration.RemoteConfigPolicy)
 			rt.AutoUpgrade = registration.AutoUpgrade
 			applyClientUpgradeReport(&rt, registration.UpgradeReport)
 			if registration.HostCapability != nil {
@@ -1025,6 +1027,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			rt := model.DiagnosisRuntime{
 				ID:                  clientID,
 				AutoUpgrade:         registration.AutoUpgrade,
+				RemoteConfigPolicy:  strings.TrimSpace(registration.RemoteConfigPolicy),
 				Name:                name,
 				Approved:            false,
 				RegistrationKeyHash: regHashStr,
@@ -1075,6 +1078,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		existing.ClientVersion = registration.Version
 		existing.Agents = registration.Agents
 		existing.ModelProxy = registration.ModelProxy
+		existing.RemoteConfigPolicy = strings.TrimSpace(registration.RemoteConfigPolicy)
 		existing.AutoUpgrade = registration.AutoUpgrade
 		applyClientUpgradeReport(existing, registration.UpgradeReport)
 		if registration.HostCapability != nil {

@@ -102,6 +102,7 @@ type Client struct {
 	MaxDownloadConcurrency int
 	TelemetryInterval      time.Duration
 	StallWarningAfter      time.Duration
+	RemoteConfigPolicy     string
 	OnState                func(string)
 	Logger                 *log.Logger
 	ConfigPath             string
@@ -544,10 +545,11 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		}
 	}
 	payload := map[string]interface{}{
-		"model_proxy":    true,
-		"platform":       runtime.GOOS + "/" + runtime.GOARCH,
-		"client_version": c.Version,
-		"agents":         capabilities,
+		"model_proxy":          true,
+		"remote_config_policy": normalizeRemoteConfigPolicy(c.RemoteConfigPolicy),
+		"platform":             runtime.GOOS + "/" + runtime.GOARCH,
+		"client_version":       c.Version,
+		"agents":               capabilities,
 		"host_capability": &model.HostExecutionCapability{
 			ProtocolVersions: []string{"host_native/v1", "materialization_v2", "resumable_download", "local_scan_v1", "coverage_v2"},
 			HostNative:       true,
