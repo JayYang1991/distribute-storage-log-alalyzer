@@ -76,14 +76,31 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	now := time.Now().UTC()
 	for idx := range jobs {
 		j := &jobs[idx]
-		if j.Issues[0].Status != "in_progress" {
+		if len(j.Issues) == 0 {
 			continue
 		}
 		expired := false
 		for _, r := range j.Runs {
 			if r.Status == "running" && (!now.Before(r.LeaseUntil) || !now.Before(r.Deadline)) {
 				expired = true
+				break
 			}
+		}
+		if j.Issues[0].Status != "in_progress" {
+			if j.Issues[0].Status == "blocked" && expired {
+				if err = s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
+					diagnosis.Reap(job, now)
+					return nil
+				}); err != nil {
+					return nil, err
+				}
+				fresh, e := s.store.GetDiagnosis(j.ID)
+				if e != nil {
+					return nil, e
+				}
+				jobs[idx] = *fresh
+			}
+			continue
 		}
 		unavailable := func(agent model.DiagnosisAgent) string {
 			return diagnosis.RuntimeUnavailableForConfig(j.Config, agent, runtimes, now)

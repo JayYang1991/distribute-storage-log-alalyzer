@@ -3,6 +3,7 @@ package manager
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
@@ -100,5 +101,58 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 	}
 	if escalated.Acceptance == nil || len(escalated.Issues) < 2 || escalated.Issues[1].Kind != "squad_leader" {
 		t.Fatalf("expected orchestrated leader workflow on escalated job, got %+v", escalated.Issues)
+	}
+}
+
+func TestBlockedJobExpiredRunsStillReaped(t *testing.T) {
+	s, _ := squadServer(t)
+
+	w := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]any{
+		"squad_id":    "delivery",
+		"title":       "Blocked job reap check",
+		"description": "Verify expired runs on blocked jobs are reaped",
+	})
+	var job model.DiagnosisJob
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &job) != nil {
+		t.Fatalf("create squad task failed: %d %s", w.Code, w.Body)
+	}
+
+	// Claim initial leader run
+	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	var task diagnosis.Task
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task) != nil {
+		t.Fatalf("claim failed: %d %s", w.Code, w.Body)
+	}
+
+	// Force root=blocked while an orphaned running run has an expired lease
+	err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "blocked"
+		j.Issues[0].Phase = "human_input_required"
+		for n := range j.Runs {
+			if j.Runs[n].ID == task.Run.ID {
+				j.Runs[n].LeaseUntil = j.Runs[n].StartedAt.Add(-time.Minute)
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Trigger claim cycle; should reap the expired run on the blocked job
+	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	if w.Code != 200 {
+		t.Fatalf("claim poll failed: %d %s", w.Code, w.Body)
+	}
+
+	stored, err := s.store.GetDiagnosis(job.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.Runs[0].Status != "timed_out" {
+		t.Fatalf("expected expired run on blocked job to be reaped to timed_out, got %q", stored.Runs[0].Status)
+	}
+	if stored.Issues[1].Status == "in_progress" {
+		t.Fatalf("expected reaped issue no longer in_progress, got %+v", stored.Issues[1])
 	}
 }

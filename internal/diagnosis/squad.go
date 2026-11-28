@@ -1085,6 +1085,8 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 			j.Issues[0].Status = "blocked"
 			j.Issues[0].Phase = "human_input_required"
 			j.Issues[0].Error = f.Summary
+			suspendActiveMemberRunsOnRootBlocked(j, id, now)
+			resetPassedAcceptanceForReopenedSquad(j)
 			Event(j, id, "squad.blocked", "队长判定任务受阻，等待人工介入: "+f.Summary)
 		}
 	} else if j.IsDirectSquad() {
@@ -1125,6 +1127,51 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	return nil
 }
 
+func resetPassedAcceptanceForReopenedSquad(j *model.DiagnosisJob) {
+	if j != nil && j.Acceptance != nil && j.Acceptance.Status == "passed" {
+		j.Acceptance.Status = "pending"
+	}
+}
+
+func hasActiveSquadWork(j *model.DiagnosisJob, excludeIssueID string) bool {
+	if j == nil {
+		return false
+	}
+	for n := range j.Issues {
+		iss := &j.Issues[n]
+		if iss.Kind == "root" || iss.ID == excludeIssueID {
+			continue
+		}
+		if iss.Status == "in_progress" || (iss.Kind == "squad_member" && iss.Status == "todo") {
+			return true
+		}
+	}
+	return false
+}
+
+func suspendActiveMemberRunsOnRootBlocked(j *model.DiagnosisJob, sourceIssueID string, now time.Time) {
+	if j == nil {
+		return
+	}
+	for n := range j.Runs {
+		run := &j.Runs[n]
+		if run.Status == "running" && run.IssueID != sourceIssueID {
+			run.Status = "cancelled"
+			run.CompletedAt = now
+		}
+	}
+	for n := range j.Issues {
+		stage := &j.Issues[n]
+		if stage.Kind == "squad_member" && stage.ID != sourceIssueID && stage.Status == "in_progress" {
+			stage.Status = "blocked"
+			stage.Phase = "suspended_by_root_block"
+			stage.Error = "主任务已阻塞，等待人工介入后恢复执行"
+			pauseRecovery(stage, stage.Error, now)
+			Event(j, stage.ID, "squad.member_suspended", stage.Error)
+		}
+	}
+}
+
 func latestCompletedMemberArtifactIDs(j *model.DiagnosisJob) []string {
 	for n := len(j.Issues) - 1; n >= 0; n-- {
 		s := &j.Issues[n]
@@ -1156,6 +1203,7 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "resumed"
 	j.Issues[0].Error = ""
+	resetPassedAcceptanceForReopenedSquad(j)
 	author := "admin"
 	if len(authors) > 0 && authors[0] != "" {
 		author = authors[0]
@@ -1218,6 +1266,7 @@ func RetrySquadStage(j *model.DiagnosisJob, stageID string, now time.Time) error
 		j.Issues[0].Phase = "squad_workflow"
 		j.Issues[0].Error = ""
 	}
+	resetPassedAcceptanceForReopenedSquad(j)
 	j.CreatedAt = now
 
 	Event(j, target.ID, "squad.stage_retried", "用户请求重试阶段: "+target.Title)
@@ -1244,6 +1293,8 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 	j.Issues[0].Status = "in_progress"
 	j.Issues[0].Phase = "squad_workflow"
 	j.Issues[0].Error = ""
+	Reap(j, now)
+	resetPassedAcceptanceForReopenedSquad(j)
 
 	if guidance != "" {
 		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{ID: ID("guidance-"), Author: author, Content: guidance, CreatedAt: now})
@@ -1272,11 +1323,17 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 		return nil
 	}
 
-	// 2. Check if any squad_member issue failed; if so, unblock all failed members and their dependents.
+	// 2. Check if any squad_member issue failed/blocked or was left as a zombie in_progress without a live run.
+	liveRunning := map[string]bool{}
+	for _, run := range j.Runs {
+		if run.Status == "running" {
+			liveRunning[run.IssueID] = true
+		}
+	}
 	hasFailedMember := false
 	for n := range j.Issues {
 		k := &j.Issues[n]
-		if k.Kind == "squad_member" && (k.Status == "failed" || k.Status == "blocked") {
+		if k.Kind == "squad_member" && (k.Status == "failed" || k.Status == "blocked" || (k.Status == "in_progress" && !liveRunning[k.ID])) {
 			k.Status = "todo"
 			k.Phase = "retry_queued"
 			k.Error = ""
@@ -1303,6 +1360,29 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 		}
 		RefreshSquadReportHierarchy(j)
 		Event(j, j.Issues[0].ID, "squad.retried", "用户请求重试小队任务中未完成的成员阶段")
+		return nil
+	}
+
+	// 2.5 If there is already runnable/active member work with a pending leader review, resume without spawning a duplicate leader.
+	hasRunnableMember := false
+	hasPendingLeader := false
+	for n := range j.Issues {
+		k := &j.Issues[n]
+		if k.Kind == "squad_member" && (k.Status == "todo" || k.Status == "in_progress") {
+			hasRunnableMember = true
+		} else if k.Kind == "squad_leader" && k.Status == "todo" {
+			hasPendingLeader = true
+			k.QueuedAt = time.Time{}
+		}
+	}
+	if hasRunnableMember && (hasPendingLeader || j.IsDirectSquad()) {
+		if hasPendingLeader {
+			j.Issues[0].Phase = "waiting_members"
+		} else {
+			j.Issues[0].Phase = "direct_execution"
+		}
+		RefreshSquadReportHierarchy(j)
+		Event(j, j.Issues[0].ID, "squad.retried", "用户请求恢复小队任务，已唤醒待执行阶段")
 		return nil
 	}
 
@@ -1390,17 +1470,34 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 			}
 		}
 		if i.Status == "blocked" {
-			if i.Kind == "squad_leader" || j.IsDirectSquad() {
+			if i.Kind == "squad_leader" {
+				if !j.IsDirectSquad() && hasActiveSquadWork(j, i.ID) {
+					i.Status = "failed"
+					i.Phase = "execution_failed"
+					Event(j, i.ID, "squad.stale_leader_failed", "存在仍在执行的成员阶段，陈旧队长阶段已关闭且不阻塞主任务: "+i.Error)
+				} else {
+					j.Issues[0].Status = "blocked"
+					j.Issues[0].Phase = "human_input_required"
+					j.Issues[0].Error = i.Error
+					i.Status = "failed"
+					i.Phase = "execution_failed"
+					suspendActiveMemberRunsOnRootBlocked(j, i.ID, now)
+					resetPassedAcceptanceForReopenedSquad(j)
+					Event(j, i.ID, "squad.execution_blocked", i.Error)
+				}
+			} else if j.IsDirectSquad() {
 				j.Issues[0].Status = "blocked"
 				j.Issues[0].Phase = "human_input_required"
 				j.Issues[0].Error = i.Error
 				i.Status = "failed"
 				i.Phase = "execution_failed"
+				suspendActiveMemberRunsOnRootBlocked(j, i.ID, now)
+				Event(j, i.ID, "squad.execution_blocked", i.Error)
 			} else {
 				i.Status = "failed"
 				i.Phase = "execution_failed"
+				Event(j, i.ID, "squad.execution_blocked", i.Error)
 			}
-			Event(j, i.ID, "squad.execution_blocked", i.Error)
 			changed = true
 		}
 	}
@@ -1542,6 +1639,7 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 		j.Issues[0].Phase = "squad_workflow"
 		j.Issues[0].Error = ""
 	}
+	resetPassedAcceptanceForReopenedSquad(j)
 	j.CreatedAt = now
 
 	childID := ID("issue-")
@@ -1647,6 +1745,7 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 				j.Issues[0].Phase = "resumed"
 				j.Issues[0].Error = ""
 			}
+			resetPassedAcceptanceForReopenedSquad(j)
 			j.CreatedAt = now
 			var waitingLeader *model.DiagnosisIssue
 			for n := len(j.Issues) - 1; n >= 0; n-- {
