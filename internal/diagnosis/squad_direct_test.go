@@ -231,3 +231,76 @@ func TestDirectSquadCompletionBlockedResumeRetryAndSteer(t *testing.T) {
 		}
 	}
 }
+
+func TestEscalateDirectSquadJob(t *testing.T) {
+	cfg := directSquadTestConfig()
+	now := time.Now().UTC()
+
+	// Reject escalating an orchestrated job
+	orchJob, err := NewSquadJobWithArchive("admin", "Normal squad", "desc", "sq1", "arc-1", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := EscalateDirectSquadJob(orchJob, "admin", "", cfg, now); err == nil {
+		t.Fatal("expected orchestrated job escalation to fail")
+	}
+
+	directJob, err := NewSquadJobWithOptions("admin", "Analyze OSD lag", "Original goal", "sq1", "arc-1", cfg, SquadJobOptions{
+		ExecutionMode: "direct",
+		DirectAgentID: "storage",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	directJob.WindowStart = "2026-11-28 09:00:00"
+	directJob.WindowEnd = "2026-11-28 09:30:00"
+	directJob.Priority = 2
+	directJob.EnableLogKBPreTriage = true
+	directJob.ArchiveName = "cluster.tar.gz"
+	directJob.ArchiveTags = []string{"prod"}
+	directJob.Evidence = []model.DiagnosisEvidence{{ID: "ev-direct-1", IssueID: directJob.Issues[1].ID, File: "osd/osd.log"}}
+
+	run1, err := Claim(directJob, "builtin", now, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := CompleteSquad(directJob, run1.ID, "builtin", model.DiagnosisFinding{
+		Summary:        "Suspected network peer stall",
+		Memory:         "osd clean, peer timeout",
+		Report:         "Storage logs show peer connection reset from net node.",
+		WorkflowAction: "complete",
+	}, directJob.Issues[1].MemoryRevision, now); err != nil {
+		t.Fatal(err)
+	}
+
+	escalated, err := EscalateDirectSquadJob(directJob, "operator", "Please inspect network logs too", cfg, now.Add(time.Minute))
+	if err != nil {
+		t.Fatalf("EscalateDirectSquadJob failed: %v", err)
+	}
+	if escalated.EffectiveExecutionMode() != "orchestrated" || escalated.IsDirectSquad() {
+		t.Fatalf("expected orchestrated escalated job, got mode=%q", escalated.ExecutionMode)
+	}
+	if escalated.EscalatedFromJobID != directJob.ID {
+		t.Fatalf("expected EscalatedFromJobID=%q, got %q", directJob.ID, escalated.EscalatedFromJobID)
+	}
+	if escalated.Acceptance == nil || escalated.Acceptance.Status != "planning" {
+		t.Fatalf("expected planning acceptance on escalated job, got %+v", escalated.Acceptance)
+	}
+	if len(escalated.Issues) < 2 || escalated.Issues[1].Kind != "squad_leader" {
+		t.Fatalf("expected leader planning issue, got %+v", escalated.Issues)
+	}
+	if len(escalated.Config.Agents) != 3 {
+		t.Fatalf("expected full squad member snapshot (3 agents), got %d", len(escalated.Config.Agents))
+	}
+	if escalated.WindowStart != directJob.WindowStart || escalated.WindowEnd != directJob.WindowEnd || escalated.Priority != 2 || !escalated.EnableLogKBPreTriage {
+		t.Fatalf("expected window/priority/pretriage preserved, got %+v", escalated)
+	}
+	if len(escalated.Evidence) != 0 {
+		t.Fatalf("expected no dangling evidence copied to escalated job, got %+v", escalated.Evidence)
+	}
+	for _, want := range []string{"Original goal", "Storage logs show peer connection reset from net node.", "Please inspect network logs too"} {
+		if !strings.Contains(escalated.TaskDescription, want) {
+			t.Fatalf("escalated description missing %q:\n%s", want, escalated.TaskDescription)
+		}
+	}
+}

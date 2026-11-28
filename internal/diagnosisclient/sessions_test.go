@@ -447,3 +447,50 @@ func TestCommandSessionCleanupRemovesDirectory(t *testing.T) {
 		t.Fatalf("expected session dir %s to be deleted after cleanup, stat err: %v", s.dir, err)
 	}
 }
+
+func TestRunSessionReusesDirectSquadExpertSession(t *testing.T) {
+	c := &Client{WorkDir: t.TempDir(), ManagerURL: "http://127.0.0.1:8080", Token: "tok"}
+	exe, _ := os.Executable()
+	e := Executor{
+		ID:        "command-agent",
+		Kind:      "command",
+		Command:   exe,
+		InputMode: "prompt_stdin",
+		Args:      []string{"run", "--session-id", "{session_id}"},
+	}
+	ws1, err := NewTaskWorkspace(c.WorkDir, "rt", "job-direct", "issue-1", "run-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := NewTaskWorkspace(c.WorkDir, "rt", "job-direct", "issue-2", "run-2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t1 := diagnosis.Task{
+		Kind:  "squad",
+		JobID: "job-direct",
+		Squad: &diagnosis.SquadContext{ExecutionMode: "direct"},
+		Issue: model.DiagnosisIssue{ID: "issue-1", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-1"},
+		Agent: model.DiagnosisAgent{ID: "storage", ExecutorID: "command-agent"},
+	}
+	s1, err := c.runSession(t1, e, ws1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.RanOnce = true
+	if err := s1.save(); err != nil {
+		t.Fatal(err)
+	}
+
+	t2 := t1
+	t2.Issue = model.DiagnosisIssue{ID: "issue-2", Kind: "squad_member"}
+	t2.Run = model.DiagnosisRun{ID: "run-2"}
+	s2, err := c.runSession(t2, e, ws2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s2.dir != s1.dir || s2.ID != s1.ID || !s2.RanOnce {
+		t.Fatalf("expected direct squad follow-up to reuse expert session: s1=(%s,%s,%t) s2=(%s,%s,%t)", s1.dir, s1.ID, s1.RanOnce, s2.dir, s2.ID, s2.RanOnce)
+	}
+}

@@ -1799,6 +1799,7 @@
       }
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
+      if (el("ma-squad-task-escalate")) el("ma-squad-task-escalate").hidden = !(job.execution_mode === "direct" && this.canManageSquadTask(job));
       el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
 
       // 渲染 SRE 实时指挥舱与验收卡片
@@ -2469,6 +2470,30 @@
         if (el("ma-squad-resume-guidance")) el("ma-squad-resume-guidance").value = "";
         await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
+    },
+
+    async escalateSquadTask(jobId = "") {
+      const taskID = jobId || this.squadTaskID || this.squadTaskJob?.id || this.multiAgentJob?.id;
+      if (!taskID) return;
+      const btn = el("ma-squad-task-escalate");
+      if (btn) btn.disabled = true;
+      try {
+        const escalated = await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(taskID)}/escalate`, "POST", {});
+        if (typeof this.showNotification === "function") {
+          this.showNotification("已升级为标准小队协同任务，队长将统筹规划与验收", "success");
+        }
+        await this.loadSquadTasks();
+        if (escalated?.id) {
+          await this.openSquadWorkbench(escalated.id);
+        }
+      } catch (error) {
+        if (el("ma-squad-task-message")) el("ma-squad-task-message").textContent = error.message;
+        if (typeof this.showNotification === "function") {
+          this.showNotification(error.message, "danger");
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
     },
 
     async retrySquadStage(stageID) {

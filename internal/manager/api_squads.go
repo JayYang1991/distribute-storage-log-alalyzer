@@ -331,6 +331,32 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "escalate" && r.Method == http.MethodPost {
+		if !s.canViewDiagnosis(u, job) {
+			http.Error(w, "无小队任务访问权限", http.StatusForbidden)
+			return
+		}
+		var body struct {
+			Guidance string `json:"guidance"`
+		}
+		_ = diagnosisDecode(w, r, &body)
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		escalated, err := diagnosis.EscalateDirectSquadJob(job, u.Username, body.Guidance, cfg, time.Now().UTC())
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		if err := s.store.CreateDiagnosis(escalated); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		diagnosisJSON(w, 201, escalated)
+		return
+	}
 	if len(parts) == 3 && parts[2] == "leader-directive" && r.Method == http.MethodPost {
 		var body struct {
 			Directive         string   `json:"directive"`

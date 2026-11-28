@@ -86,4 +86,19 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 	if stored.Issues[0].Status != "done" || stored.Issues[0].Phase != "delivered" {
 		t.Fatalf("expected root delivered immediately, got %+v", stored.Issues[0])
 	}
+
+	// Escalate completed direct task to full orchestrated squad
+	w = diagnosisRequest(s, "POST", "squad-tasks/"+job.ID+"/escalate", "admin-token", map[string]any{
+		"guidance": "Need leader verification",
+	})
+	var escalated model.DiagnosisJob
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &escalated) != nil {
+		t.Fatalf("escalate direct squad task failed: %d %s", w.Code, w.Body)
+	}
+	if escalated.ExecutionMode != "orchestrated" || escalated.EscalatedFromJobID != job.ID {
+		t.Fatalf("unexpected escalated job: mode=%q from=%q", escalated.ExecutionMode, escalated.EscalatedFromJobID)
+	}
+	if escalated.Acceptance == nil || len(escalated.Issues) < 2 || escalated.Issues[1].Kind != "squad_leader" {
+		t.Fatalf("expected orchestrated leader workflow on escalated job, got %+v", escalated.Issues)
+	}
 }

@@ -71,6 +71,66 @@ func NewSquadJobWithArchive(owner, title, description, squadID, archiveID string
 	return NewSquadJobWithOptions(owner, title, description, squadID, archiveID, cfg, SquadJobOptions{})
 }
 
+// EscalateDirectSquadJob creates a standard orchestrated squad job from a direct
+// single-expert job, carrying over the task goal, archive/time-window context,
+// and a bounded summary of the direct expert's findings without copying dangling evidence IDs.
+func EscalateDirectSquadJob(source *model.DiagnosisJob, owner, extraGuidance string, cfg model.DiagnosisConfig, now time.Time) (*model.DiagnosisJob, error) {
+	if source == nil || !source.IsDirectSquad() || source.Squad == nil {
+		return nil, errors.New("仅专家直达（免验收）任务支持升级为完整小队协同")
+	}
+	if owner == "" {
+		owner = source.Owner
+	}
+	var sections []string
+	if base := strings.TrimSpace(source.TaskDescription); base != "" {
+		sections = append(sections, base)
+	}
+	for n := len(source.Issues) - 1; n >= 0; n-- {
+		iss := &source.Issues[n]
+		if iss.Kind != "squad_member" || iss.Result == nil {
+			continue
+		}
+		var body string
+		if strings.TrimSpace(iss.Result.Report) != "" {
+			body = strings.TrimSpace(iss.Result.Report)
+		} else if strings.TrimSpace(iss.Result.Summary) != "" {
+			body = strings.TrimSpace(iss.Result.Summary)
+		}
+		if body != "" {
+			sections = append(sections, fmt.Sprintf("---\n【前序直发专家探查摘要 (%s)】\n%s", source.DirectAgentID, boundedText(body, 12000)))
+			break
+		}
+	}
+	if extra := strings.TrimSpace(extraGuidance); extra != "" {
+		sections = append(sections, "【人工升级补充说明】\n"+extra)
+	}
+	enrichedDesc := boundedText(strings.Join(sections, "\n\n"), 32000)
+
+	escalated, err := NewSquadJobWithOptions(owner, source.Symptom, enrichedDesc, source.Squad.ID, source.ArchiveID, cfg, SquadJobOptions{
+		ExecutionMode:      "orchestrated",
+		EscalatedFromJobID: source.ID,
+	})
+	if err != nil {
+		return nil, err
+	}
+	escalated.WindowStart = source.WindowStart
+	escalated.WindowEnd = source.WindowEnd
+	escalated.Priority = source.Priority
+	escalated.ArchiveName = source.ArchiveName
+	escalated.ArchiveTag = source.ArchiveTag
+	escalated.ArchiveTags = append([]string(nil), source.ArchiveTags...)
+	escalated.EnableLogKBPreTriage = source.EnableLogKBPreTriage
+	escalated.CreatedAt = now
+	if escalated.Squad != nil && source.Squad.WorkflowType != "" {
+		escalated.Squad.WorkflowType = source.Squad.WorkflowType
+	}
+	if escalated.EffectiveWorkflowType() == "diagnostic" && escalated.ArchiveID == "" {
+		return nil, errors.New("专业日志诊断流程小队必须关联具体的日志归档")
+	}
+	Event(escalated, escalated.Issues[0].ID, "squad.escalated_from_direct", fmt.Sprintf("由专家直达任务 %s 升级为标准小队协同任务", source.ID))
+	return escalated, nil
+}
+
 // NewSquadJobWithOptions creates a squad job in orchestrated mode (default) or
 // direct single-expert mode (skipping acceptance criteria and leader review).
 func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string, cfg model.DiagnosisConfig, opts SquadJobOptions) (*model.DiagnosisJob, error) {

@@ -82,7 +82,7 @@ function createHarness() {
     'ma-squad-task-detail', 'ma-squad-task-detail-title', 'ma-squad-task-status',
     'ma-squad-task-result', 'ma-squad-task-result-content', 'ma-squad-task-result-mask',
     'btn-toggle-squad-task-expand', 'ma-squad-task-cancel', 'ma-squad-task-retry',
-    'ma-squad-resume', 'ma-squad-detail-acceptance-card', 'ma-squad-task-stages',
+    'ma-squad-task-escalate', 'ma-squad-resume', 'ma-squad-detail-acceptance-card', 'ma-squad-task-stages',
     'ma-squad-list', 'ma-kpi-squads-count', 'ma-squad-count-badge'
   ].forEach(id => getEl(id));
 
@@ -114,6 +114,7 @@ async function run() {
   assert.ok(html.includes('id="ma-squad-task-execution-mode"'), 'index.html must include execution mode selector');
   assert.ok(html.includes('id="ma-squad-task-direct-agent"'), 'index.html must include direct agent selector');
   assert.ok(html.includes('id="ma-squad-task-direct-agent-group"'), 'index.html must include direct agent container');
+  assert.ok(html.includes('id="ma-squad-task-escalate"'), 'index.html must include escalate button');
 
   const { app, getEl } = createHarness();
   app.currentUser = { username: 'admin', role: 'admin' };
@@ -219,6 +220,29 @@ async function run() {
   app.renderSquadTask(directJob);
   assert.match(getEl('ma-squad-task-status').textContent, /专家直达\(存储引擎专家\) · 免验收/);
   assert.equal(getEl('ma-squad-detail-acceptance-card').hidden, true);
+  assert.equal(getEl('ma-squad-task-escalate').hidden, false, 'escalate button must be visible for direct task');
+
+  // Escalate button triggers POST /escalate and opens escalated workbench
+  let escalatedCall = null;
+  let openedWorkbenchId = null;
+  app.multiAgentRequest = async (reqPath, method, body) => {
+    escalatedCall = { reqPath, method, body };
+    return { id: 'task-orch-2' };
+  };
+  app.openSquadWorkbench = async id => { openedWorkbenchId = id; };
+  await app.escalateSquadTask('task-direct-1');
+  assert.equal(escalatedCall.reqPath, 'squad-tasks/task-direct-1/escalate');
+  assert.equal(escalatedCall.method, 'POST');
+  assert.equal(openedWorkbenchId, 'task-orch-2');
+
+  // Orchestrated job hides escalate button
+  app.renderSquadTask({
+    ...directJob,
+    id: 'task-orch-2',
+    execution_mode: 'orchestrated',
+    acceptance: { status: 'planning', criteria: [], checks: [] }
+  });
+  assert.equal(getEl('ma-squad-task-escalate').hidden, true, 'escalate button must stay hidden for orchestrated task');
 
   console.log('✔ Direct squad dispatch UI contract tests passed');
 }
