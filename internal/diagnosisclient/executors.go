@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
@@ -24,17 +25,18 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ForwardOnly bool              `json:"forward_only,omitempty"`
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Kind        string            `json:"kind"` // api, command, codex, claude, opencode
-	Command     string            `json:"command,omitempty"`
-	InputMode   string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
-	Args        []string          `json:"args,omitempty"`
-	ResumeArgs  []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
-	Env         map[string]string `json:"env,omitempty"`
-	Model       model.AIConfig    `json:"model,omitempty"`
-	APIKeyEnv   string            `json:"api_key_env,omitempty"`
+	ForwardOnly      bool              `json:"forward_only,omitempty"`
+	DisableLiveTrace bool              `json:"disable_live_trace,omitempty"`
+	ID               string            `json:"id"`
+	Name             string            `json:"name"`
+	Kind             string            `json:"kind"` // api, command, codex, claude, opencode
+	Command          string            `json:"command,omitempty"`
+	InputMode        string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
+	Args             []string          `json:"args,omitempty"`
+	ResumeArgs       []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
+	Env              map[string]string `json:"env,omitempty"`
+	Model            model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv        string            `json:"api_key_env,omitempty"`
 }
 
 // issueUUID converts an issue or arbitrary ID into a deterministic, RFC 4122 compliant standard UUID (8-4-4-4-12).
@@ -143,10 +145,12 @@ func (r *streamingReporter) Flush() {
 }
 
 type streamWriter struct {
-	mu       sync.Mutex
-	buf      bytes.Buffer
-	limit    int
-	reporter *streamingReporter
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	limit        int
+	reporter     *streamingReporter
+	tap          *executorEventTap
+	lastActivity *atomic.Int64
 }
 
 func (w *streamWriter) Write(p []byte) (int, error) {
@@ -161,7 +165,12 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 		}
 	}
 	w.mu.Unlock()
-	if w.reporter != nil {
+	if w.lastActivity != nil {
+		w.lastActivity.Store(time.Now().UnixNano())
+	}
+	if w.tap != nil {
+		w.tap.Write(p)
+	} else if w.reporter != nil {
 		w.reporter.Append(string(p))
 	}
 	return n, nil
@@ -401,7 +410,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("claude adapter does not accept arbitrary arguments")
 		}
-		args = []string{"-p", "--output-format", "json"}
+		if e.DisableLiveTrace {
+			args = []string{"-p", "--output-format", "json"}
+		} else {
+			args = []string{"-p", "--output-format", "stream-json", "--verbose"}
+		}
 		if session == nil {
 			args = append(args, "--no-session-persistence")
 		} else if session.ID != "" {
@@ -433,7 +446,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if len(e.Args) > 0 {
 			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
 		}
-		args = []string{"run", "--format", "json", "--print-logs", "--log-level", "ERROR"}
+		logLevel := "INFO"
+		if e.DisableLiveTrace {
+			logLevel = "ERROR"
+		}
+		args = []string{"run", "--format", "json", "--print-logs", "--log-level", logLevel}
 		if session != nil && session.ID != "" {
 			args = append(args, "--session", session.ID)
 		}
@@ -482,6 +499,18 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	if e.Kind == "opencode" {
 		cmd.Env = openCodeEnvironment(cmd.Env)
+	}
+	if e.Kind == "command" && !e.DisableLiveTrace {
+		hasPythonUnbuffered := false
+		for _, kv := range cmd.Env {
+			if strings.HasPrefix(kv, "PYTHONUNBUFFERED=") {
+				hasPythonUnbuffered = true
+				break
+			}
+		}
+		if !hasPythonUnbuffered {
+			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
+		}
 	}
 	if session != nil && e.Kind == "claude" {
 		cmd.Env = replaceEnvironment(cmd.Env, "CLAUDE_CONFIG_DIR", session.Home)
@@ -539,8 +568,28 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 	}
 
-	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
-	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter}
+	var lastActivity atomic.Int64
+	lastActivity.Store(time.Now().UnixNano())
+
+	var tap *executorEventTap
+	if reporter != nil && !e.DisableLiveTrace && (e.Kind == "claude" || e.Kind == "codex" || e.Kind == "opencode" || e.Kind == "agy") {
+		tracker := c
+		if tracker == nil && session != nil {
+			tracker = session.c
+		}
+		var onAction func(string)
+		if tracker != nil && runID != "" {
+			onAction = func(action string) {
+				tracker.trackTaskUpdate(runID, func(t *ActiveTask) {
+					t.CurrentAction = action
+				})
+			}
+		}
+		tap = newExecutorEventTap(e.Kind, reporter, onAction, &lastActivity)
+	}
+
+	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter, tap: tap, lastActivity: &lastActivity}
+	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter, lastActivity: &lastActivity}
 	cmd.Stdout = stdoutWriter
 	cmd.Stderr = stderrWriter
 	if e.Kind == "opencode" {
@@ -621,6 +670,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if session != nil {
 		session.activeCmd = nil
 	}
+	if tap != nil {
+		tap.Flush()
+	}
 	if reporter != nil {
 		reporter.Flush()
 		if err != nil && ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -685,14 +737,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 		return answer, nil
 	case "claude":
-		var result struct {
-			Result  string `json:"result"`
-			IsError bool   `json:"is_error"`
-		}
-		if json.Unmarshal(stdoutWriter.Bytes(), &result) != nil || result.IsError || result.Result == "" {
-			return "", fmt.Errorf("claude produced no final result")
-		}
-		return result.Result, nil
+		return parseClaudeOutput(stdoutWriter.Bytes())
 	default:
 		out := strings.TrimSpace(stdoutWriter.String())
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
