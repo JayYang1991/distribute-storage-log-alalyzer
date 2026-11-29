@@ -8802,8 +8802,14 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-size: 12px;
 }
 
-#modal-diagnosis.ma-modal-squad-workbench #btn-share-final-diagnosis {
+#modal-diagnosis.ma-modal-squad-workbench #btn-share-final-diagnosis,
+#modal-diagnosis.ma-modal-squad-workbench #btn-toggle-issues-panel,
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-toggle-icon {
   display: none;
+}
+
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-panel .ma-panel-header {
+  cursor: default !important;
 }
 
 #modal-diagnosis.ma-modal-squad-workbench .modal-header {
@@ -9424,6 +9430,113 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ma-dag-node.is-done {
   border-color: rgba(16, 185, 129, 0.3);
+}
+
+.ma-view-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  gap: 2px;
+}
+
+.ma-view-seg-btn {
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 500;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-muted);
+  cursor: pointer;
+  transition: all 0.15s ease;
+  white-space: nowrap;
+}
+
+.ma-view-seg-btn.active {
+  background: var(--primary-color, #6366f1);
+  color: #fff;
+  font-weight: 600;
+}
+
+.ma-issues-filter-bar {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ma-issues-filter-input {
+  width: 130px;
+  height: 24px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.ma-issues-filter-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.ma-issues-filter-pill {
+  padding: 2px 7px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.ma-issues-filter-pill.active {
+  border-color: var(--primary-color, #6366f1);
+  background: rgba(99, 102, 241, 0.14);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.ma-inspector-step-counter {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+  padding: 0 4px;
+  min-width: 36px;
+  text-align: center;
+}
+
+.ma-card-quick-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 4px;
+}
+
+.ma-card-quick-btn {
+  padding: 1px 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.ma-card-quick-btn:hover {
+  border-color: var(--primary-color, #6366f1);
+  color: var(--text-primary);
+}
+
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-board {
+  height: 100%;
+  align-items: stretch;
+}
+
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-column {
+  min-height: 0;
+  max-height: 100%;
+  overflow: hidden;
 }
 
 @media (max-width: 768px) {

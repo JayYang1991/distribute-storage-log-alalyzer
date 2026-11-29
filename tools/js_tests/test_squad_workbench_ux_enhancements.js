@@ -109,6 +109,8 @@ function buildContext() {
   reg('btn-ma-prev-issue', 'button');
   reg('btn-ma-next-issue', 'button');
   reg('btn-ma-expand-inspector', 'button');
+  reg('ma-inspector-step-counter', 'span');
+  reg('ma-issues-filter-input', 'input');
   reg('ma-squad-context-drawer-backdrop').hidden = true;
 
   const tabBtns = ['thread', 'terminal', 'findings', 'audit'].map(tab => {
@@ -212,6 +214,9 @@ function testHTMLAndCSSGuards() {
   assert.ok(html.includes('id="btn-ma-prev-issue"'), 'index.html must include #btn-ma-prev-issue');
   assert.ok(html.includes('id="btn-ma-next-issue"'), 'index.html must include #btn-ma-next-issue');
   assert.ok(html.includes('id="btn-open-squad-inspector"'), 'index.html must include #btn-open-squad-inspector');
+  assert.ok(html.includes('id="ma-view-segmented"'), 'index.html must include #ma-view-segmented');
+  assert.ok(html.includes('id="ma-issues-filter-bar"'), 'index.html must include #ma-issues-filter-bar');
+  assert.ok(html.includes('id="ma-inspector-step-counter"'), 'index.html must include #ma-inspector-step-counter');
   assert.ok(css.includes('#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar'), 'style.css must compact subtabs bar');
   assert.ok(css.includes('.ma-split-resizer'), 'style.css must define .ma-split-resizer');
   assert.ok(css.includes('.ma-inspector-backdrop'), 'style.css must define .ma-inspector-backdrop');
@@ -226,6 +231,9 @@ function testHTMLAndCSSGuards() {
   assert.ok(css.includes('.ma-dag-node.is-running'), 'style.css must define .ma-dag-node.is-running');
   assert.ok(css.includes('.is-inspector-open #ma-inspector-panel'), 'style.css must define Slide-Over inspector panel');
   assert.ok(css.includes('.is-inspector-expanded #ma-inspector-panel'), 'style.css must define expanded inspector state');
+  assert.ok(css.includes('.ma-view-segmented'), 'style.css must define .ma-view-segmented');
+  assert.ok(css.includes('.ma-issues-filter-pill'), 'style.css must define .ma-issues-filter-pill');
+  assert.ok(css.includes('.ma-card-quick-btn'), 'style.css must define .ma-card-quick-btn');
   console.log('✔ testHTMLAndCSSGuards passed');
 }
 
@@ -398,11 +406,21 @@ function testSlideOverInspectorFlow() {
   assert.equal(grid.classList.contains('is-inspector-open'), true);
   assert.equal(elements.get('btn-ma-prev-issue').disabled, true);
   assert.equal(elements.get('btn-ma-next-issue').disabled, false);
+  assert.equal(elements.get('ma-inspector-step-counter').textContent, '1 / 2');
 
   app.stepMultiAgentIssue(1);
   assert.equal(app.multiAgentDetailID, 'iss-2');
   assert.equal(elements.get('btn-ma-prev-issue').disabled, false);
   assert.equal(elements.get('btn-ma-next-issue').disabled, true);
+  assert.equal(elements.get('ma-inspector-step-counter').textContent, '2 / 2');
+
+  app.setMultiAgentIssuesView('board');
+  assert.equal(elements.get('ma-view').value, 'board');
+  app.setIssuesStatusFilter('running');
+  assert.equal(app.multiAgentIssuesStatusFilter, 'running');
+  elements.get('ma-issues-filter-input').value = '阶段';
+  app.onIssuesFilterChange();
+  assert.equal(app.multiAgentIssuesKeyword, '阶段');
 
   app.toggleMultiAgentInspectorExpand();
   assert.equal(grid.classList.contains('is-inspector-expanded'), true);

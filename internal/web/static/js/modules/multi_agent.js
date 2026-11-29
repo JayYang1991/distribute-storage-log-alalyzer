@@ -1015,11 +1015,15 @@
       });
     },
 
-    openMultiAgentInspector(issueId) {
+    openMultiAgentInspector(issueId, targetTab) {
       if (issueId) {
         this.multiAgentDetailID = issueId;
         this.multiAgentSelectedRunID = null;
         this.multiAgentUserSelectedRun = false;
+      }
+      if (targetTab) {
+        this.multiAgentInspectorTab = targetTab;
+        this.multiAgentUserTabSelected = true;
       }
       this.maInspectorOpen = true;
       const grid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
@@ -1030,7 +1034,38 @@
       if (typeof this.updateMultiAgentDAGRibbonActive === "function") {
         this.updateMultiAgentDAGRibbonActive();
       }
-      this.renderMultiAgentDetail(true);
+      if (targetTab && typeof this.switchMultiAgentInspectorTab === "function") {
+        this.switchMultiAgentInspectorTab(targetTab, true);
+      } else {
+        this.renderMultiAgentDetail(true);
+      }
+    },
+
+    setMultiAgentIssuesView(view) {
+      const target = view === "board" ? "board" : "tree";
+      const select = el("ma-view");
+      if (select) select.value = target;
+      if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".ma-view-seg-btn").forEach(btn => {
+          btn.classList?.toggle?.("active", btn.dataset?.view === target);
+        });
+      }
+      this.renderMultiAgentJob();
+    },
+
+    onIssuesFilterChange() {
+      this.multiAgentIssuesKeyword = (el("ma-issues-filter-input")?.value || "").trim().toLowerCase();
+      this.renderMultiAgentJob();
+    },
+
+    setIssuesStatusFilter(status) {
+      this.multiAgentIssuesStatusFilter = status || "all";
+      if (typeof document.querySelectorAll === "function") {
+        document.querySelectorAll(".ma-issues-filter-pill").forEach(btn => {
+          btn.classList?.toggle?.("active", btn.dataset?.filter === this.multiAgentIssuesStatusFilter);
+        });
+      }
+      this.renderMultiAgentJob();
     },
 
     closeMultiAgentInspector() {
@@ -1059,8 +1094,12 @@
       const idx = issues.findIndex(i => i.id === this.multiAgentDetailID);
       const prevBtn = el("btn-ma-prev-issue");
       const nextBtn = el("btn-ma-next-issue");
+      const counterEl = el("ma-inspector-step-counter");
       if (prevBtn) prevBtn.disabled = idx <= 0;
       if (nextBtn) nextBtn.disabled = idx < 0 || idx >= issues.length - 1;
+      if (counterEl) {
+        counterEl.textContent = issues.length ? `${idx >= 0 ? idx + 1 : 0} / ${issues.length}` : "0 / 0";
+      }
     },
 
     stepMultiAgentIssue(delta) {
@@ -3335,15 +3374,30 @@
         problems.append(wrap);
       }
 
-      // Filter issues if an agent in Squad Ribbon is clicked
+      // Filter issues if an agent in Squad Ribbon is clicked or status/keyword filter active
       let issuesToRender = job.issues;
       if (this.multiAgentFilterAgentID) {
-        issuesToRender = job.issues.filter(i => i.agent_id === this.multiAgentFilterAgentID);
+        issuesToRender = issuesToRender.filter(i => i.agent_id === this.multiAgentFilterAgentID);
+      }
+      const stFilter = this.multiAgentIssuesStatusFilter || "all";
+      if (stFilter === "running") {
+        issuesToRender = issuesToRender.filter(i => i.status === "in_progress");
+      } else if (stFilter === "alert") {
+        issuesToRender = issuesToRender.filter(i => ["failed", "blocked"].includes(i.status));
+      }
+      const kw = (this.multiAgentIssuesKeyword || "").trim().toLowerCase();
+      if (kw) {
+        issuesToRender = issuesToRender.filter(i =>
+          (i.title || "").toLowerCase().includes(kw) ||
+          (i.id || "").toLowerCase().includes(kw) ||
+          (i.agent_id || "").toLowerCase().includes(kw)
+        );
       }
 
       const countBadge = el("ma-issue-count-badge");
       if (countBadge) {
-        countBadge.textContent = this.multiAgentFilterAgentID ? `${issuesToRender.length}/${job.issues.length} 个任务 (已筛选)` : `${job.issues.length} 个任务`;
+        const isFiltered = Boolean(this.multiAgentFilterAgentID || stFilter !== "all" || kw);
+        countBadge.textContent = isFiltered ? `${issuesToRender.length}/${job.issues.length} 个任务 (已筛选)` : `${job.issues.length} 个任务`;
       }
 
       // Helper to build Issue Card
@@ -3537,6 +3591,31 @@
           this.injectContextualGuidance(context);
         };
         sub.append(injectBtn);
+
+        if (typeof this.openMultiAgentInspector === "function") {
+          const quickActions = document.createElement("span");
+          quickActions.className = "ma-card-quick-actions";
+          const termQuickBtn = document.createElement("button");
+          termQuickBtn.type = "button";
+          termQuickBtn.className = "ma-card-quick-btn";
+          termQuickBtn.textContent = "🖥️ 终端";
+          termQuickBtn.title = "直达实时控制台";
+          termQuickBtn.onclick = (e) => {
+            e.stopPropagation();
+            this.openMultiAgentInspector(issue.id, "terminal");
+          };
+          const reportQuickBtn = document.createElement("button");
+          reportQuickBtn.type = "button";
+          reportQuickBtn.className = "ma-card-quick-btn";
+          reportQuickBtn.textContent = "📋 报告";
+          reportQuickBtn.title = "直达阶段结论与报告";
+          reportQuickBtn.onclick = (e) => {
+            e.stopPropagation();
+            this.openMultiAgentInspector(issue.id, "findings");
+          };
+          quickActions.append(termQuickBtn, reportQuickBtn);
+          sub.append(quickActions);
+        }
 
         card.append(top, titleEl, sub);
 

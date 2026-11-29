@@ -3894,17 +3894,26 @@
             <div class="ma-canvas-grid" id="ma-canvas-grid">
             <!-- 上部：任务看板与协同流转 (DAG 拓扑树 / Multica 看板) -->
             <section class="ma-card-panel" id="ma-issues-panel">
-              <div class="ma-panel-header" role="button" tabindex="0" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.toggleIssuesPanel();}">
+              <div class="ma-panel-header" role="button" tabindex="0" style="cursor: pointer; user-select: none;" onclick="if(!document.getElementById('modal-diagnosis')?.classList.contains('ma-modal-squad-workbench'))app.toggleIssuesPanel()" onkeydown="if((event.key==='Enter'||event.key===' ')&&!document.getElementById('modal-diagnosis')?.classList.contains('ma-modal-squad-workbench')){event.preventDefault();app.toggleIssuesPanel();}">
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span id="ma-issues-toggle-icon" style="font-size: 13px; color: var(--text-muted); transition: transform 0.2s;">▾</span>
                   <h4 class="ma-panel-title">📋 任务看板与协同流转 (Taskflow & Kanban)</h4>
                   <span id="ma-issue-count-badge" class="ma-badge-pill" style="background: rgba(99, 102, 241, 0.1); color: #6366f1;">0 个任务</span>
                 </div>
-                <div style="display: flex; gap: 8px; align-items: center;">
-                  <label style="font-size: 11px; color: var(--text-muted); display: inline-flex; align-items: center; gap: 4px; margin: 0;" onclick="event.stopPropagation()">
-                    <span>视图:</span>
-                    <select id="ma-view" class="form-control" style="width: 82px; font-size: 11px; padding: 2px 6px; height: 24px;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
-                  </label>
+                <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;" onclick="event.stopPropagation()">
+                  <div class="ma-issues-filter-bar" id="ma-issues-filter-bar">
+                    <input type="text" id="ma-issues-filter-input" class="form-control ma-issues-filter-input" placeholder="🔍 过滤节点..." oninput="app.onIssuesFilterChange()" aria-label="过滤任务节点">
+                    <div class="ma-issues-filter-pills" id="ma-issues-filter-pills" role="group" aria-label="任务状态过滤">
+                      <button type="button" class="ma-issues-filter-pill active" data-filter="all" onclick="app.setIssuesStatusFilter('all')">全部</button>
+                      <button type="button" class="ma-issues-filter-pill" data-filter="running" onclick="app.setIssuesStatusFilter('running')">执行中</button>
+                      <button type="button" class="ma-issues-filter-pill" data-filter="alert" onclick="app.setIssuesStatusFilter('alert')">异常</button>
+                    </div>
+                  </div>
+                  <div class="ma-view-segmented" id="ma-view-segmented" role="group" aria-label="任务画布视图切换">
+                    <button type="button" class="ma-view-seg-btn active" data-view="tree" onclick="app.setMultiAgentIssuesView('tree')">🌳 任务树</button>
+                    <button type="button" class="ma-view-seg-btn" data-view="board" onclick="app.setMultiAgentIssuesView('board')">🗂️ 看板</button>
+                  </div>
+                  <select id="ma-view" class="form-control" style="display: none;" onchange="app.renderMultiAgentJob()"><option value="tree">任务树</option><option value="board">看板</option></select>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-issues-panel" onclick="event.stopPropagation(); app.toggleIssuesPanel()" style="padding: 2px 8px; font-size: 11px;">收起看板</button>
                 </div>
               </div>
@@ -3924,6 +3933,7 @@
                   <button type="button" class="btn btn-secondary btn-xs ma-inspector-back-btn" id="btn-ma-close-inspector" onclick="app.closeMultiAgentInspector()" title="关闭详情返回全屏看板 (Esc)">← 返回看板</button>
                   <div class="ma-inspector-step-group">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-prev-issue" onclick="app.stepMultiAgentIssue(-1)" title="上一个任务 (K)">‹ 上一个</button>
+                    <span id="ma-inspector-step-counter" class="ma-inspector-step-counter">0 / 0</span>
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-next-issue" onclick="app.stepMultiAgentIssue(1)" title="下一个任务 (J)">下一个 ›</button>
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-expand-inspector" onclick="app.toggleMultiAgentInspectorExpand()" title="切换全屏 / 侧滑详情宽度">⛶ 全屏</button>
                   </div>
