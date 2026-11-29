@@ -209,6 +209,8 @@
       }
 
       const panelReport = el("ma-final-diagnosis-panel");
+      const statusStrip = el("ma-squad-status-strip");
+      const completedBanner = el("ma-squad-completed-banner");
       const dagRibbon = el("ma-dag-ribbon");
       const squadRibbon = el("ma-squad-ribbon");
       const metricsRibbon = el("ma-metrics-ribbon");
@@ -219,10 +221,13 @@
       const inspectorPanel = el("ma-inspector-panel");
       const guidanceCard = el("ma-guidance-card");
       const logDataProcess = el("ma-log-data-process");
+      const isSquad = this.multiAgentJob?.kind === "squad";
 
       const modal = el("modal-diagnosis");
       if (modal) {
         modal.classList.toggle("ma-modal-report-mode", mode === "report");
+        modal.classList.toggle("ma-modal-squad-workbench", Boolean(isSquad));
+        modal.classList.toggle("ma-modal-squad-standalone", Boolean(isSquad && !this.currentDiagnosisArchiveID));
         if (mode === "report") {
           modal.classList.add("maximized");
           const icon = el("icon-diag-maximize");
@@ -235,6 +240,9 @@
           panelReport.style.display = "block";
           panelReport.classList.add("ma-final-report-immersive");
         }
+        if (statusStrip) statusStrip.style.display = "none";
+        if (completedBanner) completedBanner.hidden = true;
+        if (typeof this.closeSquadContextDrawer === "function") this.closeSquadContextDrawer();
         if (dagRibbon) dagRibbon.style.display = "none";
         if (squadRibbon) squadRibbon.style.display = "none";
         if (metricsRibbon) metricsRibbon.style.display = "none";
@@ -250,6 +258,9 @@
           panelReport.style.display = "none";
           panelReport.classList.remove("ma-final-report-immersive");
         }
+        if (statusStrip) statusStrip.style.display = "none";
+        if (completedBanner) completedBanner.hidden = true;
+        if (typeof this.closeSquadContextDrawer === "function") this.closeSquadContextDrawer();
         if (dagRibbon) dagRibbon.style.display = "none";
         if (squadRibbon) squadRibbon.style.display = "none";
         if (metricsRibbon) metricsRibbon.style.display = "none";
@@ -264,19 +275,29 @@
         }
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
-        if (guidanceCard) guidanceCard.style.display = "";
+        if (guidanceCard) guidanceCard.style.display = isSquad ? "none" : "";
         if (this.multiAgentInspectorTab !== "terminal") {
           this.switchMultiAgentInspectorTab("terminal", true);
         }
       } else { // "board"
+        if (statusStrip) statusStrip.style.display = "";
         if (panelReport) {
           panelReport.classList.remove("ma-final-report-immersive");
-          if (!this.currentFinalDiagnosisIssueID) {
+          if (isSquad || !this.currentFinalDiagnosisIssueID) {
             panelReport.style.display = "none";
           }
         }
-        if (dagRibbon && this.multiAgentJob?.issues?.length) dagRibbon.style.display = "";
-        if (squadRibbon && this.multiAgentJob?.kind === "squad") squadRibbon.style.display = "";
+        if (completedBanner) {
+          completedBanner.hidden = !(isSquad && isJobDone && hasDeliverableReport);
+        }
+        if (dagRibbon && this.multiAgentJob?.issues?.length) {
+          if (isSquad) {
+            dagRibbon.style.display = this.squadDagRibbonExpanded ? "block" : "none";
+          } else {
+            dagRibbon.style.display = "";
+          }
+        }
+        if (squadRibbon && isSquad) squadRibbon.style.display = "";
         if (metricsRibbon) metricsRibbon.style.display = "";
         if (canvasGrid) {
           canvasGrid.style.display = "";
@@ -285,8 +306,8 @@
         if (issuesPanel) issuesPanel.style.display = "";
         if (inspectorPanel) inspectorPanel.style.display = "";
         if (blackboardCard) blackboardCard.style.display = "";
-        if (acceptanceCard && this.multiAgentJob?.kind === "squad") acceptanceCard.style.display = "";
-        if (guidanceCard) guidanceCard.style.display = "";
+        if (acceptanceCard && isSquad) acceptanceCard.style.display = "";
+        if (guidanceCard) guidanceCard.style.display = isSquad ? "none" : "";
       }
     },
 
@@ -692,6 +713,9 @@
     closeMultiAgentCenter() {
       clearTimeout(this.multiAgentTimer);
       this.multiAgentTimer = null;
+      if (typeof this.closeSquadContextDrawer === "function") {
+        this.closeSquadContextDrawer();
+      }
     },
 
     validateDiagnosisTimeWindow() {
@@ -989,7 +1013,11 @@
         ribbon.style.display = "none";
         return;
       }
-      ribbon.style.display = "block";
+      if (job.kind === "squad") {
+        ribbon.style.display = this.squadDagRibbonExpanded ? "block" : "none";
+      } else {
+        ribbon.style.display = "block";
+      }
 
       const total = job.issues.length;
       const done = job.issues.filter(i => ["done", "blocked", "failed", "cancelled"].includes(i.status)).length;
@@ -2383,18 +2411,22 @@
       const verifiedEvidence = (job.evidence || []).filter(e => e.verified).length;
       const allCleaned = (job.runs || []).length > 0 && (job.runs || []).every(r => r.cleanup_status === "cleaned");
 
-      // 1. Overall Status
-      const p1 = document.createElement("div");
-      const rootIssue = job.issues[0] || { status: job.status || "todo" };
-      const rootStatus = rootIssue.status || "todo";
-      p1.className = "ma-metric-pill" + (rootStatus === "done" ? " success" : (rootStatus === "in_progress" ? " info" : ""));
-      p1.innerHTML = `<span>📊 ${job.kind === "squad" ? "任务状态" : "诊断状态"}:</span> <strong>${states[rootStatus] || rootStatus}</strong>`;
-      metricsContainer.append(p1);
+      const isSquad = job.kind === "squad";
+
+      // 1. Overall Status (小队模式已在顶栏展示，避免在态势条重复占用空间)
+      if (!isSquad) {
+        const p1 = document.createElement("div");
+        const rootIssue = job.issues[0] || { status: job.status || "todo" };
+        const rootStatus = rootIssue.status || "todo";
+        p1.className = "ma-metric-pill" + (rootStatus === "done" ? " success" : (rootStatus === "in_progress" ? " info" : ""));
+        p1.innerHTML = `<span>📊 诊断状态:</span> <strong>${states[rootStatus] || rootStatus}</strong>`;
+        metricsContainer.append(p1);
+      }
 
       // 2. Component Progress
       const p2 = document.createElement("div");
       p2.className = "ma-metric-pill" + (submitted === components.length && components.length > 0 ? " success" : "");
-      p2.innerHTML = `<span>🧩 ${job.kind === "squad" ? "成员阶段" : "组件排查"}:</span> <strong>${submitted}/${components.length}</strong>`;
+      p2.innerHTML = `<span>🧩 ${isSquad ? "成员阶段" : "组件排查"}:</span> <strong>${submitted}/${components.length}</strong>`;
       metricsContainer.append(p2);
 
       // 3. Peering Cross-Verification
@@ -2409,10 +2441,10 @@
       const p4 = document.createElement("div");
       p4.className = "ma-metric-pill" + (verifiedEvidence > 0 ? " success" : "");
       p4.innerHTML = `<span>🛡️ 权威证据:</span> <strong>${verifiedEvidence}</strong>/${(job.evidence || []).length} 条`;
-      if (job.kind !== "squad") metricsContainer.append(p4);
+      if (!isSquad) metricsContainer.append(p4);
 
-      // 5. Host Workspace Sanitation Audit
-      if ((job.runs || []).length > 0) {
+      // 5. Host Workspace Sanitation Audit (小队模式收敛至右侧抽屉「调度与审计」页签)
+      if (!isSquad && (job.runs || []).length > 0) {
         const p5 = document.createElement("div");
         p5.className = "ma-metric-pill" + (allCleaned ? " success" : " warning");
         p5.innerHTML = `<span>🧹 宿主隔离:</span> <strong>${allCleaned ? "100% 已安全回收" : "运行中 / 清理中"}</strong>`;
@@ -2503,6 +2535,8 @@
       }
 
       if (!finalIssue || !finalIssue.result || !isCompleted) {
+        const completedBanner = el("ma-squad-completed-banner");
+        if (completedBanner) completedBanner.hidden = true;
         if (this.multiAgentWorkbenchView === "report") {
           panel.style.display = "block";
           panel.classList.add("ma-final-report-immersive");
@@ -2529,37 +2563,47 @@
       panel.style.display = "block";
       body.replaceChildren();
 
-      // 1. 顶部裁定 Badge 样式与文案
+      // 1. 顶部裁定 Badge 样式与文案（同时同步至工作台单行完成横幅）
+      let verdictLabel = "⚪ 已完成交付";
+      let verdictBg = "rgba(16, 185, 129, 0.15)";
+      let verdictColor = "#059669";
+      const v = (res.verdict || "").toLowerCase();
+      if (v === "root_cause_found" || v === "supported") {
+        verdictLabel = "🎯 核心根因已确证";
+        verdictBg = "rgba(16, 185, 129, 0.2)";
+        verdictColor = "#047857";
+      } else if (v === "refuted") {
+        verdictLabel = "❌ 根因假说已排除";
+        verdictBg = "rgba(239, 68, 68, 0.15)";
+        verdictColor = "#dc2626";
+      } else if (v === "partial") {
+        verdictLabel = "⚠️ 部分因果关联成立";
+        verdictBg = "rgba(245, 158, 11, 0.15)";
+        verdictColor = "#d97706";
+      } else if (v === "insufficient") {
+        verdictLabel = "❓ 证据不足需补充日志";
+        verdictBg = "rgba(100, 116, 139, 0.15)";
+        verdictColor = "#475569";
+      } else if (job.kind === "squad") {
+        verdictLabel = "✅ 小队验收交付完成";
+        verdictBg = "rgba(14, 165, 233, 0.15)";
+        verdictColor = "#0284c7";
+      }
       if (badge) {
-        let verdictLabel = "⚪ 已完成交付";
-        let verdictBg = "rgba(16, 185, 129, 0.15)";
-        let verdictColor = "#059669";
-        const v = (res.verdict || "").toLowerCase();
-        if (v === "root_cause_found" || v === "supported") {
-          verdictLabel = "🎯 核心根因已确证";
-          verdictBg = "rgba(16, 185, 129, 0.2)";
-          verdictColor = "#047857";
-        } else if (v === "refuted") {
-          verdictLabel = "❌ 根因假说已排除";
-          verdictBg = "rgba(239, 68, 68, 0.15)";
-          verdictColor = "#dc2626";
-        } else if (v === "partial") {
-          verdictLabel = "⚠️ 部分因果关联成立";
-          verdictBg = "rgba(245, 158, 11, 0.15)";
-          verdictColor = "#d97706";
-        } else if (v === "insufficient") {
-          verdictLabel = "❓ 证据不足需补充日志";
-          verdictBg = "rgba(100, 116, 139, 0.15)";
-          verdictColor = "#475569";
-        } else if (job.kind === "squad") {
-          verdictLabel = "✅ 小队验收交付完成";
-          verdictBg = "rgba(14, 165, 233, 0.15)";
-          verdictColor = "#0284c7";
-        }
         badge.textContent = verdictLabel;
         badge.style.background = verdictBg;
         badge.style.color = verdictColor;
         badge.style.fontWeight = "600";
+      }
+      const completedVerdict = el("ma-squad-completed-verdict");
+      const completedSummary = el("ma-squad-completed-summary");
+      if (completedVerdict) {
+        completedVerdict.textContent = verdictLabel;
+        completedVerdict.style.background = verdictBg;
+        completedVerdict.style.color = verdictColor;
+      }
+      if (completedSummary) {
+        completedSummary.textContent = res.summary || "诊断交付报告已生成，点击右侧查阅完整报告。";
       }
 
       // 2. 核心结论与根因组件高亮横幅
@@ -2883,6 +2927,10 @@
         el("ma-squad-ribbon") && (el("ma-squad-ribbon").style.display = "none");
         el("ma-metrics-ribbon")?.replaceChildren();
         el("ma-final-diagnosis-panel") && (el("ma-final-diagnosis-panel").style.display = "none");
+        const completedBanner = el("ma-squad-completed-banner");
+        if (completedBanner) completedBanner.hidden = true;
+        const drawerTriggers = el("ma-squad-drawer-triggers");
+        if (drawerTriggers) drawerTriggers.hidden = true;
         return;
       }
 
@@ -4504,6 +4552,15 @@
           });
           detail.append(auditList);
           this.renderContextOperationVerification(detail, job, issue);
+        }
+      }
+
+      if (job.kind === "squad") {
+        if (typeof this.syncUnifiedSquadComposerDraft === "function") {
+          this.syncUnifiedSquadComposerDraft(job, issue);
+        }
+        if (typeof this.syncUnifiedSquadComposerState === "function") {
+          this.syncUnifiedSquadComposerState();
         }
       }
     },

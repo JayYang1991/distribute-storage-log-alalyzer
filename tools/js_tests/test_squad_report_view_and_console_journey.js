@@ -448,7 +448,7 @@ async function testSquadTasksTableReportButton() {
 }
 
 async function testAutoFallbackAndHighlightConsistency() {
-  const { app, get } = fixture();
+  const { app, document, get } = fixture();
 
   // 1. In-progress job entering workbench without preferredMode
   const runningJob = {
@@ -474,7 +474,11 @@ async function testAutoFallbackAndHighlightConsistency() {
   assert.equal(app.multiAgentWorkbenchView, 'board', 'Running job must default to board view');
   assert.equal(get('btn-ma-view-board').classList.contains('active'), true, 'Board button must be active for running job');
   assert.equal(get('btn-ma-view-report').classList.contains('active'), false, 'Report button must NOT be active when viewing running job');
-  assert.equal(get('ma-dag-ribbon').style.display !== 'none', true, 'DAG ribbon must be visible in board view for running job');
+  assert.equal(get('ma-dag-ribbon').style.display, 'none', 'DAG ribbon defaults to collapsed in squad board view to avoid duplicating left stage tree');
+  assert.notEqual(document.querySelector('.ma-canvas-grid').style.display, 'none', 'Master-detail canvas must be visible in board view');
+  app.toggleSquadDagRibbon(true);
+  assert.equal(get('ma-dag-ribbon').style.display, 'block', 'Toggling DAG ribbon on must reveal it');
+  app.toggleSquadDagRibbon(false);
 
   // 2. Completed job WITHOUT report: must auto-fallback to board and NOT falsely highlight report button
   const doneJobNoReport = {

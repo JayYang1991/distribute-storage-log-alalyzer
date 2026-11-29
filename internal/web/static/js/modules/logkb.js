@@ -242,8 +242,14 @@ Object.assign(window.app, {
   renderSquadLogKBPreTriage(job) {
     const card = document.getElementById('ma-squad-logkb-pretriage-card');
     const body = document.getElementById('ma-squad-logkb-pretriage-body');
+    const trigger = document.getElementById('btn-squad-drawer-logkb');
+    const countEl = document.getElementById('ma-drawer-logkb-count');
+    const emptyEl = document.getElementById('ma-drawer-logkb-empty');
     if (!card || !body) return;
     const candidates = job?.kind === 'squad' && Array.isArray(job.logkb_pre_triage) ? job.logkb_pre_triage : [];
+    if (trigger) trigger.hidden = candidates.length === 0;
+    if (countEl) countEl.textContent = String(candidates.length);
+    if (emptyEl) emptyEl.hidden = candidates.length > 0;
     if (!candidates.length) {
       card.hidden = true;
       body.innerHTML = '';

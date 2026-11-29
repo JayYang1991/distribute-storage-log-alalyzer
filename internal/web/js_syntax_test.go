@@ -821,3 +821,17 @@ func TestJavaScript_RuntimeExecutorDrawer(t *testing.T) {
 	}
 	t.Logf("✔ 运行环境执行器配置抽屉看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadWorkbenchP0P1Redesign 看护 AI 小队协调工作台 P0+P1 重构（紧凑 App Shell、视图分离、统一指令栏向上浮层与右侧上下文抽屉）
+func TestJavaScript_SquadWorkbenchP0P1Redesign(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_workbench_p0_p1_redesign.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 小队协调工作台 P0+P1 重构看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 小队协调工作台 P0+P1 重构看护测试 100%% 通过:\n%s", string(output))
+}

@@ -384,13 +384,17 @@ function testReportModeRibbonsSuppression() {
   assert.equal(squadRibbon.style.display, 'none', 'Squad ribbon must stay hidden in report mode');
   assert.equal(metricsRibbon.style.display, 'none', 'Metrics ribbon must stay hidden in report mode');
 
-  // Switch to board mode: ribbons must be restored
+  // Switch to board mode: squad & metrics ribbons are restored; DAG ribbon stays collapsed by default until expanded
   app.switchMultiAgentWorkbenchView('board');
   app.renderMultiAgentJob();
 
-  assert.notEqual(dagRibbon.style.display, 'none', 'DAG ribbon must be displayed in board mode');
+  assert.equal(dagRibbon.style.display, 'none', 'DAG ribbon stays collapsed by default for squad jobs in board mode');
   assert.notEqual(squadRibbon.style.display, 'none', 'Squad ribbon must be displayed in board mode');
   assert.notEqual(metricsRibbon.style.display, 'none', 'Metrics ribbon must be displayed in board mode');
+
+  app.squadDagRibbonExpanded = true;
+  app.renderMultiAgentJob();
+  assert.notEqual(dagRibbon.style.display, 'none', 'DAG ribbon must be displayed once expanded in board mode');
 
   console.log('✔ testReportModeRibbonsSuppression passed successfully!');
 }
