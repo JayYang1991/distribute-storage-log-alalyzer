@@ -7669,22 +7669,56 @@
         <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3);">
           <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
           <div class="card-body">
-            <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家独立审核，未通过时自动打回修改再审。最多 5 轮、10 分钟，仅通过的草稿可以回填。</p>
+            <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家按阻断/提醒/建议分级独立审核，存在阻断项时自动打回修改再审。最多 5 轮、10 分钟。</p>
             <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
-            <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
+            <div class="ma-design-toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
+              <button type="button" class="btn btn-danger btn-sm" id="ma-skill-design-stop" onclick="app.stopMultiAgentSkillDesign()" hidden>停止生成</button>
+            </div>
             <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
+            <div id="ma-skill-design-live-progress" class="ma-design-live-progress" hidden></div>
             <details id="ma-skill-design-process" class="ma-design-process" hidden>
               <summary id="ma-skill-design-process-summary">生成与审核详细过程</summary>
               <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
               <div id="ma-skill-design-process-steps"></div>
             </details>
             <div id="ma-skill-design-preview" hidden>
-              <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
+              <div id="ma-skill-design-token-badge" class="ma-design-token-badge" hidden></div>
+              <div id="ma-skill-design-preview-tabs" class="ma-design-tabs" role="tablist">
+                <button type="button" class="btn btn-xs ma-design-tab-btn active" data-tab="overview" onclick="app.switchMultiAgentDesignPreviewTab('skill', 'overview')">结构化概览</button>
+                <button type="button" class="btn btn-xs ma-design-tab-btn" data-tab="files" onclick="app.switchMultiAgentDesignPreviewTab('skill', 'files')">附属文件</button>
+                <button type="button" class="btn btn-xs ma-design-tab-btn" data-tab="diff" onclick="app.switchMultiAgentDesignPreviewTab('skill', 'diff')">变更对比 (Diff)</button>
+                <button type="button" class="btn btn-xs ma-design-tab-btn" data-tab="raw" onclick="app.switchMultiAgentDesignPreviewTab('skill', 'raw')">原始文本</button>
+              </div>
+              <div id="ma-skill-design-tab-overview" class="ma-design-tab-panel"></div>
+              <div id="ma-skill-design-tab-files" class="ma-design-tab-panel" hidden></div>
+              <div id="ma-skill-design-tab-diff" class="ma-design-tab-panel" hidden></div>
+              <div id="ma-skill-design-tab-raw" class="ma-design-tab-panel" hidden>
+                <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
+              </div>
+              <div id="ma-skill-design-findings" class="ma-design-findings" hidden></div>
               <p id="ma-skill-design-review" class="ma-multiline"></p>
               <p id="ma-skill-design-history" class="ma-multiline"></p>
               <p id="ma-skill-design-notes" class="ma-multiline"></p>
-              <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-apply" onclick="app.applyMultiAgentSkillDraft()" disabled>回填已审核草稿</button>
-              <span class="ma-hint">回填后可编辑，点击“保存共享技能”才会保存。生成的脚本不会自动执行。</span>
+              <div class="ma-design-refine-bar">
+                <input id="ma-skill-design-refine-input" class="form-control" maxlength="2000" placeholder="基于当前草稿增量微调（例如：补充 OSD 慢盘阈值判定，精简正文长度）">
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-refine-btn" onclick="app.refineMultiAgentSkillDraft()">增量微调</button>
+              </div>
+              <div class="ma-design-apply-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-apply" onclick="app.applyMultiAgentSkillDraft()" disabled>回填已审核草稿</button>
+                <button type="button" class="btn btn-warning btn-sm" id="ma-skill-design-force-apply" onclick="app.requestForceApplySkillDraft()" hidden>带风险回填并人工修订</button>
+                <span class="ma-hint">回填后可编辑，点击“保存共享技能”才会保存。生成的脚本不会自动执行。</span>
+              </div>
+              <div id="ma-skill-design-force-confirm" class="ma-design-conflict-bar" hidden>
+                <span id="ma-skill-design-force-confirm-text">当前草稿仍存在未解决审核意见，确认带风险回填至表单由您人工修订？</span>
+                <button type="button" class="btn btn-warning btn-xs" id="ma-skill-design-force-confirm-ok" onclick="app.confirmForceApplySkillDraft()">确认带风险回填</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.dismissSkillRiskConfirm()">取消</button>
+              </div>
+              <div id="ma-skill-design-conflict-bar" class="ma-design-conflict-bar" hidden>
+                <span>检测到表单在生成期间被修改，是否覆盖当前表单内容？</span>
+                <button type="button" class="btn btn-warning btn-xs" id="ma-skill-design-conflict-overwrite" onclick="app.applyMultiAgentSkillDraft(true)">强制覆盖表单</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="ma-skill-design-conflict-keep" onclick="app.dismissSkillConflict()">保留我的修改</button>
+              </div>
             </div>
           </div>
         </div>
@@ -7958,22 +7992,54 @@
         <div class="card" style="margin-top: 14px; border: 1px solid rgba(99, 102, 241, 0.3);">
           <div class="card-header"><h4 class="card-title">AI 生成职责与能力</h4><span class="badge">系统预置助手</span></div>
           <div class="card-body">
-            <p class="ma-hint">Agent 设计专家：将简单需求展开为职责、能力边界、执行步骤和输出要求。Agent 审核专家：独立检查需求覆盖、可执行性及技能依赖；不满足要求时打回重写并再次审核，直到通过。使用当前管理员的 AI 模型。</p>
+            <p class="ma-hint">Agent 设计专家：结合当前执行底座（内置/远程）与组件分工展开职责、边界、步骤和输出要求。Agent 审核专家：按阻断/提醒/建议分级独立审核；存在阻断项时打回重写。使用当前管理员的 AI 模型。</p>
             <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
-            <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
+            <div class="ma-design-toolbar">
+              <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
+              <button type="button" class="btn btn-danger btn-sm" id="ma-agent-design-stop" onclick="app.stopMultiAgentExpertDesign()" hidden>停止生成</button>
+            </div>
             <p id="ma-agent-design-status" role="status" aria-live="polite"></p>
+            <div id="ma-agent-design-live-progress" class="ma-design-live-progress" hidden></div>
             <details id="ma-agent-design-process" class="ma-design-process" hidden>
               <summary id="ma-agent-design-process-summary">生成与审核详细过程</summary>
               <p class="ma-hint">按实际调用顺序展示各轮专家的提示词和返回正文；展开条目查看详情。关闭或刷新编辑页后不保留本次过程。</p>
               <div id="ma-agent-design-process-steps"></div>
             </details>
             <div id="ma-agent-design-preview" hidden>
-              <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
+              <div id="ma-agent-design-token-badge" class="ma-design-token-badge" hidden></div>
+              <div id="ma-agent-design-preview-tabs" class="ma-design-tabs" role="tablist">
+                <button type="button" class="btn btn-xs ma-design-tab-btn active" data-tab="overview" onclick="app.switchMultiAgentDesignPreviewTab('agent', 'overview')">结构化概览</button>
+                <button type="button" class="btn btn-xs ma-design-tab-btn" data-tab="diff" onclick="app.switchMultiAgentDesignPreviewTab('agent', 'diff')">变更对比 (Diff)</button>
+                <button type="button" class="btn btn-xs ma-design-tab-btn" data-tab="raw" onclick="app.switchMultiAgentDesignPreviewTab('agent', 'raw')">原始文本</button>
+              </div>
+              <div id="ma-agent-design-tab-overview" class="ma-design-tab-panel"></div>
+              <div id="ma-agent-design-tab-diff" class="ma-design-tab-panel" hidden></div>
+              <div id="ma-agent-design-tab-raw" class="ma-design-tab-panel" hidden>
+                <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
+              </div>
+              <div id="ma-agent-design-findings" class="ma-design-findings" hidden></div>
               <p id="ma-agent-design-review" class="ma-multiline"></p>
               <p id="ma-agent-design-history" class="ma-multiline"></p>
               <p id="ma-agent-design-notes" class="ma-multiline"></p>
-              <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
-              <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>
+              <div class="ma-design-refine-bar">
+                <input id="ma-agent-design-refine-input" class="form-control" maxlength="2000" placeholder="基于当前草稿增量微调（例如：补充时钟偏移校验与跨组件转交清单）">
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-refine-btn" onclick="app.refineMultiAgentExpertDraft()">增量微调</button>
+              </div>
+              <div class="ma-design-apply-row">
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-apply" onclick="app.applyMultiAgentExpertDraft()" disabled>回填已审核草稿</button>
+                <button type="button" class="btn btn-warning btn-sm" id="ma-agent-design-force-apply" onclick="app.requestForceApplyExpertDraft()" hidden>带风险回填并人工修订</button>
+                <span class="ma-hint">回填后可以继续编辑，点击下方保存按钮才会保存配置。</span>
+              </div>
+              <div id="ma-agent-design-force-confirm" class="ma-design-conflict-bar" hidden>
+                <span id="ma-agent-design-force-confirm-text">当前草稿仍存在未解决审核意见，确认带风险回填至表单由您人工修订？</span>
+                <button type="button" class="btn btn-warning btn-xs" id="ma-agent-design-force-confirm-ok" onclick="app.confirmForceApplyExpertDraft()">确认带风险回填</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.dismissExpertRiskConfirm()">取消</button>
+              </div>
+              <div id="ma-agent-design-conflict-bar" class="ma-design-conflict-bar" hidden>
+                <span>检测到表单在生成期间被修改，是否覆盖当前表单内容？</span>
+                <button type="button" class="btn btn-warning btn-xs" id="ma-agent-design-conflict-overwrite" onclick="app.applyMultiAgentExpertDraft(true)">强制覆盖表单</button>
+                <button type="button" class="btn btn-secondary btn-xs" id="ma-agent-design-conflict-keep" onclick="app.dismissExpertConflict()">保留我的修改</button>
+              </div>
             </div>
           </div>
         </div>

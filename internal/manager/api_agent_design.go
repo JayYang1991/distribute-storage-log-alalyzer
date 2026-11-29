@@ -19,9 +19,10 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 		return
 	}
 	var body struct {
-		Description string                     `json:"description"`
-		Executor    string                     `json:"executor"`
-		Current     diagnosis.AgentDesignDraft `json:"current"`
+		Description    string                     `json:"description"`
+		Executor       string                     `json:"executor"`
+		RefinementNote string                     `json:"refinement_note"`
+		Current        diagnosis.AgentDesignDraft `json:"current"`
 	}
 	if err := diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -42,9 +43,10 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 	opts := diagnosis.DesignOptions{
 		MaxRepairAttempts: 2,
 		Executor:          body.Executor,
+		RefinementNote:    body.RefinementNote,
 	}
-	result, err := diagnosis.DesignAgentWithOptions(ctx, body.Description, body.Current, cfg, opts, process.completion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
-		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, u.Username, system, prompt)
+	result, err := diagnosis.DesignAgentWithOptions(ctx, body.Description, body.Current, cfg, opts, process.streamCompletion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, error) {
+		answer, _, _, err := s.aiSvc.CompleteDiagnosisStream(ctx, u.Username, system, prompt, onChunk)
 		return answer, err
 	}))
 	if err != nil {

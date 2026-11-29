@@ -41,6 +41,15 @@ type SuggestedSkillSpec struct {
 	Reason string `json:"reason,omitempty"`
 }
 
+// DesignReviewFinding captures a severity-graded review finding with a trackable ID.
+type DesignReviewFinding struct {
+	ID         string `json:"id,omitempty"`
+	Severity   string `json:"severity"` // "blocker" | "warning" | "suggestion"
+	Category   string `json:"category,omitempty"`
+	Issue      string `json:"issue"`
+	Suggestion string `json:"suggestion,omitempty"`
+}
+
 type designStepMetaKey struct{}
 
 // DesignStepMeta carries step role metadata across repair retries and streaming traces.

@@ -30,9 +30,11 @@ type AgentDesignDraft struct {
 }
 
 type AgentDesignReview struct {
-	Approved bool     `json:"approved"`
-	Summary  string   `json:"summary"`
-	Issues   []string `json:"issues"`
+	Approved         bool                  `json:"approved"`
+	Summary          string                `json:"summary"`
+	Issues           []string              `json:"issues"`
+	Findings         []DesignReviewFinding `json:"findings,omitempty"`
+	ResolvedIssueIDs []string              `json:"resolved_issue_ids,omitempty"`
 }
 
 type AgentDesignResult struct {
@@ -251,11 +253,12 @@ func designAgentRoundWithOptions(ctx context.Context, round int, assistants []mo
 		"preflight_warnings": preflightWarnings,
 		"review_history":     compactDesignReviewHistory(history, 3),
 	})
-	reviewerSystemPrompt := assistants[1].Instructions + ` 仅返回 JSON：{"approved":false,"summary":"审核结论及检查依据","issues":["具体缺陷和修改建议"]}。通过时 approved=true 且 issues 为空；未通过时必须给出具体修改意见。每次都按原始需求完整审核，并确认历史问题均已解决，不能因重写次数增加而降低标准；不得接受通过删减原始目标来规避问题。
-【审核与收敛规则】：
-1. 平台已内置只读日志工具、判定状态枚举与报告容器，严禁因草稿未声明日志采集、系统检测命令（如 smartctl）或运行权限而判定不通过；skill_ids 与 missing 为空完全合规。
-2. 跨专家协作只需包含明确的转交触发条件与移交信息要素（请对照 existing_bindings 中的组件名检查对齐），严禁苛求接收方确认握手机制。
-3. 复审时重点验证历史问题是否已解决，已解决且无严重逻辑缺陷时必须判定 approved=true，不得因轮次增加而不断发散提出新的非必要格式要求。`
+	reviewerSystemPrompt := assistants[1].Instructions + ` 仅返回 JSON：{"approved":false,"summary":"审核结论及检查依据","resolved_issue_ids":["ISS-R1-1"],"findings":[{"id":"ISS-R1-1","severity":"blocker","category":"evidence","issue":"具体缺陷","suggestion":"修改建议"}],"issues":["具体缺陷和修改建议"]}。
+【审核 Rubric 与收敛规则】：
+1. severity 分为 blocker（阻断：逻辑漏洞、虚构工具、步骤不可执行、违背平台边界）、warning（提醒）与 suggestion（建议）；只有 blocker 阻断通过，非 blocker 建议可在 approved=true 时保留在 findings 中供人工参考，此时 issues 必须为空数组 []。
+2. 平台已内置只读日志工具、判定状态枚举与报告容器，严禁因草稿未声明日志采集、系统检测命令（如 smartctl）或运行权限而判定不通过；skill_ids 与 missing 为空完全合规。
+3. 跨专家协作只需包含明确的转交触发条件与移交信息要素（请对照 existing_bindings 中的组件名检查对齐），严禁苛求接收方确认握手机制。
+4. 复审时必须对照 review_history 对已解决的历史问题在 resolved_issue_ids 中逐项确认；当所有 blocker 均已解决且无严重逻辑缺陷时必须判定 approved=true（issues=[]），第 3 轮起禁止提出新的非 blocker 格式挑剔。`
 
 	var reviewRepairErrs []string
 	for repairAttempt := 0; ; repairAttempt++ {
@@ -276,7 +279,7 @@ func designAgentRoundWithOptions(ctx context.Context, round int, assistants []mo
 		if err := ctx.Err(); err != nil {
 			return result.Draft, result.Review, preflightWarnings, repairs, err
 		}
-		parsed, parseErr := parseDesignReview(raw)
+		parsed, parseErr := parseDesignReviewForRound(raw, round)
 		if parseErr == nil {
 			result.Review = parsed
 			return result.Draft, result.Review, preflightWarnings, repairs, nil
@@ -289,39 +292,156 @@ func designAgentRoundWithOptions(ctx context.Context, round int, assistants []mo
 	}
 }
 
+func normalizeReviewFindingSeverity(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "warning", "warn", "medium", "minor":
+		return "warning"
+	case "suggestion", "suggest", "info", "low", "nit", "nitpick":
+		return "suggestion"
+	default:
+		return "blocker"
+	}
+}
+
+func formatFindingText(f DesignReviewFinding) string {
+	text := strings.TrimSpace(f.Issue)
+	if f.ID != "" {
+		text = "[" + f.ID + "] " + text
+	}
+	if strings.TrimSpace(f.Suggestion) != "" {
+		text += " 修改建议：" + strings.TrimSpace(f.Suggestion)
+	}
+	return text
+}
+
 func parseDesignReview(raw string) (AgentDesignReview, error) {
+	return parseDesignReviewForRound(raw, 1)
+}
+
+func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error) {
 	// A missing approval flag must never be treated as approval.
 	var review struct {
-		Approved *bool             `json:"approved"`
-		Summary  string            `json:"summary"`
-		Issues   []json.RawMessage `json:"issues"`
+		Approved         *bool             `json:"approved"`
+		Summary          string            `json:"summary"`
+		Issues           []json.RawMessage `json:"issues"`
+		Findings         []json.RawMessage `json:"findings"`
+		ResolvedIssueIDs []string          `json:"resolved_issue_ids"`
 	}
 	if err := decodeAgentDesignJSON(raw, &review); err != nil {
 		return AgentDesignReview{}, fmt.Errorf("审核结果格式错误：%w", err)
 	}
-	issues := make([]string, 0, len(review.Issues))
-	for _, rawIssue := range review.Issues {
+	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 {
+		return AgentDesignReview{}, errors.New("审核结果缺少明确结论或摘要过长")
+	}
+
+	var parsedFindings []DesignReviewFinding
+	parseFindingItem := func(rawItem json.RawMessage, idx int, defaultSeverity string) (DesignReviewFinding, string, error) {
 		var note string
-		if err := json.Unmarshal(rawIssue, &note); err != nil {
-			// Preserve structured reviewer findings instead of aborting revision.
-			var finding struct {
-				Issue      string `json:"issue"`
-				Suggestion string `json:"suggestion"`
+		if err := json.Unmarshal(rawItem, &note); err == nil {
+			note = strings.TrimSpace(note)
+			if note == "" || len(note) > 4000 {
+				return DesignReviewFinding{}, "", errors.New("审核问题不能为空且不得超过4000字节")
 			}
-			if json.Unmarshal(rawIssue, &finding) != nil || strings.TrimSpace(finding.Issue) == "" {
-				return AgentDesignReview{}, errors.New("审核问题必须为文字或包含 issue 的修改意见")
-			}
-			note = finding.Issue
-			if strings.TrimSpace(finding.Suggestion) != "" {
-				note += " 修改建议：" + finding.Suggestion
+			return DesignReviewFinding{
+				ID:       fmt.Sprintf("ISS-R%d-%d", maxInt(round, 1), idx+1),
+				Severity: defaultSeverity,
+				Issue:    note,
+			}, note, nil
+		}
+		var finding struct {
+			ID         string `json:"id"`
+			Severity   string `json:"severity"`
+			Category   string `json:"category"`
+			Issue      string `json:"issue"`
+			Suggestion string `json:"suggestion"`
+		}
+		if json.Unmarshal(rawItem, &finding) != nil || strings.TrimSpace(finding.Issue) == "" {
+			return DesignReviewFinding{}, "", errors.New("审核问题必须为文字或包含 issue 的修改意见")
+		}
+		sev := defaultSeverity
+		if strings.TrimSpace(finding.Severity) != "" {
+			sev = normalizeReviewFindingSeverity(finding.Severity)
+		}
+		id := strings.TrimSpace(finding.ID)
+		if id == "" {
+			id = fmt.Sprintf("ISS-R%d-%d", maxInt(round, 1), idx+1)
+		}
+		f := DesignReviewFinding{
+			ID:         id,
+			Severity:   sev,
+			Category:   strings.TrimSpace(finding.Category),
+			Issue:      strings.TrimSpace(finding.Issue),
+			Suggestion: strings.TrimSpace(finding.Suggestion),
+		}
+		text := f.Issue
+		if f.Suggestion != "" {
+			text += " 修改建议：" + f.Suggestion
+		}
+		if len(text) > 4000 {
+			return DesignReviewFinding{}, "", errors.New("审核意见过长")
+		}
+		return f, text, nil
+	}
+
+	issues := make([]string, 0, len(review.Issues))
+	for idx, rawIssue := range review.Issues {
+		f, text, err := parseFindingItem(rawIssue, idx, "blocker")
+		if err != nil {
+			return AgentDesignReview{}, err
+		}
+		issues = append(issues, text)
+		if len(review.Findings) == 0 {
+			parsedFindings = append(parsedFindings, f)
+		}
+	}
+
+	hasBlockerFinding := false
+	for idx, rawFinding := range review.Findings {
+		f, _, err := parseFindingItem(rawFinding, idx, "blocker")
+		if err != nil {
+			return AgentDesignReview{}, err
+		}
+		if f.Severity == "blocker" {
+			hasBlockerFinding = true
+		}
+		parsedFindings = append(parsedFindings, f)
+	}
+
+	if *review.Approved {
+		if len(issues) > 0 || hasBlockerFinding {
+			return AgentDesignReview{}, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
+		}
+	} else {
+		if len(issues) == 0 {
+			for _, f := range parsedFindings {
+				if f.Severity == "blocker" {
+					issues = append(issues, formatFindingText(f))
+				}
 			}
 		}
-		issues = append(issues, note)
+		if len(issues) == 0 {
+			return AgentDesignReview{}, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
+		}
 	}
-	if review.Approved == nil || strings.TrimSpace(review.Summary) == "" || len(review.Summary) > 8000 || !validDesignNotes(issues) || (*review.Approved && len(review.Issues) > 0) || (!*review.Approved && len(review.Issues) == 0) {
-		return AgentDesignReview{}, errors.New("审核结果缺少明确结论或问题清单与结论矛盾")
+	if !validDesignNotes(issues) {
+		return AgentDesignReview{}, errors.New("审核问题数量或长度超出限制")
 	}
-	return AgentDesignReview{*review.Approved, review.Summary, issues}, nil
+
+	resolved := make([]string, 0, len(review.ResolvedIssueIDs))
+	for _, id := range review.ResolvedIssueIDs {
+		id = strings.TrimSpace(id)
+		if id != "" && len(id) <= 64 {
+			resolved = append(resolved, id)
+		}
+	}
+
+	return AgentDesignReview{
+		Approved:         *review.Approved,
+		Summary:          review.Summary,
+		Issues:           issues,
+		Findings:         parsedFindings,
+		ResolvedIssueIDs: resolved,
+	}, nil
 }
 
 func validDesignNotes(notes []string) bool {

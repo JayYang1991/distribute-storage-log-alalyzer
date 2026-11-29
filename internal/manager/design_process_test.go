@@ -78,3 +78,30 @@ func TestDesignProcessJSONCompatibilityAndRequestIsolation(t *testing.T) {
 		t.Fatal("trace leaked between requests")
 	}
 }
+
+func TestDesignProcessStreamsProgressAndRepairMeta(t *testing.T) {
+	w := httptest.NewRecorder()
+	p := newDesignProcess(w, httptest.NewRequest("POST", "/?stream=1", nil))
+	call := p.streamCompletion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, error) {
+		_ = onChunk(strings.Repeat("x", 300))
+		return `{"ok":true}`, nil
+	})
+	repairCtx := diagnosis.WithDesignStepMeta(context.Background(), diagnosis.DesignStepMeta{
+		Round:         2,
+		AssistantID:   "agent-designer",
+		AssistantName: "Agent 设计专家",
+		IsRepair:      true,
+	})
+	_, err := call(repairCtx, "sys", "prompt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.finish(diagnosis.AgentDesignResult{StopReason: "approved"}, nil)
+	if len(p.steps) != 1 || p.steps[0].Round != 2 || !strings.Contains(p.steps[0].AssistantName, "格式自愈") {
+		t.Fatalf("expected repair meta attributed on step, got: %+v", p.steps)
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"type":"progress"`) || !strings.Contains(body, `"chars":300`) {
+		t.Fatalf("expected progress NDJSON event in stream, got: %s", body)
+	}
+}

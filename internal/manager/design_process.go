@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
@@ -24,6 +25,16 @@ type designProcessStep struct {
 	UserPrompt    string    `json:"user_prompt"`
 	Response      string    `json:"response"`
 	Error         string    `json:"error,omitempty"`
+}
+
+type designProcessProgress struct {
+	StepID        int    `json:"step_id"`
+	Round         int    `json:"round"`
+	AssistantID   string `json:"assistant_id"`
+	AssistantName string `json:"assistant_name"`
+	Chars         int    `json:"chars"`
+	ElapsedMS     int64  `json:"elapsed_ms"`
+	Tail          string `json:"tail,omitempty"`
 }
 
 type designProcess struct {
@@ -52,24 +63,80 @@ func (p *designProcess) emit(kind string, value interface{}) {
 	}
 }
 
+func (p *designProcess) emitProgress(stepID, round int, assistant model.DiagnosisAgent, chars int, elapsedMS int64, tail string) {
+	if !p.stream {
+		return
+	}
+	p.emit("progress", designProcessProgress{
+		StepID:        stepID,
+		Round:         round,
+		AssistantID:   assistant.ID,
+		AssistantName: assistant.Name,
+		Chars:         chars,
+		ElapsedMS:     elapsedMS,
+		Tail:          tail,
+	})
+}
+
+func (p *designProcess) resolveStepMeta(ctx context.Context, assistants []model.DiagnosisAgent, index int) (int, model.DiagnosisAgent) {
+	round := index/len(assistants) + 1
+	assistant := assistants[index%len(assistants)]
+	if meta, ok := diagnosis.DesignStepMetaFromContext(ctx); ok && meta.AssistantID != "" {
+		if meta.Round > 0 {
+			round = meta.Round
+		}
+		assistant = model.DiagnosisAgent{ID: meta.AssistantID, Name: meta.AssistantName}
+		if meta.IsRepair {
+			assistant.Name += "（格式自愈）"
+		}
+	}
+	return round, assistant
+}
+
 func (p *designProcess) completion(assistants []model.DiagnosisAgent, complete diagnosis.AgentDesignCompletion) diagnosis.AgentDesignCompletion {
+	return p.streamCompletion(assistants, func(ctx context.Context, system, prompt string, _ func(string) error) (string, error) {
+		return complete(ctx, system, prompt)
+	})
+}
+
+func (p *designProcess) streamCompletion(assistants []model.DiagnosisAgent, complete func(context.Context, string, string, func(string) error) (string, error)) diagnosis.AgentDesignCompletion {
 	return func(ctx context.Context, system, prompt string) (string, error) {
 		index := len(p.steps)
-		round := index/len(assistants) + 1
-		assistant := assistants[index%len(assistants)]
-		if meta, ok := diagnosis.DesignStepMetaFromContext(ctx); ok && meta.AssistantID != "" {
-			if meta.Round > 0 {
-				round = meta.Round
-			}
-			assistant = model.DiagnosisAgent{ID: meta.AssistantID, Name: meta.AssistantName}
-			if meta.IsRepair {
-				assistant.Name += "（格式自愈）"
-			}
-		}
-		step := designProcessStep{ID: index + 1, Round: round, AssistantID: assistant.ID, AssistantName: assistant.Name, Status: "running", StartedAt: time.Now().UTC(), SystemPrompt: system, UserPrompt: prompt}
+		round, assistant := p.resolveStepMeta(ctx, assistants, index)
+		startedAt := time.Now().UTC()
+		step := designProcessStep{ID: index + 1, Round: round, AssistantID: assistant.ID, AssistantName: assistant.Name, Status: "running", StartedAt: startedAt, SystemPrompt: system, UserPrompt: prompt}
 		p.steps = append(p.steps, step)
 		p.emit("step", step) // Flush before waiting for the model, including its full input.
-		raw, err := complete(ctx, system, prompt)
+
+		var receivedChars int
+		var lastEmitTime = startedAt
+		var lastEmitChars int
+		var tailBuf strings.Builder
+		onChunk := func(chunk string) error {
+			if chunk == "" {
+				return nil
+			}
+			receivedChars += len([]rune(chunk))
+			tailBuf.WriteString(chunk)
+			if tailBuf.Len() > 240 {
+				s := tailBuf.String()
+				runes := []rune(s)
+				if len(runes) > 80 {
+					s = string(runes[len(runes)-80:])
+				}
+				tailBuf.Reset()
+				tailBuf.WriteString(s)
+			}
+			now := time.Now().UTC()
+			if now.Sub(lastEmitTime) >= 350*time.Millisecond || receivedChars-lastEmitChars >= 256 {
+				lastEmitTime = now
+				lastEmitChars = receivedChars
+				p.emitProgress(step.ID, round, assistant, receivedChars, now.Sub(startedAt).Milliseconds(), tailBuf.String())
+			}
+			return nil
+		}
+
+		raw, err := complete(ctx, system, prompt, onChunk)
 		step.DurationMS = time.Since(step.StartedAt).Milliseconds()
 		step.Response, step.Status = raw, "completed"
 		if err != nil {

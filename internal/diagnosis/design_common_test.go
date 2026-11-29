@@ -208,3 +208,45 @@ func TestDesignAgentWithOptions_ExecutorBindingsAndRepair(t *testing.T) {
 		t.Fatalf("expected suggested_new_skills preserved, got: %+v", res.Draft.SuggestedNewSkills)
 	}
 }
+
+func TestParseDesignReviewRubricGrading(t *testing.T) {
+	// Approved with non-blocker warnings and suggestions is valid!
+	rawApproved := `{"approved":true,"summary":"核心步骤完备","resolved_issue_ids":["ISS-R1-1"],"findings":[{"id":"ISS-R2-1","severity":"warning","category":"token","issue":"正文略长"},{"id":"ISS-R2-2","severity":"suggestion","category":"style","issue":"可补充示例"}],"issues":[]}`
+	r1, err := parseDesignReviewForRound(rawApproved, 2)
+	if err != nil || !r1.Approved || len(r1.Findings) != 2 || len(r1.ResolvedIssueIDs) != 1 || r1.ResolvedIssueIDs[0] != "ISS-R1-1" {
+		t.Fatalf("expected approved rubric review with warnings to pass, got: %+v err=%v", r1, err)
+	}
+
+	// Approved with blocker finding must fail closed
+	rawContradiction := `{"approved":true,"summary":"ok","findings":[{"severity":"blocker","issue":"存在致命漏洞"}],"issues":[]}`
+	if _, err := parseDesignReviewForRound(rawContradiction, 1); err == nil {
+		t.Fatal("expected approved review containing blocker finding to fail closed")
+	}
+
+	// Rejected with blocker finding synthesizes issues when issues omitted
+	rawRejected := `{"approved":false,"summary":"需补充反证","findings":[{"severity":"blocker","issue":"缺少反证步骤","suggestion":"补充排查网络链路"}]}`
+	r2, err := parseDesignReviewForRound(rawRejected, 3)
+	if err != nil || r2.Approved || len(r2.Issues) != 1 || !strings.Contains(r2.Issues[0], "ISS-R3-1") || !strings.Contains(r2.Issues[0], "补充排查网络链路") {
+		t.Fatalf("expected synthesized blocker issue with round ID, got: %+v err=%v", r2, err)
+	}
+}
+
+func TestDesignAgentWithOptions_RefinementNote(t *testing.T) {
+	calls := 0
+	res, err := DesignAgentWithOptions(context.Background(), "分析存储慢", AgentDesignDraft{Name: "存储专家", Instructions: "初稿"}, model.DiagnosisConfig{}, DesignOptions{
+		MaxRepairAttempts: 1,
+		RefinementNote:    "补充时钟偏移校验",
+	}, func(ctx context.Context, system, prompt string) (string, error) {
+		calls++
+		if calls == 1 {
+			if !strings.Contains(prompt, "用户增量微调指令") || !strings.Contains(prompt, "补充时钟偏移校验") {
+				t.Fatalf("expected refinement note in prompt, got: %s", prompt)
+			}
+			return `{"name":"存储专家","instructions":"补充时钟偏移校验后的职责","skill_ids":[]}`, nil
+		}
+		return `{"approved":true,"summary":"已补充","issues":[]}`, nil
+	})
+	if err != nil || !res.Review.Approved || calls != 2 {
+		t.Fatalf("refinement failed: %+v err=%v calls=%d", res, err, calls)
+	}
+}

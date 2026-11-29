@@ -19,9 +19,10 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 		return
 	}
 	var body struct {
-		Description string                     `json:"description"`
-		EditingID   string                     `json:"editing_id"`
-		Current     diagnosis.SkillDesignDraft `json:"current"`
+		Description    string                     `json:"description"`
+		EditingID      string                     `json:"editing_id"`
+		RefinementNote string                     `json:"refinement_note"`
+		Current        diagnosis.SkillDesignDraft `json:"current"`
 	}
 	if err := diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -41,9 +42,10 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 	process := newDesignProcess(w, r)
 	opts := diagnosis.DesignOptions{
 		MaxRepairAttempts: 2,
+		RefinementNote:    body.RefinementNote,
 	}
-	result, err := diagnosis.DesignSkillWithOptions(ctx, body.Description, body.EditingID, body.Current, cfg, opts, process.completion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
-		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, user.Username, system, prompt)
+	result, err := diagnosis.DesignSkillWithOptions(ctx, body.Description, body.EditingID, body.Current, cfg, opts, process.streamCompletion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, error) {
+		answer, _, _, err := s.aiSvc.CompleteDiagnosisStream(ctx, user.Username, system, prompt, onChunk)
 		return answer, err
 	}))
 	if err != nil {

@@ -140,7 +140,10 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 2. 名称最多100字节，描述1000字节，正文32000字节（推荐<=8000字节，细节下沉至 references/）；附属文件最多32个，每个内容32000字节，当前单技能剩余共享总预算 %d 字节。
 3. 路径只能用相对路径和字母数字下划线点斜线连字符，不含 ..、绝对路径、Windows保留名称或 SKILL.md；正文中引用的附属文件路径必须在 files 中真实提供，且无 TODO/FIXME/TBD 占位符。
 4. 正文顶部禁止重复添加 name/description YAML frontmatter；假设和缺失依赖写入正文，可推荐匹配的 existing_agents ID 放入 recommended_agent_ids。`, remainingBudget)
-	reviewerSystemPrompt := assistants[1].Instructions + ` 仅返回 JSON：{"approved":false,"summary":"审核依据和结论","issues":["具体缺陷及修改要求"]}。通过时 approved=true 且 issues 为空，未通过必须列出问题。审核完整正文与全部附属文件，结合 platform_tools 与 preflight_warnings 按原始需求复核所有历史问题，不得降低标准，也不得在无新缺陷时无故打回。`
+	reviewerSystemPrompt := assistants[1].Instructions + ` 仅返回 JSON：{"approved":false,"summary":"审核依据和结论","resolved_issue_ids":["ISS-R1-1"],"findings":[{"id":"ISS-R1-1","severity":"blocker","category":"consistency","issue":"具体缺陷","suggestion":"修改建议"}],"issues":["具体缺陷及修改要求"]}。
+【审核 Rubric 与收敛规则】：
+1. severity 分为 blocker（阻断）、warning（提醒）与 suggestion（建议）；仅 blocker 阻断通过，非 blocker 建议可在 approved=true 时保留在 findings 中，此时 issues 必须为空数组 []。
+2. 审核完整正文与全部附属文件，结合 platform_tools 与 preflight_warnings 按原始需求复核所有历史问题，在 resolved_issue_ids 中确认已解决项；第 3 轮起禁止提出新的非 blocker 格式挑剔。`
 
 	for round := 1; round <= MaxSkillDesignRounds; round++ {
 		if err := ctx.Err(); err != nil {
@@ -238,7 +241,7 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 			if err := ctx.Err(); err != nil {
 				return interrupted(ctx.Err())
 			}
-			parsed, parseErr := parseDesignReview(raw)
+			parsed, parseErr := parseDesignReviewForRound(raw, round)
 			if parseErr == nil {
 				review = parsed
 				break
