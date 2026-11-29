@@ -256,16 +256,22 @@ Object.assign(window.app, {
       return;
     }
     card.hidden = false;
-    body.innerHTML = candidates.map((c) => `
+    body.innerHTML = candidates.map((c) => {
+      const quotePayload = `LogKB 线索 [${c.component}]: ${(c.candidate_causes || c.top_triggers || []).slice(0, 2).join('; ')}`;
+      return `
       <div style="padding:8px 10px;border:1px solid rgba(56,189,248,0.28);background:rgba(56,189,248,0.06);border-radius:6px;margin-bottom:6px;font-size:12px;">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
           <strong>🎯 候选组件: ${this.escapeHtml(c.component)} <span style="font-weight:normal;color:var(--text-muted);">(${this.escapeHtml(c.bundle_name || c.bundle_id || '')})</span></strong>
-          <span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;font-size:11px;">置信度 ${Number(c.confidence_score || 0).toFixed(3)} · 命中 ${(c.matched_cards || []).length} 卡</span>
+          <div style="display:inline-flex;align-items:center;gap:6px;">
+            <span class="badge" style="background:rgba(16,185,129,0.16);color:#34d399;font-size:11px;">置信度 ${Number(c.confidence_score || 0).toFixed(3)} · 命中 ${(c.matched_cards || []).length} 卡</span>
+            <button type="button" class="ma-drawer-quote-btn" data-quote="${this.escapeHtml(quotePayload)}" onclick="app.quoteSquadContextToComposer(this.dataset.quote)">💬 引用追问</button>
+          </div>
         </div>
         ${Array.isArray(c.top_triggers) && c.top_triggers.length ? `<div style="margin-top:4px;">触发特征: ${this.escapeHtml(c.top_triggers.join(' | '))}</div>` : ''}
         ${Array.isArray(c.candidate_causes) && c.candidate_causes.length ? `<div style="margin-top:2px;color:var(--text-muted);">候选根因: ${this.escapeHtml(c.candidate_causes.join(' | '))}</div>` : ''}
         ${Array.isArray(c.verify_steps) && c.verify_steps.length ? `<div style="margin-top:2px;color:var(--text-muted);">核验建议: ${this.escapeHtml(c.verify_steps.join(' | '))}</div>` : ''}
       </div>
-    `).join('');
+    `;
+    }).join('');
   }
 });

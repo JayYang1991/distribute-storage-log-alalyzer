@@ -218,6 +218,15 @@
               const ins = el("ma-inspector-panel");
               if (ins) ins.scrollIntoView({ block: "start", behavior: "smooth" });
             })));
+            const quoteBtn = document.createElement("button");
+            quoteBtn.type = "button";
+            quoteBtn.className = "ma-drawer-quote-btn";
+            quoteBtn.style.marginTop = "6px";
+            quoteBtn.textContent = "💬 引用追问";
+            quoteBtn.onclick = () => {
+              this.quoteSquadContextToComposer(`验收标准 ${criterion.id} (${criterion.description}): `);
+            };
+            itemCard.append(quoteBtn);
             list.append(itemCard);
           });
         }
@@ -599,6 +608,27 @@
     async refreshMultiAgentWorkbench() {
       if (this.multiAgentJob?.kind === "squad") await this.selectMultiAgentJob(this.multiAgentJob.id);
       else await this.refreshCurrentArchiveDiagnoses();
+    },
+
+    quoteSquadContextToComposer(quoteText) {
+      if (typeof this.closeSquadContextDrawer === "function") {
+        this.closeSquadContextDrawer();
+      }
+      if (typeof this.setSquadComposerMode === "function") {
+        this.setSquadComposerMode("discuss");
+      }
+      const input = el("ma-squad-composer-input");
+      if (input) {
+        const prefix = String(quoteText || "").trim();
+        if (prefix) {
+          const cur = (input.value || "").trim();
+          input.value = cur ? `${cur}\n${prefix} ` : `${prefix} `;
+        }
+        if (typeof this.onSquadComposerInput === "function") {
+          this.onSquadComposerInput();
+        }
+        if (typeof input.focus === "function") input.focus();
+      }
     },
 
     onSquadComposerInput() {

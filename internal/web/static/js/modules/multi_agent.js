@@ -236,6 +236,9 @@
       }
 
       if (mode === "report") {
+        if (typeof this.initReportScrollTopWatcher === "function") {
+          this.initReportScrollTopWatcher();
+        }
         if (panelReport) {
           panelReport.style.display = "block";
           panelReport.classList.add("ma-final-report-immersive");
@@ -722,6 +725,44 @@
       }
     },
 
+    printFinalDiagnosisReport() {
+      if (typeof window !== "undefined" && typeof window.print === "function") {
+        window.print();
+      }
+    },
+
+    scrollReportToTop() {
+      const container = el("ma-report-scroll-container");
+      if (container && typeof container.scrollTo === "function") {
+        container.scrollTo({ top: 0, behavior: "smooth" });
+      }
+    },
+
+    initReportScrollTopWatcher() {
+      const container = el("ma-report-scroll-container");
+      const btn = el("btn-report-scroll-top");
+      if (!container || !btn || typeof container.addEventListener !== "function" || container.dataset?.scrollTopBound === "1") return;
+      if (container.dataset) container.dataset.scrollTopBound = "1";
+      container.addEventListener("scroll", () => {
+        btn.hidden = (container.scrollTop || 0) < 240;
+      });
+    },
+
+    applyDiagnosisSymptomTemplate(key) {
+      const input = el("wf-ai-symptom-input");
+      if (!input) return;
+      const templates = {
+        disk: "【磁盘/OSD 慢盘排查】部分存储节点出现 I/O 延迟突增、OSD 写入超时或慢请求告警，请定位异常磁盘/节点并核验队列深度与硬件错误日志。",
+        network: "【网络丢包与链路抖动】集群节点间出现 RPC 超时、心跳丢失或 TCP 重传激增，请排查网卡丢包、链路拥塞及跨机架网络异常。",
+        metadata: "【元数据与锁竞争】元数据服务响应缓慢、请求排队或事务锁等待时间过长，请定位热点目录/对象及阻塞调用链。",
+        inspect: "【综合日志巡检】请对当前日志归档进行全面健康巡检，识别高频 ERROR/WARN 模式、潜在隐患及资源瓶颈并输出优先级建议。"
+      };
+      const tpl = templates[key];
+      if (!tpl) return;
+      input.value = tpl;
+      if (typeof input.focus === "function") input.focus();
+    },
+
     applyDiagnosisTimePreset(minutes) {
       const startEl = el("ma-window-start");
       const endEl = el("ma-window-end");
@@ -1157,7 +1198,8 @@
         }
 
         const node = document.createElement("div");
-        node.className = "ma-dag-node" + (issue.id === this.multiAgentDetailID ? " active" : "");
+        const stateCls = issue.status === "in_progress" ? " is-running" : (["in_review", "done"].includes(issue.status) ? " is-done" : "");
+        node.className = "ma-dag-node" + (issue.id === this.multiAgentDetailID ? " active" : "") + stateCls;
         node.dataset.issueId = issue.id;
 
         // Choose appropriate icon
@@ -1234,6 +1276,13 @@
 
         nodesContainer.append(node);
       });
+
+      const focusNode = typeof nodesContainer.querySelector === "function"
+        ? (nodesContainer.querySelector(".ma-dag-node.active") || nodesContainer.querySelector(".ma-dag-node.is-running"))
+        : null;
+      if (focusNode && typeof focusNode.scrollIntoView === "function") {
+        focusNode.scrollIntoView({ inline: "center", block: "nearest", behavior: "smooth" });
+      }
     },
 
     updateMultiAgentDAGRibbonActive() {

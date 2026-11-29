@@ -103,6 +103,9 @@ function buildContext() {
   reg('ma-current-job-status-pill', 'span');
   reg('ma-current-job-desc', 'span');
   reg('ma-current-job-time', 'span');
+  reg('wf-ai-symptom-input', 'textarea');
+  reg('ma-report-scroll-container', 'div');
+  reg('btn-report-scroll-top', 'button').hidden = true;
 
   const tabBtns = ['thread', 'terminal', 'findings', 'audit'].map(tab => {
     const b = new MockElement(`tab-${tab}`, 'button');
@@ -197,6 +200,9 @@ function testHTMLAndCSSGuards() {
   assert.ok(html.includes('id="ma-composer-char-count"'), 'index.html must include #ma-composer-char-count');
   assert.ok(html.includes('id="btn-ma-shortcut-help"'), 'index.html must include #btn-ma-shortcut-help');
   assert.ok(html.includes('quickFilterMultiAgentHistory'), 'index.html must wire quickFilterMultiAgentHistory');
+  assert.ok(html.includes('id="btn-print-final-report"'), 'index.html must include #btn-print-final-report');
+  assert.ok(html.includes('id="btn-report-scroll-top"'), 'index.html must include #btn-report-scroll-top');
+  assert.ok(html.includes('id="ma-symptom-templates"'), 'index.html must include #ma-symptom-templates');
   assert.ok(css.includes('#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar'), 'style.css must compact subtabs bar');
   assert.ok(css.includes('.ma-split-resizer'), 'style.css must define .ma-split-resizer');
   assert.ok(css.includes('.ma-canvas-kanban-mode'), 'style.css must define .ma-canvas-kanban-mode');
@@ -205,6 +211,10 @@ function testHTMLAndCSSGuards() {
   assert.ok(css.includes('.ma-composer-textarea'), 'style.css must define .ma-composer-textarea');
   assert.ok(css.includes('.is-running-pulse'), 'style.css must define .is-running-pulse');
   assert.ok(css.includes('#ma-history-table thead th'), 'style.css must define sticky history table header');
+  assert.ok(css.includes('.ma-symptom-templates'), 'style.css must define .ma-symptom-templates');
+  assert.ok(css.includes('.ma-report-scroll-top-btn'), 'style.css must define .ma-report-scroll-top-btn');
+  assert.ok(css.includes('.ma-drawer-quote-btn'), 'style.css must define .ma-drawer-quote-btn');
+  assert.ok(css.includes('.ma-dag-node.is-running'), 'style.css must define .ma-dag-node.is-running');
   console.log('✔ testHTMLAndCSSGuards passed');
 }
 
@@ -337,9 +347,32 @@ function testHistoryQuickFilterAndRunningElapsed() {
   console.log('✔ testHistoryQuickFilterAndRunningElapsed passed');
 }
 
+function testTemplatesPrintAndScrollTop() {
+  const { app, elements } = buildContext();
+  app.applyDiagnosisSymptomTemplate('disk');
+  assert.ok(elements.get('wf-ai-symptom-input').value.includes('磁盘/OSD'), 'disk template populates symptom textarea');
+
+  const scroller = elements.get('ma-report-scroll-container');
+  const topBtn = elements.get('btn-report-scroll-top');
+  let scrolledTo = null;
+  scroller.scrollTo = (opts) => { scrolledTo = opts; };
+  app.initReportScrollTopWatcher();
+  scroller.scrollTop = 300;
+  scroller.dispatchEvent('scroll');
+  assert.equal(topBtn.hidden, false, 'scroll-to-top button shows after scrolling down');
+  app.scrollReportToTop();
+  assert.equal(scrolledTo?.top, 0);
+  assert.equal(scrolledTo?.behavior, 'smooth');
+  scroller.scrollTop = 40;
+  scroller.dispatchEvent('scroll');
+  assert.equal(topBtn.hidden, true, 'scroll-to-top button hides near top');
+  console.log('✔ testTemplatesPrintAndScrollTop passed');
+}
+
 testHTMLAndCSSGuards();
 testCollapseAndKanbanModes();
 testSplitResizerAndTimePresets();
 testSquadRibbonLocateAndKeyboardShortcuts();
 testHistoryQuickFilterAndRunningElapsed();
+testTemplatesPrintAndScrollTop();
 console.log('🎉 All workbench UX enhancement tests passed!');

@@ -9338,6 +9338,81 @@ th.sortable-th.sorted-desc .sort-indicator {
   background: var(--bg-secondary);
 }
 
+.ma-symptom-templates {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.ma-symptom-template-btn {
+  padding: 2px 9px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ma-symptom-template-btn:hover {
+  border-color: var(--primary-color, #6366f1);
+  color: var(--text-primary);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.ma-report-scroll-container {
+  position: relative;
+}
+
+.ma-report-scroll-top-btn {
+  position: sticky;
+  bottom: 12px;
+  float: right;
+  margin-top: 8px;
+  padding: 5px 12px;
+  font-size: 11.5px;
+  font-weight: 600;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-primary);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.18);
+  cursor: pointer;
+  z-index: 5;
+}
+
+.ma-report-scroll-top-btn:hover {
+  border-color: var(--primary-color, #6366f1);
+  color: var(--primary-color, #6366f1);
+}
+
+.ma-drawer-quote-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 4px;
+  border: 1px solid rgba(99, 102, 241, 0.35);
+  background: rgba(99, 102, 241, 0.08);
+  color: var(--primary-color, #6366f1);
+  cursor: pointer;
+  transition: background-color 0.15s ease;
+}
+
+.ma-drawer-quote-btn:hover {
+  background: rgba(99, 102, 241, 0.16);
+}
+
+.ma-dag-node.is-running {
+  border-color: rgba(16, 185, 129, 0.65);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.15);
+}
+
+.ma-dag-node.is-done {
+  border-color: rgba(16, 185, 129, 0.3);
+}
+
 @media (max-width: 768px) {
   .ma-squad-drawer {
     width: 100vw !important;

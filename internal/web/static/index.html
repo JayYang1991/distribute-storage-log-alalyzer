@@ -3748,6 +3748,13 @@
                       </span>
                       <span id="ma-dispatch-symptom-hint" style="font-size: 11px; font-weight: normal; color: var(--text-dim);">(任务将派发给所选小队，根据其工作流模式自动规划与协同执行)</span>
                     </label>
+                    <div class="ma-symptom-templates" id="ma-symptom-templates" aria-label="典型故障场景模板">
+                      <span class="ma-time-presets-label">常用模板:</span>
+                      <button type="button" class="ma-symptom-template-btn" onclick="app.applyDiagnosisSymptomTemplate('disk')">💾 磁盘/OSD 慢盘</button>
+                      <button type="button" class="ma-symptom-template-btn" onclick="app.applyDiagnosisSymptomTemplate('network')">🌐 网络丢包/超时</button>
+                      <button type="button" class="ma-symptom-template-btn" onclick="app.applyDiagnosisSymptomTemplate('metadata')">⚡ 元数据/锁竞争</button>
+                      <button type="button" class="ma-symptom-template-btn" onclick="app.applyDiagnosisSymptomTemplate('inspect')">🔍 综合日志巡检</button>
+                    </div>
                     <textarea id="wf-ai-symptom-input" class="form-control" rows="3" placeholder="例如：写入请求出现大量超时，部分存储节点磁盘 I/O 延迟突增，元数据服务响应缓慢..." style="width: 100%; font-size: 13px; resize: vertical; line-height: 1.5; margin-top: 4px;"></textarea>
                   </div>
 
@@ -3835,6 +3842,7 @@
                   </div>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-report-mode" onclick="app.toggleReportViewFull()" style="padding: 2px 8px; font-size: 11px;" title="在沉浸报告与协同看板之间切换">📑 全屏报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-share-final-diagnosis" onclick="app.shareCurrentMultiAgentJob()" style="padding: 2px 8px; font-size: 11px;" title="一键分享此诊断结论与直达链接">🔗 一键分享</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-print-final-report" onclick="app.printFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;" title="打印或另存为 PDF 诊断报告">🖨️ 导出 PDF</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-copy-final-report" onclick="app.copyFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;">📋 复制交付报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-locate-final-issue" onclick="app.locateFinalDiagnosisIssue()" style="padding: 2px 8px; font-size: 11px;">🔍 查看责任节点</button>
                 </div>
@@ -3855,6 +3863,7 @@
                     <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-muted);">⏱️ 任务底层事件原始流</summary>
                     <pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto; margin-top: 8px; font-size: 11.5px;"></pre>
                   </details>
+                  <button type="button" id="btn-report-scroll-top" class="ma-report-scroll-top-btn" onclick="app.scrollReportToTop()" hidden title="回到报告顶部">⬆ 顶部</button>
                 </div>
               </div>
             </section>
