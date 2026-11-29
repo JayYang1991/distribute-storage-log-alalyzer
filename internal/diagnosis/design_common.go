@@ -50,6 +50,13 @@ type DesignReviewFinding struct {
 	Suggestion string `json:"suggestion,omitempty"`
 }
 
+// DesignDryRunCheck captures a reviewer desktop dry-run result against an adversarial boundary scenario.
+type DesignDryRunCheck struct {
+	Scenario string `json:"scenario"`
+	Verdict  string `json:"verdict"` // "pass" | "risk"
+	Note     string `json:"note"`
+}
+
 type designStepMetaKey struct{}
 
 // DesignStepMeta carries step role metadata across repair retries and streaming traces.

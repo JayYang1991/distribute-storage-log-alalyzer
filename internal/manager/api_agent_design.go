@@ -23,8 +23,13 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 		Executor       string                     `json:"executor"`
 		RefinementNote string                     `json:"refinement_note"`
 		Current        diagnosis.AgentDesignDraft `json:"current"`
+		designRoutingOptions
 	}
 	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if err := validateDesignTemperatures(body.DesignerTemperature, body.ReviewerTemperature); err != nil {
 		diagnosisError(w, err)
 		return
 	}
@@ -39,16 +44,21 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	archiveFiles, code, err := s.resolveDesignArchiveFiles(ctx, u, body.ArchiveID)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
 	process := newDesignProcess(w, r)
 	opts := diagnosis.DesignOptions{
 		MaxRepairAttempts: 2,
 		Executor:          body.Executor,
 		RefinementNote:    body.RefinementNote,
+		SampleLog:         body.SampleLog,
+		ArchiveFiles:      archiveFiles,
+		EnableDryRun:      body.EnableDryRun,
 	}
-	result, err := diagnosis.DesignAgentWithOptions(ctx, body.Description, body.Current, cfg, opts, process.streamCompletion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, error) {
-		answer, _, _, err := s.aiSvc.CompleteDiagnosisStream(ctx, u.Username, system, prompt, onChunk)
-		return answer, err
-	}))
+	result, err := diagnosis.DesignAgentWithOptions(ctx, body.Description, body.Current, cfg, opts, process.streamCompletionWithModel(diagnosis.AgentDesignAssistants(), s.buildDesignStreamExecutor(u, body.designRoutingOptions)))
 	if err != nil {
 		process.finish(result, err)
 		return

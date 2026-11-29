@@ -269,3 +269,43 @@ func TestCompleteDiagnosisStreamWithSelector_Failover(t *testing.T) {
 		t.Fatalf("expected resolved model ID to be mock-2 after failover, got %s", resolvedCfg.ActiveModelID)
 	}
 }
+
+func TestCompleteDiagnosisStreamWithSelector_TemperatureOverride(t *testing.T) {
+	var seenTemps []float64
+	server := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Temperature float64 `json:"temperature"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&body)
+		seenTemps = append(seenTemps, body.Temperature)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = w.Write([]byte(`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}` + "\n\n"))
+		_, _ = w.Write([]byte("data: [DONE]\n\n"))
+	}))
+	defer server.Close()
+
+	baseTemp := 0.35
+	enabled := true
+	svc := &Service{modelRouter: NewModelRouter()}
+	svc.cfg = model.AIConfig{
+		Enabled:     true,
+		Temperature: &baseTemp,
+		Models: []model.AIModelProfile{
+			{ID: "m1", Name: "M1", Provider: "openai", BaseURL: server.URL, Model: "m1", Enabled: &enabled},
+		},
+	}
+	svc.cfg.SyncActiveFields()
+
+	// 1. Default preserves cfg temperature
+	if _, _, _, err := svc.CompleteDiagnosisStreamWithSelector(context.Background(), "admin", ModelSelector{}, "sys", "prompt", nil); err != nil {
+		t.Fatal(err)
+	}
+	// 2. Explicit 0.10 override
+	override := 0.1
+	if _, _, _, err := svc.CompleteDiagnosisStreamWithSelector(context.Background(), "admin", ModelSelector{Temperature: &override}, "sys", "prompt", nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(seenTemps) != 2 || seenTemps[0] != 0.35 || seenTemps[1] != 0.1 {
+		t.Fatalf("expected temps [0.35, 0.1], got %v", seenTemps)
+	}
+}

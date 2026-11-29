@@ -106,4 +106,71 @@ func TestAgentDesignAPI(t *testing.T) {
 	if len(remoteRes.Process) == 0 || !strings.Contains(remoteRes.Process[0].UserPrompt, `"executor":"remote"`) {
 		t.Fatalf("expected executor=remote forwarded to prompt, got: %+v", remoteRes.Process)
 	}
+
+	// Verify heterogeneous reviewer model routing, temperature override, dry_run_checks, and archive authorization
+	var seenModels []string
+	var seenTemps []float64
+	mockMulti := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		var reqBody struct {
+			Model       string  `json:"model"`
+			Temperature float64 `json:"temperature"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&reqBody)
+		seenModels = append(seenModels, reqBody.Model)
+		seenTemps = append(seenTemps, reqBody.Temperature)
+		answer := `{"name":"存储专家","instructions":"检查证据","knowledge":"","skill_ids":[]}`
+		if len(seenModels) == 2 {
+			answer = `{"approved":true,"summary":"异构审核通过","issues":[],"dry_run_checks":[{"scenario":"全量零命中","verdict":"pass","note":"输出 insufficient"}]}`
+		}
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer mockMulti.Close()
+	enabled := true
+	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{
+		Enabled:       true,
+		ActiveModelID: "designer-m",
+		Models: []model.AIModelProfile{
+			{ID: "designer-m", Name: "Designer", Provider: "ollama", BaseURL: mockMulti.URL, Model: "designer-model", Enabled: &enabled},
+			{ID: "reviewer-m", Name: "Reviewer", Provider: "ollama", BaseURL: mockMulti.URL, Model: "reviewer-model", Enabled: &enabled},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Invalid temperature rejected
+	if w := diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]interface{}{
+		"description":          "测试温度校验",
+		"reviewer_temperature": 2.5,
+	}); w.Code != 400 {
+		t.Fatalf("expected 400 for out-of-range temperature, got %d", w.Code)
+	}
+	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]interface{}{
+		"description":          "测试异构审核与干跑",
+		"reviewer_model_id":    "reviewer-m",
+		"designer_temperature": 0.45,
+		"reviewer_temperature": 0.1,
+		"sample_log":           "osd.1 slow ops",
+		"enable_dry_run":       true,
+	})
+	var heteroRes struct {
+		diagnosis.AgentDesignResult
+		Process []designProcessStep `json:"process"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &heteroRes) != nil || !heteroRes.Review.Approved || len(heteroRes.Review.DryRunChecks) != 1 {
+		t.Fatalf("hetero design failed: %d %s", w.Code, w.Body)
+	}
+	if len(seenModels) != 2 || seenModels[0] != "designer-model" || seenModels[1] != "reviewer-model" {
+		t.Fatalf("expected designer/reviewer model routing [designer-model, reviewer-model], got %v", seenModels)
+	}
+	if len(seenTemps) != 2 || seenTemps[0] != 0.45 || seenTemps[1] != 0.1 {
+		t.Fatalf("expected temps [0.45, 0.1], got %v", seenTemps)
+	}
+	if len(heteroRes.Process) != 2 || heteroRes.Process[1].Model != "reviewer-model" {
+		t.Fatalf("expected step model recorded in process trace, got %+v", heteroRes.Process)
+	}
 }

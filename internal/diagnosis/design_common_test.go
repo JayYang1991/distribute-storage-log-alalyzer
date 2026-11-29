@@ -250,3 +250,31 @@ func TestDesignAgentWithOptions_RefinementNote(t *testing.T) {
 		t.Fatalf("refinement failed: %+v err=%v calls=%d", res, err, calls)
 	}
 }
+
+func TestDesignWithOptions_SampleArchiveAndDryRun(t *testing.T) {
+	calls := 0
+	res, err := DesignSkillWithOptions(context.Background(), "创建 OSD 慢请求技能", "", SkillDesignDraft{}, model.DiagnosisConfig{}, DesignOptions{
+		MaxRepairAttempts: 1,
+		SampleLog:         "2026-11-29T10:00:00Z osd.3 slow_ops 12.4s",
+		ArchiveFiles:      []string{"var/log/ceph/ceph-osd.3.log"},
+		EnableDryRun:      true,
+	}, func(ctx context.Context, system, prompt string) (string, error) {
+		calls++
+		if calls == 1 {
+			if !strings.Contains(prompt, "sample_log_untrusted_data") || !strings.Contains(prompt, "ceph-osd.3.log") {
+				t.Fatalf("expected sample_log and archive_files in creator prompt, got: %s", prompt)
+			}
+			return `{"id":"osd-slow","name":"OSD慢请求","description":"排查慢请求","content":"使用 run_log_analysis 检查 slow_ops","files":{}}`, nil
+		}
+		if !strings.Contains(system, "dry_run_checks") {
+			t.Fatalf("expected dry-run requirement in reviewer system prompt, got: %s", system)
+		}
+		return `{"approved":true,"summary":"通过边界干跑","issues":[],"dry_run_checks":[{"scenario":"日志被截断","verdict":"pass","note":"要求返回 insufficient"},{"scenario":"网络干扰","verdict":"risk","note":"需跨节点确认"}]}`, nil
+	})
+	if err != nil || !res.Review.Approved || len(res.Review.DryRunChecks) != 2 {
+		t.Fatalf("dry-run skill design failed: %+v err=%v", res, err)
+	}
+	if res.Review.DryRunChecks[0].Verdict != "pass" || res.Review.DryRunChecks[1].Verdict != "risk" {
+		t.Fatalf("unexpected dry run verdicts: %+v", res.Review.DryRunChecks)
+	}
+}

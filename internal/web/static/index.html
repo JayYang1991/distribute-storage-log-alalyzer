@@ -7671,6 +7671,34 @@
           <div class="card-body">
             <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家按阻断/提醒/建议分级独立审核，存在阻断项时自动打回修改再审。最多 5 轮、10 分钟。</p>
             <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
+            <details class="ma-design-advanced" id="ma-skill-design-advanced">
+              <summary>高级生成选项（异构审核模型、采样温度、日志样例锚定与边界干跑）</summary>
+              <div class="ma-form-grid" style="margin-top: 8px;">
+                <label class="ma-field">独立审核模型（可选）
+                  <select id="ma-skill-design-reviewer-model" class="form-control">
+                    <option value="">跟随当前默认模型</option>
+                  </select>
+                </label>
+                <label class="ma-field">采样温度策略
+                  <select id="ma-skill-design-temp-mode" class="form-control">
+                    <option value="default">跟随模型默认</option>
+                    <option value="diff">差异化采样（生成 0.45 / 审核 0.10）</option>
+                  </select>
+                </label>
+                <label class="ma-field">参考归档日志结构（可选）
+                  <select id="ma-skill-design-archive-id" class="form-control">
+                    <option value="">不关联归档</option>
+                  </select>
+                </label>
+                <label class="ma-field" style="display: flex; align-items: center; gap: 8px; padding-top: 22px;">
+                  <input type="checkbox" id="ma-skill-design-dry-run">
+                  <span>启用边界场景对抗干跑检验 (Dry-Run)</span>
+                </label>
+              </div>
+              <label class="ma-field" style="margin-top: 8px;">脱敏日志样例片段（可选，作为格式锚定数据）
+                <textarea id="ma-skill-design-sample-log" class="form-control" rows="2" maxlength="4000" placeholder="可选：粘贴脱敏后的典型报错/指标行，帮助生成的正则与步骤贴合真实日志格式"></textarea>
+              </label>
+            </details>
             <div class="ma-design-toolbar">
               <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
               <button type="button" class="btn btn-danger btn-sm" id="ma-skill-design-stop" onclick="app.stopMultiAgentSkillDesign()" hidden>停止生成</button>
@@ -7697,6 +7725,8 @@
                 <label class="ma-field">生成草稿<textarea id="ma-skill-design-draft" class="form-control" rows="10" readonly></textarea></label>
               </div>
               <div id="ma-skill-design-findings" class="ma-design-findings" hidden></div>
+              <div id="ma-skill-design-dryrun" class="ma-design-findings" hidden></div>
+              <div id="ma-skill-design-recommended-agents" class="ma-design-linked-box" hidden></div>
               <p id="ma-skill-design-review" class="ma-multiline"></p>
               <p id="ma-skill-design-history" class="ma-multiline"></p>
               <p id="ma-skill-design-notes" class="ma-multiline"></p>
@@ -7994,6 +8024,34 @@
           <div class="card-body">
             <p class="ma-hint">Agent 设计专家：结合当前执行底座（内置/远程）与组件分工展开职责、边界、步骤和输出要求。Agent 审核专家：按阻断/提醒/建议分级独立审核；存在阻断项时打回重写。使用当前管理员的 AI 模型。</p>
             <label class="ma-field">描述这个 Agent 要做什么<textarea id="ma-agent-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：分析存储集群磁盘慢，区分设备、链路和负载问题，并给出证据与下一步建议。"></textarea></label>
+            <details class="ma-design-advanced" id="ma-agent-design-advanced">
+              <summary>高级生成选项（异构审核模型、采样温度、日志样例锚定与边界干跑）</summary>
+              <div class="ma-form-grid" style="margin-top: 8px;">
+                <label class="ma-field">独立审核模型（可选）
+                  <select id="ma-agent-design-reviewer-model" class="form-control">
+                    <option value="">跟随当前默认模型</option>
+                  </select>
+                </label>
+                <label class="ma-field">采样温度策略
+                  <select id="ma-agent-design-temp-mode" class="form-control">
+                    <option value="default">跟随模型默认</option>
+                    <option value="diff">差异化采样（生成 0.45 / 审核 0.10）</option>
+                  </select>
+                </label>
+                <label class="ma-field">参考归档日志结构（可选）
+                  <select id="ma-agent-design-archive-id" class="form-control">
+                    <option value="">不关联归档</option>
+                  </select>
+                </label>
+                <label class="ma-field" style="display: flex; align-items: center; gap: 8px; padding-top: 22px;">
+                  <input type="checkbox" id="ma-agent-design-dry-run">
+                  <span>启用边界场景对抗干跑检验 (Dry-Run)</span>
+                </label>
+              </div>
+              <label class="ma-field" style="margin-top: 8px;">脱敏日志样例片段（可选，作为格式锚定数据）
+                <textarea id="ma-agent-design-sample-log" class="form-control" rows="2" maxlength="4000" placeholder="可选：粘贴脱敏后的典型报错/指标行，帮助专家职责贴合真实日志格式"></textarea>
+              </label>
+            </details>
             <div class="ma-design-toolbar">
               <button type="button" class="btn btn-secondary btn-sm" id="ma-agent-design-generate" onclick="app.generateMultiAgentExpertDraft()">AI 生成职责与能力</button>
               <button type="button" class="btn btn-danger btn-sm" id="ma-agent-design-stop" onclick="app.stopMultiAgentExpertDesign()" hidden>停止生成</button>
@@ -8018,6 +8076,8 @@
                 <label class="ma-field">生成草稿<textarea id="ma-agent-design-draft" class="form-control" rows="9" readonly></textarea></label>
               </div>
               <div id="ma-agent-design-findings" class="ma-design-findings" hidden></div>
+              <div id="ma-agent-design-dryrun" class="ma-design-findings" hidden></div>
+              <div id="ma-agent-design-suggested-skills" class="ma-design-linked-box" hidden></div>
               <p id="ma-agent-design-review" class="ma-multiline"></p>
               <p id="ma-agent-design-history" class="ma-multiline"></p>
               <p id="ma-agent-design-notes" class="ma-multiline"></p>

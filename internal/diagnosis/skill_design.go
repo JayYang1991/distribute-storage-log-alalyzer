@@ -144,6 +144,10 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 【审核 Rubric 与收敛规则】：
 1. severity 分为 blocker（阻断）、warning（提醒）与 suggestion（建议）；仅 blocker 阻断通过，非 blocker 建议可在 approved=true 时保留在 findings 中，此时 issues 必须为空数组 []。
 2. 审核完整正文与全部附属文件，结合 platform_tools 与 preflight_warnings 按原始需求复核所有历史问题，在 resolved_issue_ids 中确认已解决项；第 3 轮起禁止提出新的非 blocker 格式挑剔。`
+	if opts.EnableDryRun {
+		reviewerSystemPrompt += `
+3. 【边界场景对抗干跑检验（Dry-Run）】：请针对草稿执行 2~3 个对抗性边界推演（例如：日志被截断或全量零命中、跨节点时钟偏移或级联故障、干扰噪声误导），并在返回 JSON 中附带 "dry_run_checks":[{"scenario":"场景名称","verdict":"pass|risk","note":"推演结论"}]；若草稿在边界场景下会诱导武断结论，请作为 blocker 指出。`
+	}
 
 	for round := 1; round <= MaxSkillDesignRounds; round++ {
 		if err := ctx.Err(); err != nil {

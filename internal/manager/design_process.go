@@ -3,10 +3,13 @@ package manager
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"sort"
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -18,6 +21,7 @@ type designProcessStep struct {
 	Round         int       `json:"round"`
 	AssistantID   string    `json:"assistant_id"`
 	AssistantName string    `json:"assistant_name"`
+	Model         string    `json:"model,omitempty"`
 	Status        string    `json:"status"`
 	StartedAt     time.Time `json:"started_at"`
 	DurationMS    int64     `json:"duration_ms"`
@@ -94,12 +98,20 @@ func (p *designProcess) resolveStepMeta(ctx context.Context, assistants []model.
 }
 
 func (p *designProcess) completion(assistants []model.DiagnosisAgent, complete diagnosis.AgentDesignCompletion) diagnosis.AgentDesignCompletion {
-	return p.streamCompletion(assistants, func(ctx context.Context, system, prompt string, _ func(string) error) (string, error) {
-		return complete(ctx, system, prompt)
+	return p.streamCompletionWithModel(assistants, func(ctx context.Context, system, prompt string, _ func(string) error) (string, string, error) {
+		raw, err := complete(ctx, system, prompt)
+		return raw, "", err
 	})
 }
 
 func (p *designProcess) streamCompletion(assistants []model.DiagnosisAgent, complete func(context.Context, string, string, func(string) error) (string, error)) diagnosis.AgentDesignCompletion {
+	return p.streamCompletionWithModel(assistants, func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, string, error) {
+		raw, err := complete(ctx, system, prompt, onChunk)
+		return raw, "", err
+	})
+}
+
+func (p *designProcess) streamCompletionWithModel(assistants []model.DiagnosisAgent, complete func(context.Context, string, string, func(string) error) (string, string, error)) diagnosis.AgentDesignCompletion {
 	return func(ctx context.Context, system, prompt string) (string, error) {
 		index := len(p.steps)
 		round, assistant := p.resolveStepMeta(ctx, assistants, index)
@@ -136,8 +148,9 @@ func (p *designProcess) streamCompletion(assistants []model.DiagnosisAgent, comp
 			return nil
 		}
 
-		raw, err := complete(ctx, system, prompt, onChunk)
+		raw, resolvedModel, err := complete(ctx, system, prompt, onChunk)
 		step.DurationMS = time.Since(step.StartedAt).Milliseconds()
+		step.Model = resolvedModel
 		step.Response, step.Status = raw, "completed"
 		if err != nil {
 			step.Status, step.Error = "failed", err.Error()
@@ -145,6 +158,74 @@ func (p *designProcess) streamCompletion(assistants []model.DiagnosisAgent, comp
 		p.steps[index] = step
 		p.emit("step", step)
 		return raw, err
+	}
+}
+
+type designRoutingOptions struct {
+	ReviewerModelID     string   `json:"reviewer_model_id"`
+	ReviewerModelGroup  string   `json:"reviewer_model_group"`
+	DesignerTemperature *float64 `json:"designer_temperature"`
+	ReviewerTemperature *float64 `json:"reviewer_temperature"`
+	SampleLog           string   `json:"sample_log"`
+	ArchiveID           string   `json:"archive_id"`
+	EnableDryRun        bool     `json:"enable_dry_run"`
+}
+
+func validateDesignTemperatures(designerTemp, reviewerTemp *float64) error {
+	for _, temp := range []*float64{designerTemp, reviewerTemp} {
+		if temp != nil && (*temp < 0.0 || *temp > 1.5) {
+			return errors.New("采样温度必须在 0.0..1.5 范围内")
+		}
+	}
+	return nil
+}
+
+func (s *Server) resolveDesignArchiveFiles(ctx context.Context, user *model.User, archiveID string) ([]string, int, error) {
+	archiveID = strings.TrimSpace(archiveID)
+	if archiveID == "" {
+		return nil, http.StatusOK, nil
+	}
+	items, err := (&serverArchiveCatalog{srv: s}).ListArchiveFiles(ctx, user, archiveID)
+	if err != nil {
+		if strings.Contains(err.Error(), "无权") {
+			return nil, http.StatusForbidden, err
+		}
+		return nil, http.StatusBadRequest, err
+	}
+	paths := make([]string, 0, len(items))
+	for _, item := range items {
+		if item == nil || item.IsDirectory {
+			continue
+		}
+		paths = append(paths, item.RelativePath)
+	}
+	sort.Strings(paths)
+	if len(paths) > 60 {
+		paths = paths[:60]
+	}
+	return paths, http.StatusOK, nil
+}
+
+func (s *Server) buildDesignStreamExecutor(user *model.User, routing designRoutingOptions) func(context.Context, string, string, func(string) error) (string, string, error) {
+	return func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, string, error) {
+		var selector ai.ModelSelector
+		isReviewer := false
+		if meta, ok := diagnosis.DesignStepMetaFromContext(ctx); ok {
+			isReviewer = meta.AssistantID == "agent-reviewer" || meta.AssistantID == "skill-reviewer"
+		}
+		if isReviewer {
+			if id := strings.TrimSpace(routing.ReviewerModelID); id != "" {
+				selector.ModelIDs = []string{id}
+			}
+			if grp := strings.TrimSpace(routing.ReviewerModelGroup); grp != "" {
+				selector.ModelGroup = grp
+			}
+			selector.Temperature = routing.ReviewerTemperature
+		} else {
+			selector.Temperature = routing.DesignerTemperature
+		}
+		answer, resolvedCfg, _, err := s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, user.Username, selector, system, prompt, onChunk)
+		return answer, resolvedCfg.Model, err
 	}
 }
 

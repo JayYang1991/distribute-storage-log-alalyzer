@@ -23,8 +23,13 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 		EditingID      string                     `json:"editing_id"`
 		RefinementNote string                     `json:"refinement_note"`
 		Current        diagnosis.SkillDesignDraft `json:"current"`
+		designRoutingOptions
 	}
 	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if err := validateDesignTemperatures(body.DesignerTemperature, body.ReviewerTemperature); err != nil {
 		diagnosisError(w, err)
 		return
 	}
@@ -39,15 +44,20 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
+	archiveFiles, code, err := s.resolveDesignArchiveFiles(ctx, user, body.ArchiveID)
+	if err != nil {
+		http.Error(w, err.Error(), code)
+		return
+	}
 	process := newDesignProcess(w, r)
 	opts := diagnosis.DesignOptions{
 		MaxRepairAttempts: 2,
 		RefinementNote:    body.RefinementNote,
+		SampleLog:         body.SampleLog,
+		ArchiveFiles:      archiveFiles,
+		EnableDryRun:      body.EnableDryRun,
 	}
-	result, err := diagnosis.DesignSkillWithOptions(ctx, body.Description, body.EditingID, body.Current, cfg, opts, process.streamCompletion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, error) {
-		answer, _, _, err := s.aiSvc.CompleteDiagnosisStream(ctx, user.Username, system, prompt, onChunk)
-		return answer, err
-	}))
+	result, err := diagnosis.DesignSkillWithOptions(ctx, body.Description, body.EditingID, body.Current, cfg, opts, process.streamCompletionWithModel(diagnosis.SkillDesignAssistants(), s.buildDesignStreamExecutor(user, body.designRoutingOptions)))
 	if err != nil {
 		process.finish(result, err)
 		return

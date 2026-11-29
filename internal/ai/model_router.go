@@ -17,6 +17,7 @@ type ModelSelector struct {
 	SessionKey           string   `json:"session_key,omitempty"`
 	EstimatedTokens      int      `json:"estimated_tokens,omitempty"`
 	RequiredCapabilities []string `json:"required_capabilities,omitempty"`
+	Temperature          *float64 `json:"temperature,omitempty"`
 }
 
 type endpointRuntimeState struct {

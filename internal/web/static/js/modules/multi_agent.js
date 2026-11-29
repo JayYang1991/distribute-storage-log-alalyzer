@@ -689,7 +689,8 @@
         container.append(detail);
       }
       const status = step.status === "running" ? "执行中" : step.status === "failed" ? "调用失败" : "调用完成";
-      detail.children[0].textContent = `第 ${step.round} 轮 · ${step.assistant_name}（${step.assistant_id}）· ${status} · ${step.started_at}${step.status === "running" ? "" : ` · ${step.duration_ms} ms`}`;
+      const modelSuffix = step.model ? ` · 模型 ${step.model}` : "";
+      detail.children[0].textContent = `第 ${step.round} 轮 · ${step.assistant_name}（${step.assistant_id}${modelSuffix}）· ${status} · ${step.started_at}${step.status === "running" ? "" : ` · ${step.duration_ms} ms`}`;
       const values = [step.system_prompt, step.user_prompt, step.response || (step.status === "running" ? "等待模型返回…" : "无返回正文"), step.error];
       values.forEach((value, index) => {
         detail.children[index + 1].children[1].textContent = value || "";
@@ -882,6 +883,8 @@
       this.renderDesignDiffPanel(el("ma-skill-design-tab-diff"), beforeText, afterText, "当前为新建 Skill，暂无已有版本可供对比。");
       this.renderDesignTokenBadge("skill", result);
       this.renderDesignRubricFindings("skill", result.review);
+      this.renderDesignDryRunChecks("skill", result.review);
+      this.renderSkillRecommendedAgents(draft);
       this.switchMultiAgentDesignPreviewTab("skill", "overview");
     },
 
@@ -908,7 +911,164 @@
       this.renderDesignDiffPanel(el("ma-agent-design-tab-diff"), beforeText, afterText, "当前为新建 Agent，暂无已有配置可供对比。");
       this.renderDesignTokenBadge("agent", result);
       this.renderDesignRubricFindings("agent", result.review);
+      this.renderDesignDryRunChecks("agent", result.review);
+      this.renderAgentSuggestedSkills(draft);
       this.switchMultiAgentDesignPreviewTab("agent", "overview");
+    },
+
+    populateMultiAgentDesignAdvancedOptions(kind) {
+      const modelSelect = el(`ma-${kind}-design-reviewer-model`);
+      if (modelSelect) {
+        const currentVal = modelSelect.value;
+        modelSelect.replaceChildren();
+        const defOpt = text("option", "跟随当前默认模型");
+        defOpt.value = "";
+        modelSelect.append(defOpt);
+        const cfg = this._effectiveAIConfigData || this._aiConfigData || {};
+        (cfg.models || []).forEach(m => {
+          if (m.enabled === false) return;
+          const opt = text("option", `${m.name || m.model || m.id} (${m.model || m.id})`);
+          opt.value = m.id;
+          modelSelect.append(opt);
+        });
+        if (currentVal) modelSelect.value = currentVal;
+      }
+      const archiveSelect = el(`ma-${kind}-design-archive-id`);
+      if (archiveSelect) {
+        const currentArc = archiveSelect.value;
+        archiveSelect.replaceChildren();
+        const defOpt = text("option", "不关联归档");
+        defOpt.value = "";
+        archiveSelect.append(defOpt);
+        const archives = this.archives || this._archives || [];
+        archives.forEach(arc => {
+          if (!arc || !arc.id) return;
+          const opt = text("option", arc.filename || arc.id);
+          opt.value = arc.id;
+          archiveSelect.append(opt);
+        });
+        if (currentArc) archiveSelect.value = currentArc;
+      }
+    },
+
+    collectMultiAgentDesignAdvancedOptions(kind) {
+      const payload = {};
+      const modelSelect = el(`ma-${kind}-design-reviewer-model`);
+      if (modelSelect && modelSelect.value) {
+        payload.reviewer_model_id = modelSelect.value;
+      }
+      const tempMode = el(`ma-${kind}-design-temp-mode`)?.value;
+      if (tempMode === "diff") {
+        payload.designer_temperature = 0.45;
+        payload.reviewer_temperature = 0.1;
+      }
+      const archiveID = el(`ma-${kind}-design-archive-id`)?.value;
+      if (archiveID) payload.archive_id = archiveID;
+      const sampleLog = el(`ma-${kind}-design-sample-log`)?.value?.trim();
+      if (sampleLog) payload.sample_log = sampleLog;
+      const dryRunEl = el(`ma-${kind}-design-dry-run`);
+      if (dryRunEl && dryRunEl.checked) payload.enable_dry_run = true;
+      return payload;
+    },
+
+    renderDesignDryRunChecks(kind, review) {
+      const container = el(`ma-${kind}-design-dryrun`);
+      if (!container) return;
+      container.replaceChildren();
+      const checks = review?.dry_run_checks || [];
+      if (checks.length === 0) {
+        container.hidden = true;
+        return;
+      }
+      container.hidden = false;
+      checks.forEach(item => {
+        const row = document.createElement("div");
+        row.className = "ma-finding-item";
+        const isRisk = item.verdict === "risk";
+        const pill = text("span", isRisk ? "干跑风险" : "干跑通过");
+        pill.className = `ma-finding-pill ${isRisk ? "ma-finding-pill--warning" : "ma-finding-pill--suggestion"}`;
+        const msg = text("span", `${item.scenario}：${item.note}`);
+        row.append(pill, msg);
+        container.append(row);
+      });
+    },
+
+    renderAgentSuggestedSkills(draft) {
+      const box = el("ma-agent-design-suggested-skills");
+      if (!box) return;
+      box.replaceChildren();
+      const specs = draft?.suggested_new_skills || [];
+      if (specs.length === 0) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      box.append(text("strong", "建议补充的新共享技能（缺失专项能力）："));
+      specs.forEach(spec => {
+        const row = document.createElement("div");
+        row.className = "ma-design-linked-item";
+        const info = text("span", `${spec.name} — ${spec.goal}${spec.reason ? `（${spec.reason}）` : ""}`);
+        const btn = text("button", "一键 AI 生成此 Skill");
+        btn.type = "button";
+        btn.className = "btn btn-secondary btn-xs";
+        btn.onclick = () => this.launchLinkedSkillDesignFromAgent(spec);
+        row.append(info, btn);
+        box.append(row);
+      });
+    },
+
+    launchLinkedSkillDesignFromAgent(spec) {
+      if (!spec) return;
+      this._pendingSkillLinkForAgent = true;
+      const skillModal = el("modal-skill-editor");
+      if (skillModal && skillModal.style) skillModal.style.zIndex = "1120";
+      this.editMultiAgentSkill("");
+      const descEl = el("ma-skill-design-description");
+      if (descEl) {
+        descEl.value = `技能名称：${spec.name}\n目标：${spec.goal}${spec.reason ? `\n背景：${spec.reason}` : ""}`;
+        descEl.focus?.();
+      }
+    },
+
+    renderSkillRecommendedAgents(draft) {
+      const box = el("ma-skill-design-recommended-agents");
+      if (!box) return;
+      box.replaceChildren();
+      const recIDs = draft?.recommended_agent_ids || [];
+      if (recIDs.length === 0) {
+        box.hidden = true;
+        return;
+      }
+      box.hidden = false;
+      const names = recIDs.map(id => this.multiAgentConfig?.agents?.find(a => a.id === id)?.name || id);
+      const row = document.createElement("div");
+      row.className = "ma-design-linked-item";
+      row.append(text("span", `推荐分享给 Agent：${names.join("、")}`));
+      const btn = text("button", "一键勾选推荐 Agent");
+      btn.type = "button";
+      btn.className = "btn btn-secondary btn-xs";
+      btn.onclick = () => this.applyRecommendedSkillAgents();
+      row.append(btn);
+      box.append(row);
+    },
+
+    applyRecommendedSkillAgents() {
+      const recIDs = new Set(this.multiAgentSkillDesignResult?.draft?.recommended_agent_ids || []);
+      if (recIDs.size === 0) return;
+      const select = el("ma-skill-agents");
+      if (select) {
+        Array.from(select.options || []).forEach(opt => {
+          if (recIDs.has(opt.value)) opt.selected = true;
+        });
+      }
+      recIDs.forEach(id => {
+        const cb = el(`ma-cb-skill-agent-${id}`);
+        if (cb) {
+          cb.checked = true;
+          if (cb.parentElement?.classList) cb.parentElement.classList.add("checked");
+        }
+      });
+      el("ma-skill-design-status").textContent = "已勾选推荐的 Agent（保留原有已选 Agent）。";
     },
 
     async openMultiAgentCenter(archiveID) {
@@ -5702,6 +5862,10 @@
       el("ma-skill-files").value = JSON.stringify(skill?.files || {}, null, 2);
       el("ma-skill-message").textContent = "";
       this.renderMultiAgentSkillAgentCheckboxes(id);
+      this.populateMultiAgentDesignAdvancedOptions("skill");
+      if (!this._aiConfigData && !this._effectiveAIConfigData && typeof this.loadEffectiveAIConfig === "function") {
+        this.loadEffectiveAIConfig().then(() => this.populateMultiAgentDesignAdvancedOptions("skill")).catch(() => {});
+      }
       setTimeout(() => {
         const target = el("ma-skill-id").disabled ? el("ma-skill-name") : el("ma-skill-id");
         if (target) target.focus();
@@ -5760,6 +5924,9 @@
     closeMultiAgentSkillEditor() {
       this.resetMultiAgentSkillDesign();
       this.multiAgentEditingSkillID = null;
+      this._pendingSkillLinkForAgent = false;
+      const skillModal = el("modal-skill-editor");
+      if (skillModal && skillModal.style) skillModal.style.zIndex = "1100";
       this.closeModal("modal-skill-editor");
       const editor = el("ma-skill-editor");
       if (editor) editor.hidden = true;
@@ -5866,6 +6033,7 @@
           description,
           current: requestCurrent,
           editing_id: this.multiAgentEditingSkillID || "",
+          ...this.collectMultiAgentDesignAdvancedOptions("skill"),
         };
         if (options.refinementNote) reqBody.refinement_note = options.refinementNote;
         const result = await this.multiAgentRequest("config/skill-design", "POST", reqBody, {
@@ -5983,8 +6151,17 @@
           if (selected.includes(agent.id)) agent.skill_ids.push(skill.id);
         });
         await this.publishMultiAgentConfig();
-        if (!this.multiAgentConfigDirty) this.closeMultiAgentSkillEditor();
-        else el("ma-skill-message").textContent = "技能尚未保存，请处理下方配置错误后重试同步。";
+        if (!this.multiAgentConfigDirty) {
+          const wasLinked = Boolean(this._pendingSkillLinkForAgent);
+          this.closeMultiAgentSkillEditor();
+          if (wasLinked && typeof this.renderMultiAgentAgentSkillChoices === "function") {
+            const agentSkillSel = el("ma-agent-skills");
+            const currentAgentSkills = agentSkillSel ? Array.from(agentSkillSel.selectedOptions || []).map(o => o.value) : [];
+            if (!currentAgentSkills.includes(skill.id)) currentAgentSkills.push(skill.id);
+            this.renderMultiAgentAgentSkillChoices(currentAgentSkills);
+            if (typeof this.updateMultiAgentTopologyPreview === "function") this.updateMultiAgentTopologyPreview();
+          }
+        } else el("ma-skill-message").textContent = "技能尚未保存，请处理下方配置错误后重试同步。";
         this.renderMultiAgentConfig();
       } catch (error) { el("ma-skill-message").textContent = error.message; }
     },
@@ -6091,10 +6268,12 @@
       this.onMultiAgentBuiltinModelModeChange();
       this.populateMultiAgentGroupSuggestions();
       this.renderMultiAgentModelChoices(agent);
+      this.populateMultiAgentDesignAdvancedOptions("agent");
       if (!this._aiConfigData && !this._effectiveAIConfigData && typeof this.loadEffectiveAIConfig === "function") {
         this.loadEffectiveAIConfig().then(() => {
           this.populateMultiAgentGroupSuggestions();
           this.renderMultiAgentModelChoices(agent);
+          this.populateMultiAgentDesignAdvancedOptions("agent");
         }).catch(() => {});
       }
 
@@ -6284,6 +6463,7 @@
           description,
           executor: el("ma-agent-executor")?.value || "builtin",
           current: requestCurrent,
+          ...this.collectMultiAgentDesignAdvancedOptions("agent"),
         };
         if (options.refinementNote) reqBody.refinement_note = options.refinementNote;
         const result = await this.multiAgentRequest("config/agent-design", "POST", reqBody, {

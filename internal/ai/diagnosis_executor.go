@@ -62,8 +62,16 @@ func (s *Service) CompleteDiagnosisStreamWithSelector(ctx context.Context, usern
 
 		var answer strings.Builder
 		var streamOpts []StreamOptions
-		if cfg.MaxTokens > 0 {
-			streamOpts = append(streamOpts, StreamOptions{MaxTokens: client.effectiveOutput()})
+		if selector.Temperature != nil || cfg.MaxTokens > 0 {
+			opt := DefaultStreamOptions()
+			opt.Temperature = client.cfg.GetEffectiveTemperature()
+			if selector.Temperature != nil {
+				opt.Temperature = *selector.Temperature
+			}
+			if cfg.MaxTokens > 0 {
+				opt.MaxTokens = client.effectiveOutput()
+			}
+			streamOpts = append(streamOpts, opt)
 		}
 
 		outcome, err := client.StreamChatWithOutcome(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {

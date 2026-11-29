@@ -7992,6 +7992,10 @@ th.sortable-th.sorted-desc .sort-indicator {
 .ma-design-refine-bar input { flex: 1; min-width: 220px; }
 .ma-design-apply-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-top: 8px; }
 .ma-design-conflict-bar { margin-top: 8px; padding: 8px 12px; border-radius: 6px; border: 1px solid rgba(245, 158, 11, 0.5); background: rgba(245, 158, 11, 0.08); display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+.ma-design-advanced { margin: 8px 0; padding: 8px 12px; border: 1px dashed var(--border-color); border-radius: 6px; font-size: 12.5px; }
+.ma-design-advanced summary { cursor: pointer; color: var(--text-secondary); font-weight: 500; }
+.ma-design-linked-box { margin: 8px 0; padding: 10px 12px; border-radius: 6px; border: 1px solid rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.06); display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; }
+.ma-design-linked-item { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 
 /* AI center follows the shared segmented navigation and card hierarchy. */
 .ai-model-card { margin-bottom: 16px; }

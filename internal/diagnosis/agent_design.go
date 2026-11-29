@@ -35,6 +35,7 @@ type AgentDesignReview struct {
 	Issues           []string              `json:"issues"`
 	Findings         []DesignReviewFinding `json:"findings,omitempty"`
 	ResolvedIssueIDs []string              `json:"resolved_issue_ids,omitempty"`
+	DryRunChecks     []DesignDryRunCheck   `json:"dry_run_checks,omitempty"`
 }
 
 type AgentDesignResult struct {
@@ -259,6 +260,10 @@ func designAgentRoundWithOptions(ctx context.Context, round int, assistants []mo
 2. 平台已内置只读日志工具、判定状态枚举与报告容器，严禁因草稿未声明日志采集、系统检测命令（如 smartctl）或运行权限而判定不通过；skill_ids 与 missing 为空完全合规。
 3. 跨专家协作只需包含明确的转交触发条件与移交信息要素（请对照 existing_bindings 中的组件名检查对齐），严禁苛求接收方确认握手机制。
 4. 复审时必须对照 review_history 对已解决的历史问题在 resolved_issue_ids 中逐项确认；当所有 blocker 均已解决且无严重逻辑缺陷时必须判定 approved=true（issues=[]），第 3 轮起禁止提出新的非 blocker 格式挑剔。`
+	if opts.EnableDryRun {
+		reviewerSystemPrompt += `
+5. 【边界场景对抗干跑检验（Dry-Run）】：请针对草稿执行 2~3 个对抗性边界推演（例如：日志被截断或全量零命中、跨节点时钟偏移或上游级联故障、干扰噪声日志误导），并在返回 JSON 中附带 "dry_run_checks":[{"scenario":"场景名称","verdict":"pass|risk","note":"推演结论"}]；若发现草稿在边界场景下会诱导武断下结论，请作为 blocker 指出。`
+	}
 
 	var reviewRepairErrs []string
 	for repairAttempt := 0; ; repairAttempt++ {
@@ -321,11 +326,12 @@ func parseDesignReview(raw string) (AgentDesignReview, error) {
 func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error) {
 	// A missing approval flag must never be treated as approval.
 	var review struct {
-		Approved         *bool             `json:"approved"`
-		Summary          string            `json:"summary"`
-		Issues           []json.RawMessage `json:"issues"`
-		Findings         []json.RawMessage `json:"findings"`
-		ResolvedIssueIDs []string          `json:"resolved_issue_ids"`
+		Approved         *bool               `json:"approved"`
+		Summary          string              `json:"summary"`
+		Issues           []json.RawMessage   `json:"issues"`
+		Findings         []json.RawMessage   `json:"findings"`
+		ResolvedIssueIDs []string            `json:"resolved_issue_ids"`
+		DryRunChecks     []DesignDryRunCheck `json:"dry_run_checks"`
 	}
 	if err := decodeAgentDesignJSON(raw, &review); err != nil {
 		return AgentDesignReview{}, fmt.Errorf("审核结果格式错误：%w", err)
@@ -435,12 +441,30 @@ func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error)
 		}
 	}
 
+	dryRuns := make([]DesignDryRunCheck, 0, minInt(len(review.DryRunChecks), 10))
+	for _, check := range review.DryRunChecks {
+		sc := strings.TrimSpace(check.Scenario)
+		nt := strings.TrimSpace(check.Note)
+		if sc == "" || nt == "" {
+			continue
+		}
+		verdict := "pass"
+		if strings.EqualFold(strings.TrimSpace(check.Verdict), "risk") || strings.EqualFold(strings.TrimSpace(check.Verdict), "fail") {
+			verdict = "risk"
+		}
+		dryRuns = append(dryRuns, DesignDryRunCheck{Scenario: sc, Verdict: verdict, Note: nt})
+		if len(dryRuns) >= 10 {
+			break
+		}
+	}
+
 	return AgentDesignReview{
 		Approved:         *review.Approved,
 		Summary:          review.Summary,
 		Issues:           issues,
 		Findings:         parsedFindings,
 		ResolvedIssueIDs: resolved,
+		DryRunChecks:     dryRuns,
 	}, nil
 }
 

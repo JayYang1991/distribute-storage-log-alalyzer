@@ -90,6 +90,11 @@ function loadApp() {
     "ma-agent-design-draft", "ma-agent-design-findings", "ma-agent-design-review", "ma-agent-design-history",
     "ma-agent-design-notes", "ma-agent-design-refine-input", "ma-agent-design-force-apply",
     "ma-agent-design-force-confirm", "ma-agent-design-force-confirm-text", "ma-agent-design-conflict-bar",
+    "ma-skill-design-reviewer-model", "ma-skill-design-temp-mode", "ma-skill-design-archive-id",
+    "ma-skill-design-sample-log", "ma-skill-design-dry-run", "ma-skill-design-dryrun", "ma-skill-design-recommended-agents",
+    "ma-agent-design-reviewer-model", "ma-agent-design-temp-mode", "ma-agent-design-archive-id",
+    "ma-agent-design-sample-log", "ma-agent-design-dry-run", "ma-agent-design-dryrun", "ma-agent-design-suggested-skills",
+    "modal-skill-editor", "ma-skill-editor", "ma-skill-editor-title", "ma-skill-message",
   ];
   registerIDs.forEach(id => {
     assert(html.includes(`id="${id}"`), `index.html missing expected element id="${id}"`);
@@ -262,6 +267,91 @@ async function run() {
     app.applyMultiAgentSkillDraft(true);
     assert.equal(getEl("ma-skill-name").value, "磁盘检查");
     assert.equal(getEl("ma-skill-content").value, unapprovedResult.draft.content);
+  }
+
+  // 4. Verify P2: Advanced options payload, Dry-Run rendering, Skill->Agent recommended button, and Agent->Skill linkage
+  {
+    app._effectiveAIConfigData = {
+      models: [{ id: "m-review", name: "强推理审核模型", model: "qwen3-max", enabled: true }],
+    };
+    app.archives = [{ id: "arc-1", filename: "ceph-cluster.tar.gz" }];
+    app.multiAgentConfig = {
+      agents: [{ id: "osd", name: "OSD专家", skill_ids: [] }],
+      skills: [{ id: "existing-skill", name: "已有技能", description: "desc", content: "c" }],
+    };
+
+    // Populate advanced options
+    app.populateMultiAgentDesignAdvancedOptions("skill");
+    assert.equal(getEl("ma-skill-design-reviewer-model").options.length, 2);
+    assert.equal(getEl("ma-skill-design-archive-id").options.length, 2);
+    getEl("ma-skill-design-reviewer-model").value = "m-review";
+    getEl("ma-skill-design-temp-mode").value = "diff";
+    getEl("ma-skill-design-archive-id").value = "arc-1";
+    getEl("ma-skill-design-sample-log").value = "osd.2 heartbeat timeout";
+    getEl("ma-skill-design-dry-run").checked = true;
+    getEl("ma-skill-design-description").value = "创建心跳超时 Skill";
+    getEl("ma-skill-files").value = "{}";
+
+    let capturedSkillReq;
+    app.multiAgentRequest = async (_ep, _m, body) => {
+      capturedSkillReq = body;
+      return {
+        draft: {
+          id: "hb-check",
+          name: "心跳排查",
+          description: "排查心跳超时",
+          content: "步骤",
+          files: {},
+          recommended_agent_ids: ["osd"],
+        },
+        review: {
+          approved: true,
+          summary: "通过",
+          issues: [],
+          dry_run_checks: [{ scenario: "截断日志", verdict: "pass", note: "标记 insufficient" }],
+        },
+        rounds: [{ round: 1, review: { approved: true, summary: "通过", issues: [] } }],
+        stop_reason: "approved",
+      };
+    };
+
+    // Render agent checkboxes with none pre-selected
+    app.renderMultiAgentSkillAgentCheckboxes("");
+    await app.generateMultiAgentSkillDraft();
+    assert.equal(capturedSkillReq.reviewer_model_id, "m-review");
+    assert.equal(capturedSkillReq.designer_temperature, 0.45);
+    assert.equal(capturedSkillReq.reviewer_temperature, 0.1);
+    assert.equal(capturedSkillReq.archive_id, "arc-1");
+    assert.equal(capturedSkillReq.sample_log, "osd.2 heartbeat timeout");
+    assert.equal(capturedSkillReq.enable_dry_run, true);
+    assert.equal(getEl("ma-skill-design-dryrun").hidden, false);
+    assert.equal(getEl("ma-skill-design-recommended-agents").hidden, false);
+
+    // applyMultiAgentSkillDraft preserves pre-selected agents (0) until user clicks one-click recommend
+    assert.equal(getEl("ma-skill-agents").selectedOptions.length, 0);
+    app.applyRecommendedSkillAgents();
+    assert.equal(getEl("ma-skill-agents").selectedOptions.length, 1);
+    assert.equal(getEl("ma-skill-agents").selectedOptions[0].value, "osd");
+
+    // Agent -> Skill one-click linkage & auto-bind upon saving skill
+    app.renderMultiAgentAgentSkillChoices([]);
+    app.launchLinkedSkillDesignFromAgent({ name: "网络丢包排查", goal: "定位 TCP 重传", reason: "现有库缺失" });
+    assert.equal(app._pendingSkillLinkForAgent, true);
+    assert.equal(getEl("modal-skill-editor").style.zIndex, "1120");
+    assert(getEl("ma-skill-design-description").value.includes("网络丢包排查"));
+
+    getEl("ma-skill-id").value = "net-drop-check";
+    getEl("ma-skill-name").value = "网络丢包排查";
+    getEl("ma-skill-description").value = "定位 TCP 重传";
+    getEl("ma-skill-content").value = "排查步骤";
+    getEl("ma-skill-files").value = "{}";
+    app.multiAgentConfigDirty = false;
+    app.publishMultiAgentConfig = async () => { app.multiAgentConfigDirty = false; };
+    let updatedChoices = [];
+    app.renderMultiAgentAgentSkillChoices = ids => { updatedChoices = ids; };
+    await app.saveMultiAgentSkill();
+    assert(updatedChoices.includes("net-drop-check"), "newly saved linked skill should auto-bind to underlying Agent form");
+    assert.equal(app._pendingSkillLinkForAgent, false);
   }
 
   console.log("✔ test_ai_design_workbench.js passed");
