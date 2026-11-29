@@ -39,7 +39,10 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	process := newDesignProcess(w, r)
-	result, err := diagnosis.DesignSkill(ctx, body.Description, body.EditingID, body.Current, cfg, process.completion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
+	opts := diagnosis.DesignOptions{
+		MaxRepairAttempts: 2,
+	}
+	result, err := diagnosis.DesignSkillWithOptions(ctx, body.Description, body.EditingID, body.Current, cfg, opts, process.completion(diagnosis.SkillDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
 		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, user.Username, system, prompt)
 		return answer, err
 	}))

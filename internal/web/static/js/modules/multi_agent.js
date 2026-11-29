@@ -5914,7 +5914,9 @@
       el("ma-agent-design-status").textContent = "设计专家正在生成草稿；审核不通过将自动打回重写并重新审核，请稍候…";
       try {
         const result = await this.multiAgentRequest("config/agent-design", "POST", {
-          description, current: this.captureMultiAgentExpertDraft(),
+          description,
+          executor: el("ma-agent-executor")?.value || "builtin",
+          current: this.captureMultiAgentExpertDraft(),
         }, { signal: controller.signal, onDesignEvent: step => {
           if (this.multiAgentDesignRequest === controller) this.renderMultiAgentDesignStep("agent", step);
         } });

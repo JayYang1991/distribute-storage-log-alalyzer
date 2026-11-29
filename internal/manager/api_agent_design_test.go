@@ -74,4 +74,36 @@ func TestAgentDesignAPI(t *testing.T) {
 	if w.Code != 400 || calls != 4 {
 		t.Fatalf("oversized input: %d, calls=%d", w.Code, calls)
 	}
+
+	// Verify executor="remote" and token_estimate are forwarded
+	remoteCalls := 0
+	mockRemote := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
+			http.NotFound(w, r)
+			return
+		}
+		remoteCalls++
+		answer := `{"name":"远程存储专家","instructions":"使用 $TASK_LOG_ANALYZER 排查","knowledge":"","skill_ids":[]}`
+		if remoteCalls == 2 {
+			answer = `{"approved":true,"summary":"远程模式通过","issues":[]}`
+		}
+		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+		w.Header().Set("Content-Type", "text/event-stream")
+		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
+	}))
+	defer mockRemote.Close()
+	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mockRemote.URL, Model: "mock", ContextWindow: 32768}); err != nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "config/agent-design", "admin-token", map[string]interface{}{"description": "远程分析", "executor": "remote"})
+	var remoteRes struct {
+		diagnosis.AgentDesignResult
+		Process []designProcessStep `json:"process"`
+	}
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &remoteRes) != nil || !remoteRes.Review.Approved || remoteRes.TokenEstimate == nil {
+		t.Fatalf("remote design failed: %d %s", w.Code, w.Body)
+	}
+	if len(remoteRes.Process) == 0 || !strings.Contains(remoteRes.Process[0].UserPrompt, `"executor":"remote"`) {
+		t.Fatalf("expected executor=remote forwarded to prompt, got: %+v", remoteRes.Process)
+	}
 }

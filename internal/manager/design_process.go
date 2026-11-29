@@ -55,8 +55,18 @@ func (p *designProcess) emit(kind string, value interface{}) {
 func (p *designProcess) completion(assistants []model.DiagnosisAgent, complete diagnosis.AgentDesignCompletion) diagnosis.AgentDesignCompletion {
 	return func(ctx context.Context, system, prompt string) (string, error) {
 		index := len(p.steps)
+		round := index/len(assistants) + 1
 		assistant := assistants[index%len(assistants)]
-		step := designProcessStep{ID: index + 1, Round: index/len(assistants) + 1, AssistantID: assistant.ID, AssistantName: assistant.Name, Status: "running", StartedAt: time.Now().UTC(), SystemPrompt: system, UserPrompt: prompt}
+		if meta, ok := diagnosis.DesignStepMetaFromContext(ctx); ok && meta.AssistantID != "" {
+			if meta.Round > 0 {
+				round = meta.Round
+			}
+			assistant = model.DiagnosisAgent{ID: meta.AssistantID, Name: meta.AssistantName}
+			if meta.IsRepair {
+				assistant.Name += "（格式自愈）"
+			}
+		}
+		step := designProcessStep{ID: index + 1, Round: round, AssistantID: assistant.ID, AssistantName: assistant.Name, Status: "running", StartedAt: time.Now().UTC(), SystemPrompt: system, UserPrompt: prompt}
 		p.steps = append(p.steps, step)
 		p.emit("step", step) // Flush before waiting for the model, including its full input.
 		raw, err := complete(ctx, system, prompt)

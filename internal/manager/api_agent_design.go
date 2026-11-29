@@ -20,6 +20,7 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 	}
 	var body struct {
 		Description string                     `json:"description"`
+		Executor    string                     `json:"executor"`
 		Current     diagnosis.AgentDesignDraft `json:"current"`
 	}
 	if err := diagnosisDecode(w, r, &body); err != nil {
@@ -38,7 +39,11 @@ func (s *Server) handleAgentDesign(w http.ResponseWriter, r *http.Request, u *mo
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
 	defer cancel()
 	process := newDesignProcess(w, r)
-	result, err := diagnosis.DesignAgent(ctx, body.Description, body.Current, cfg, process.completion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
+	opts := diagnosis.DesignOptions{
+		MaxRepairAttempts: 2,
+		Executor:          body.Executor,
+	}
+	result, err := diagnosis.DesignAgentWithOptions(ctx, body.Description, body.Current, cfg, opts, process.completion(diagnosis.AgentDesignAssistants(), func(ctx context.Context, system, prompt string) (string, error) {
 		answer, _, err := s.aiSvc.CompleteDiagnosis(ctx, u.Username, system, prompt)
 		return answer, err
 	}))
