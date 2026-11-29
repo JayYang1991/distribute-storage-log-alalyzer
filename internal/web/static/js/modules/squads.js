@@ -539,7 +539,10 @@
           }
         }
         if (this.squadDiscussionDrafts && key) delete this.squadDiscussionDrafts[key];
-        if (input) input.value = "";
+        if (input) {
+          input.value = "";
+          this.onSquadComposerInput();
+        }
         await this.selectMultiAgentJob(job.id);
       } catch (error) {
         if (typeof this.showNotification === "function") {
@@ -599,8 +602,21 @@
     },
 
     onSquadComposerInput() {
-      if ((this.squadComposerMode || "discuss") !== "discuss") return;
       const input = el("ma-squad-composer-input");
+      if (input) {
+        if (input.style) {
+          input.style.height = "auto";
+          const nextH = Math.min(108, Math.max(34, input.scrollHeight || 34));
+          input.style.height = `${nextH}px`;
+        }
+        const countEl = el("ma-composer-char-count");
+        if (countEl) {
+          const len = (input.value || "").length;
+          countEl.hidden = len < 2800;
+          if (len >= 2800) countEl.textContent = `${len}/4000`;
+        }
+      }
+      if ((this.squadComposerMode || "discuss") !== "discuss") return;
       if (input?.dataset?.draftKey) {
         this.squadDiscussionDrafts ||= {};
         this.squadDiscussionDrafts[input.dataset.draftKey] = input.value;

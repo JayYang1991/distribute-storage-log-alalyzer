@@ -97,6 +97,12 @@ function buildContext() {
   reg('ma-squad-ribbon');
   reg('ma-squad-members');
   reg('ma-detail');
+  reg('ma-history-filter-type', 'select');
+  reg('ma-history-filter-status', 'select');
+  reg('ma-history-search-input', 'input');
+  reg('ma-current-job-status-pill', 'span');
+  reg('ma-current-job-desc', 'span');
+  reg('ma-current-job-time', 'span');
 
   const tabBtns = ['thread', 'terminal', 'findings', 'audit'].map(tab => {
     const b = new MockElement(`tab-${tab}`, 'button');
@@ -122,6 +128,9 @@ function buildContext() {
     Object,
     Set,
     Map,
+    states: { in_progress: '进行中', done: '已完成', todo: '待处理', failed: '失败', blocked: '阻塞' },
+    setInterval: () => 1,
+    clearInterval: () => {},
     requestAnimationFrame: fn => fn(),
     localStorage,
     el: id => {
@@ -184,11 +193,18 @@ function testHTMLAndCSSGuards() {
   assert.ok(html.includes('id="ma-split-resizer"'), 'index.html must include #ma-split-resizer');
   assert.ok(html.includes('id="ma-time-presets"'), 'index.html must include #ma-time-presets');
   assert.ok(html.includes('applyDiagnosisTimePreset(15)'), 'index.html must wire 15m preset');
+  assert.ok(html.includes('<textarea id="ma-squad-composer-input"'), 'index.html must upgrade composer input to textarea');
+  assert.ok(html.includes('id="ma-composer-char-count"'), 'index.html must include #ma-composer-char-count');
+  assert.ok(html.includes('id="btn-ma-shortcut-help"'), 'index.html must include #btn-ma-shortcut-help');
+  assert.ok(html.includes('quickFilterMultiAgentHistory'), 'index.html must wire quickFilterMultiAgentHistory');
   assert.ok(css.includes('#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar'), 'style.css must compact subtabs bar');
   assert.ok(css.includes('.ma-split-resizer'), 'style.css must define .ma-split-resizer');
   assert.ok(css.includes('.ma-canvas-kanban-mode'), 'style.css must define .ma-canvas-kanban-mode');
   assert.ok(css.includes('.is-issues-collapsed'), 'style.css must define .is-issues-collapsed');
   assert.ok(css.includes('.ma-time-preset-btn'), 'style.css must define .ma-time-preset-btn');
+  assert.ok(css.includes('.ma-composer-textarea'), 'style.css must define .ma-composer-textarea');
+  assert.ok(css.includes('.is-running-pulse'), 'style.css must define .is-running-pulse');
+  assert.ok(css.includes('#ma-history-table thead th'), 'style.css must define sticky history table header');
   console.log('✔ testHTMLAndCSSGuards passed');
 }
 
@@ -281,8 +297,49 @@ function testSquadRibbonLocateAndKeyboardShortcuts() {
   console.log('✔ testSquadRibbonLocateAndKeyboardShortcuts passed');
 }
 
+function testHistoryQuickFilterAndRunningElapsed() {
+  const { app, elements } = buildContext();
+  elements.get('ma-history-filter-type').value = 'all';
+  elements.get('ma-history-filter-status').value = 'all';
+  app.multiAgentAllJobsList = [
+    { id: 'j1', kind: 'squad', status: 'in_progress', title: '任务1' },
+    { id: 'j2', kind: 'diagnosis', status: 'done', title: '任务2' },
+  ];
+  app.renderMultiAgentHistoryTable = () => {};
+
+  app.quickFilterMultiAgentHistory('status', 'in_progress');
+  assert.equal(elements.get('ma-history-filter-status').value, 'in_progress');
+  assert.equal(app.multiAgentJobsList.length, 1);
+  assert.equal(app.multiAgentJobsList[0].id, 'j1');
+
+  app.quickFilterMultiAgentHistory('reset');
+  assert.equal(elements.get('ma-history-filter-status').value, 'all');
+  assert.equal(app.multiAgentJobsList.length, 2);
+
+  let notified = '';
+  app.showNotification = msg => { notified = msg; };
+  app.showWorkbenchShortcutsHelp();
+  assert.ok(notified.includes('J / K'), 'showWorkbenchShortcutsHelp must notify shortcut summary');
+
+  const runningJob = {
+    id: 'j-run',
+    kind: 'squad',
+    status: 'in_progress',
+    created_at: new Date(Date.now() - 65000).toISOString(),
+    issues: [{ id: 'iss-r', status: 'in_progress' }],
+  };
+  app.multiAgentJob = runningJob;
+  app.updateMultiAgentCurrentJobBar(runningJob);
+  assert.equal(elements.get('ma-current-job-status-pill').classList.contains('is-running-pulse'), true);
+  assert.match(elements.get('ma-current-job-time').textContent, /已运行 \d{2}:\d{2}/);
+  app.updateMultiAgentCurrentJobBar(null);
+  assert.equal(elements.get('ma-current-job-status-pill').classList.contains('is-running-pulse'), false);
+  console.log('✔ testHistoryQuickFilterAndRunningElapsed passed');
+}
+
 testHTMLAndCSSGuards();
 testCollapseAndKanbanModes();
 testSplitResizerAndTimePresets();
 testSquadRibbonLocateAndKeyboardShortcuts();
+testHistoryQuickFilterAndRunningElapsed();
 console.log('🎉 All workbench UX enhancement tests passed!');

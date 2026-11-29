@@ -713,6 +713,10 @@
     closeMultiAgentCenter() {
       clearTimeout(this.multiAgentTimer);
       this.multiAgentTimer = null;
+      if (this._maElapsedTimer) {
+        clearInterval(this._maElapsedTimer);
+        this._maElapsedTimer = null;
+      }
       if (typeof this.closeSquadContextDrawer === "function") {
         this.closeSquadContextDrawer();
       }
@@ -1359,6 +1363,26 @@
       this.onDispatchTargetChange();
     },
 
+    quickFilterMultiAgentHistory(kind, val) {
+      const typeEl = el("ma-history-filter-type");
+      const statusEl = el("ma-history-filter-status");
+      if (kind === "reset") {
+        if (typeEl) typeEl.value = "all";
+        if (statusEl) statusEl.value = "all";
+      } else if (kind === "status" && statusEl) {
+        statusEl.value = statusEl.value === val ? "all" : val;
+      } else if (kind === "type" && typeEl) {
+        typeEl.value = typeEl.value === val ? "all" : val;
+      }
+      this.filterMultiAgentHistoryTable();
+    },
+
+    showWorkbenchShortcutsHelp() {
+      if (typeof this.showNotification === "function") {
+        this.showNotification("工作台快捷键：J / K 上下切换任务 · 1~5 切换详情页签 · Enter 发送指令 (Shift+Enter 换行) · Esc 关闭抽屉", "info");
+      }
+    },
+
     filterMultiAgentHistoryTable() {
       const searchKey = (el("ma-history-search-input")?.value || "").trim().toLowerCase();
       const filterType = el("ma-history-filter-type")?.value || "all";
@@ -1461,7 +1485,12 @@
       const descEl = el("ma-current-job-desc");
       const timeEl = el("ma-current-job-time");
       if (!job) {
+        if (this._maElapsedTimer) {
+          clearInterval(this._maElapsedTimer);
+          this._maElapsedTimer = null;
+        }
         if (statusPill) {
+          statusPill.classList?.remove?.("is-running-pulse");
           statusPill.textContent = "未选择任务";
           statusPill.style.background = "rgba(148, 163, 184, 0.15)";
           statusPill.style.color = "var(--text-muted)";
@@ -1483,6 +1512,7 @@
         else if (st === "failed") { bg = "rgba(239, 68, 68, 0.2)"; fg = "#f87171"; }
         else if (st === "blocked") { bg = "rgba(245, 158, 11, 0.2)"; fg = "#fbbf24"; }
         else if (st === "in_review") { bg = "rgba(168, 85, 247, 0.2)"; fg = "#c084fc"; }
+        statusPill.classList?.toggle?.("is-running-pulse", st === "in_progress");
         statusPill.textContent = (st === "in_progress" ? "🔄 " : (st === "done" ? "✅ " : "")) + label;
         statusPill.style.background = bg;
         statusPill.style.color = fg;
@@ -1491,6 +1521,10 @@
         const textStr = job.symptom || job.title || "无故障现象描述";
         descEl.textContent = textStr;
         descEl.title = `${textStr} (${job.id})`;
+      }
+      if (this._maElapsedTimer) {
+        clearInterval(this._maElapsedTimer);
+        this._maElapsedTimer = null;
       }
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
@@ -1506,8 +1540,36 @@
         }
         const flowInfo = ` · ⚡ 流程: ${flowName}`;
         const dur = this.formatTaskDuration(job);
-        const durInfo = dur.text !== "-" ? ` · ⏱️ ${dur.text}` : "";
-        timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo}${durInfo} ${timeStr ? "· " + timeStr : ""}`;
+        const renderTimeText = (liveClock) => {
+          const durInfo = liveClock ? ` · ⏱️ 已运行 ${liveClock}` : (dur.text !== "-" ? ` · ⏱️ ${dur.text}` : "");
+          timeEl.textContent = `· ID: ${job.id}${arcInfo}${flowInfo}${durInfo} ${timeStr ? "· " + timeStr : ""}`;
+        };
+        if (st === "in_progress" && job.created_at && typeof setInterval === "function") {
+          const startMs = new Date(job.created_at).getTime();
+          if (!isNaN(startMs)) {
+            const updateElapsed = () => {
+              const sec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+              const m = String(Math.floor(sec / 60)).padStart(2, "0");
+              const s = String(sec % 60).padStart(2, "0");
+              const h = Math.floor(sec / 3600);
+              const clock = h > 0 ? `${h}:${String(Math.floor((sec % 3600) / 60)).padStart(2, "0")}:${s}` : `${m}:${s}`;
+              renderTimeText(clock);
+            };
+            updateElapsed();
+            this._maElapsedTimer = setInterval(() => {
+              if (!this.multiAgentJob || this.multiAgentJob.id !== job.id) {
+                clearInterval(this._maElapsedTimer);
+                this._maElapsedTimer = null;
+                return;
+              }
+              updateElapsed();
+            }, 1000);
+          } else {
+            renderTimeText(null);
+          }
+        } else {
+          renderTimeText(null);
+        }
         timeEl.title = `任务 ID: ${job.id} | ${meta.title || ("归档: " + (job.archive_id || "全局小队任务"))} | 流程: ${flowName}${dur.text !== "-" ? " | 耗时: " + dur.text : ""}${timeStr ? " | 创建时间: " + timeStr : ""}`;
       }
     },

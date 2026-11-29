@@ -9288,9 +9288,54 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 .ma-squad-member:focus-visible,
 .ma-split-resizer:focus-visible,
-.ma-time-preset-btn:focus-visible {
+.ma-time-preset-btn:focus-visible,
+.ma-history-filter-pill:focus-visible {
   outline: 2px solid var(--primary-color, #6366f1);
   outline-offset: 2px;
+}
+
+.ma-composer-textarea {
+  resize: none;
+  min-height: 34px;
+  max-height: 108px;
+  line-height: 1.45;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  overflow-y: auto;
+}
+
+.ma-composer-char-count {
+  font-size: 11px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  align-self: flex-end;
+  padding-bottom: 6px;
+}
+
+@keyframes ma-pulse-glow {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.35); }
+  50% { box-shadow: 0 0 0 4px rgba(56, 189, 248, 0); }
+}
+
+.is-running-pulse {
+  animation: ma-pulse-glow 2s infinite;
+}
+
+.ma-history-filter-pill {
+  cursor: pointer;
+  transition: transform 0.12s ease, filter 0.12s ease;
+}
+
+.ma-history-filter-pill:hover {
+  filter: brightness(1.15);
+  transform: translateY(-1px);
+}
+
+#ma-history-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bg-secondary);
 }
 
 @media (max-width: 768px) {

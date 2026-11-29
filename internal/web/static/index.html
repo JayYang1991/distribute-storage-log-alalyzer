@@ -3703,6 +3703,7 @@
                 </div>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-shortcut-help" onclick="app.showWorkbenchShortcutsHelp()" title="快捷键: J/K 上下切换任务 · 1~5 切换页签 · Shift+Enter 换行 · Esc 关抽屉" aria-label="查看工作台快捷键">?</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
                 <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" style="display: none;">停止任务</button>
               </div>
@@ -3881,7 +3882,7 @@
             <div class="ma-canvas-grid" id="ma-canvas-grid">
             <!-- 上部：任务看板与协同流转 (DAG 拓扑树 / Multica 看板) -->
             <section class="ma-card-panel" id="ma-issues-panel">
-              <div class="ma-panel-header" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()">
+              <div class="ma-panel-header" role="button" tabindex="0" style="cursor: pointer; user-select: none;" onclick="app.toggleIssuesPanel()" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.toggleIssuesPanel();}">
                 <div style="display: flex; align-items: center; gap: 8px;">
                   <span id="ma-issues-toggle-icon" style="font-size: 13px; color: var(--text-muted); transition: transform 0.2s;">▾</span>
                   <h4 class="ma-panel-title">📋 任务看板与协同流转 (Taskflow & Kanban)</h4>
@@ -4012,7 +4013,8 @@
                   <span id="ma-squad-composer-hint" class="ma-composer-hint">发送后将记录至协同对话，运行中任务会在后续阶段读取</span>
                 </div>
                 <div class="ma-composer-input-row">
-                  <input type="text" id="ma-squad-composer-input" class="form-control" maxlength="4000" placeholder="输入现场线索、追问或补充说明（Enter 发送）..." oninput="app.onSquadComposerInput()" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); app.submitUnifiedSquadComposer();}">
+                  <textarea id="ma-squad-composer-input" class="form-control ma-composer-textarea" rows="1" maxlength="4000" placeholder="输入现场线索、追问或补充说明（Enter 发送，Shift+Enter 换行）..." oninput="app.onSquadComposerInput()" onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault(); app.submitUnifiedSquadComposer();}"></textarea>
+                  <span id="ma-composer-char-count" class="ma-composer-char-count" hidden>0/4000</span>
                   <button type="button" id="ma-squad-composer-submit" class="btn btn-primary btn-sm" onclick="app.submitUnifiedSquadComposer()" style="white-space: nowrap;">发送讨论</button>
                 </div>
               </div>
@@ -4100,10 +4102,10 @@
                   <span>📜 历史诊断与小队任务档案</span>
                 </h4>
                 <div style="display: flex; gap: 6px; align-items: center; font-size: 12px; flex-wrap: wrap;">
-                  <span class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;" id="ma-history-badge-total">共 0 条</span>
-                  <span class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8;" id="ma-history-badge-running">0 进行中</span>
-                  <span class="badge" style="background: rgba(34, 197, 94, 0.15); color: #4ade80;" id="ma-history-badge-done">0 已完成</span>
-                  <span class="badge" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; display: none;" id="ma-history-badge-squads">0 小队任务</span>
+                  <span class="badge ma-history-filter-pill" role="button" tabindex="0" style="background: rgba(99, 102, 241, 0.15); color: #818cf8;" id="ma-history-badge-total" onclick="app.quickFilterMultiAgentHistory('reset')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.quickFilterMultiAgentHistory('reset');}" title="点击重置所有筛选条件">共 0 条</span>
+                  <span class="badge ma-history-filter-pill" role="button" tabindex="0" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8;" id="ma-history-badge-running" onclick="app.quickFilterMultiAgentHistory('status', 'in_progress')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.quickFilterMultiAgentHistory('status', 'in_progress');}" title="点击仅看进行中任务">0 进行中</span>
+                  <span class="badge ma-history-filter-pill" role="button" tabindex="0" style="background: rgba(34, 197, 94, 0.15); color: #4ade80;" id="ma-history-badge-done" onclick="app.quickFilterMultiAgentHistory('status', 'done')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.quickFilterMultiAgentHistory('status', 'done');}" title="点击仅看已完成任务">0 已完成</span>
+                  <span class="badge ma-history-filter-pill" role="button" tabindex="0" style="background: rgba(168, 85, 247, 0.15); color: #c084fc; display: none;" id="ma-history-badge-squads" onclick="app.quickFilterMultiAgentHistory('type', 'squad')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();app.quickFilterMultiAgentHistory('type', 'squad');}" title="点击仅看小队任务">0 小队任务</span>
                 </div>
               </div>
               <div style="display: flex; gap: 8px; align-items: center;">
