@@ -8792,17 +8792,31 @@ th.sortable-th.sorted-desc .sort-indicator {
   display: none;
 }
 
+#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar {
+  margin-bottom: 6px !important;
+  padding: 2px 8px 0 8px !important;
+}
+
+#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar .btn {
+  padding: 4px 12px !important;
+  font-size: 12px;
+}
+
+#modal-diagnosis.ma-modal-squad-workbench #btn-share-final-diagnosis {
+  display: none;
+}
+
 #modal-diagnosis.ma-modal-squad-workbench .modal-header {
-  padding: 8px 16px;
+  padding: 6px 14px;
 }
 
 #modal-diagnosis.ma-modal-squad-workbench #diag-view-multi-agent {
-  padding: 10px 14px;
+  padding: 8px 12px;
 }
 
 #modal-diagnosis.ma-modal-squad-workbench .ma-workbench-topbar {
-  margin-bottom: 8px !important;
-  padding: 6px 12px !important;
+  margin-bottom: 6px !important;
+  padding: 5px 10px !important;
 }
 
 #modal-diagnosis.ma-modal-squad-workbench #ma-current-job-desc {
@@ -8861,6 +8875,21 @@ th.sortable-th.sorted-desc .sort-indicator {
 
 #modal-diagnosis.ma-modal-squad-workbench .ma-squad-status-strip .ma-squad-meta {
   display: none;
+}
+
+.ma-squad-count {
+  font-size: 10.5px;
+  font-weight: 600;
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.14);
+  padding: 0 5px;
+  border-radius: 999px;
+  line-height: 1.5;
+}
+
+.ma-squad-member.active .ma-squad-count {
+  background: rgba(99, 102, 241, 0.22);
+  color: var(--primary-color, #6366f1);
 }
 
 .ma-status-strip-right {
@@ -8958,6 +8987,10 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: var(--text-primary);
 }
 
+.ma-split-resizer {
+  display: none;
+}
+
 @media (min-width: 1100px) {
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) #ma-subpane-active {
     overflow: hidden;
@@ -8967,8 +9000,51 @@ th.sortable-th.sorted-desc .sort-indicator {
     min-height: 0;
     height: 100%;
     margin-bottom: 0;
-    grid-template-columns: minmax(300px, 34%) minmax(0, 1fr);
+    grid-template-columns: var(--ma-split-left-width, minmax(300px, 34%)) 6px minmax(0, 1fr);
+    gap: 6px;
     align-items: stretch;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer {
+    display: block;
+    width: 6px;
+    cursor: col-resize;
+    border-radius: 4px;
+    background: transparent;
+    position: relative;
+    transition: background-color 0.15s ease;
+    user-select: none;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer::after {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    width: 2px;
+    height: 36px;
+    border-radius: 2px;
+    background: var(--border-color);
+    transition: background-color 0.15s ease, height 0.15s ease;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer:hover::after,
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer.dragging::after {
+    background: var(--primary-color, #6366f1);
+    height: 56px;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed,
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+    gap: 10px;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed .ma-split-resizer,
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode .ma-split-resizer {
+    display: none;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed #ma-issues-panel,
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode #ma-issues-panel {
+    height: auto;
+    max-height: 290px;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail #ma-issues-panel {
     position: static;
@@ -9177,6 +9253,44 @@ th.sortable-th.sorted-desc .sort-indicator {
   justify-content: space-between;
   align-items: flex-start;
   gap: 8px;
+}
+
+.ma-time-presets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 2px;
+}
+
+.ma-time-presets-label {
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.ma-time-preset-btn {
+  padding: 2px 8px;
+  font-size: 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ma-time-preset-btn:hover {
+  border-color: var(--primary-color, #6366f1);
+  color: var(--text-primary);
+  background: rgba(99, 102, 241, 0.1);
+}
+
+.ma-squad-member:focus-visible,
+.ma-split-resizer:focus-visible,
+.ma-time-preset-btn:focus-visible {
+  outline: 2px solid var(--primary-color, #6366f1);
+  outline-offset: 2px;
 }
 
 @media (max-width: 768px) {

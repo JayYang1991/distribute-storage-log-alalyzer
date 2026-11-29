@@ -835,3 +835,17 @@ func TestJavaScript_SquadWorkbenchP0P1Redesign(t *testing.T) {
 	}
 	t.Logf("✔ AI 小队协调工作台 P0+P1 重构看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadWorkbenchUXEnhancements 看护 AI 协同工作台交互与空间体验增强（可拖拽分栏、看板全宽、时间预设、快捷键与成员定位）
+func TestJavaScript_SquadWorkbenchUXEnhancements(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_workbench_ux_enhancements.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 协同工作台 UX 增强看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 协同工作台 UX 增强看护测试 100%% 通过:\n%s", string(output))
+}

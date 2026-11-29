@@ -718,6 +718,25 @@
       }
     },
 
+    applyDiagnosisTimePreset(minutes) {
+      const startEl = el("ma-window-start");
+      const endEl = el("ma-window-end");
+      if (!startEl || !endEl) return;
+      if (!minutes || minutes <= 0) {
+        startEl.value = "";
+        endEl.value = "";
+        this.validateDiagnosisTimeWindow();
+        return;
+      }
+      const pad = (n) => String(n).padStart(2, "0");
+      const fmt = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+      const end = new Date();
+      const start = new Date(end.getTime() - minutes * 60 * 1000);
+      startEl.value = fmt(start);
+      endEl.value = fmt(end);
+      this.validateDiagnosisTimeWindow();
+    },
+
     validateDiagnosisTimeWindow() {
       const startEl = el("ma-window-start");
       const endEl = el("ma-window-end");
@@ -889,6 +908,96 @@
       if (icon) icon.textContent = targetState ? "▾" : "▸";
       const btn = el("btn-toggle-issues-panel");
       if (btn) btn.textContent = targetState ? "收起看板" : "展开看板";
+      const canvasGrid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (canvasGrid?.classList?.toggle) {
+        canvasGrid.classList.toggle("is-issues-collapsed", !targetState);
+      }
+    },
+
+    initWorkbenchSplitResizer() {
+      const resizer = el("ma-split-resizer");
+      const canvasGrid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (!resizer || !canvasGrid || typeof resizer.addEventListener !== "function" || resizer.dataset?.bound === "1") return;
+      if (resizer.dataset) resizer.dataset.bound = "1";
+
+      if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.getItem === "function") {
+        const saved = localStorage.getItem("ma_split_left_width");
+        if (saved && /^\d+px$/.test(saved) && canvasGrid.style?.setProperty) {
+          canvasGrid.style.setProperty("--ma-split-left-width", saved);
+        }
+      }
+
+      resizer.addEventListener("dblclick", () => {
+        if (canvasGrid.style?.removeProperty) {
+          canvasGrid.style.removeProperty("--ma-split-left-width");
+        }
+        if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.removeItem === "function") {
+          localStorage.removeItem("ma_split_left_width");
+        }
+      });
+
+      resizer.addEventListener("mousedown", (e) => {
+        e.preventDefault();
+        const rect = typeof canvasGrid.getBoundingClientRect === "function" ? canvasGrid.getBoundingClientRect() : null;
+        if (!rect || !rect.width) return;
+        resizer.classList?.add?.("dragging");
+        const onMove = (moveEvent) => {
+          const minW = 240;
+          const maxW = Math.max(minW, Math.round(rect.width * 0.58));
+          const raw = Math.round(moveEvent.clientX - rect.left);
+          const clamped = Math.max(minW, Math.min(maxW, raw));
+          const val = `${clamped}px`;
+          if (canvasGrid.style?.setProperty) {
+            canvasGrid.style.setProperty("--ma-split-left-width", val);
+          }
+          if (typeof localStorage !== "undefined" && localStorage && typeof localStorage.setItem === "function") {
+            localStorage.setItem("ma_split_left_width", val);
+          }
+        };
+        const onUp = () => {
+          resizer.classList?.remove?.("dragging");
+          document.removeEventListener("mousemove", onMove);
+          document.removeEventListener("mouseup", onUp);
+        };
+        document.addEventListener("mousemove", onMove);
+        document.addEventListener("mouseup", onUp);
+      });
+    },
+
+    initWorkbenchKeyboardShortcuts() {
+      if (this._maKeyShortcutsBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
+      this._maKeyShortcutsBound = true;
+      document.addEventListener("keydown", (e) => {
+        const modal = el("modal-diagnosis");
+        if (!modal || !modal.classList?.contains?.("active")) return;
+        const target = e.target;
+        const tag = target?.tagName ? target.tagName.toUpperCase() : "";
+        if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+
+        if (e.key === "j" || e.key === "k") {
+          const issues = this.multiAgentJob?.issues || [];
+          if (!issues.length) return;
+          const idx = issues.findIndex(i => i.id === this.multiAgentDetailID);
+          const nextIdx = e.key === "j"
+            ? (idx < 0 ? 0 : Math.min(issues.length - 1, idx + 1))
+            : (idx <= 0 ? 0 : idx - 1);
+          if (issues[nextIdx] && issues[nextIdx].id !== this.multiAgentDetailID) {
+            e.preventDefault();
+            this.multiAgentDetailID = issues[nextIdx].id;
+            this.multiAgentSelectedRunID = null;
+            this.renderMultiAgentJob();
+          }
+        } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
+          const tabs = Array.from(document.querySelectorAll(".ma-inspector-tab-btn")).filter(b => !b.hidden && b.style?.display !== "none");
+          const tabBtn = tabs[Number(e.key) - 1];
+          const tabName = tabBtn?.dataset?.tab;
+          if (tabName) {
+            e.preventDefault();
+            this.switchMultiAgentInspectorTab(tabName, true);
+          }
+        }
+      });
     },
 
     toggleBlackboardCard(forceState) {
@@ -2350,19 +2459,32 @@
       job.config.agents.forEach(agent => {
         const member = document.createElement("div");
         member.className = "ma-squad-member" + (this.multiAgentFilterAgentID === agent.id ? " active" : "");
-        member.title = `点击仅筛选 ${agent.name || agent.id} 的任务`;
 
         // Check live status
         const agentIssues = job.issues.filter(i => i.agent_id === agent.id);
+        const runningIssue = agentIssues.find(i => (job.runs || []).some(r => r.issue_id === i.id && r.status === "running"));
+        const activeIssue = runningIssue || agentIssues[agentIssues.length - 1] || null;
         let status = "idle";
-        if (agentIssues.some(i => (job.runs || []).some(r => r.issue_id === i.id && r.status === "running"))) {
+        let statusLabel = "空闲";
+        if (runningIssue) {
           status = "running";
+          statusLabel = "执行中";
         } else if (agentIssues.some(i => i.phase === "waiting_verification" && i.status === "todo")) {
           status = "waiting";
+          statusLabel = "待核验";
         } else if (agentIssues.some(i => i.status === "blocked" || i.status === "failed")) {
           status = "blocked";
+          statusLabel = "阻塞/失败";
         } else if (agentIssues.length && agentIssues.every(i => ["in_review", "done"].includes(i.status))) {
           status = "done";
+          statusLabel = "已完成";
+        }
+
+        const issuePreview = activeIssue ? ` · 当前: ${activeIssue.title || activeIssue.id}` : "";
+        member.title = `${agent.name || agent.id} (${statusLabel} · ${agentIssues.length} 个任务)${issuePreview} — 点击筛选并定位任务`;
+        if (typeof member.setAttribute === "function") {
+          member.setAttribute("role", "button");
+          member.setAttribute("tabindex", "0");
         }
 
         const dot = document.createElement("span");
@@ -2383,10 +2505,25 @@
         meta.textContent = `${isNative ? "⚡ 原生" : "🤖 内置"} · ${agentIssues.length} 任务`;
         info.append(name, meta);
 
-        member.append(dot, avatar, info);
-        member.onclick = () => {
-          this.multiAgentFilterAgentID = (this.multiAgentFilterAgentID === agent.id) ? null : agent.id;
+        const countBadge = document.createElement("span");
+        countBadge.className = "ma-squad-count";
+        countBadge.textContent = String(agentIssues.length);
+
+        member.append(dot, avatar, info, countBadge);
+        const handleSelectAgent = () => {
+          const nextFilter = (this.multiAgentFilterAgentID === agent.id) ? null : agent.id;
+          this.multiAgentFilterAgentID = nextFilter;
+          if (nextFilter && activeIssue && !agentIssues.some(i => i.id === this.multiAgentDetailID)) {
+            this.multiAgentDetailID = activeIssue.id;
+          }
           this.renderMultiAgentJob();
+        };
+        member.onclick = handleSelectAgent;
+        member.onkeydown = (e) => {
+          if (e.key === "Enter" || e.key === " ") {
+            e.preventDefault();
+            handleSelectAgent();
+          }
         };
         membersContainer.append(member);
       });
@@ -3235,6 +3372,16 @@
 
       // 3. Render Canvas (Tree or Board)
       const viewMode = el("ma-view") ? el("ma-view").value : "tree";
+      const canvasGridEl = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (canvasGridEl?.classList?.toggle) {
+        canvasGridEl.classList.toggle("ma-canvas-kanban-mode", viewMode === "board");
+      }
+      if (typeof this.initWorkbenchSplitResizer === "function") {
+        this.initWorkbenchSplitResizer();
+      }
+      if (typeof this.initWorkbenchKeyboardShortcuts === "function") {
+        this.initWorkbenchKeyboardShortcuts();
+      }
       if (viewMode === "board") {
         container.className = "ma-kanban-board";
         const columns = job.kind === "squad" ? [
@@ -4221,6 +4368,35 @@
             this.applyTerminalFilter(pre, rawOutput);
           };
           actions.append(filterInput);
+
+          // 异常关键行快速定位按钮
+          const rawForErrCheck = String(activeRun.output || "");
+          if (/(error|fail|panic|exception|fatal)/i.test(rawForErrCheck)) {
+            const errJumpBtn = document.createElement("button");
+            errJumpBtn.type = "button";
+            errJumpBtn.className = "btn btn-secondary btn-xs";
+            errJumpBtn.style.cssText = "padding: 2px 8px; font-size: 11px;";
+            errJumpBtn.textContent = "⚠️ 筛选异常行";
+            errJumpBtn.title = "仅筛选包含 error/fail/panic/exception/fatal 的关键日志行（再次点击还原）";
+            errJumpBtn.onclick = () => {
+              const lines = rawForErrCheck.split("\n");
+              if (this.multiAgentTerminalFilter === "__errors__") {
+                this.multiAgentTerminalFilter = "";
+                filterInput.value = "";
+                errJumpBtn.classList?.remove?.("active");
+                this.applyTerminalFilter(pre, rawForErrCheck);
+              } else {
+                this.multiAgentTerminalFilter = "__errors__";
+                filterInput.value = "";
+                errJumpBtn.classList?.add?.("active");
+                const errLines = lines.filter(l => /(error|fail|panic|exception|fatal)/i.test(l));
+                pre.textContent = errLines.length > 0
+                  ? `[⚠️ 已筛选异常行 (共 ${errLines.length} / ${lines.length} 行)]:\n\n` + errLines.join("\n")
+                  : `[⚠️ 未匹配到异常行，共 ${lines.length} 行]`;
+              }
+            };
+            actions.append(errJumpBtn);
+          }
 
           // 最大化/全屏切换按钮
           const fullBtn = document.createElement("button");

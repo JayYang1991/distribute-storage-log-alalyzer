@@ -1,0 +1,288 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function makeClassList(el) {
+  const set = new Set();
+  return {
+    add(...cls) { cls.forEach(c => set.add(c)); el._syncClassName(); },
+    remove(...cls) { cls.forEach(c => set.delete(c)); el._syncClassName(); },
+    toggle(c, force) {
+      if (force === undefined) {
+        if (set.has(c)) set.delete(c); else set.add(c);
+      } else if (force) {
+        set.add(c);
+      } else {
+        set.delete(c);
+      }
+      el._syncClassName();
+      return set.has(c);
+    },
+    contains(c) { return set.has(c); },
+    _set: set,
+  };
+}
+
+class MockElement {
+  constructor(id = '', tagName = 'div') {
+    this.id = id;
+    this.tagName = tagName.toUpperCase();
+    this.children = [];
+    this.style = {
+      _props: {},
+      setProperty(k, v) { this._props[k] = v; },
+      removeProperty(k) { delete this._props[k]; },
+      getPropertyValue(k) { return this._props[k] || ''; },
+    };
+    this.dataset = {};
+    this.attributes = {};
+    this.listeners = {};
+    this.value = '';
+    this.textContent = '';
+    this.innerHTML = '';
+    this.hidden = false;
+    this.title = '';
+    this.classList = makeClassList(this);
+    this._className = '';
+  }
+  _syncClassName() {
+    this._className = Array.from(this.classList._set).join(' ');
+  }
+  get className() { return this._className; }
+  set className(val) {
+    this._className = String(val || '');
+    this.classList._set.clear();
+    this._className.split(/\s+/).filter(Boolean).forEach(c => this.classList._set.add(c));
+  }
+  setAttribute(k, v) { this.attributes[k] = String(v); }
+  getAttribute(k) { return this.attributes[k]; }
+  append(...nodes) { this.children.push(...nodes); }
+  replaceChildren(...nodes) { this.children = [...nodes]; }
+  addEventListener(type, fn) {
+    if (!this.listeners[type]) this.listeners[type] = [];
+    this.listeners[type].push(fn);
+  }
+  dispatchEvent(type, event = {}) {
+    (this.listeners[type] || []).forEach(fn => fn({ preventDefault() {}, ...event }));
+  }
+  getBoundingClientRect() { return { left: 0, width: 1000, top: 0, height: 600 }; }
+  querySelectorAll() { return []; }
+  querySelector() { return null; }
+}
+
+function buildContext() {
+  const elements = new Map();
+  const reg = (id, tag = 'div') => {
+    const e = new MockElement(id, tag);
+    elements.set(id, e);
+    return e;
+  };
+
+  const modal = reg('modal-diagnosis');
+  modal.classList.add('active');
+  const canvasGrid = reg('ma-canvas-grid');
+  canvasGrid.className = 'ma-canvas-grid ma-canvas-master-detail';
+  reg('ma-issues-panel', 'section');
+  reg('ma-issues-body');
+  reg('ma-issues-toggle-icon', 'span');
+  reg('btn-toggle-issues-panel', 'button');
+  reg('ma-split-resizer');
+  reg('ma-inspector-panel', 'section');
+  reg('ma-issues');
+  reg('ma-view', 'select').value = 'tree';
+  reg('ma-window-start', 'input');
+  reg('ma-window-end', 'input');
+  reg('ma-window-time-error');
+  reg('ma-squad-ribbon');
+  reg('ma-squad-members');
+  reg('ma-detail');
+
+  const tabBtns = ['thread', 'terminal', 'findings', 'audit'].map(tab => {
+    const b = new MockElement(`tab-${tab}`, 'button');
+    b.dataset.tab = tab;
+    return b;
+  });
+
+  const docListeners = {};
+  const storage = new Map();
+  const localStorage = {
+    getItem: k => (storage.has(k) ? storage.get(k) : null),
+    setItem: (k, v) => storage.set(k, String(v)),
+    removeItem: k => storage.delete(k),
+  };
+
+  const ctx = {
+    console,
+    Date,
+    Math,
+    Number,
+    String,
+    Array,
+    Object,
+    Set,
+    Map,
+    requestAnimationFrame: fn => fn(),
+    localStorage,
+    el: id => {
+      if (!elements.has(id)) elements.set(id, new MockElement(id));
+      return elements.get(id);
+    },
+    document: {
+      getElementById: id => {
+        if (!elements.has(id)) elements.set(id, new MockElement(id));
+        return elements.get(id);
+      },
+      createElement: tag => new MockElement('', tag),
+      querySelector: sel => {
+        if (sel === '.ma-canvas-grid') return canvasGrid;
+        return null;
+      },
+      querySelectorAll: sel => {
+        if (sel === '.ma-inspector-tab-btn') return tabBtns;
+        return [];
+      },
+      addEventListener: (type, fn) => {
+        if (!docListeners[type]) docListeners[type] = [];
+        docListeners[type].push(fn);
+      },
+      removeEventListener: (type, fn) => {
+        if (docListeners[type]) docListeners[type] = docListeners[type].filter(f => f !== fn);
+      },
+    },
+    window: {},
+  };
+  ctx.window = ctx;
+  ctx.app = {
+    escape: s => String(s || ''),
+    getAgentAvatar: () => '🤖',
+    showNotification: () => {},
+    renderMultiAgentDetail: () => {},
+    renderMultiAgentMetricsRibbon: () => {},
+    renderMultiAgentEvents: () => {},
+    renderMultiAgentDag: () => {},
+    renderMultiAgentBlackboard: () => {},
+    renderMultiAgentGuidance: () => {},
+    renderMultiAgentLogDataProcess: () => {},
+    renderMultiAgentFinalDiagnosis: () => {},
+    applyWorkbenchViewMode: () => {},
+    setMultiAgentWorkbenchMode: () => {},
+    renderSquadAcceptance: () => {},
+    renderSquadStatusStrip: () => {},
+  };
+
+  const maCode = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8');
+  vm.runInNewContext(maCode, ctx);
+
+  return { app: ctx.app, elements, localStorage, docListeners, tabBtns };
+}
+
+function testHTMLAndCSSGuards() {
+  const html = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/index.html'), 'utf8');
+  const css = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/css/style.css'), 'utf8');
+
+  assert.ok(html.includes('id="ma-split-resizer"'), 'index.html must include #ma-split-resizer');
+  assert.ok(html.includes('id="ma-time-presets"'), 'index.html must include #ma-time-presets');
+  assert.ok(html.includes('applyDiagnosisTimePreset(15)'), 'index.html must wire 15m preset');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar'), 'style.css must compact subtabs bar');
+  assert.ok(css.includes('.ma-split-resizer'), 'style.css must define .ma-split-resizer');
+  assert.ok(css.includes('.ma-canvas-kanban-mode'), 'style.css must define .ma-canvas-kanban-mode');
+  assert.ok(css.includes('.is-issues-collapsed'), 'style.css must define .is-issues-collapsed');
+  assert.ok(css.includes('.ma-time-preset-btn'), 'style.css must define .ma-time-preset-btn');
+  console.log('✔ testHTMLAndCSSGuards passed');
+}
+
+function testCollapseAndKanbanModes() {
+  const { app, elements } = buildContext();
+  const grid = elements.get('ma-canvas-grid');
+  app.toggleIssuesPanel(false);
+  assert.equal(grid.classList.contains('is-issues-collapsed'), true, 'Collapsing issues panel adds is-issues-collapsed');
+  app.toggleIssuesPanel(true);
+  assert.equal(grid.classList.contains('is-issues-collapsed'), false, 'Expanding issues panel removes is-issues-collapsed');
+
+  app.multiAgentJob = {
+    id: 'job-1',
+    kind: 'squad',
+    status: 'in_progress',
+    config: { agents: [{ id: 'a1', name: '网络专家' }] },
+    issues: [{ id: 'iss-1', title: '排查网络', status: 'in_progress', agent_id: 'a1', kind: 'squad_member' }],
+    runs: [],
+  };
+  elements.get('ma-view').value = 'board';
+  app.renderMultiAgentJob();
+  assert.equal(grid.classList.contains('ma-canvas-kanban-mode'), true, 'Kanban view adds ma-canvas-kanban-mode');
+  elements.get('ma-view').value = 'tree';
+  app.renderMultiAgentJob();
+  assert.equal(grid.classList.contains('ma-canvas-kanban-mode'), false, 'Tree view removes ma-canvas-kanban-mode');
+  console.log('✔ testCollapseAndKanbanModes passed');
+}
+
+function testSplitResizerAndTimePresets() {
+  const { app, elements, localStorage, docListeners } = buildContext();
+  const resizer = elements.get('ma-split-resizer');
+  const grid = elements.get('ma-canvas-grid');
+
+  app.initWorkbenchSplitResizer();
+  resizer.dispatchEvent('mousedown', { clientX: 420 });
+  (docListeners.mousemove || []).forEach(fn => fn({ clientX: 420 }));
+  (docListeners.mouseup || []).forEach(fn => fn({}));
+
+  assert.equal(grid.style.getPropertyValue('--ma-split-left-width'), '420px');
+  assert.equal(localStorage.getItem('ma_split_left_width'), '420px');
+
+  resizer.dispatchEvent('dblclick');
+  assert.equal(grid.style.getPropertyValue('--ma-split-left-width'), '');
+  assert.equal(localStorage.getItem('ma_split_left_width'), null);
+
+  app.applyDiagnosisTimePreset(15);
+  assert.match(elements.get('ma-window-start').value, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  assert.match(elements.get('ma-window-end').value, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  app.applyDiagnosisTimePreset(0);
+  assert.equal(elements.get('ma-window-start').value, '');
+  assert.equal(elements.get('ma-window-end').value, '');
+  console.log('✔ testSplitResizerAndTimePresets passed');
+}
+
+function testSquadRibbonLocateAndKeyboardShortcuts() {
+  const { app, elements, docListeners } = buildContext();
+  app.multiAgentJob = {
+    id: 'job-2',
+    kind: 'squad',
+    status: 'in_progress',
+    config: { agents: [{ id: 'a1', name: '网络专家' }, { id: 'a2', name: '存储专家' }] },
+    issues: [
+      { id: 'iss-1', title: '网络丢包分析', status: 'done', agent_id: 'a1', kind: 'squad_member' },
+      { id: 'iss-2', title: 'OSD 延迟排查', status: 'in_progress', agent_id: 'a2', kind: 'squad_member' },
+    ],
+    runs: [{ id: 'run-2', issue_id: 'iss-2', status: 'running' }],
+  };
+  app.multiAgentDetailID = 'iss-1';
+  app.renderMultiAgentSquadRibbon(app.multiAgentJob);
+  const members = elements.get('ma-squad-members').children;
+  assert.equal(members.length, 2);
+  // Click second agent capsule -> filters and focuses iss-2
+  members[1].onclick();
+  assert.equal(app.multiAgentFilterAgentID, 'a2');
+  assert.equal(app.multiAgentDetailID, 'iss-2');
+
+  app.initWorkbenchKeyboardShortcuts();
+  let switchedTab = null;
+  app.switchMultiAgentInspectorTab = (t) => { switchedTab = t; };
+  app.multiAgentDetailID = 'iss-1';
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'j', target: { tagName: 'DIV' }, preventDefault() {} }));
+  assert.equal(app.multiAgentDetailID, 'iss-2', 'j key moves to next issue');
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'k', target: { tagName: 'DIV' }, preventDefault() {} }));
+  assert.equal(app.multiAgentDetailID, 'iss-1', 'k key moves to previous issue');
+  (docListeners.keydown || []).forEach(fn => fn({ key: '2', target: { tagName: 'DIV' }, preventDefault() {} }));
+  assert.equal(switchedTab, 'terminal', '2 key switches to terminal tab');
+  // Inside INPUT should be ignored
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'j', target: { tagName: 'INPUT' }, preventDefault() {} }));
+  assert.equal(app.multiAgentDetailID, 'iss-1', 'shortcuts ignored when typing in INPUT');
+  console.log('✔ testSquadRibbonLocateAndKeyboardShortcuts passed');
+}
+
+testHTMLAndCSSGuards();
+testCollapseAndKanbanModes();
+testSplitResizerAndTimePresets();
+testSquadRibbonLocateAndKeyboardShortcuts();
+console.log('🎉 All workbench UX enhancement tests passed!');

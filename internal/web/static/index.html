@@ -3759,6 +3759,13 @@
                       <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">日志时间窗口 (止，可选):</label>
                       <input id="ma-window-end" class="form-control" placeholder="YYYY-MM-DD HH:mm:ss" aria-label="诊断日志结束时间" oninput="app.validateDiagnosisTimeWindow()" onblur="app.validateDiagnosisTimeWindow()">
                     </div>
+                    <div class="ma-time-presets" id="ma-time-presets" aria-label="快捷时间窗口预设">
+                      <span class="ma-time-presets-label">快捷范围:</span>
+                      <button type="button" class="ma-time-preset-btn" onclick="app.applyDiagnosisTimePreset(15)">最近 15m</button>
+                      <button type="button" class="ma-time-preset-btn" onclick="app.applyDiagnosisTimePreset(60)">最近 1h</button>
+                      <button type="button" class="ma-time-preset-btn" onclick="app.applyDiagnosisTimePreset(360)">最近 6h</button>
+                      <button type="button" class="ma-time-preset-btn" onclick="app.applyDiagnosisTimePreset(0)">清空全量</button>
+                    </div>
                     <div id="ma-window-time-error" style="display: none; width: 100%; color: #ef4444; font-size: 11px; margin-top: 2px; font-weight: 500;">⚠️ 日志时间窗口起始时间不能大于结束时间，请调整后再启动诊断</div>
                     <div style="width:130px;">
                       <label style="font-size: 11px; color: var(--text-dim); display: block; margin-bottom: 2px;">任务优先级:</label>
@@ -3892,6 +3899,8 @@
                 <div id="ma-issues" class="ma-issues"></div>
               </div>
             </section>
+
+            <div id="ma-split-resizer" class="ma-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整任务列表与详情区宽度（双击重置）" title="拖拽调整左右栏宽度，双击重置" tabindex="0"></div>
 
             <!-- 下部：SRE 智能体深度工作区与跨组件因果推演 (Inspector Workspace) -->
             <section class="ma-card-panel" id="ma-inspector-panel">
