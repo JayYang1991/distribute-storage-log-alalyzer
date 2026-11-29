@@ -570,6 +570,8 @@
       this.multiAgentInspectorTab = "findings"; this.multiAgentUserTabSelected = false;
       this.squadDagRibbonExpanded = false;
       this.squadComposerMode = "discuss";
+      this.maInspectorOpen = false;
+      this.maInspectorExpanded = false;
       this.closeSquadContextDrawer();
       const wbBody = el("wb-ma-squad-cockpit-body");
       if (wbBody) wbBody.hidden = true;
@@ -613,6 +615,9 @@
     quoteSquadContextToComposer(quoteText) {
       if (typeof this.closeSquadContextDrawer === "function") {
         this.closeSquadContextDrawer();
+      }
+      if (typeof this.openMultiAgentInspector === "function") {
+        this.openMultiAgentInspector(this.multiAgentDetailID || this.multiAgentJob?.issues?.[0]?.id);
       }
       if (typeof this.setSquadComposerMode === "function") {
         this.setSquadComposerMode("discuss");

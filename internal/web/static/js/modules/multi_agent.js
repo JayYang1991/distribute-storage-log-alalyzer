@@ -270,6 +270,7 @@
         if (canvasGrid) {
           canvasGrid.style.display = "";
           canvasGrid.style.gridTemplateColumns = "1fr";
+          canvasGrid.classList?.add?.("ma-canvas-console-mode");
         }
         if (issuesPanel) issuesPanel.style.display = "none";
         if (inspectorPanel) {
@@ -305,9 +306,14 @@
         if (canvasGrid) {
           canvasGrid.style.display = "";
           canvasGrid.style.gridTemplateColumns = "";
+          canvasGrid.classList?.remove?.("ma-canvas-console-mode");
+          canvasGrid.classList?.toggle?.("is-inspector-open", Boolean(this.maInspectorOpen));
         }
         if (issuesPanel) issuesPanel.style.display = "";
-        if (inspectorPanel) inspectorPanel.style.display = "";
+        if (inspectorPanel) {
+          inspectorPanel.style.display = "";
+          inspectorPanel.style.width = "";
+        }
         if (blackboardCard) blackboardCard.style.display = "";
         if (acceptanceCard && isSquad) acceptanceCard.style.display = "";
         if (guidanceCard) guidanceCard.style.display = isSquad ? "none" : "";
@@ -1009,12 +1015,83 @@
       });
     },
 
+    openMultiAgentInspector(issueId) {
+      if (issueId) {
+        this.multiAgentDetailID = issueId;
+        this.multiAgentSelectedRunID = null;
+        this.multiAgentUserSelectedRun = false;
+      }
+      this.maInspectorOpen = true;
+      const grid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (grid?.classList?.add) {
+        grid.classList.add("is-inspector-open");
+      }
+      this.syncInspectorStepButtons();
+      if (typeof this.updateMultiAgentDAGRibbonActive === "function") {
+        this.updateMultiAgentDAGRibbonActive();
+      }
+      this.renderMultiAgentDetail(true);
+    },
+
+    closeMultiAgentInspector() {
+      this.maInspectorOpen = false;
+      this.maInspectorExpanded = false;
+      const grid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (grid?.classList?.remove) {
+        grid.classList.remove("is-inspector-open", "is-inspector-expanded");
+      }
+      const expandBtn = el("btn-ma-expand-inspector");
+      if (expandBtn) expandBtn.textContent = "⛶ 全屏";
+    },
+
+    toggleMultiAgentInspectorExpand() {
+      this.maInspectorExpanded = !this.maInspectorExpanded;
+      const grid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
+      if (grid?.classList?.toggle) {
+        grid.classList.toggle("is-inspector-expanded", this.maInspectorExpanded);
+      }
+      const expandBtn = el("btn-ma-expand-inspector");
+      if (expandBtn) expandBtn.textContent = this.maInspectorExpanded ? "⛶ 还原" : "⛶ 全屏";
+    },
+
+    syncInspectorStepButtons() {
+      const issues = this.multiAgentJob?.issues || [];
+      const idx = issues.findIndex(i => i.id === this.multiAgentDetailID);
+      const prevBtn = el("btn-ma-prev-issue");
+      const nextBtn = el("btn-ma-next-issue");
+      if (prevBtn) prevBtn.disabled = idx <= 0;
+      if (nextBtn) nextBtn.disabled = idx < 0 || idx >= issues.length - 1;
+    },
+
+    stepMultiAgentIssue(delta) {
+      const issues = this.multiAgentJob?.issues || [];
+      if (!issues.length) return;
+      const idx = issues.findIndex(i => i.id === this.multiAgentDetailID);
+      const nextIdx = idx < 0 ? 0 : Math.max(0, Math.min(issues.length - 1, idx + delta));
+      const target = issues[nextIdx];
+      if (!target || target.id === this.multiAgentDetailID) return;
+      this.openMultiAgentInspector(target.id);
+    },
+
+    openSquadInspectorForRoot() {
+      const rootId = this.multiAgentDetailID || this.multiAgentJob?.issues?.[0]?.id;
+      this.openMultiAgentInspector(rootId);
+    },
+
     initWorkbenchKeyboardShortcuts() {
       if (this._maKeyShortcutsBound || typeof document === "undefined" || typeof document.addEventListener !== "function") return;
       this._maKeyShortcutsBound = true;
       document.addEventListener("keydown", (e) => {
         const modal = el("modal-diagnosis");
         if (!modal || !modal.classList?.contains?.("active")) return;
+        if (e.key === "Escape" && this.maInspectorOpen) {
+          const drawerBackdrop = el("ma-squad-context-drawer-backdrop");
+          if (!drawerBackdrop || drawerBackdrop.hidden) {
+            e.preventDefault();
+            this.closeMultiAgentInspector();
+            return;
+          }
+        }
         const target = e.target;
         const tag = target?.tagName ? target.tagName.toUpperCase() : "";
         if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target?.isContentEditable) return;
@@ -1032,6 +1109,9 @@
             this.multiAgentDetailID = issues[nextIdx].id;
             this.multiAgentSelectedRunID = null;
             this.renderMultiAgentJob();
+            if (this.maInspectorOpen && typeof this.syncInspectorStepButtons === "function") {
+              this.syncInspectorStepButtons();
+            }
           }
         } else if (["1", "2", "3", "4", "5"].includes(e.key)) {
           const tabs = Array.from(document.querySelectorAll(".ma-inspector-tab-btn")).filter(b => !b.hidden && b.style?.display !== "none");
@@ -1268,8 +1348,12 @@
             this.multiAgentUserTabSelected = false;
           }
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === issue.id));
-          this.updateMultiAgentDAGRibbonActive();
-          this.renderMultiAgentDetail(true);
+          if (typeof this.openMultiAgentInspector === "function") {
+            this.openMultiAgentInspector(issue.id);
+          } else {
+            this.updateMultiAgentDAGRibbonActive();
+            this.renderMultiAgentDetail(true);
+          }
           const targetCard = document.querySelector(`.ma-issue-card[data-issue-id="${issue.id}"]`);
           if (targetCard) targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
         };
@@ -3138,8 +3222,12 @@
       this.multiAgentUserSelectedRun = false;
       this.multiAgentUserTabSelected = false;
       document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.toggle("selected", c.dataset.issueId === this.currentFinalDiagnosisIssueID));
-      this.updateMultiAgentDAGRibbonActive();
-      this.renderMultiAgentDetail(true);
+      if (typeof this.openMultiAgentInspector === "function") {
+        this.openMultiAgentInspector(this.currentFinalDiagnosisIssueID);
+      } else {
+        this.updateMultiAgentDAGRibbonActive();
+        this.renderMultiAgentDetail(true);
+      }
       const targetCard = document.querySelector(`.ma-issue-card[data-issue-id="${this.currentFinalDiagnosisIssueID}"]`);
       if (targetCard) targetCard.scrollIntoView({ behavior: "smooth", block: "nearest" });
     },
@@ -3475,8 +3563,12 @@
           }
           document.querySelectorAll(".ma-issue-card").forEach(c => c.classList.remove("selected"));
           card.classList.add("selected");
-          this.updateMultiAgentDAGRibbonActive();
-          this.renderMultiAgentDetail(true);
+          if (typeof this.openMultiAgentInspector === "function") {
+            this.openMultiAgentInspector(issue.id);
+          } else {
+            this.updateMultiAgentDAGRibbonActive();
+            this.renderMultiAgentDetail(true);
+          }
         };
         return card;
       };

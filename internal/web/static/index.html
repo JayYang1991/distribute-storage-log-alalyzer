@@ -3813,6 +3813,9 @@
                   <button type="button" class="ma-drawer-pill ma-drawer-pill-subtle" id="btn-toggle-squad-dag" onclick="app.toggleSquadDagRibbon()" title="展开或收起小队阶段因果依赖流">
                     <span>🔀 流程流</span>
                   </button>
+                  <button type="button" class="ma-drawer-pill" id="btn-open-squad-inspector" onclick="app.openSquadInspectorForRoot()" title="打开指挥舱与协同讨论面板">
+                    <span>🎮 指挥与讨论</span>
+                  </button>
                 </div>
               </div>
             </div>
@@ -3912,9 +3915,19 @@
 
             <div id="ma-split-resizer" class="ma-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整任务列表与详情区宽度（双击重置）" title="拖拽调整左右栏宽度，双击重置" tabindex="0"></div>
 
+            <div id="ma-inspector-backdrop" class="ma-inspector-backdrop" onclick="app.closeMultiAgentInspector()" aria-hidden="true"></div>
+
             <!-- 下部：SRE 智能体深度工作区与跨组件因果推演 (Inspector Workspace) -->
             <section class="ma-card-panel" id="ma-inspector-panel">
               <div class="ma-inspector-header" id="ma-inspector-header">
+                <div class="ma-inspector-nav-bar">
+                  <button type="button" class="btn btn-secondary btn-xs ma-inspector-back-btn" id="btn-ma-close-inspector" onclick="app.closeMultiAgentInspector()" title="关闭详情返回全屏看板 (Esc)">← 返回看板</button>
+                  <div class="ma-inspector-step-group">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-prev-issue" onclick="app.stepMultiAgentIssue(-1)" title="上一个任务 (K)">‹ 上一个</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-next-issue" onclick="app.stepMultiAgentIssue(1)" title="下一个任务 (J)">下一个 ›</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-expand-inspector" onclick="app.toggleMultiAgentInspectorExpand()" title="切换全屏 / 侧滑详情宽度">⛶ 全屏</button>
+                  </div>
+                </div>
                 <div class="ma-inspector-headline">
                   <h4 class="ma-inspector-title" id="ma-selected-issue-title">请选择上方任务查看 SRE 跨组件因果分析与执行详情</h4>
                   <div id="ma-selected-issue-badges" style="display: flex; gap: 6px; align-items: center;"></div>

@@ -106,6 +106,10 @@ function buildContext() {
   reg('wf-ai-symptom-input', 'textarea');
   reg('ma-report-scroll-container', 'div');
   reg('btn-report-scroll-top', 'button').hidden = true;
+  reg('btn-ma-prev-issue', 'button');
+  reg('btn-ma-next-issue', 'button');
+  reg('btn-ma-expand-inspector', 'button');
+  reg('ma-squad-context-drawer-backdrop').hidden = true;
 
   const tabBtns = ['thread', 'terminal', 'findings', 'audit'].map(tab => {
     const b = new MockElement(`tab-${tab}`, 'button');
@@ -203,10 +207,15 @@ function testHTMLAndCSSGuards() {
   assert.ok(html.includes('id="btn-print-final-report"'), 'index.html must include #btn-print-final-report');
   assert.ok(html.includes('id="btn-report-scroll-top"'), 'index.html must include #btn-report-scroll-top');
   assert.ok(html.includes('id="ma-symptom-templates"'), 'index.html must include #ma-symptom-templates');
+  assert.ok(html.includes('id="ma-inspector-backdrop"'), 'index.html must include #ma-inspector-backdrop');
+  assert.ok(html.includes('id="btn-ma-close-inspector"'), 'index.html must include #btn-ma-close-inspector');
+  assert.ok(html.includes('id="btn-ma-prev-issue"'), 'index.html must include #btn-ma-prev-issue');
+  assert.ok(html.includes('id="btn-ma-next-issue"'), 'index.html must include #btn-ma-next-issue');
+  assert.ok(html.includes('id="btn-open-squad-inspector"'), 'index.html must include #btn-open-squad-inspector');
   assert.ok(css.includes('#modal-diagnosis.ma-modal-squad-workbench .sre-workbench-subtabs-bar'), 'style.css must compact subtabs bar');
   assert.ok(css.includes('.ma-split-resizer'), 'style.css must define .ma-split-resizer');
-  assert.ok(css.includes('.ma-canvas-kanban-mode'), 'style.css must define .ma-canvas-kanban-mode');
-  assert.ok(css.includes('.is-issues-collapsed'), 'style.css must define .is-issues-collapsed');
+  assert.ok(css.includes('.ma-inspector-backdrop'), 'style.css must define .ma-inspector-backdrop');
+  assert.ok(css.includes('.ma-inspector-nav-bar'), 'style.css must define .ma-inspector-nav-bar');
   assert.ok(css.includes('.ma-time-preset-btn'), 'style.css must define .ma-time-preset-btn');
   assert.ok(css.includes('.ma-composer-textarea'), 'style.css must define .ma-composer-textarea');
   assert.ok(css.includes('.is-running-pulse'), 'style.css must define .is-running-pulse');
@@ -215,6 +224,8 @@ function testHTMLAndCSSGuards() {
   assert.ok(css.includes('.ma-report-scroll-top-btn'), 'style.css must define .ma-report-scroll-top-btn');
   assert.ok(css.includes('.ma-drawer-quote-btn'), 'style.css must define .ma-drawer-quote-btn');
   assert.ok(css.includes('.ma-dag-node.is-running'), 'style.css must define .ma-dag-node.is-running');
+  assert.ok(css.includes('.is-inspector-open #ma-inspector-panel'), 'style.css must define Slide-Over inspector panel');
+  assert.ok(css.includes('.is-inspector-expanded #ma-inspector-panel'), 'style.css must define expanded inspector state');
   console.log('✔ testHTMLAndCSSGuards passed');
 }
 
@@ -369,10 +380,53 @@ function testTemplatesPrintAndScrollTop() {
   console.log('✔ testTemplatesPrintAndScrollTop passed');
 }
 
+function testSlideOverInspectorFlow() {
+  const { app, elements, docListeners } = buildContext();
+  const grid = elements.get('ma-canvas-grid');
+  app.multiAgentJob = {
+    id: 'job-slide',
+    kind: 'squad',
+    status: 'in_progress',
+    issues: [
+      { id: 'iss-1', title: '阶段 1' },
+      { id: 'iss-2', title: '阶段 2' },
+    ],
+  };
+
+  app.openMultiAgentInspector('iss-1');
+  assert.equal(app.maInspectorOpen, true);
+  assert.equal(grid.classList.contains('is-inspector-open'), true);
+  assert.equal(elements.get('btn-ma-prev-issue').disabled, true);
+  assert.equal(elements.get('btn-ma-next-issue').disabled, false);
+
+  app.stepMultiAgentIssue(1);
+  assert.equal(app.multiAgentDetailID, 'iss-2');
+  assert.equal(elements.get('btn-ma-prev-issue').disabled, false);
+  assert.equal(elements.get('btn-ma-next-issue').disabled, true);
+
+  app.toggleMultiAgentInspectorExpand();
+  assert.equal(grid.classList.contains('is-inspector-expanded'), true);
+
+  app.initWorkbenchKeyboardShortcuts();
+  // When drawer is open, Escape must not close inspector
+  elements.get('ma-squad-context-drawer-backdrop').hidden = false;
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'Escape', target: { tagName: 'DIV' }, preventDefault() {} }));
+  assert.equal(app.maInspectorOpen, true);
+
+  // When drawer is closed, Escape closes inspector back to full-screen board
+  elements.get('ma-squad-context-drawer-backdrop').hidden = true;
+  (docListeners.keydown || []).forEach(fn => fn({ key: 'Escape', target: { tagName: 'DIV' }, preventDefault() {} }));
+  assert.equal(app.maInspectorOpen, false);
+  assert.equal(grid.classList.contains('is-inspector-open'), false);
+  assert.equal(grid.classList.contains('is-inspector-expanded'), false);
+  console.log('✔ testSlideOverInspectorFlow passed');
+}
+
 testHTMLAndCSSGuards();
 testCollapseAndKanbanModes();
 testSplitResizerAndTimePresets();
 testSquadRibbonLocateAndKeyboardShortcuts();
 testHistoryQuickFilterAndRunningElapsed();
 testTemplatesPrintAndScrollTop();
+testSlideOverInspectorFlow();
 console.log('🎉 All workbench UX enhancement tests passed!');

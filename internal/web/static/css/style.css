@@ -8991,76 +8991,83 @@ th.sortable-th.sorted-desc .sort-indicator {
   display: none;
 }
 
+.ma-inspector-backdrop {
+  display: none;
+}
+
+.ma-inspector-nav-bar {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ma-inspector-step-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
 @media (min-width: 1100px) {
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) #ma-subpane-active {
     overflow: hidden;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail {
+    position: relative;
     flex: 1 1 0;
     min-height: 0;
     height: 100%;
     margin-bottom: 0;
-    grid-template-columns: var(--ma-split-left-width, minmax(300px, 34%)) 6px minmax(0, 1fr);
-    gap: 6px;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
     align-items: stretch;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer {
-    display: block;
-    width: 6px;
-    cursor: col-resize;
-    border-radius: 4px;
-    background: transparent;
-    position: relative;
-    transition: background-color 0.15s ease;
-    user-select: none;
-  }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer::after {
-    content: "";
-    position: absolute;
-    top: 50%;
-    left: 50%;
-    transform: translate(-50%, -50%);
-    width: 2px;
-    height: 36px;
-    border-radius: 2px;
-    background: var(--border-color);
-    transition: background-color 0.15s ease, height 0.15s ease;
-  }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer:hover::after,
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail .ma-split-resizer.dragging::after {
-    background: var(--primary-color, #6366f1);
-    height: 56px;
-  }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed,
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode {
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr);
-    gap: 10px;
-  }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed .ma-split-resizer,
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode .ma-split-resizer {
     display: none;
-  }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-issues-collapsed #ma-issues-panel,
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.ma-canvas-kanban-mode #ma-issues-panel {
-    height: auto;
-    max-height: 290px;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail #ma-issues-panel {
     position: static;
     height: 100%;
     max-height: 100%;
     min-height: 0;
+    width: 100%;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail #ma-issues-body {
     flex: 1 1 0;
     max-height: none;
     min-height: 180px;
   }
-  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail #ma-inspector-panel {
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail:not(.is-inspector-open):not(.ma-canvas-console-mode) #ma-inspector-panel {
+    display: none;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-inspector-open #ma-inspector-backdrop {
+    display: block;
+    position: absolute;
+    inset: 0;
+    z-index: 35;
+    background: rgba(15, 23, 42, 0.45);
+    backdrop-filter: blur(2px);
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-inspector-open #ma-inspector-panel {
+    display: flex;
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    width: min(1080px, 86%);
     height: 100%;
     max-height: 100%;
     min-height: 0;
+    z-index: 40;
+    box-shadow: -12px 0 36px rgba(0, 0, 0, 0.32);
+    animation: drawer-fade-in 0.16s ease-out;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-inspector-open.is-inspector-expanded #ma-inspector-panel {
+    width: 100%;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-inspector-open .ma-inspector-nav-bar {
+    display: flex;
   }
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) #ma-detail {
     flex: 1 1 0;
@@ -9072,6 +9079,12 @@ th.sortable-th.sorted-desc .sort-indicator {
 @media (max-width: 1099px) {
   #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) #ma-subpane-active {
     overflow-y: auto;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail:not(.is-inspector-open):not(.ma-canvas-console-mode) #ma-inspector-panel {
+    display: none;
+  }
+  #modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) .ma-canvas-grid.ma-canvas-master-detail.is-inspector-open .ma-inspector-nav-bar {
+    display: flex;
   }
 }
 
