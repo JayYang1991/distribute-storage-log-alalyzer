@@ -1165,6 +1165,7 @@ body {
 /* 4. Multica Issue Cards */
 .ma-issue-card {
   position: relative;
+  flex-shrink: 0;
   padding: 11px 13px;
   background: var(--bg-card);
   border: 1px solid var(--border-color);
@@ -1172,7 +1173,8 @@ body {
   margin-bottom: 8px;
   cursor: pointer;
   transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
-  overflow: hidden;
+  overflow-x: hidden;
+  overflow-y: visible;
 }
 .ma-issue-card:hover {
   border-color: #6366f1;
@@ -1327,10 +1329,12 @@ body {
 }
 .ma-kanban-list {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding-right: 2px;
 }
 
 /* 6. Multica Inspector 5-Tab Workspace */

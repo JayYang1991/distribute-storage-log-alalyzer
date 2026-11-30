@@ -17,6 +17,11 @@ assert.ok(styleCss.includes('.ma-kanban-column.is-empty-col'), 'CSS must define 
 assert.ok(styleCss.includes('.ma-issue-desc-text'), 'CSS must define .ma-issue-desc-text');
 assert.ok(styleCss.includes('.ma-issue-desc-toggle'), 'CSS must define .ma-issue-desc-toggle');
 assert.ok(styleCss.includes('.ma-canvas-grid.ma-canvas-kanban-mode #ma-issues-body'), 'CSS must remove height cap in kanban mode');
+const issueCardCss = styleCss.slice(styleCss.indexOf('.ma-issue-card {'), styleCss.indexOf('.ma-issue-card:hover'));
+assert.ok(issueCardCss.includes('flex-shrink: 0'), '.ma-issue-card must set flex-shrink: 0 so flex column never squashes card height');
+assert.ok(!issueCardCss.includes('overflow: hidden'), '.ma-issue-card must not clip vertical overflow');
+const kanbanListCss = styleCss.slice(styleCss.indexOf('.ma-kanban-list {'), styleCss.indexOf('/* 6. Multica Inspector'));
+assert.ok(kanbanListCss.includes('min-height: 0'), '.ma-kanban-list must set min-height: 0 for proper flex scrolling');
 
 // 3. 验证 multi_agent.js 渲染 issue 描述、支持长描述展开/收起及空列自适应标记
 assert.ok(maCode.includes('ma-issue-desc-wrap'), 'multi_agent.js must render issue description wrapper');
