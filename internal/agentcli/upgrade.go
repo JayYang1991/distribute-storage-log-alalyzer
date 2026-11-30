@@ -69,7 +69,16 @@ func writeUpgradeJSON(path string, v interface{}) error {
 	if closeErr != nil {
 		return closeErr
 	}
-	return os.Rename(f.Name(), path)
+	var renameErr error
+	for i := 0; i < 10; i++ {
+		renameErr = os.Rename(f.Name(), path)
+		if renameErr == nil {
+			return nil
+		}
+		// Windows may return transient sharing violation while worker or AV reads upgrade-report.json.
+		time.Sleep(50 * time.Millisecond)
+	}
+	return renameErr
 }
 func writeUpgradeReport(dir string, request *upgradeRequest, status, message string) error {
 	if request == nil {
@@ -92,6 +101,9 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	// Linux parent-death signals follow the creating OS thread's lifetime.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	if absPath, absErr := filepath.Abs(path); absErr == nil {
+		path = absPath
+	}
 	cfg, err := LoadConfig(path)
 	if err != nil {
 		return err

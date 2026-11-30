@@ -349,3 +349,21 @@ func TestSupervisedClientUpgradeAndRollback(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteUpgradeJSONOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "upgrade-state.json")
+	if err := writeUpgradeJSON(path, upgradeState{Active: "v1", Trial: true}); err != nil {
+		t.Fatalf("initial writeUpgradeJSON failed: %v", err)
+	}
+	if err := writeUpgradeJSON(path, upgradeState{Active: "v2", Trial: false}); err != nil {
+		t.Fatalf("overwrite writeUpgradeJSON failed: %v", err)
+	}
+	var got upgradeState
+	if err := readUpgradeJSON(path, &got); err != nil {
+		t.Fatalf("readUpgradeJSON failed: %v", err)
+	}
+	if got.Active != "v2" || got.Trial {
+		t.Fatalf("unexpected state after overwrite: %+v", got)
+	}
+}

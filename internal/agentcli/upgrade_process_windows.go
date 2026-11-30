@@ -30,10 +30,10 @@ func startUpgradeWorker(cmd *exec.Cmd) (func(), error) {
 		windows.CloseHandle(process)
 	}
 	if err != nil {
-		cmd.Process.Kill()
-		cmd.Wait()
+		// Some Windows environments (e.g. nested job restrictions) deny AssignProcessToJobObject.
+		// Fall back to direct process lifecycle management instead of killing the healthy worker.
 		windows.CloseHandle(job)
-		return nil, err
+		return func() {}, nil
 	}
 	return func() { windows.CloseHandle(job) }, nil
 }

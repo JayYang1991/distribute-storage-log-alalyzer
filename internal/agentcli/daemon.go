@@ -239,7 +239,7 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	lock, err := bolt.Open(filepath.Join(dir, "daemon.lock"), 0600, &bolt.Options{Timeout: time.Second})
+	lock, err := bolt.Open(filepath.Join(dir, "daemon.lock"), 0600, &bolt.Options{Timeout: 5 * time.Second})
 	if err != nil {
 		return fmt.Errorf("daemon already running or state locked")
 	}
