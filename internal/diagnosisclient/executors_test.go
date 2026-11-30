@@ -891,3 +891,63 @@ func TestCommandResumeSessionNotFoundAutoRecovery(t *testing.T) {
 		t.Fatalf("second attempt must not use dead session ID %s: %s", deadSessionID, block2)
 	}
 }
+
+func TestSanitizeTerminalTextAndTruncateUTF8(t *testing.T) {
+	// 1. Strip ANSI CSI/OSC escape sequences
+	ansiRaw := []byte("\x1b[31merror: unknown option\x1b[0m\n\x1b[2K\x1b]0;title\x07done")
+	gotAnsi := sanitizeTerminalText(ansiRaw)
+	if gotAnsi != "error: unknown option\ndone" {
+		t.Fatalf("unexpected ANSI sanitized text: %q", gotAnsi)
+	}
+
+	// 2. Decode Windows GBK (CP936) Chinese bytes cleanly to UTF-8
+	// "参数错误" in GBK: B2 CE CA FD B4 ED CE F3
+	gbkRaw := []byte{0xB2, 0xCE, 0xCA, 0xFD, 0xB4, 0xED, 0xCE, 0xF3}
+	gotGBK := sanitizeTerminalText(gbkRaw)
+	if gotGBK != "参数错误" {
+		t.Fatalf("expected GBK decoded to '参数错误', got %q", gotGBK)
+	}
+
+	// 3. truncateUTF8 must never split a multi-byte Chinese rune
+	// "中文测试" is 12 bytes (3 bytes per char); maxBytes=5 should cut at byte 3 ("中...")
+	trunc := truncateUTF8("中文测试", 5)
+	if trunc != "中..." {
+		t.Fatalf("expected UTF-8 safe truncation '中...', got %q", trunc)
+	}
+}
+
+func TestCommandAdapterNDJSONAndCustomArgsPreview(t *testing.T) {
+	preview := buildExecutorCommandPreview(Executor{
+		ID:      "claude-custom",
+		Kind:    "claude",
+		Command: "claude",
+		Args:    []string{"--max-turns", "5"},
+	})
+	if !strings.Contains(preview, "--max-turns 5") {
+		t.Fatalf("expected custom args in command preview, got %q", preview)
+	}
+
+	// Verify command adapter extracts the last valid JSON line from NDJSON streaming output
+	exe, _ := os.Executable()
+	t.Setenv("TEST_EXECUTOR_HELPER", "")
+	dir := t.TempDir()
+	scriptPath := filepath.Join(dir, "ndjson.sh")
+	script := "#!/bin/sh\nprintf '{\"type\":\"step\",\"text\":\"thinking\"}\\n{\"verdict\":\"confirmed\",\"summary\":\"ok\"}\\n'\n"
+	if err := os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
+		t.Fatalf("write script: %v", err)
+	}
+	_ = exe
+	c := Client{WorkDir: t.TempDir(), Token: "test-token"}
+	out, err := c.commandComplete(context.Background(), Executor{
+		ID:        "cmd-ndjson",
+		Kind:      "command",
+		Command:   scriptPath,
+		InputMode: "arg",
+	}, "sys", "prompt")
+	if err != nil {
+		t.Fatalf("expected NDJSON command to succeed, got %v", err)
+	}
+	if out != `{"verdict":"confirmed","summary":"ok"}` {
+		t.Fatalf("expected last NDJSON object, got %q", out)
+	}
+}

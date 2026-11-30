@@ -114,6 +114,12 @@ app.loadMultiAgentRuntimes = async () => {};
   await app.refreshRuntimeExecutorDrawer();
   assert.ok(statusNode.textContent.includes('✅ 配置已热更新并写入客户端'), 'refresh must clear stale pending status when applied');
 
+  // 5. 控制台渲染自动剥离 ANSI 颜色与光标转义序列，避免显示乱码
+  const preNode = { textContent: '' };
+  app.multiAgentTerminalFilter = '';
+  app.applyTerminalFilter(preNode, '\x1b[31merror: unknown option --foo\x1b[0m\n\x1b[2Knormal line');
+  assert.strictEqual(preNode.textContent, 'error: unknown option --foo\nnormal line');
+
   console.log('PASS: test_executor_config_poll_timeout_and_sync.js');
 })().catch(err => {
   console.error(err);

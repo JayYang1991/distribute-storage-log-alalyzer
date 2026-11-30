@@ -528,14 +528,19 @@
       }
     },
 
+    stripAnsiSequences(text) {
+      return String(text || "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b/g, "");
+    },
+
     applyTerminalFilter(preEl, fullText) {
       if (!preEl) return;
+      const cleanText = this.stripAnsiSequences(fullText);
       const filter = this.multiAgentTerminalFilter;
       if (!filter) {
-        preEl.textContent = fullText;
+        preEl.textContent = cleanText;
         return;
       }
-      const lines = String(fullText || "").split("\n");
+      const lines = cleanText.split("\n");
       const filtered = lines.filter(line => line.toLowerCase().includes(filter));
       preEl.textContent = filtered.length > 0
         ? `[🔍 已筛选匹配行 (共 ${filtered.length} / ${lines.length} 行，关键词: "${filter}")]:\n\n` + filtered.join("\n")

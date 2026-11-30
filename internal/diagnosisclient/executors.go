@@ -12,14 +12,17 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
+	"golang.org/x/text/encoding/simplifiedchinese"
 )
 
 // Executor configuration is local and never accepted from a Manager task.
@@ -155,6 +158,40 @@ func (r *streamingReporter) Flush() {
 	}
 }
 
+var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b`)
+
+// sanitizeTerminalText normalizes non-UTF-8 (e.g. Windows GBK/CP936) bytes to UTF-8
+// and strips ANSI terminal escape sequences so Web consoles render clean text.
+func sanitizeTerminalText(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var text string
+	if utf8.Valid(raw) {
+		text = string(raw)
+	} else if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
+		text = string(decoded)
+	} else {
+		text = string(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+	}
+	return ansiEscapeRe.ReplaceAllString(text, "")
+}
+
+// truncateUTF8 truncates s to at most maxBytes without splitting a multi-byte UTF-8 rune.
+func truncateUTF8(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	if maxBytes <= 0 {
+		return ""
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end] + "..."
+}
+
 type streamWriter struct {
 	mu           sync.Mutex
 	buf          bytes.Buffer
@@ -182,7 +219,7 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 	if w.tap != nil {
 		w.tap.Write(p)
 	} else if w.reporter != nil {
-		w.reporter.Append(string(p))
+		w.reporter.Append(sanitizeTerminalText(p))
 	}
 	return n, nil
 }
@@ -218,6 +255,7 @@ func executorEnvironment(secrets ...string) []string {
 		}
 		env = append(env, entry)
 	}
+	env = append(env, "NO_COLOR=1", "FORCE_COLOR=0")
 	return env
 }
 
@@ -402,9 +440,6 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			}
 		}
 	case "codex":
-		if len(e.Args) > 0 {
-			return "", fmt.Errorf("codex adapter does not accept arbitrary arguments")
-		}
 		args = []string{"exec", "--skip-git-repo-check", "--json"}
 		if session == nil {
 			args = append(args, "--ephemeral")
@@ -415,12 +450,12 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if session != nil && session.ID != "" {
 			args = append(args, "resume", session.ID)
 		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
+		}
 		args = append(args, "-")
 		input = system + "\n\nTask:\n" + prompt
 	case "claude":
-		if len(e.Args) > 0 {
-			return "", fmt.Errorf("claude adapter does not accept arbitrary arguments")
-		}
 		if e.DisableLiveTrace {
 			args = []string{"-p", "--output-format", "json"}
 		} else {
@@ -434,11 +469,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
+		}
 		input = system + "\n\nTask:\n" + prompt
 	case "agy":
-		if len(e.Args) > 0 {
-			return "", fmt.Errorf("agy adapter does not accept arbitrary arguments")
-		}
 		printTimeoutSec := int(turnTimeout.Round(time.Second).Seconds())
 		if printTimeoutSec < 600 {
 			printTimeoutSec = 600
@@ -447,6 +482,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
+		}
 		content := "PLATFORM TRANSPORT CONTRACT: Return your answer strictly as plain text containing exactly one platform JSON tool or result envelope. You must NOT invoke any AGY native tools, functions, or subagents (including finish, shell, web, view_file, grep_search, write_to_file, etc.). NEVER make native function calls. Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 			content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
@@ -454,9 +492,6 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": content}})
 		input = string(payload) + "\n"
 	case "opencode":
-		if len(e.Args) > 0 {
-			return "", fmt.Errorf("opencode adapter does not accept arbitrary arguments")
-		}
 		logLevel := "INFO"
 		if e.DisableLiveTrace {
 			logLevel = "ERROR"
@@ -467,6 +502,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
+		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
 		}
 		input = system + "\n\nTask:\n" + prompt
 	default:
@@ -748,13 +786,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			}
 			return "", fmt.Errorf("agent executable %q was interrupted/cancelled (%v)", command, ctx.Err())
 		}
-		errOutput := strings.TrimSpace(stderrWriter.String())
+		errOutput := strings.TrimSpace(sanitizeTerminalText(stderrWriter.Bytes()))
 		if errOutput == "" {
-			errOutput = strings.TrimSpace(stdoutWriter.String())
+			errOutput = strings.TrimSpace(sanitizeTerminalText(stdoutWriter.Bytes()))
 		}
-		if len(errOutput) > 500 {
-			errOutput = errOutput[:500] + "..."
-		}
+		errOutput = truncateUTF8(errOutput, 500)
 		if errOutput != "" {
 			return "", fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
 		}
@@ -797,6 +833,17 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				var check map[string]interface{}
 				if json.Unmarshal([]byte(candidate), &check) == nil {
 					return candidate, nil
+				}
+			}
+		}
+		// Fallback for NDJSON streaming output: return the last valid JSON object line
+		lines := strings.Split(out, "\n")
+		for i := len(lines) - 1; i >= 0; i-- {
+			line := strings.TrimSpace(lines[i])
+			if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
+				var check map[string]interface{}
+				if json.Unmarshal([]byte(line), &check) == nil {
+					return line, nil
 				}
 			}
 		}

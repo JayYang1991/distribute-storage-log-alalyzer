@@ -131,6 +131,9 @@ func buildExecutorCommandPreview(e Executor) string {
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
+		}
 		return cmd + " " + strings.Join(args, " ")
 	case "opencode":
 		logLevel := "INFO"
@@ -141,11 +144,17 @@ func buildExecutorCommandPreview(e Executor) string {
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
 		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
+		}
 		return cmd + " " + strings.Join(args, " ")
 	case "codex":
 		args := []string{"exec", "--json"}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
+		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
 		}
 		args = append(args, "-")
 		return cmd + " " + strings.Join(args, " ")
@@ -153,6 +162,9 @@ func buildExecutorCommandPreview(e Executor) string {
 		args := []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--disable-slash-commands"}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
+		}
+		if len(e.Args) > 0 {
+			args = append(args, e.Args...)
 		}
 		return cmd + " " + strings.Join(args, " ")
 	default:
