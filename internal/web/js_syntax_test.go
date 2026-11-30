@@ -784,6 +784,20 @@ func TestJavaScript_ViewerSingleFileCascadeSearch(t *testing.T) {
 	t.Logf("✔ 单文件级联检索与帮助说明看护测试 100%% 通过:\n%s", string(output))
 }
 
+// TestJavaScript_SquadKanbanLayoutAndIssueDesc 看护小队任务看板自适应宽度、全高空间利用与任务描述展开
+func TestJavaScript_SquadKanbanLayoutAndIssueDesc(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_kanban_layout_and_issue_desc.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 小队任务看板自适应布局与描述看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 小队任务看板自适应布局与描述看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_SquadUIMentalModel 看护小队任务双视图切换、交互式 KPI、阶段进度、防抖刷新、工作台 Master-Detail 与单步纠偏
 func TestJavaScript_SquadUIMentalModel(t *testing.T) {
 	node, err := exec.LookPath("node")

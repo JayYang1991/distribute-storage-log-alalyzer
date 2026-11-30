@@ -1216,6 +1216,39 @@ body {
   color: var(--text-primary);
   line-height: 1.4;
   margin-bottom: 6px;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.ma-issue-desc-wrap {
+  margin-bottom: 8px;
+}
+.ma-issue-desc-text {
+  font-size: 12px;
+  line-height: 1.48;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.ma-issue-desc-text.is-clamped {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.ma-issue-desc-toggle {
+  display: inline-block;
+  margin-top: 3px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--primary-color, #6366f1);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+.ma-issue-desc-toggle:hover {
+  text-decoration: underline;
 }
 .ma-issue-sub-info {
   display: flex;
@@ -1239,15 +1272,17 @@ body {
 
 /* 5. Multica Kanban Board View */
 .ma-kanban-board {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
-  gap: 14px;
+  display: flex;
+  align-items: stretch;
+  gap: 12px;
   width: 100%;
   padding-bottom: 6px;
-  min-height: 200px;
+  min-height: 220px;
+  overflow-x: auto;
 }
 .ma-kanban-column {
-  min-width: 220px;
+  flex: 1.35 1 260px;
+  min-width: 240px;
   background: var(--bg-secondary);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-sm);
@@ -1256,6 +1291,22 @@ body {
   flex-direction: column;
   gap: 8px;
   min-height: 200px;
+}
+.ma-kanban-column.is-empty-col {
+  flex: 0.45 1 135px;
+  min-width: 135px;
+  opacity: 0.72;
+}
+@media (max-width: 960px) {
+  .ma-kanban-board {
+    flex-wrap: wrap;
+  }
+  .ma-kanban-column {
+    flex: 1 1 280px;
+  }
+  .ma-kanban-column.is-empty-col {
+    flex: 1 1 180px;
+  }
 }
 .ma-kanban-header {
   display: flex;
@@ -9558,12 +9609,21 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: var(--text-primary);
 }
 
-#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-board {
+#modal-diagnosis.ma-modal-squad-workbench:not(.ma-modal-report-mode) #ma-issues-body,
+.ma-canvas-grid.ma-canvas-kanban-mode #ma-issues-body {
+  flex: 1 1 0;
+  max-height: none;
+  min-height: 180px;
+}
+
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-board,
+.ma-canvas-grid.ma-canvas-kanban-mode #ma-issues-body .ma-kanban-board {
   height: 100%;
   align-items: stretch;
 }
 
-#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-column {
+#modal-diagnosis.ma-modal-squad-workbench #ma-issues-body .ma-kanban-column,
+.ma-canvas-grid.ma-canvas-kanban-mode #ma-issues-body .ma-kanban-column {
   min-height: 0;
   max-height: 100%;
   overflow: hidden;

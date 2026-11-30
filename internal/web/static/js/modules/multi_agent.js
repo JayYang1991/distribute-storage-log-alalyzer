@@ -3864,6 +3864,31 @@
         titleEl.className = "ma-issue-title-text";
         titleEl.textContent = issue.title;
 
+        // Description (question / description / result summary)
+        const rawDesc = String(issue.question || issue.description || issue.result?.summary || "").trim();
+        let descWrap = null;
+        if (rawDesc && rawDesc !== String(issue.title || "").trim()) {
+          descWrap = document.createElement("div");
+          descWrap.className = "ma-issue-desc-wrap";
+          const descEl = document.createElement("div");
+          const isLongDesc = rawDesc.length > 140 || rawDesc.split("\n").length > 3;
+          descEl.className = `ma-issue-desc-text${isLongDesc ? " is-clamped" : ""}`;
+          descEl.textContent = rawDesc;
+          descWrap.append(descEl);
+          if (isLongDesc) {
+            const toggleBtn = document.createElement("button");
+            toggleBtn.type = "button";
+            toggleBtn.className = "ma-issue-desc-toggle";
+            toggleBtn.textContent = "展开全文 ▾";
+            toggleBtn.onclick = (e) => {
+              e.stopPropagation();
+              const clamped = descEl.classList.toggle("is-clamped");
+              toggleBtn.textContent = clamped ? "展开全文 ▾" : "收起 ▴";
+            };
+            descWrap.append(toggleBtn);
+          }
+        }
+
         // Sub info
         const agent = job.config.agents.find(item => item.id === issue.agent_id);
         const sub = document.createElement("div");
@@ -3990,7 +4015,11 @@
           sub.append(quickActions);
         }
 
-        card.append(top, titleEl, sub);
+        if (descWrap) {
+          card.append(top, titleEl, descWrap, sub);
+        } else {
+          card.append(top, titleEl, sub);
+        }
 
         if (issue.error && (issue.status === "failed" || issue.status === "blocked")) {
           const errEl = document.createElement("div");
@@ -4060,6 +4089,9 @@
           colHeader.textContent = col.title;
 
           const colIssues = issuesToRender.filter(col.filter);
+          if (colIssues.length === 0) {
+            colEl.classList.add("is-empty-col");
+          }
           const countPill = document.createElement("span");
           countPill.className = "ma-kanban-count";
           countPill.textContent = colIssues.length;
