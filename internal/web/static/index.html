@@ -3924,13 +3924,18 @@
 
             <div id="ma-split-resizer" class="ma-split-resizer" role="separator" aria-orientation="vertical" aria-label="拖拽调整任务列表与详情区宽度（双击重置）" title="拖拽调整左右栏宽度，双击重置" tabindex="0"></div>
 
-            <div id="ma-inspector-backdrop" class="ma-inspector-backdrop" onclick="app.closeMultiAgentInspector()" aria-hidden="true"></div>
+            <div id="ma-inspector-backdrop" class="ma-inspector-backdrop" onclick="app.closeMultiAgentInspector()" title="点击左侧边缘快速返回看板 (Esc)">
+              <div class="ma-inspector-edge-rail">
+                <span class="ma-edge-rail-arrow">←</span>
+                <span class="ma-edge-rail-text">返回看板</span>
+              </div>
+            </div>
 
             <!-- 下部：SRE 智能体深度工作区与跨组件因果推演 (Inspector Workspace) -->
             <section class="ma-card-panel" id="ma-inspector-panel">
               <div class="ma-inspector-header" id="ma-inspector-header">
                 <div class="ma-inspector-nav-bar">
-                  <button type="button" class="btn btn-secondary btn-xs ma-inspector-back-btn" id="btn-ma-close-inspector" onclick="app.closeMultiAgentInspector()" title="关闭详情返回全屏看板 (Esc)">← 返回看板</button>
+                  <button type="button" class="btn btn-primary btn-xs ma-inspector-back-btn" id="btn-ma-close-inspector" onclick="app.closeMultiAgentInspector()" title="关闭详情返回全屏看板 (Esc)">← 返回看板 (Esc)</button>
                   <div class="ma-inspector-step-group">
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-ma-prev-issue" onclick="app.stepMultiAgentIssue(-1)" title="上一个任务 (K)">‹ 上一个</button>
                     <span id="ma-inspector-step-counter" class="ma-inspector-step-counter">0 / 0</span>

@@ -22,6 +22,8 @@ assert.ok(issueCardCss.includes('flex-shrink: 0'), '.ma-issue-card must set flex
 assert.ok(!issueCardCss.includes('overflow: hidden'), '.ma-issue-card must not clip vertical overflow');
 const kanbanListCss = styleCss.slice(styleCss.indexOf('.ma-kanban-list {'), styleCss.indexOf('/* 6. Multica Inspector'));
 assert.ok(kanbanListCss.includes('min-height: 0'), '.ma-kanban-list must set min-height: 0 for proper flex scrolling');
+assert.ok(indexHtml.includes('class="ma-inspector-edge-rail"'), 'index.html must include left-edge quick return rail');
+assert.ok(styleCss.includes('width: calc(100% - 44px)'), 'inspector panel must default to near-full width calc(100% - 44px)');
 
 // 3. 验证 multi_agent.js 渲染 issue 描述、支持长描述展开/收起及空列自适应标记
 assert.ok(maCode.includes('ma-issue-desc-wrap'), 'multi_agent.js must render issue description wrapper');
