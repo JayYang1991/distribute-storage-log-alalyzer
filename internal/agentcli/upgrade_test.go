@@ -367,3 +367,9 @@ func TestWriteUpgradeJSONOverwrite(t *testing.T) {
 		t.Fatalf("unexpected state after overwrite: %+v", got)
 	}
 }
+
+func TestUpgradeDeadlineHeadroom(t *testing.T) {
+	if upgradeDeadline < upgradeObservation+120*time.Second {
+		t.Fatalf("expected upgradeDeadline (%v) to allow >=120s startup/AV/discover headroom beyond observation (%v)", upgradeDeadline, upgradeObservation)
+	}
+}

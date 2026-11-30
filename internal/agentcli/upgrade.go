@@ -25,7 +25,7 @@ var ErrUpgradeRequested = errors.New("client upgrade requested")
 var ErrDaemonStopped = errors.New("client stopped by local control")
 
 const upgradeObservation = 60 * time.Second
-const upgradeDeadline = 150 * time.Second
+const upgradeDeadline = 240 * time.Second
 
 type upgradeRequest struct {
 	Upgrade model.ClientUpgrade         `json:"upgrade"`
@@ -199,6 +199,9 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		go func() { done <- cmd.Wait() }()
 		started := time.Now()
 		healthySince := time.Time{}
+		lastHealthyAt := time.Time{}
+		var lastStatus Status
+		var lastControlErr error
 		ticker := time.NewTicker(options.interval)
 		var exitErr error
 		reason := ""
@@ -217,6 +220,10 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 					continue
 				}
 				st, e := Control(path, "status")
+				lastControlErr = e
+				if e == nil {
+					lastStatus = st
+				}
 				if e == nil && st.PID == cmd.Process.Pid && st.HealthyAt.After(started) {
 					if reason = upgradeHealthFailure(st, state.Request); reason != "" {
 						stopUpgradeWorker(path, cmd, done)
@@ -224,6 +231,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 						continue
 					}
 					if time.Since(st.HealthyAt) <= 45*time.Second {
+						lastHealthyAt = st.HealthyAt
 						if healthySince.IsZero() {
 							healthySince = time.Now()
 						}
@@ -246,11 +254,21 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 					} else {
 						healthySince = time.Time{}
 					}
-				} else {
+				} else if e == nil || (!lastHealthyAt.IsZero() && time.Since(lastHealthyAt) > 45*time.Second) {
+					// Do not reset observation progress on a single transient Control() timeout/error
+					// while the last observed HealthyAt is still within the freshness window.
 					healthySince = time.Time{}
 				}
 				if state.Trial && time.Since(started) > options.deadline {
-					reason = "新版未在健康检查期限内保持可用"
+					detail := ""
+					if lastControlErr != nil {
+						detail = fmt.Sprintf(" (control_err=%v)", lastControlErr)
+					} else if lastStatus.LastError != "" {
+						detail = fmt.Sprintf(" (state=%s, last_error=%s)", lastStatus.State, lastStatus.LastError)
+					} else if lastStatus.State != "" {
+						detail = fmt.Sprintf(" (state=%s, healthy_at=%v)", lastStatus.State, !lastStatus.HealthyAt.IsZero())
+					}
+					reason = "新版未在健康检查期限内保持可用" + detail
 					stopUpgradeWorker(path, cmd, done)
 					finished = true
 				}
