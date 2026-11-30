@@ -9051,6 +9051,12 @@
           this._setExecutorDrawerStatus(`⏳ 配置变更待节点同步 (${data.config_update_request.request_id})...`, "warning");
         } else if (data.config_update_result && data.config_update_result.executor_id === state.executorId && data.config_update_result.status === "failed") {
           this._setExecutorDrawerStatus(`❌ 最近一次配置更新失败: ${data.config_update_result.message || "未知错误"}`, "error");
+        } else if (data.config_update_result && data.config_update_result.executor_id === state.executorId && data.config_update_result.status === "applied") {
+          const statusEl = el("ma-executor-drawer-status");
+          const currText = statusEl ? String(statusEl.textContent || "") : "";
+          if (currText.includes("⏳") || currText.includes("超时")) {
+            this._setExecutorDrawerStatus(`✅ 配置已热更新并写入客户端 (${data.config_update_result.message || "applied"})`, "success");
+          }
         }
         if (!state.editing) {
           this.renderRuntimeExecutorDrawer();
@@ -9231,12 +9237,13 @@
         return;
       }
 
+      const baseConfigHash = agent.config.config_hash || "";
       try {
         const resp = await this.multiAgentRequest(
           `runtimes/${encodeURIComponent(runtime.id)}/executors/${encodeURIComponent(agent.id)}`,
           "PATCH",
           {
-            base_config_hash: agent.config.config_hash || "",
+            base_config_hash: baseConfigHash,
             patch: built.patch
           }
         );
@@ -9247,19 +9254,24 @@
         this._setExecutorDrawerStatus(`⏳ 已下发修改请求 ${reqID}，正在等待客户端热更新...`, "warning");
         this.renderRuntimeExecutorDrawer();
         if (reqID) {
-          this.pollRuntimeExecutorUpdate(runtime.id, agent.id, reqID, 0);
+          this.pollRuntimeExecutorUpdate(runtime.id, agent.id, reqID, 0, baseConfigHash);
         }
       } catch (err) {
         this._setExecutorDrawerStatus(`提交失败: ${err.message}`, "error");
       }
     },
 
-    pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt) {
+    pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt, baseConfigHash = "") {
       if (this._executorDrawerPollTimer) {
         clearTimeout(this._executorDrawerPollTimer);
         this._executorDrawerPollTimer = null;
       }
-      if (attempt >= 12 || !this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID) {
+      if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID) {
+        return;
+      }
+      // 最多轮询 80 次 × 1500ms = 120 秒（2 分钟）
+      if (attempt >= 80) {
+        this._setExecutorDrawerStatus("⚠️ 等待客户端热更新回执超时（2 分钟），请点击右上角「🔄 刷新」确认最新配置状态。", "warning");
         return;
       }
       this._executorDrawerPollTimer = setTimeout(async () => {
@@ -9288,10 +9300,25 @@
             this.renderRuntimeExecutorDrawer();
             return;
           }
+          // 兜底判定：若待同步请求已清空且配置哈希已变更，说明客户端已生效
+          if (!data?.config_update_request && baseConfigHash && data?.executor?.config?.config_hash && data.executor.config.config_hash !== baseConfigHash) {
+            this._setExecutorDrawerStatus("✅ 检测到客户端配置已同步更新", "success");
+            if (typeof this.loadMultiAgentRuntimes === "function") {
+              await this.loadMultiAgentRuntimes();
+            } else {
+              const rt = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+              if (rt && data.executor) {
+                const idx = (rt.agents || []).findIndex(a => a.id === data.executor.id);
+                if (idx >= 0) rt.agents[idx] = data.executor;
+              }
+            }
+            this.renderRuntimeExecutorDrawer();
+            return;
+          }
         } catch (_) {
           // Ignore transient poll error and keep polling within budget.
         }
-        this.pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt + 1);
+        this.pollRuntimeExecutorUpdate(runtimeID, executorID, requestID, attempt + 1, baseConfigHash);
       }, 1500);
     },
 

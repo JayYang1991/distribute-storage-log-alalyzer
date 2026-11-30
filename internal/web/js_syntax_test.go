@@ -798,6 +798,20 @@ func TestJavaScript_SquadKanbanLayoutAndIssueDesc(t *testing.T) {
 	t.Logf("✔ 小队任务看板自适应布局与描述看护测试 100%% 通过:\n%s", string(output))
 }
 
+// TestJavaScript_ExecutorConfigPollTimeoutAndSync 看护执行器配置热更新 2 分钟轮询、哈希兜底与状态刷新
+func TestJavaScript_ExecutorConfigPollTimeoutAndSync(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_executor_config_poll_timeout_and_sync.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 执行器配置热更新轮询与超时看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 执行器配置热更新轮询与超时看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_SquadUIMentalModel 看护小队任务双视图切换、交互式 KPI、阶段进度、防抖刷新、工作台 Master-Detail 与单步纠偏
 func TestJavaScript_SquadUIMentalModel(t *testing.T) {
 	node, err := exec.LookPath("node")
