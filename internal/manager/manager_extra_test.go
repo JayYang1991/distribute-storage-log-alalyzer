@@ -1034,21 +1034,10 @@ func TestManager_Start(t *testing.T) {
 	}
 	defer os.RemoveAll(tempDir)
 
-	uAddr, err := net.ResolveUDPAddr("udp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to resolve udp addr: %v", err)
-	}
-	uConn, err := net.ListenUDP("udp", uAddr)
-	if err != nil {
-		t.Fatalf("failed to get free port: %v", err)
-	}
-	port := uConn.LocalAddr().(*net.UDPAddr).Port
-	_ = uConn.Close()
-
 	cfg := config.DefaultConfig()
 	cfg.DataDir = tempDir
 	cfg.ListenHost = "127.0.0.1"
-	cfg.Port = port
+	cfg.Port = 0
 	cfg.InitialAdmin.Username = "admin"
 	cfg.InitialAdmin.Password = "admin123"
 
@@ -1066,15 +1055,26 @@ func TestManager_Start(t *testing.T) {
 		errCh <- server.Start(ctx)
 	}()
 
-	// Wait for server to start listening
+	// Wait for server to bind ephemeral TCP port and start listening
 	var resp *http.Response
 	for i := 0; i < 50; i++ {
-		time.Sleep(50 * time.Millisecond)
-		resp, err = http.Get(fmt.Sprintf("http://127.0.0.1:%d/healthz", port))
-		if err == nil {
-			resp.Body.Close()
-			break
+		select {
+		case startErr := <-errCh:
+			t.Fatalf("Start returned unexpected error: %v", startErr)
+		default:
 		}
+		if addr := server.ListenAddr(); addr != "" {
+			resp, err = http.Get(fmt.Sprintf("http://%s/healthz", addr))
+			if err == nil {
+				resp.Body.Close()
+				break
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if server.ListenAddr() == "" {
+		cancel()
+		t.Fatal("server did not bind a TCP listener address in time")
 	}
 
 	cancel()

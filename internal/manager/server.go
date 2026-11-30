@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -55,6 +56,15 @@ type Server struct {
 	taskNotifyCh         chan struct{}
 	teiMu                sync.Mutex
 	teiMgr               *embeddingruntime.Manager
+	listenMu             sync.RWMutex
+	listenAddr           string
+}
+
+// ListenAddr returns the actual bound TCP address after Start binds the listener.
+func (s *Server) ListenAddr() string {
+	s.listenMu.RLock()
+	defer s.listenMu.RUnlock()
+	return s.listenAddr
 }
 
 func (s *Server) getTEIManager() *embeddingruntime.Manager {
@@ -304,8 +314,17 @@ func (s *Server) Start(ctx context.Context) error {
 	model.SafeGo("DiagnosisScheduler", func() { s.startDiagnosisScheduler(ctx) })
 
 	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return err
+	}
+	boundAddr := ln.Addr().String()
+	s.listenMu.Lock()
+	s.listenAddr = boundAddr
+	s.listenMu.Unlock()
+
 	s.server = &http.Server{
-		Addr:              addr,
+		Addr:              boundAddr,
 		Handler:           s.Handler(),
 		ReadHeaderTimeout: 15 * time.Second,  // 严格限制读取 HTTP 请求头时长，防范 Slowloris 慢速 DoS 攻击
 		IdleTimeout:       120 * time.Second, // 空闲 keep-alive 连接回收
@@ -314,7 +333,7 @@ func (s *Server) Start(ctx context.Context) error {
 		// WriteTimeout 与 ReadTimeout 默认为 0 (无全局强制硬断)，由业务连接控制器与探针控制生命周期。
 	}
 
-	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", addr, s.cfg.AdvertiseIP)
+	log.Printf("[Manager] 管理组件控制台已启动: http://%s (广播地址: %s)", boundAddr, s.cfg.AdvertiseIP)
 
 	// 启动后台日志生命周期与磁盘容量自愈巡检协程
 	model.SafeGo("RetentionLoop", func() { s.StartRetentionLoop(ctx) })
@@ -332,7 +351,7 @@ func (s *Server) Start(ctx context.Context) error {
 		_ = s.server.Shutdown(shutdownCtx)
 	}()
 
-	if err := s.server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+	if err := s.server.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
 	}
 	return nil
