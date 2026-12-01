@@ -521,3 +521,84 @@ func TestReadUpgradeLogTailBounds(t *testing.T) {
 		t.Fatalf("expected bounded byte tail ending at line-120, len=%d tail=%q", len(tailBytes), tailBytes)
 	}
 }
+
+func TestPruneUpgradeVersionDirsKeepsActiveAndOneHistorical(t *testing.T) {
+	mkVersionDir := func(t *testing.T, root string, name string, age time.Duration) string {
+		t.Helper()
+		p := filepath.Join(root, "versions", name)
+		if err := os.MkdirAll(p, 0700); err != nil {
+			t.Fatal(err)
+		}
+		exePath := filepath.Join(p, "agent-cli")
+		if err := os.WriteFile(exePath, []byte(name), 0700); err != nil {
+			t.Fatal(err)
+		}
+		mt := time.Now().Add(-age)
+		_ = os.Chtimes(p, mt, mt)
+		return exePath
+	}
+
+	t.Run("keeps active and previous historical version", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = mkVersionDir(t, dir, "sha-v1", 4*time.Hour)
+		_ = mkVersionDir(t, dir, "sha-v2", 3*time.Hour)
+		v3 := mkVersionDir(t, dir, "sha-v3", 2*time.Hour)
+		v4 := mkVersionDir(t, dir, "sha-v4", 1*time.Hour)
+
+		pruneUpgradeVersionDirs(dir, v4, v3, "/usr/local/bin/agent-cli", 1)
+
+		for _, kept := range []string{"sha-v3", "sha-v4"} {
+			if _, err := os.Stat(filepath.Join(dir, "versions", kept)); err != nil {
+				t.Fatalf("expected %s to be retained: %v", kept, err)
+			}
+		}
+		for _, gone := range []string{"sha-v1", "sha-v2"} {
+			if _, err := os.Stat(filepath.Join(dir, "versions", gone)); !os.IsNotExist(err) {
+				t.Fatalf("expected %s to be pruned, stat err=%v", gone, err)
+			}
+		}
+		logBytes, err := os.ReadFile(filepath.Join(dir, "upgrade.log"))
+		if err != nil || !strings.Contains(string(logBytes), "stage=prune_versions") {
+			t.Fatalf("expected prune_versions log in upgrade.log, got %q (%v)", string(logBytes), err)
+		}
+	})
+
+	t.Run("prioritizes rollback previous over unrelated older candidates", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = mkVersionDir(t, dir, "sha-v1", 4*time.Hour)
+		v2 := mkVersionDir(t, dir, "sha-v2", 3*time.Hour)
+		_ = mkVersionDir(t, dir, "sha-v3-orphan", 2*time.Hour)
+		v4 := mkVersionDir(t, dir, "sha-v4", 1*time.Hour)
+
+		pruneUpgradeVersionDirs(dir, v4, v2, "/usr/local/bin/agent-cli", 1)
+
+		for _, kept := range []string{"sha-v2", "sha-v4"} {
+			if _, err := os.Stat(filepath.Join(dir, "versions", kept)); err != nil {
+				t.Fatalf("expected %s to be retained: %v", kept, err)
+			}
+		}
+		for _, gone := range []string{"sha-v1", "sha-v3-orphan"} {
+			if _, err := os.Stat(filepath.Join(dir, "versions", gone)); !os.IsNotExist(err) {
+				t.Fatalf("expected %s to be pruned, stat err=%v", gone, err)
+			}
+		}
+	})
+
+	t.Run("falls back to newest modtime historical dir when previous is external launcher", func(t *testing.T) {
+		dir := t.TempDir()
+		_ = mkVersionDir(t, dir, "sha-v1", 3*time.Hour)
+		_ = mkVersionDir(t, dir, "sha-v2", 2*time.Hour)
+		v3 := mkVersionDir(t, dir, "sha-v3", 1*time.Hour)
+
+		pruneUpgradeVersionDirs(dir, v3, "/usr/local/bin/agent-cli", "/usr/local/bin/agent-cli", 1)
+
+		for _, kept := range []string{"sha-v2", "sha-v3"} {
+			if _, err := os.Stat(filepath.Join(dir, "versions", kept)); err != nil {
+				t.Fatalf("expected %s to be retained: %v", kept, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(dir, "versions", "sha-v1")); !os.IsNotExist(err) {
+			t.Fatalf("expected sha-v1 to be pruned, stat err=%v", err)
+		}
+	})
+}

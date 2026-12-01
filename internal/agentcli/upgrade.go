@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -26,6 +27,7 @@ var ErrDaemonStopped = errors.New("client stopped by local control")
 
 const upgradeObservation = 60 * time.Second
 const upgradeDeadline = 240 * time.Second
+const maxRetainedHistoryVersions = 1
 
 type upgradeRequest struct {
 	Upgrade model.ClientUpgrade         `json:"upgrade"`
@@ -170,7 +172,11 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		if err := writeUpgradeReport(dir, state.Request, "rolled_back", reason); err != nil {
 			return err
 		}
-		return writeUpgradeJSON(statePath, state)
+		if err := writeUpgradeJSON(statePath, state); err != nil {
+			return err
+		}
+		pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
+		return nil
 	}
 	if state.Trial {
 		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=recovery_interrupted_trial %s", upgradeLogMeta(state.Request)))
@@ -186,6 +192,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 			if err = writeUpgradeReport(dir, state.Request, "succeeded", "新版健康检查已完成"); err != nil {
 				return err
 			}
+			pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
 		}
 	}
 	for ctx.Err() == nil {
@@ -281,6 +288,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 								return e
 							}
 							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded %s pid=%d elapsed=%s", upgradeLogMeta(state.Request), cmd.Process.Pid, time.Since(started).Round(time.Second)))
+							pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
 						}
 					} else {
 						if !healthySince.IsZero() {
@@ -595,4 +603,113 @@ func (b *upgradeProbeOutput) Write(data []byte) (int, error) {
 		return 0, errors.New("upgrade version probe output too large")
 	}
 	return b.Buffer.Write(data)
+}
+
+func versionDirEntryName(versionsRoot, exePath string) string {
+	trimmed := strings.TrimSpace(exePath)
+	if trimmed == "" {
+		return ""
+	}
+	absRoot, err := filepath.Abs(versionsRoot)
+	if err != nil {
+		return ""
+	}
+	absExeDir, err := filepath.Abs(filepath.Dir(trimmed))
+	if err != nil {
+		return ""
+	}
+	rel, err := filepath.Rel(absRoot, absExeDir)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return ""
+	}
+	parts := strings.Split(filepath.ToSlash(rel), "/")
+	if len(parts) == 0 || parts[0] == "" || parts[0] == "." || parts[0] == ".." {
+		return ""
+	}
+	return parts[0]
+}
+
+// pruneUpgradeVersionDirs removes obsolete version directories under state/versions,
+// always retaining the active/launcher version directories plus at most keepHistory
+// most recent historical version directories (prioritizing the immediate rollback target).
+func pruneUpgradeVersionDirs(dir, activeExe, previousExe, launcherExe string, keepHistory int) {
+	if keepHistory < 0 {
+		keepHistory = 0
+	}
+	versionsRoot := filepath.Join(dir, "versions")
+	entries, err := os.ReadDir(versionsRoot)
+	if err != nil {
+		return
+	}
+
+	pinned := map[string]bool{}
+	if activeName := versionDirEntryName(versionsRoot, activeExe); activeName != "" {
+		pinned[activeName] = true
+	}
+	if launcherName := versionDirEntryName(versionsRoot, launcherExe); launcherName != "" {
+		pinned[launcherName] = true
+	}
+
+	type versionDirInfo struct {
+		name    string
+		modTime time.Time
+	}
+	dirExists := make(map[string]bool, len(entries))
+	var candidates []versionDirInfo
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		dirExists[name] = true
+		if pinned[name] {
+			continue
+		}
+		var modTime time.Time
+		if info, infoErr := entry.Info(); infoErr == nil {
+			modTime = info.ModTime()
+		}
+		candidates = append(candidates, versionDirInfo{name: name, modTime: modTime})
+	}
+
+	sort.Slice(candidates, func(i, j int) bool {
+		if !candidates[i].modTime.Equal(candidates[j].modTime) {
+			return candidates[i].modTime.After(candidates[j].modTime)
+		}
+		return candidates[i].name > candidates[j].name
+	})
+
+	historyKept := map[string]bool{}
+	if keepHistory > 0 {
+		if prevName := versionDirEntryName(versionsRoot, previousExe); prevName != "" && !pinned[prevName] && dirExists[prevName] {
+			historyKept[prevName] = true
+		}
+		for _, cand := range candidates {
+			if len(historyKept) >= keepHistory {
+				break
+			}
+			historyKept[cand.name] = true
+		}
+	}
+
+	var kept, removed []string
+	failed := 0
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if pinned[name] || historyKept[name] {
+			kept = append(kept, name)
+			continue
+		}
+		if rmErr := os.RemoveAll(filepath.Join(versionsRoot, name)); rmErr != nil {
+			failed++
+			continue
+		}
+		removed = append(removed, name)
+	}
+	sort.Strings(kept)
+	sort.Strings(removed)
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=prune_versions keep_history=%d kept=%v removed=%v failed=%d", keepHistory, kept, removed, failed))
 }
