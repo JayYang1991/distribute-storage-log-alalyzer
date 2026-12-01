@@ -12,6 +12,8 @@ import (
 	"time"
 )
 
+func applyWindowsBatchCmdLine(_ *exec.Cmd) {}
+
 func hideExecutor(cmd *exec.Cmd) {
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.WaitDelay = 3 * time.Second

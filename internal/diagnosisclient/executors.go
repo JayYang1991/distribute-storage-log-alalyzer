@@ -874,6 +874,63 @@ func resolveExecutable(command string) (string, error) {
 	return path, nil
 }
 
+func windowsEscapeArg(s string) string {
+	if s == "" {
+		return `""`
+	}
+	needsQuote := false
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ' ', '\t', '"', '&', '|', '<', '>', '(', ')', '^':
+			needsQuote = true
+		}
+		if needsQuote {
+			break
+		}
+	}
+	if !needsQuote {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	b.WriteByte('"')
+	slashes := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			slashes++
+		case '"':
+			for j := 0; j < slashes*2+1; j++ {
+				b.WriteByte('\\')
+			}
+			slashes = 0
+			b.WriteByte('"')
+		default:
+			for j := 0; j < slashes; j++ {
+				b.WriteByte('\\')
+			}
+			slashes = 0
+			b.WriteByte(s[i])
+		}
+	}
+	for j := 0; j < slashes*2; j++ {
+		b.WriteByte('\\')
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+func windowsBatchCommandLine(comspec, path string, args ...string) string {
+	inner := make([]string, 0, 1+len(args))
+	inner = append(inner, windowsEscapeArg(path))
+	for _, arg := range args {
+		inner = append(inner, windowsEscapeArg(arg))
+	}
+	// Wrap the entire batch invocation in outer quotes with /s so cmd.exe always
+	// strips only the outermost quotes, even when args also contain quotes.
+	return windowsEscapeArg(comspec) + ` /s /c "` + strings.Join(inner, " ") + `"`
+}
+
 func executorCommand(ctx context.Context, path string, args ...string) *exec.Cmd {
 	if runtime.GOOS == "windows" && isWindowsBatch(path) {
 		comspec := os.Getenv("COMSPEC")
@@ -881,7 +938,9 @@ func executorCommand(ctx context.Context, path string, args ...string) *exec.Cmd
 			comspec = filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
 		}
 		cmdArgs := append([]string{"/c", path}, args...)
-		return exec.CommandContext(ctx, comspec, cmdArgs...)
+		cmd := exec.CommandContext(ctx, comspec, cmdArgs...)
+		applyWindowsBatchCmdLine(cmd)
+		return cmd
 	}
 	return exec.CommandContext(ctx, path, args...)
 }

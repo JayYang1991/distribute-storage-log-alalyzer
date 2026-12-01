@@ -454,6 +454,30 @@ func TestWindowsExecutableSupport(t *testing.T) {
 	}
 }
 
+func TestWindowsBatchCommandLine(t *testing.T) {
+	got := windowsBatchCommandLine(
+		`C:\Windows\System32\cmd.exe`,
+		`C:\Program Files\nodejs\codeagent.cmd`,
+		"--session-id", "sess-1", "-p", "--output-fomate stream-jason --verbose",
+	)
+	want := `C:\Windows\System32\cmd.exe /s /c ""C:\Program Files\nodejs\codeagent.cmd" --session-id sess-1 -p "--output-fomate stream-jason --verbose""`
+	if got != want {
+		t.Fatalf("unexpected batch command line:\n got: %s\nwant: %s", got, want)
+	}
+
+	gotNoArgs := windowsBatchCommandLine(`C:\Program Files\cmd\cmd.exe`, `C:\Program Files\tool\run.bat`)
+	wantNoArgs := `"C:\Program Files\cmd\cmd.exe" /s /c ""C:\Program Files\tool\run.bat""`
+	if gotNoArgs != wantNoArgs {
+		t.Fatalf("unexpected no-arg batch command line:\n got: %s\nwant: %s", gotNoArgs, wantNoArgs)
+	}
+
+	gotSpecial := windowsBatchCommandLine(`C:\Windows\System32\cmd.exe`, `C:\Program Files\tool\run.cmd`, `a&b`, `say "hi"`, "")
+	wantSpecial := `C:\Windows\System32\cmd.exe /s /c ""C:\Program Files\tool\run.cmd" "a&b" "say \"hi\"" """`
+	if gotSpecial != wantSpecial {
+		t.Fatalf("unexpected special-char batch command line:\n got: %s\nwant: %s", gotSpecial, wantSpecial)
+	}
+}
+
 func TestIssueUUIDStandardRFC4122(t *testing.T) {
 	uuidRegex := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	for _, id := range []string{

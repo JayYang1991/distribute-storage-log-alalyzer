@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -15,8 +16,29 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func applyWindowsBatchCmdLine(cmd *exec.Cmd) {
+	if cmd == nil || len(cmd.Args) < 3 {
+		return
+	}
+	if !strings.EqualFold(cmd.Args[1], "/c") || !isWindowsBatch(cmd.Args[2]) {
+		return
+	}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	comspec := cmd.Args[0]
+	if comspec == "" {
+		comspec = cmd.Path
+	}
+	cmd.SysProcAttr.CmdLine = windowsBatchCommandLine(comspec, cmd.Args[2], cmd.Args[3:]...)
+}
+
 func hideExecutor(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000 | 0x00004000}
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.HideWindow = true
+	cmd.SysProcAttr.CreationFlags = 0x08000000 | 0x00004000
 	cmd.WaitDelay = 3 * time.Second
 }
 
@@ -36,6 +58,7 @@ func prepareExecutorSupervisor(cmd *exec.Cmd, exe string) (func() error, error) 
 		return nil, err
 	}
 	hideExecutor(cmd)
+	cmd.SysProcAttr.CmdLine = ""
 	cmd.SysProcAttr.AdditionalInheritedHandles = []syscall.Handle{syscall.Handle(job)}
 	cmd.Args = append([]string{exe, executorSupervisorArg, strconv.FormatUint(uint64(job), 10), cmd.Path}, cmd.Args...)
 	cmd.Path = exe
@@ -74,6 +97,7 @@ func superviseExecutor(control, path string, args []string) int {
 	cmd := &exec.Cmd{Path: path, Args: args, Stdin: os.Stdin, Stdout: struct{ io.Writer }{os.Stdout}, Stderr: struct{ io.Writer }{os.Stderr},
 		WaitDelay:   100 * time.Millisecond,
 		SysProcAttr: &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000 | 0x00004000}}
+	applyWindowsBatchCmdLine(cmd)
 	err = cmd.Run()
 	// Do not let background descendants keep the supervisor's output handles
 	// open. Its exit lets the client close the job and reap those descendants.
