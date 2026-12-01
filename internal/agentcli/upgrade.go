@@ -15,11 +15,11 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/clientupdate"
 	"dist-log-analyzer/internal/model"
-	bolt "go.etcd.io/bbolt"
 )
 
 var ErrUpgradeRequested = errors.New("client upgrade requested")
@@ -105,14 +105,21 @@ func upgradeProbeSnippet(raw string) string {
 }
 
 // RunSupervised retains a stable launcher (including Windows SCM/systemd's PID).
-// Workers run from immutable version directories, never replacing an in-use .exe.
+// After an upgrade passes trial health checks, Stage → Verify → Promote replaces
+// the install directory executable when writable and hands off to the new binary.
 type supervisorOptions struct {
 	executable                      string
 	interval, observation, deadline time.Duration
+	enablePromote                   bool
 }
 
 func RunSupervised(ctx context.Context, path, version string) error {
-	return runSupervised(ctx, path, version, supervisorOptions{interval: time.Second, observation: upgradeObservation, deadline: upgradeDeadline})
+	return runSupervised(ctx, path, version, supervisorOptions{
+		interval:      time.Second,
+		observation:   upgradeObservation,
+		deadline:      upgradeDeadline,
+		enablePromote: true,
+	})
 }
 func runSupervised(ctx context.Context, path, version string, options supervisorOptions) error {
 	// Linux parent-death signals follow the creating OS thread's lifetime.
@@ -132,11 +139,16 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	if err = os.MkdirAll(dir, 0700); err != nil {
 		return err
 	}
-	lock, err := bolt.Open(filepath.Join(dir, "supervisor.lock"), 0600, &bolt.Options{Timeout: time.Second})
+	waitLock := os.Getenv("DISTLOG_AGENT_WAIT_LOCK") == "1"
+	lock, err := acquireSupervisorLock(filepath.Join(dir, "supervisor.lock"), waitLock)
 	if err != nil {
-		return fmt.Errorf("supervisor already running: %w", err)
+		return err
 	}
-	defer lock.Close()
+	var lockOnce sync.Once
+	releaseLock := func() {
+		lockOnce.Do(func() { _ = lock.Close() })
+	}
+	defer releaseLock()
 	exe, err := os.Executable()
 	if options.executable != "" {
 		exe = options.executable
@@ -146,6 +158,10 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		return err
 	}
 	exe, err = filepath.Abs(exe)
+	if err != nil {
+		return err
+	}
+	cleanupStalePromotedFiles(exe)
 	if err != nil {
 		return err
 	}
@@ -195,6 +211,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 			pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
 		}
 	}
+supervisorLoop:
 	for ctx.Err() == nil {
 		if _, err = os.Stat(state.Active); err != nil {
 			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=active_missing exe=%q err=%v %s", state.Active, err, upgradeLogMeta(state.Request)))
@@ -289,6 +306,31 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 							}
 							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded %s pid=%d elapsed=%s", upgradeLogMeta(state.Request), cmd.Process.Pid, time.Since(started).Round(time.Second)))
 							pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
+							if options.enablePromote {
+								promoted, backupPath, pErr := promoteActiveBinary(dir, state.Active, exe)
+								if pErr != nil {
+									appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_binary_failed target=%q err=%v", exe, pErr))
+								} else if promoted {
+									if backupPath != "" && state.Previous == exe {
+										state.Previous = backupPath
+									}
+									state.Active = exe
+									if wErr := writeUpgradeJSON(statePath, state); wErr != nil {
+										appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_state_save_failed err=%v", wErr))
+									} else {
+										pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
+										stopUpgradeWorker(dir, path, cmd, done)
+										cleanup()
+										ticker.Stop()
+										if hErr := handoffPromotedSupervisor(dir, exe, os.Args, releaseLock); errors.Is(hErr, errSupervisorHandoffDone) {
+											return nil
+										} else if hErr != nil {
+											appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=supervisor_handoff_error exe=%q err=%v", exe, hErr))
+										}
+										continue supervisorLoop
+									}
+								}
+							}
 						}
 					} else {
 						if !healthySince.IsZero() {
