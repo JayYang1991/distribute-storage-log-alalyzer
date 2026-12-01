@@ -676,6 +676,12 @@ func (c *Client) Run(ctx context.Context) error {
 	var lastLoggedApproved *bool
 	var lastWaitErrStr string
 	var lastWaitLogTime time.Time
+	var lastLoggedUpgradeID string
+	var lastSkippedUpgradeID string
+	var lastDrainLogAt time.Time
+	var loggedDrainEnter bool
+	var loggedVerifying bool
+	var lastVerifyingID string
 	delay := 3 * time.Second
 
 	maxSlots := c.MaxConcurrency
@@ -731,13 +737,24 @@ func (c *Client) Run(ctx context.Context) error {
 			}
 			if rt.Approved && c.OnUpgrade != nil && rt.Upgrade != nil && (rt.Upgrade.Status == "queued" || rt.Upgrade.Status == "installing") {
 				reported := false
+				var localReport *model.ClientUpgradeReport
 				if c.UpgradeReport != nil {
-					if report := c.UpgradeReport(); report != nil && report.ID == rt.Upgrade.ID && (report.Status == "failed" || report.Status == "rolled_back" || report.Status == "succeeded") {
+					localReport = c.UpgradeReport()
+					if localReport != nil && localReport.ID == rt.Upgrade.ID && (localReport.Status == "failed" || localReport.Status == "rolled_back" || localReport.Status == "succeeded") {
 						reported = true
 					}
 				}
-				if !reported {
+				if reported {
+					if lastSkippedUpgradeID != rt.Upgrade.ID {
+						lastSkippedUpgradeID = rt.Upgrade.ID
+						c.logf("[UpgradeWorker] stage=upgrade_skipped_terminal upgrade_id=%s server_status=%s local_status=%s", rt.Upgrade.ID, rt.Upgrade.Status, localReport.Status)
+					}
+				} else {
 					pendingUpgrade = rt.Upgrade
+					if lastLoggedUpgradeID != rt.Upgrade.ID {
+						lastLoggedUpgradeID = rt.Upgrade.ID
+						c.logf("[UpgradeWorker] stage=upgrade_received upgrade_id=%s from=%s to=%s status=%s", rt.Upgrade.ID, rt.Upgrade.PreviousVersion, rt.Upgrade.Release.Version, rt.Upgrade.Status)
+					}
 				}
 			}
 			delay = 3 * time.Second
@@ -796,7 +813,19 @@ func (c *Client) Run(ctx context.Context) error {
 		if pendingUpgrade != nil {
 			c.state("draining_for_upgrade")
 			if len(sem) == 0 {
+				c.logf("[UpgradeWorker] stage=drain_complete upgrade_id=%s to=%s handoff=supervisor", pendingUpgrade.ID, pendingUpgrade.Release.Version)
 				return c.OnUpgrade(ctx, pendingUpgrade)
+			}
+			now := time.Now()
+			if !loggedDrainEnter || now.Sub(lastDrainLogAt) >= 15*time.Second {
+				loggedDrainEnter = true
+				lastDrainLogAt = now
+				activeTasks := c.GetActiveTasks()
+				runIDs := make([]string, 0, len(activeTasks))
+				for _, t := range activeTasks {
+					runIDs = append(runIDs, t.RunID)
+				}
+				c.logf("[UpgradeWorker] stage=draining upgrade_id=%s active_slots=%d active_runs=%v", pendingUpgrade.ID, len(sem), runIDs)
 			}
 			select {
 			case <-ctx.Done():
@@ -808,6 +837,11 @@ func (c *Client) Run(ctx context.Context) error {
 		// Probation workers register capabilities but must not take production tasks.
 		if c.UpgradeReport != nil {
 			if report := c.UpgradeReport(); report != nil && (report.Status == "verifying" || (report.Status == "succeeded" && acknowledgedUpgradeStatus != "succeeded")) {
+				if !loggedVerifying {
+					loggedVerifying = true
+					lastVerifyingID = report.ID
+					c.logf("[UpgradeWorker] stage=verifying_enter upgrade_id=%s report_status=%s ack_status=%s", report.ID, report.Status, acknowledgedUpgradeStatus)
+				}
 				c.state("verifying_upgrade")
 				select {
 				case <-ctx.Done():
@@ -816,6 +850,11 @@ func (c *Client) Run(ctx context.Context) error {
 				}
 				continue
 			}
+		}
+		if loggedVerifying {
+			loggedVerifying = false
+			c.logf("[UpgradeWorker] stage=verifying_exit upgrade_id=%s ack_status=%s", lastVerifyingID, acknowledgedUpgradeStatus)
+			lastVerifyingID = ""
 		}
 
 		select {

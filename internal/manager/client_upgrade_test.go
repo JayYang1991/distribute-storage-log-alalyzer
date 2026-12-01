@@ -2,12 +2,15 @@ package manager
 
 import (
 	"archive/tar"
+	"bytes"
 	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -255,5 +258,42 @@ func TestClientVersionMatchingWithCommitID(t *testing.T) {
 	}
 	if runtimes[3].UpgradeAvailable {
 		t.Errorf("expected rt-prefix-tolerance to NOT have upgrade available")
+	}
+}
+
+func TestApplyClientUpgradeReportLogsRejectionsAndTransitions(t *testing.T) {
+	var buf bytes.Buffer
+	origOut := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(origOut)
+
+	rt := model.DiagnosisRuntime{
+		ID:            "rt-log-test",
+		ClientVersion: "v1.0.0",
+		Upgrade: &model.ClientUpgrade{
+			ID:              "up-1",
+			Status:          "queued",
+			PreviousVersion: "v1.0.0",
+			Release:         model.ClientRelease{Version: "v2.0.0"},
+		},
+	}
+
+	applyClientUpgradeReport(&rt, &model.ClientUpgradeReport{ID: "wrong-id", Status: "failed"})
+	applyClientUpgradeReport(&rt, &model.ClientUpgradeReport{ID: "up-1", Status: "succeeded"})
+	rt.ClientVersion = "v2.0.0"
+	applyClientUpgradeReport(&rt, &model.ClientUpgradeReport{ID: "up-1", Status: "succeeded", Message: "healthy"})
+	applyClientUpgradeReport(&rt, &model.ClientUpgradeReport{ID: "up-1", Status: "installing"})
+
+	logged := buf.String()
+	for _, want := range []string{
+		"[ClientUpgrade][WARN] stage=report_ignored runtime=rt-log-test",
+		"reason=upgrade_id_mismatch",
+		"reason=succeeded_version_mismatch",
+		"[ClientUpgrade] stage=status_changed runtime=rt-log-test upgrade_id=up-1 from_status=queued to_status=succeeded",
+		"reason=terminal_state_immutable",
+	} {
+		if !strings.Contains(logged, want) {
+			t.Fatalf("expected log substring %q, got:\n%s", want, logged)
+		}
 	}
 }

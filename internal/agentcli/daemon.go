@@ -360,8 +360,10 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 			request := upgradeRequest{Upgrade: *upgrade, Agents: baseline}
 			request.Upgrade.PreviousVersion = version
 			if err := writeUpgradeJSON(filepath.Join(dir, "upgrade-request.json"), request); err != nil {
+				client.Logger.Printf("[UpgradeWorker] stage=request_persist_failed upgrade_id=%s err=%v", upgrade.ID, err)
 				return err
 			}
+			client.Logger.Printf("[UpgradeWorker] stage=request_persisted upgrade_id=%s from=%s to=%s baseline_agents=%d", upgrade.ID, request.Upgrade.PreviousVersion, upgrade.Release.Version, len(baseline))
 			return ErrUpgradeRequested
 		}
 	}

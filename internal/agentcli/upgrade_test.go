@@ -385,3 +385,113 @@ func TestAppendUpgradeAuditLog(t *testing.T) {
 		t.Fatalf("expected audit log line in agent-cli.log, got %q", string(data))
 	}
 }
+
+func TestUpgradeLogIsolationAndRotation(t *testing.T) {
+	dir := t.TempDir()
+	logPath := filepath.Join(dir, "upgrade.log")
+	oversized := strings.Repeat("A", maxUpgradeLogSize+128)
+	if err := os.WriteFile(logPath, []byte(oversized), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	appendUpgradeLog(dir, "[UpgradeSupervisor] stage=startup active=\"bin\"")
+	if _, err := os.Stat(logPath + ".1"); err != nil {
+		t.Fatalf("expected rotated upgrade.log.1, got: %v", err)
+	}
+	fresh, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(fresh), "stage=startup") {
+		t.Fatalf("expected fresh line in upgrade.log, got %q", string(fresh))
+	}
+
+	appendUpgradeAuditLog(dir, "[UpgradeSupervisor] decision=succeeded upgrade_id=up-1")
+	upData, err := os.ReadFile(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	agentData, err := os.ReadFile(filepath.Join(dir, "agent-cli.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(upData), "decision=succeeded") || !strings.Contains(string(agentData), "decision=succeeded") {
+		t.Fatalf("expected audit line in both upgrade.log and agent-cli.log")
+	}
+}
+
+func TestUpgradeHealthFailureAndProbeDiagnostics(t *testing.T) {
+	req := &upgradeRequest{
+		Upgrade: model.ClientUpgrade{
+			ID:              "up-diag-1",
+			PreviousVersion: "v1.0.0",
+			Release:         model.ClientRelease{Version: "v2.0.0"},
+		},
+		Agents: []model.DiagnosisCapability{
+			{ID: "opencode", Kind: "opencode", Available: true, APIForward: true, APIStream: false},
+		},
+	}
+
+	verMsg := upgradeHealthFailure(Status{Version: "v1.0.0"}, req)
+	if !strings.Contains(verMsg, "expected=v2.0.0 actual=v1.0.0") {
+		t.Fatalf("expected detailed version mismatch message, got %q", verMsg)
+	}
+
+	capMsg := upgradeHealthFailure(Status{
+		Version: "v2.0.0",
+		Agents: []model.DiagnosisCapability{
+			{ID: "opencode", Kind: "opencode", Available: false, APIForward: true, APIStream: false},
+		},
+	}, req)
+	if !strings.Contains(capMsg, "present=true") || !strings.Contains(capMsg, "available=true->false") {
+		t.Fatalf("expected detailed capability regression message, got %q", capMsg)
+	}
+
+	if runtime.GOOS != "linux" {
+		return
+	}
+
+	// Build a Linux tar.gz release containing a helper script that passes `version`
+	// and fails `check --config` with explicit stderr diagnostics.
+	dir := t.TempDir()
+	binaryContent := "#!/bin/sh\nif [ \"$1\" = \"version\" ]; then\n  echo \"agent-cli v2.0.0\"\n  exit 0\nfi\necho \"check failed: invalid executor token_env\" >&2\nexit 1\n"
+	pkgPath, release := createUpgradeTestPackage(t, []byte(binaryContent), "v2.0.0")
+	pkgBytes, err := os.ReadFile(pkgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(pkgBytes)
+	}))
+	defer srv.Close()
+
+	cfgPath := filepath.Join(dir, "config.json")
+	stateDir := filepath.Join(dir, "state")
+	if err := SaveConfig(cfgPath, Config{ManagerURL: srv.URL, Token: "tok-1", StateDir: stateDir}); err != nil {
+		t.Fatal(err)
+	}
+
+	upgrade := model.ClientUpgrade{
+		ID:              "up-probe-err-1",
+		PreviousVersion: "v1.0.0",
+		Release:         release,
+	}
+
+	_, prepErr := prepareClientUpgrade(context.Background(), cfgPath, stateDir, upgrade)
+	if prepErr == nil || !strings.Contains(prepErr.Error(), "candidate configuration self-check failed") || !strings.Contains(prepErr.Error(), "invalid executor token_env") {
+		t.Fatalf("expected config probe failure with captured stderr output, got: %v", prepErr)
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(stateDir, "upgrade.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logStr := string(logBytes)
+	for _, want := range []string{"stage=download_start", "stage=download_complete", "stage=probe_config_failed", "invalid executor token_env"} {
+		if !strings.Contains(logStr, want) {
+			t.Fatalf("expected %q in upgrade.log, got:\n%s", want, logStr)
+		}
+	}
+}

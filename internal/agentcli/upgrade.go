@@ -87,6 +87,21 @@ func writeUpgradeReport(dir string, request *upgradeRequest, status, message str
 	return writeUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), model.ClientUpgradeReport{ID: request.Upgrade.ID, FromVersion: request.Upgrade.PreviousVersion, Status: status, Message: message})
 }
 
+func upgradeLogMeta(request *upgradeRequest) string {
+	if request == nil {
+		return "upgrade_id=none"
+	}
+	return fmt.Sprintf("upgrade_id=%s from=%s to=%s", request.Upgrade.ID, request.Upgrade.PreviousVersion, request.Upgrade.Release.Version)
+}
+
+func upgradeProbeSnippet(raw string) string {
+	cleaned := strings.Join(strings.Fields(raw), " ")
+	if len(cleaned) > 512 {
+		return cleaned[:509] + "..."
+	}
+	return cleaned
+}
+
 // RunSupervised retains a stable launcher (including Windows SCM/systemd's PID).
 // Workers run from immutable version directories, never replacing an in-use .exe.
 type supervisorOptions struct {
@@ -135,16 +150,19 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	statePath := filepath.Join(dir, "upgrade-state.json")
 	state := upgradeState{Active: exe}
 	if err = readUpgradeJSON(statePath, &state); err != nil && !os.IsNotExist(err) {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=startup_state_error state_path=%q err=%v", statePath, err))
 		return fmt.Errorf("read upgrade state: %w", err)
 	}
 	if state.Active == "" {
 		return errors.New("invalid active executable")
 	}
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=startup active=%q previous=%q trial=%t %s", state.Active, state.Previous, state.Trial, upgradeLogMeta(state.Request)))
 	rollback := func(reason string) error {
 		if state.Previous == "" {
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=rollback_unavailable %s reason=%q", upgradeLogMeta(state.Request), reason))
 			return errors.New("rollback executable unavailable")
 		}
-		appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=rolled_back reason=%q", reason))
+		appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=rolled_back %s from_exe=%q to_exe=%q reason=%q", upgradeLogMeta(state.Request), state.Active, state.Previous, reason))
 		state.Active = state.Previous
 		state.Previous = ""
 		state.Trial = false
@@ -155,6 +173,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		return writeUpgradeJSON(statePath, state)
 	}
 	if state.Trial {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=recovery_interrupted_trial %s", upgradeLogMeta(state.Request)))
 		if err = rollback("升级验证期间进程或主机中断，已恢复旧版本"); err != nil {
 			return err
 		}
@@ -163,6 +182,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	if !state.Trial && state.Previous != "" && state.Request != nil {
 		var report model.ClientUpgradeReport
 		if readUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), &report) != nil || report.Status == "verifying" {
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=recovery_complete_report %s", upgradeLogMeta(state.Request)))
 			if err = writeUpgradeReport(dir, state.Request, "succeeded", "新版健康检查已完成"); err != nil {
 				return err
 			}
@@ -170,6 +190,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	}
 	for ctx.Err() == nil {
 		if _, err = os.Stat(state.Active); err != nil {
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=active_missing exe=%q err=%v %s", state.Active, err, upgradeLogMeta(state.Request)))
 			if state.Previous != "" {
 				if err = rollback("新版可执行文件不可用"); err != nil {
 					return err
@@ -188,6 +209,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		}
 		cleanup, startErr := startUpgradeWorker(cmd)
 		if err = startErr; err != nil {
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_start_failed exe=%q trial=%t err=%v %s", state.Active, state.Trial, err, upgradeLogMeta(state.Request)))
 			if state.Previous != "" {
 				if err = rollback("新版启动失败：" + err.Error()); err != nil {
 					return err
@@ -196,11 +218,13 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 			}
 			return err
 		}
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_start pid=%d exe=%q trial=%t %s", cmd.Process.Pid, state.Active, state.Trial, upgradeLogMeta(state.Request)))
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		started := time.Now()
 		healthySince := time.Time{}
 		lastHealthyAt := time.Time{}
+		loggedHealthyStart := false
 		var lastStatus Status
 		var lastControlErr error
 		ticker := time.NewTicker(options.interval)
@@ -210,7 +234,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		for !finished {
 			select {
 			case <-ctx.Done():
-				stopUpgradeWorker(path, cmd, done)
+				stopUpgradeWorker(dir, path, cmd, done)
 				cleanup()
 				ticker.Stop()
 				return nil
@@ -227,7 +251,8 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 				}
 				if e == nil && st.PID == cmd.Process.Pid && st.HealthyAt.After(started) {
 					if reason = upgradeHealthFailure(st, state.Request); reason != "" {
-						stopUpgradeWorker(path, cmd, done)
+						appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=trial_health_failed pid=%d %s reason=%q", cmd.Process.Pid, upgradeLogMeta(state.Request), reason))
+						stopUpgradeWorker(dir, path, cmd, done)
 						finished = true
 						continue
 					}
@@ -235,30 +260,40 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 						lastHealthyAt = st.HealthyAt
 						if healthySince.IsZero() {
 							healthySince = time.Now()
+							if !loggedHealthyStart {
+								loggedHealthyStart = true
+								appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=trial_healthy_started pid=%d %s version=%s agents=%d", cmd.Process.Pid, upgradeLogMeta(state.Request), st.Version, len(st.Agents)))
+							}
 						}
 						if time.Since(healthySince) >= options.observation {
 							// Commit only after sustained healthy registrations and capability parity.
 							state.Trial = false
 							if e = writeUpgradeJSON(statePath, state); e != nil {
-								stopUpgradeWorker(path, cmd, done)
+								stopUpgradeWorker(dir, path, cmd, done)
 								cleanup()
 								ticker.Stop()
 								return e
 							}
 							if e = writeUpgradeReport(dir, state.Request, "succeeded", "新版已通过启动、连接与执行器健康检查"); e != nil {
-								stopUpgradeWorker(path, cmd, done)
+								stopUpgradeWorker(dir, path, cmd, done)
 								cleanup()
 								ticker.Stop()
 								return e
 							}
-							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded elapsed=%s", time.Since(started).Round(time.Second)))
+							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded %s pid=%d elapsed=%s", upgradeLogMeta(state.Request), cmd.Process.Pid, time.Since(started).Round(time.Second)))
 						}
 					} else {
+						if !healthySince.IsZero() {
+							appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=trial_health_reset pid=%d %s reason=stale_healthy_at age=%s", cmd.Process.Pid, upgradeLogMeta(state.Request), time.Since(st.HealthyAt).Round(time.Second)))
+						}
 						healthySince = time.Time{}
 					}
 				} else if e == nil || (!lastHealthyAt.IsZero() && time.Since(lastHealthyAt) > 90*time.Second) {
 					// Do not reset observation progress on a single transient Control() timeout/error
 					// while the last observed HealthyAt is still within the freshness window.
+					if !healthySince.IsZero() {
+						appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=trial_health_reset pid=%d %s control_err=%v state=%q last_error=%q", cmd.Process.Pid, upgradeLogMeta(state.Request), e, st.State, st.LastError))
+					}
 					healthySince = time.Time{}
 				}
 				if state.Trial && time.Since(started) > options.deadline {
@@ -271,18 +306,24 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 						detail = fmt.Sprintf(" (state=%s, healthy_at=%v)", lastStatus.State, !lastStatus.HealthyAt.IsZero())
 					}
 					reason = "新版未在健康检查期限内保持可用" + detail
-					stopUpgradeWorker(path, cmd, done)
+					appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=trial_deadline_exceeded pid=%d elapsed=%s %s reason=%q", cmd.Process.Pid, time.Since(started).Round(time.Second), upgradeLogMeta(state.Request), reason))
+					stopUpgradeWorker(dir, path, cmd, done)
 					finished = true
 				}
 			}
 		}
 		ticker.Stop()
 		cleanup()
+		var code *exec.ExitError
+		requested := errors.As(exitErr, &code) && code.ExitCode() == 75
+		exitCode := 0
+		if code != nil {
+			exitCode = code.ExitCode()
+		}
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_exit pid=%d elapsed=%s exit_code=%d exit_err=%v requested=%t ctx_err=%v reason=%q", cmd.Process.Pid, time.Since(started).Round(time.Second), exitCode, exitErr, requested, ctx.Err(), reason))
 		if ctx.Err() != nil {
 			return nil
 		}
-		var code *exec.ExitError
-		requested := errors.As(exitErr, &code) && code.ExitCode() == 75
 		if reason == "" && code != nil && code.ExitCode() == 76 {
 			return nil
 		}
@@ -292,20 +333,24 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		if requested {
 			var request upgradeRequest
 			if err = readUpgradeJSON(filepath.Join(dir, "upgrade-request.json"), &request); err != nil {
+				appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=request_read_failed err=%v", err))
 				return err
 			}
 			os.Remove(filepath.Join(dir, "upgrade-request.json"))
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=request_received %s sha256=%s size=%d baseline_agents=%d", upgradeLogMeta(&request), request.Upgrade.Release.SHA256, request.Upgrade.Release.Size, len(request.Agents)))
 			// A terminal report for the same ID is never reapplied after reconnect/restart.
 			var last model.ClientUpgradeReport
 			if readUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), &last) == nil && last.ID == request.Upgrade.ID && (last.Status == "failed" || last.Status == "rolled_back" || last.Status == "succeeded") {
+				appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=request_skipped_terminal %s existing_status=%s", upgradeLogMeta(&request), last.Status))
 				continue
 			}
 			if err = writeUpgradeReport(dir, &request, "installing", "正在下载并校验升级包"); err != nil {
 				return err
 			}
-			postInstallingReport(ctx, path, request)
+			postInstallingReport(ctx, dir, path, request)
 			candidate, e := prepareClientUpgrade(ctx, path, dir, request.Upgrade)
 			if e != nil {
+				appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=prepare_failed %s err=%v", upgradeLogMeta(&request), e))
 				if err = writeUpgradeReport(dir, &request, "failed", e.Error()); err != nil {
 					return err
 				}
@@ -318,6 +363,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 			if err = writeUpgradeJSON(statePath, state); err != nil {
 				return err
 			}
+			appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=candidate_activated %s active=%q previous=%q", upgradeLogMeta(&request), state.Active, state.Previous))
 			if err = writeUpgradeReport(dir, &request, "verifying", "新版健康检查中，暂不领取任务"); err != nil {
 				return err
 			}
@@ -340,19 +386,36 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 	}
 	return nil
 }
-func stopUpgradeWorker(path string, cmd *exec.Cmd, done <-chan error) {
-	_, _ = Control(path, "stop")
+func stopUpgradeWorker(dir, path string, cmd *exec.Cmd, done <-chan error) {
+	pid := 0
+	if cmd != nil && cmd.Process != nil {
+		pid = cmd.Process.Pid
+	}
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_stop pid=%d", pid))
+	if err := func() error {
+		_, e := Control(path, "stop")
+		return e
+	}(); err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_stop_control_err pid=%d err=%v", pid, err))
+	}
 	select {
 	case <-done:
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_stopped_graceful pid=%d", pid))
 		return
 	case <-time.After(30 * time.Second):
 	}
-	_ = cmd.Process.Kill()
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=worker_kill_timeout pid=%d timeout=30s", pid))
+	if cmd != nil && cmd.Process != nil {
+		_ = cmd.Process.Kill()
+	}
 	<-done
 }
 func upgradeHealthFailure(st Status, request *upgradeRequest) string {
-	if request == nil || strings.TrimPrefix(st.Version, "v") != strings.TrimPrefix(request.Upgrade.Release.Version, "v") {
-		return "新版上报版本与升级目标不一致"
+	if request == nil {
+		return fmt.Sprintf("新版上报版本与升级目标不一致 (expected=unknown actual=%s)", st.Version)
+	}
+	if strings.TrimPrefix(st.Version, "v") != strings.TrimPrefix(request.Upgrade.Release.Version, "v") {
+		return fmt.Sprintf("新版上报版本与升级目标不一致 (expected=%s actual=%s)", request.Upgrade.Release.Version, st.Version)
 	}
 	available := map[string]model.DiagnosisCapability{}
 	for _, agent := range st.Agents {
@@ -361,7 +424,8 @@ func upgradeHealthFailure(st Status, request *upgradeRequest) string {
 	for _, agent := range request.Agents {
 		candidate, ok := available[agent.ID]
 		if (agent.Available || agent.APIForward) && (!ok || candidate.Kind != agent.Kind || (agent.Available && !candidate.Available) || (agent.APIForward && !candidate.APIForward) || (agent.APIStream && !candidate.APIStream)) {
-			return "升级后执行器不可用：" + agent.ID
+			return fmt.Sprintf("升级后执行器不可用：%s (present=%t kind=%s->%s available=%t->%t api_forward=%t->%t api_stream=%t->%t)",
+				agent.ID, ok, agent.Kind, candidate.Kind, agent.Available, candidate.Available, agent.APIForward, candidate.APIForward, agent.APIStream, candidate.APIStream)
 		}
 	}
 	return ""
@@ -370,6 +434,7 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 	release := upgrade.Release
 	target := runtime.GOOS + "-" + runtime.GOARCH
 	if release.Platform != runtime.GOOS+"/"+runtime.GOARCH || len(release.SHA256) != 64 || strings.Trim(release.SHA256, "0123456789abcdef") != "" || release.Size <= 0 || release.Size > clientupdate.MaxPackageSize {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=release_invalid upgrade_id=%s target=%s release_platform=%s size=%d", upgrade.ID, target, release.Platform, release.Size))
 		return "", errors.New("invalid upgrade release")
 	}
 	cfg, err := LoadConfig(configPath)
@@ -386,7 +451,10 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 		return "", err
 	}
 	defer os.Remove(archive.Name())
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimRight(client.ManagerURL, "/")+"/api/diagnosis/client/upgrade-package/"+url.PathEscape(upgrade.ID), nil)
+	pkgURL := strings.TrimRight(client.ManagerURL, "/") + "/api/diagnosis/client/upgrade-package/" + url.PathEscape(upgrade.ID)
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=download_start upgrade_id=%s url=%s expected_size=%d expected_sha256=%s", upgrade.ID, pkgURL, release.Size, release.SHA256))
+	dlStart := time.Now()
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, pkgURL, nil)
 	if err != nil {
 		archive.Close()
 		return "", err
@@ -396,26 +464,32 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 	response, err := transport.Do(request)
 	if err != nil {
 		archive.Close()
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=download_failed upgrade_id=%s elapsed=%s err=%v", upgrade.ID, time.Since(dlStart).Round(time.Millisecond), err))
 		return "", err
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
 		archive.Close()
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=download_http_error upgrade_id=%s status=%d elapsed=%s", upgrade.ID, response.StatusCode, time.Since(dlStart).Round(time.Millisecond)))
 		return "", fmt.Errorf("upgrade download HTTP %d", response.StatusCode)
 	}
 	n, err := io.Copy(archive, io.LimitReader(response.Body, clientupdate.MaxPackageSize+1))
 	closeErr := archive.Close()
 	if err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=download_copy_failed upgrade_id=%s bytes=%d err=%v", upgrade.ID, n, err))
 		return "", err
 	}
 	if closeErr != nil {
 		return "", closeErr
 	}
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=download_complete upgrade_id=%s bytes=%d elapsed=%s", upgrade.ID, n, time.Since(dlStart).Round(time.Millisecond)))
 	if n != release.Size {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=verify_size_mismatch upgrade_id=%s expected=%d actual=%d", upgrade.ID, release.Size, n))
 		return "", errors.New("upgrade package size mismatch")
 	}
 	digest, _, err := clientupdate.Digest(archive.Name())
 	if err != nil || digest != release.SHA256 {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=verify_checksum_mismatch upgrade_id=%s expected=%s actual=%s err=%v", upgrade.ID, release.SHA256, digest, err))
 		return "", errors.New("upgrade package checksum mismatch")
 	}
 	binary, err := os.CreateTemp(upgradeDir, ".binary-")
@@ -432,12 +506,14 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 	}
 	closeErr = binary.Close()
 	if err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=extract_failed upgrade_id=%s err=%v", upgrade.ID, err))
 		return "", err
 	}
 	if closeErr != nil {
 		return "", closeErr
 	}
 	if actual.Version != release.Version || actual.SHA256 != release.SHA256 {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=verify_manifest_mismatch upgrade_id=%s expected_ver=%s actual_ver=%s", upgrade.ID, release.Version, actual.Version))
 		return "", errors.New("upgrade manifest differs from dispatched release")
 	}
 	candidate := filepath.Join(upgradeDir, clientupdate.BinaryName(target))
@@ -453,20 +529,35 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 	probe.Stderr = &output
 	err = probe.Run()
 	if err != nil || !strings.Contains(strings.ReplaceAll(output.String(), "\r\n", "\n"), "agent-cli "+release.Version+"\n") {
+		snippet := upgradeProbeSnippet(output.String())
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=probe_version_failed upgrade_id=%s err=%v output=%q", upgrade.ID, err, snippet))
+		if snippet != "" {
+			return "", fmt.Errorf("candidate version probe failed: %s", snippet)
+		}
 		return "", errors.New("candidate version probe failed")
 	}
 	probe = exec.CommandContext(probeCtx, candidate, "check", "--config", configPath)
 	configureUpgradeProbe(probe)
+	var checkOut upgradeProbeOutput
+	probe.Stdout = &checkOut
+	probe.Stderr = &checkOut
 	if err = probe.Run(); err != nil {
+		snippet := upgradeProbeSnippet(checkOut.String())
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=probe_config_failed upgrade_id=%s err=%v output=%q", upgrade.ID, err, snippet))
+		if snippet != "" {
+			return "", fmt.Errorf("candidate configuration self-check failed: %s", snippet)
+		}
 		return "", errors.New("candidate configuration self-check failed")
 	}
+	appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=verify_probes_ok upgrade_id=%s version=%s candidate=%q", upgrade.ID, release.Version, candidate))
 	return candidate, nil
 }
 
 // Best effort progress; the durable report is retried by the next worker's registration.
-func postInstallingReport(ctx context.Context, path string, request upgradeRequest) {
+func postInstallingReport(ctx context.Context, dir, path string, request upgradeRequest) {
 	cfg, err := LoadConfig(path)
 	if err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=post_installing_config_err upgrade_id=%s err=%v", request.Upgrade.ID, err))
 		return
 	}
 	client := cfg.Client(path, "")
@@ -474,13 +565,20 @@ func postInstallingReport(ctx context.Context, path string, request upgradeReque
 	raw, _ := json.Marshal(report)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(client.ManagerURL, "/")+"/api/diagnosis/client/upgrade-report", bytes.NewReader(raw))
 	if err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=post_installing_req_err upgrade_id=%s err=%v", request.Upgrade.ID, err))
 		return
 	}
 	req.Header.Set("Authorization", "Bearer "+client.Token)
 	req.Header.Set("Content-Type", "application/json")
 	httpClient := &http.Client{Timeout: 3 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	if resp, err := httpClient.Do(req); err == nil {
-		resp.Body.Close()
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=post_installing_failed upgrade_id=%s err=%v", request.Upgrade.ID, err))
+		return
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=post_installing_http_err upgrade_id=%s status=%d", request.Upgrade.ID, resp.StatusCode))
 	}
 }
 

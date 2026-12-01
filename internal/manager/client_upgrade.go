@@ -2,6 +2,7 @@ package manager
 
 import (
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -106,7 +107,10 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 			continue
 		}
 		delete(selected, rt.ID)
-		skip := func(message string) { results = append(results, result{rt.ID, "skipped", message}) }
+		skip := func(message string) {
+			results = append(results, result{rt.ID, "skipped", message})
+			log.Printf("[ClientUpgrade] stage=dispatch_item actor=%s runtime=%s status=skipped message=%q", u.Username, rt.ID, message)
+		}
 		if !rt.Approved {
 			skip("客户端未批准")
 			continue
@@ -140,6 +144,7 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 		}
 		if candidate.err != nil {
 			results = append(results, result{rt.ID, "failed", candidate.err.Error()})
+			log.Printf("[ClientUpgrade] stage=dispatch_item actor=%s runtime=%s status=failed message=%q", u.Username, rt.ID, candidate.err.Error())
 			continue
 		}
 
@@ -150,19 +155,77 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 			return
 		}
 		results = append(results, result{rt.ID, "queued", "等待客户端空闲后升级"})
+		log.Printf("[ClientUpgrade] stage=dispatch_queued actor=%s runtime=%s upgrade_id=%s from=%s to=%s sha256=%s", u.Username, rt.ID, rt.Upgrade.ID, rt.ClientVersion, release.Version, release.SHA256)
 		s.RecordAuditLog(r, u, "diagnosis", "upgrade_client", rt.ID, rt.Name, "分发客户端版本 "+release.Version, "success", "", 0)
 	}
 	for id := range selected {
 		results = append(results, result{id, "skipped", "客户端不存在"})
+		log.Printf("[ClientUpgrade] stage=dispatch_item actor=%s runtime=%s status=skipped message=%q", u.Username, id, "客户端不存在")
 	}
+	queuedCount, skippedCount, failedCount := 0, 0, 0
+	for _, item := range results {
+		switch item.Status {
+		case "queued":
+			queuedCount++
+		case "skipped":
+			skippedCount++
+		case "failed":
+			failedCount++
+		}
+	}
+	log.Printf("[ClientUpgrade] stage=dispatch actor=%s queued=%d skipped=%d failed=%d", u.Username, queuedCount, skippedCount, failedCount)
 	diagnosisJSON(w, 200, map[string]interface{}{"results": results})
 }
 
 // applyClientUpgradeReport accepts only reports belonging to the authenticated
 // runtime's current instruction. Terminal results cannot regress on retries.
 func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUpgradeReport) {
-	if report == nil || rt.Upgrade == nil || report.ID != rt.Upgrade.ID || (!rt.Upgrade.Active() && !(rt.Upgrade.Status == "succeeded" && report.Status == "rolled_back")) {
+	transitioned, fromStatus, rejectReason := applyClientUpgradeReportWithResult(rt, report)
+	if report == nil {
 		return
+	}
+	currentID := ""
+	currentStatus := ""
+	targetVersion := ""
+	prevVersion := ""
+	if rt != nil && rt.Upgrade != nil {
+		currentID = rt.Upgrade.ID
+		currentStatus = rt.Upgrade.Status
+		targetVersion = rt.Upgrade.Release.Version
+		prevVersion = rt.Upgrade.PreviousVersion
+	}
+	rtID := ""
+	rtVersion := ""
+	if rt != nil {
+		rtID = rt.ID
+		rtVersion = rt.ClientVersion
+	}
+	if rejectReason != "" {
+		log.Printf("[ClientUpgrade][WARN] stage=report_ignored runtime=%s upgrade_id=%s report_id=%s current_status=%s report_status=%s rt_version=%s target_version=%s prev_version=%s reason=%s",
+			rtID, currentID, report.ID, currentStatus, report.Status, rtVersion, targetVersion, prevVersion, rejectReason)
+		return
+	}
+	if transitioned {
+		log.Printf("[ClientUpgrade] stage=status_changed runtime=%s upgrade_id=%s from_status=%s to_status=%s rt_version=%s message=%q",
+			rtID, currentID, fromStatus, currentStatus, rtVersion, rt.Upgrade.Message)
+	}
+}
+
+func applyClientUpgradeReportWithResult(rt *model.DiagnosisRuntime, report *model.ClientUpgradeReport) (transitioned bool, fromStatus string, rejectReason string) {
+	if report == nil {
+		return false, "", ""
+	}
+	if rt == nil || rt.Upgrade == nil {
+		return false, "", "no_active_upgrade"
+	}
+	if report.ID != rt.Upgrade.ID {
+		return false, rt.Upgrade.Status, "upgrade_id_mismatch"
+	}
+	if !rt.Upgrade.Active() && !(rt.Upgrade.Status == "succeeded" && report.Status == "rolled_back") {
+		if rt.Upgrade.Status == report.Status {
+			return false, rt.Upgrade.Status, ""
+		}
+		return false, rt.Upgrade.Status, "terminal_state_immutable"
 	}
 	if (rt.Upgrade.Status == "queued" || rt.Upgrade.Status == "installing") && report.FromVersion != "" && len(report.FromVersion) <= 80 {
 		// The runtime may have rolled back locally after this instruction was queued.
@@ -174,29 +237,31 @@ func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUp
 	switch report.Status {
 	case "installing":
 		if rt.Upgrade.Status != "queued" {
-			return
+			return false, rt.Upgrade.Status, "installing_requires_queued"
 		}
 	case "verifying":
 		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.Release.Version) {
-			return
+			return false, rt.Upgrade.Status, "verifying_version_mismatch"
 		}
 	case "succeeded":
 		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.Release.Version) {
-			return
+			return false, rt.Upgrade.Status, "succeeded_version_mismatch"
 		}
 	case "rolled_back", "failed":
 		if !clientVersionsMatch(rt.ClientVersion, rt.Upgrade.PreviousVersion) {
-			return
+			return false, rt.Upgrade.Status, "rollback_or_failed_version_mismatch"
 		}
 	default:
-		return
+		return false, rt.Upgrade.Status, "unknown_report_status"
 	}
+	fromStatus = rt.Upgrade.Status
 	rt.Upgrade.Status = report.Status
 	rt.Upgrade.Message = report.Message
 	if len(rt.Upgrade.Message) > 2000 {
 		rt.Upgrade.Message = rt.Upgrade.Message[:2000]
 	}
 	rt.Upgrade.UpdatedAt = time.Now().UTC()
+	return true, fromStatus, ""
 }
 
 func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime, parts []string) {
@@ -205,10 +270,32 @@ func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if len(parts) != 2 || rt.Upgrade == nil || !rt.Upgrade.Active() || parts[1] != rt.Upgrade.ID {
+		reason := "invalid_request"
+		if len(parts) != 2 {
+			reason = "invalid_path"
+		} else if rt.Upgrade == nil {
+			reason = "no_upgrade"
+		} else if !rt.Upgrade.Active() {
+			reason = "upgrade_not_active:" + rt.Upgrade.Status
+		} else if parts[1] != rt.Upgrade.ID {
+			reason = "upgrade_id_mismatch"
+		}
+		requestedID := ""
+		if len(parts) >= 2 {
+			requestedID = parts[1]
+		}
+		log.Printf("[ClientUpgrade][WARN] stage=package_rejected runtime=%s requested_id=%s reason=%s", rt.ID, requestedID, reason)
 		http.NotFound(w, r)
 		return
 	}
 	file := filepath.Join(s.getPrimaryClientPackagesDir(), "upgrades", rt.Upgrade.Release.SHA256)
+	fi, statErr := os.Stat(file)
+	if statErr != nil {
+		log.Printf("[ClientUpgrade][WARN] stage=package_missing runtime=%s upgrade_id=%s sha256=%s err=%v", rt.ID, rt.Upgrade.ID, rt.Upgrade.Release.SHA256, statErr)
+		http.NotFound(w, r)
+		return
+	}
+	log.Printf("[ClientUpgrade] stage=package_served runtime=%s upgrade_id=%s version=%s sha256=%s size=%d", rt.ID, rt.Upgrade.ID, rt.Upgrade.Release.Version, rt.Upgrade.Release.SHA256, fi.Size())
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, file)
 }
