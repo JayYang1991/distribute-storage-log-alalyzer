@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 )
 
 type rotatingLog struct {
@@ -58,5 +59,17 @@ func (l *rotatingLog) Write(p []byte) (int, error) {
 	n, err := l.file.Write(p)
 	l.size += int64(n)
 	return n, err
+}
+
+func appendUpgradeAuditLog(dir, message string) {
+	if dir == "" || message == "" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(dir, "agent-cli.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = fmt.Fprintf(f, "[%s] %s\n", time.Now().UTC().Format("2006-01-02T15:04:05Z"), message)
 }
 func (l *rotatingLog) Close() error { l.mu.Lock(); defer l.mu.Unlock(); return l.file.Close() }

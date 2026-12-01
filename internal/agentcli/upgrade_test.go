@@ -373,3 +373,15 @@ func TestUpgradeDeadlineHeadroom(t *testing.T) {
 		t.Fatalf("expected upgradeDeadline (%v) to allow >=120s startup/AV/discover headroom beyond observation (%v)", upgradeDeadline, upgradeObservation)
 	}
 }
+
+func TestAppendUpgradeAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	appendUpgradeAuditLog(dir, "[UpgradeSupervisor] decision=rolled_back reason=\"test\"")
+	data, err := os.ReadFile(filepath.Join(dir, "agent-cli.log"))
+	if err != nil {
+		t.Fatalf("read agent-cli.log failed: %v", err)
+	}
+	if !strings.Contains(string(data), "[UpgradeSupervisor] decision=rolled_back") {
+		t.Fatalf("expected audit log line in agent-cli.log, got %q", string(data))
+	}
+}

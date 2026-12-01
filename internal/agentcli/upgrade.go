@@ -144,6 +144,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 		if state.Previous == "" {
 			return errors.New("rollback executable unavailable")
 		}
+		appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=rolled_back reason=%q", reason))
 		state.Active = state.Previous
 		state.Previous = ""
 		state.Trial = false
@@ -250,6 +251,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 								ticker.Stop()
 								return e
 							}
+							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded elapsed=%s", time.Since(started).Round(time.Second)))
 						}
 					} else {
 						healthySince = time.Time{}

@@ -313,6 +313,12 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	}
 	if supervised {
 		status.SupervisorPID = os.Getppid()
+		trialID := os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID")
+		var lastTrialLogAt time.Time
+		var lastTrialApproved *bool
+		if trialID != "" {
+			client.Logger.Printf("[UpgradeTrial] worker started (trial_id=%s, pid=%d, version=%s, listen=%s)", trialID, os.Getpid(), version, address.Address)
+		}
 		client.OnRegistered = func(rt model.DiagnosisRuntime) {
 			if rt.Approved {
 				mu.Lock()
@@ -320,8 +326,22 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 				status.Agents = rt.Agents
 				mu.Unlock()
 			}
+			if trialID != "" {
+				now := time.Now()
+				avail := 0
+				for _, a := range rt.Agents {
+					if a.Available || a.APIForward {
+						avail++
+					}
+				}
+				if lastTrialApproved == nil || *lastTrialApproved != rt.Approved || now.Sub(lastTrialLogAt) >= 15*time.Second {
+					approved := rt.Approved
+					lastTrialApproved = &approved
+					lastTrialLogAt = now
+					client.Logger.Printf("[UpgradeTrial] registration heartbeat (trial_id=%s, approved=%t, agents=%d/%d)", trialID, rt.Approved, avail, len(rt.Agents))
+				}
+			}
 		}
-		trialID := os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID")
 		var cachedReport *model.ClientUpgradeReport
 		if trialID != "" {
 			cachedReport = &model.ClientUpgradeReport{ID: trialID, Status: "verifying"}
@@ -447,6 +467,9 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	mu.Lock()
 	explicitStop := stoppedByControl
 	mu.Unlock()
+	if supervised && os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID") != "" {
+		client.Logger.Printf("[UpgradeTrial] worker exiting (trial_id=%s, explicit_stop=%t, err=%v)", os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID"), explicitStop, err)
+	}
 	if supervised && explicitStop {
 		return ErrDaemonStopped
 	}
