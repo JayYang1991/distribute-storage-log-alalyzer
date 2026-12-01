@@ -561,7 +561,13 @@ func postInstallingReport(ctx context.Context, dir, path string, request upgrade
 		return
 	}
 	client := cfg.Client(path, "")
-	report := model.ClientUpgradeReport{ID: request.Upgrade.ID, FromVersion: request.Upgrade.PreviousVersion, Status: "installing", Message: "正在下载并校验升级包"}
+	report := model.ClientUpgradeReport{
+		ID:          request.Upgrade.ID,
+		FromVersion: request.Upgrade.PreviousVersion,
+		Status:      "installing",
+		Message:     "正在下载并校验升级包",
+		LogTail:     readUpgradeLogTail(dir, 80, 16*1024),
+	}
 	raw, _ := json.Marshal(report)
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimRight(client.ManagerURL, "/")+"/api/diagnosis/client/upgrade-report", bytes.NewReader(raw))
 	if err != nil {

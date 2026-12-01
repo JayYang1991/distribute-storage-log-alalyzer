@@ -495,3 +495,29 @@ func TestUpgradeHealthFailureAndProbeDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestReadUpgradeLogTailBounds(t *testing.T) {
+	dir := t.TempDir()
+	if empty := readUpgradeLogTail(dir, 50, 4096); empty != "" {
+		t.Fatalf("expected empty tail when upgrade.log missing, got %q", empty)
+	}
+
+	var lines []string
+	for i := 1; i <= 120; i++ {
+		lines = append(lines, fmt.Sprintf("[2026-12-01T00:00:00Z] line-%03d %s", i, strings.Repeat("x", 40)))
+	}
+	if err := os.WriteFile(filepath.Join(dir, "upgrade.log"), []byte(strings.Join(lines, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tailLines := readUpgradeLogTail(dir, 10, 64*1024)
+	gotLines := strings.Split(tailLines, "\n")
+	if len(gotLines) != 10 || !strings.Contains(gotLines[0], "line-111") || !strings.Contains(gotLines[9], "line-120") {
+		t.Fatalf("unexpected 10-line tail: len=%d first=%q last=%q", len(gotLines), gotLines[0], gotLines[len(gotLines)-1])
+	}
+
+	tailBytes := readUpgradeLogTail(dir, 100, 300)
+	if len(tailBytes) > 300 || !strings.Contains(tailBytes, "line-120") {
+		t.Fatalf("expected bounded byte tail ending at line-120, len=%d tail=%q", len(tailBytes), tailBytes)
+	}
+}

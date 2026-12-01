@@ -2,8 +2,10 @@ package agentcli
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -111,6 +113,56 @@ func appendUpgradeLog(dir, message string) {
 	}
 	defer f.Close()
 	_, _ = f.WriteString(line)
+}
+
+func readUpgradeLogTail(dir string, maxLines, maxBytes int) string {
+	if dir == "" {
+		return ""
+	}
+	if maxLines <= 0 {
+		maxLines = 80
+	}
+	if maxBytes <= 0 {
+		maxBytes = 16 * 1024
+	}
+	upgradeLogMu.Lock()
+	defer upgradeLogMu.Unlock()
+
+	f, err := os.Open(filepath.Join(dir, "upgrade.log"))
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+
+	st, err := f.Stat()
+	if err != nil || st.Size() == 0 {
+		return ""
+	}
+	size := st.Size()
+	start := int64(0)
+	truncatedBytes := false
+	if size > int64(maxBytes) {
+		start = size - int64(maxBytes)
+		truncatedBytes = true
+		if _, err := f.Seek(start, io.SeekStart); err != nil {
+			return ""
+		}
+	}
+	data, err := io.ReadAll(io.LimitReader(f, int64(maxBytes)))
+	if err != nil || len(data) == 0 {
+		return ""
+	}
+	text := strings.TrimRight(string(data), "\r\n")
+	if truncatedBytes {
+		if idx := strings.IndexByte(text, '\n'); idx >= 0 && idx+1 < len(text) {
+			text = text[idx+1:]
+		}
+	}
+	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	if len(lines) > maxLines {
+		lines = lines[len(lines)-maxLines:]
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (l *rotatingLog) Close() error { l.mu.Lock(); defer l.mu.Unlock(); return l.file.Close() }

@@ -111,7 +111,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		}
 		storageGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "storage" && r.Method == http.MethodGet
 		executorGet := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "executors" && r.Method == http.MethodGet
-		readOnly := (len(parts) == 1 || storageGet || executorGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		upgradeLogsGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "upgrade-logs" && r.Method == http.MethodGet
+		readOnly := (len(parts) == 1 || storageGet || executorGet || upgradeLogsGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
 		upgrade := parts[0] == "runtimes" && len(parts) > 1 && parts[1] == "upgrade"
 		if (!readOnly && !u.HasPermission(permission)) || (upgrade && u.Role != "admin") {
 			http.Error(w, "无此配置的变更权限", http.StatusForbidden)
@@ -545,6 +546,10 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 	}
 	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "clean" && r.Method == http.MethodPost {
 		s.handleRuntimeStorageClean(w, r, parts[1], u)
+		return
+	}
+	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "upgrade-logs" && r.Method == http.MethodGet {
+		s.handleRuntimeUpgradeLogsGet(w, r, parts[1], u)
 		return
 	}
 	if len(parts) == 4 && parts[0] == "runtimes" && parts[2] == "executors" {

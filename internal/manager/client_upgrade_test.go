@@ -8,6 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -295,5 +297,96 @@ func TestApplyClientUpgradeReportLogsRejectionsAndTransitions(t *testing.T) {
 		if !strings.Contains(logged, want) {
 			t.Fatalf("expected log substring %q, got:\n%s", want, logged)
 		}
+	}
+}
+
+func TestRuntimeUpgradeLogsAPIAndClientLogTail(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	s.sessions.Store("viewer-token", "viewer")
+	_ = s.store.SaveUser(&model.User{Username: "viewer", Role: model.RoleUser, Status: "active"})
+
+	upgradePackageFixture(t, s, "v2")
+	fixture := seedLegacyRuntime(t, s, "node-logs")
+	rt := fixture.Runtime
+	rt.Approved = true
+	rt.AutoUpgrade = true
+	rt.Platform = "linux/amd64"
+	rt.ClientVersion = "v1"
+	rt.LastSeen = time.Now().UTC()
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dispatch upgrade as admin.
+	w := diagnosisRequest(s, "POST", "runtimes/upgrade", "admin-token", map[string]interface{}{"runtime_ids": []string{rt.ID}})
+	if w.Code != 200 {
+		t.Fatalf("dispatch failed: %d %s", w.Code, w.Body.String())
+	}
+	savedRt, err := s.store.GetDiagnosisRuntime(rt.ID)
+	if err != nil || savedRt.Upgrade == nil {
+		t.Fatalf("missing upgrade after dispatch: %+v %v", savedRt.Upgrade, err)
+	}
+	upID := savedRt.Upgrade.ID
+
+	// 2. Client downloads upgrade package -> recorded as package_served event.
+	pkgReq := httptest.NewRequest(http.MethodGet, "/api/diagnosis/client/upgrade-package/"+upID, nil)
+	pkgReq.Header.Set("Authorization", "Bearer "+fixture.Token)
+	pkgW := httptest.NewRecorder()
+	s.Handler().ServeHTTP(pkgW, pkgReq)
+	if pkgW.Code != 200 {
+		t.Fatalf("package download failed: %d", pkgW.Code)
+	}
+
+	// 3. Client reports installing + upgrade.log tail, then stale mismatch, then verifying & succeeded.
+	w = diagnosisRequest(s, "POST", "client/upgrade-report", fixture.Token, model.ClientUpgradeReport{
+		ID:          upID,
+		FromVersion: "v1",
+		Status:      "installing",
+		Message:     "正在下载并校验升级包",
+		LogTail:     "[2026-12-01T07:00:00Z] [UpgradeSupervisor] stage=download_complete bytes=248",
+	})
+	if w.Code != 200 {
+		t.Fatalf("installing report failed: %d", w.Code)
+	}
+	w = diagnosisRequest(s, "POST", "client/register", fixture.Token, map[string]interface{}{
+		"client_version": "v2",
+		"platform":       "linux/amd64",
+		"auto_upgrade":   true,
+		"agents":         []model.DiagnosisCapability{},
+		"upgrade_report": model.ClientUpgradeReport{
+			ID:          upID,
+			FromVersion: "v1",
+			Status:      "succeeded",
+			Message:     "新版已通过健康检查",
+			LogTail:     "[2026-12-01T07:00:00Z] [UpgradeSupervisor] stage=download_complete bytes=248\n[2026-12-01T07:01:05Z] [UpgradeSupervisor] decision=succeeded elapsed=60s",
+		},
+	})
+	if w.Code != 200 {
+		t.Fatalf("register failed: %d", w.Code)
+	}
+
+	// 4. Viewer can read GET /api/diagnosis/runtimes/{id}/upgrade-logs.
+	viewerW := diagnosisRequest(s, "GET", "runtimes/"+rt.ID+"/upgrade-logs", "viewer-token", nil)
+	if viewerW.Code != 200 {
+		t.Fatalf("viewer GET upgrade-logs failed: %d %s", viewerW.Code, viewerW.Body.String())
+	}
+	var logsResp struct {
+		ID            string                     `json:"id"`
+		ClientVersion string                     `json:"client_version"`
+		Events        []model.ClientUpgradeEvent `json:"events"`
+		ClientLogTail string                     `json:"client_log_tail"`
+		Upgrade       *model.ClientUpgrade       `json:"upgrade"`
+	}
+	if err := json.Unmarshal(viewerW.Body.Bytes(), &logsResp); err != nil {
+		t.Fatal(err)
+	}
+	if logsResp.Upgrade == nil || logsResp.Upgrade.Status != "succeeded" {
+		t.Fatalf("expected succeeded upgrade state, got %+v", logsResp.Upgrade)
+	}
+	if len(logsResp.Events) < 4 {
+		t.Fatalf("expected at least 4 timeline events (dispatch, package_served, installing, succeeded), got %d: %+v", len(logsResp.Events), logsResp.Events)
+	}
+	if !strings.Contains(logsResp.ClientLogTail, "decision=succeeded") {
+		t.Fatalf("expected client upgrade.log tail preserved, got %q", logsResp.ClientLogTail)
 	}
 }

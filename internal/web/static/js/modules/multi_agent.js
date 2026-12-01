@@ -8099,6 +8099,12 @@
         execBtn.title = "查看该执行环境上已注册执行器的运行配置";
         actions.append(execBtn);
 
+        const upgradeLogBtn = button("📜 升级日志", () => this.openRuntimeUpgradeLogsModal(runtime.id));
+        upgradeLogBtn.className = "btn btn-secondary btn-xs";
+        upgradeLogBtn.style.cssText = "font-size: 11px; padding: 2px 6px; margin-right: 4px;";
+        upgradeLogBtn.title = "查看客户端全链路升级状态时间线与宿主机 state/upgrade.log";
+        actions.append(upgradeLogBtn);
+
         if (isAdmin) {
           const tagBtn = button("🏷️ 分组/标签", () => this.openRuntimeGroupModal(runtime.id));
           tagBtn.className = "btn btn-secondary btn-xs";
@@ -9883,6 +9889,228 @@
         previewBtn.className = "btn btn-primary btn-sm";
         submitRow.append(previewBtn);
         body.append(submitRow);
+      }
+    },
+
+    openRuntimeUpgradeLogsModal(runtimeID) {
+      this._currentUpgradeLogsRuntimeID = runtimeID;
+      this._currentUpgradeLogsData = null;
+      if (this._upgradeLogsPollTimer) {
+        clearTimeout(this._upgradeLogsPollTimer);
+        this._upgradeLogsPollTimer = null;
+      }
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+      const nodeBadge = el("runtime-upgrade-logs-node-badge");
+      if (nodeBadge) {
+        nodeBadge.textContent = runtime ? (runtime.name || runtime.id) : runtimeID;
+      }
+      const filterInput = el("runtime-upgrade-logs-filter");
+      if (filterInput) filterInput.value = "";
+      const statusMsg = el("runtime-upgrade-logs-status-msg");
+      if (statusMsg) statusMsg.textContent = "正在加载执行器升级日志...";
+      if (runtime) {
+        this.renderRuntimeUpgradeLogsData({
+          id: runtime.id,
+          name: runtime.name,
+          online: runtime.online,
+          client_version: runtime.client_version,
+          latest_client_version: runtime.latest_client_version,
+          upgrade: runtime.upgrade || null,
+          events: runtime.upgrade?.events || [],
+          client_log_tail: runtime.upgrade?.client_log_tail || ""
+        });
+      }
+      if (typeof this.openModal === "function") {
+        this.openModal("modal-runtime-upgrade-logs");
+      } else {
+        const modal = el("modal-runtime-upgrade-logs");
+        if (modal) { modal.style.display = "flex"; modal.hidden = false; }
+      }
+      if (typeof this.multiAgentRequest === "function") {
+        return this.refreshRuntimeUpgradeLogsModal();
+      }
+      return null;
+    },
+
+    closeRuntimeUpgradeLogsModal() {
+      this._currentUpgradeLogsRuntimeID = null;
+      if (this._upgradeLogsPollTimer) {
+        clearTimeout(this._upgradeLogsPollTimer);
+        this._upgradeLogsPollTimer = null;
+      }
+      if (typeof this.closeModal === "function") {
+        this.closeModal("modal-runtime-upgrade-logs");
+      } else {
+        const modal = el("modal-runtime-upgrade-logs");
+        if (modal) { modal.style.display = "none"; modal.hidden = true; }
+      }
+    },
+
+    async refreshRuntimeUpgradeLogsModal() {
+      const runtimeID = this._currentUpgradeLogsRuntimeID;
+      if (!runtimeID || typeof this.multiAgentRequest !== "function") return;
+      if (this._upgradeLogsPollTimer) {
+        clearTimeout(this._upgradeLogsPollTimer);
+        this._upgradeLogsPollTimer = null;
+      }
+      const statusMsg = el("runtime-upgrade-logs-status-msg");
+      try {
+        const data = await this.multiAgentRequest(`runtimes/${encodeURIComponent(runtimeID)}/upgrade-logs`, "GET");
+        if (this._currentUpgradeLogsRuntimeID !== runtimeID) return;
+        this._currentUpgradeLogsData = data;
+        this.renderRuntimeUpgradeLogsData(data);
+        const upStatus = data?.upgrade?.status || "";
+        const isActive = upStatus === "queued" || upStatus === "installing" || upStatus === "verifying";
+        if (statusMsg) {
+          statusMsg.style.color = "var(--text-dim)";
+          statusMsg.textContent = isActive
+            ? `升级进行中 (${upStatus}) · 最后更新 ${new Date().toLocaleTimeString()}`
+            : `已加载最新记录 · ${new Date().toLocaleTimeString()}`;
+        }
+        const autoRefresh = el("runtime-upgrade-logs-autorefresh");
+        if (isActive && (!autoRefresh || autoRefresh.checked !== false)) {
+          this._upgradeLogsPollTimer = setTimeout(() => this.refreshRuntimeUpgradeLogsModal(), 3000);
+        }
+      } catch (err) {
+        if (statusMsg) {
+          statusMsg.style.color = "var(--danger, #ef4444)";
+          statusMsg.textContent = `获取升级日志失败: ${err.message}`;
+        }
+      }
+    },
+
+    renderRuntimeUpgradeLogsData(data) {
+      const payload = data || this._currentUpgradeLogsData;
+      if (!payload) return;
+      this._currentUpgradeLogsData = payload;
+
+      const states = {
+        queued: "等待客户端空闲",
+        installing: "下载与校验中",
+        verifying: "新版健康检查中",
+        succeeded: "升级成功",
+        failed: "升级失败，保留原版本",
+        rolled_back: "异常，已自动回滚"
+      };
+      const up = payload.upgrade || null;
+      const statusBadge = el("runtime-upgrade-logs-status-badge");
+      if (statusBadge) {
+        if (up) {
+          statusBadge.textContent = states[up.status] || up.status;
+          if (up.status === "succeeded") statusBadge.className = "badge badge-success";
+          else if (up.status === "failed" || up.status === "rolled_back") statusBadge.className = "badge badge-danger";
+          else statusBadge.className = "badge badge-warning";
+        } else {
+          statusBadge.textContent = "暂无升级记录";
+          statusBadge.className = "badge badge-secondary";
+        }
+      }
+
+      const summaryEl = el("runtime-upgrade-logs-summary");
+      if (summaryEl) {
+        summaryEl.replaceChildren();
+        const grid = document.createElement("div");
+        grid.className = "ma-drawer-kv-grid";
+        const fromVer = up?.previous_version || payload.client_version || "—";
+        const toVer = up?.release?.version || payload.latest_client_version || "—";
+        grid.append(
+          this._makeDrawerKV("当前运行版本", payload.client_version || "未上报"),
+          this._makeDrawerKV("服务器目标版本", payload.latest_client_version || "未发布"),
+          this._makeDrawerKV("升级任务 ID", up?.id || "—"),
+          this._makeDrawerKV("版本流转", up ? `${fromVer} -> ${toVer}` : "暂无升级任务"),
+          this._makeDrawerKV("下发时间", up?.requested_at ? new Date(up.requested_at).toLocaleString() : "—"),
+          this._makeDrawerKV("最新说明", up?.message || "—")
+        );
+        summaryEl.append(grid);
+      }
+
+      const kw = (el("runtime-upgrade-logs-filter")?.value || "").trim().toLowerCase();
+
+      const eventsEl = el("runtime-upgrade-logs-events");
+      if (eventsEl) {
+        eventsEl.replaceChildren();
+        const events = Array.isArray(payload.events) ? payload.events : (Array.isArray(up?.events) ? up.events : []);
+        const filteredEvents = kw
+          ? events.filter(ev => `${ev.source || ""} ${ev.stage || ""} ${ev.level || ""} ${ev.message || ""}`.toLowerCase().includes(kw))
+          : events;
+        if (!filteredEvents.length) {
+          const emptyEv = document.createElement("div");
+          emptyEv.style.cssText = "color: var(--text-dim); font-size: 12px;";
+          emptyEv.textContent = events.length ? "没有匹配当前过滤条件的事件。" : "暂无升级时间线事件（客户端下载、安装或上报后将自动记录）。";
+          eventsEl.append(emptyEv);
+        } else {
+          filteredEvents.forEach(ev => {
+            const row = document.createElement("div");
+            row.className = "ma-upgrade-event-row";
+            const meta = document.createElement("div");
+            meta.className = "ma-upgrade-event-meta";
+            const ts = ev.at ? new Date(ev.at).toLocaleString() : "";
+            const lvl = String(ev.level || "info").toLowerCase();
+            const lvlTag = document.createElement("span");
+            lvlTag.className = "ma-upgrade-event-level is-" + lvl;
+            lvlTag.textContent = lvl.toUpperCase();
+            const stageTag = document.createElement("span");
+            stageTag.className = "ma-drawer-arg-pill";
+            stageTag.textContent = `${ev.source || "system"}/${ev.stage || "event"}`;
+            const timeSpan = document.createElement("span");
+            timeSpan.style.cssText = "font-size: 11px; color: var(--text-dim); margin-left: auto;";
+            timeSpan.textContent = ts;
+            meta.append(lvlTag, stageTag, timeSpan);
+            const msg = document.createElement("div");
+            msg.className = "ma-upgrade-event-msg";
+            msg.textContent = ev.message || "";
+            row.append(meta, msg);
+            eventsEl.append(row);
+          });
+        }
+      }
+
+      const tailEl = el("runtime-upgrade-logs-tail");
+      if (tailEl) {
+        const rawTail = payload.client_log_tail || up?.client_log_tail || "";
+        if (!rawTail) {
+          tailEl.textContent = "暂无客户端宿主机 upgrade.log 片段（旧版客户端未携带 log_tail 或尚未进入升级流程）。";
+        } else if (!kw) {
+          tailEl.textContent = rawTail;
+        } else {
+          const matched = rawTail.split("\n").filter(line => line.toLowerCase().includes(kw));
+          tailEl.textContent = matched.length ? matched.join("\n") : `没有匹配 "${kw}" 的客户端日志行。`;
+        }
+      }
+    },
+
+    async copyRuntimeUpgradeLogs() {
+      const payload = this._currentUpgradeLogsData;
+      if (!payload) return;
+      const events = Array.isArray(payload.events) ? payload.events : (Array.isArray(payload.upgrade?.events) ? payload.upgrade.events : []);
+      const lines = [
+        `Runtime: ${payload.name || payload.id} (${payload.id})`,
+        `Version: ${payload.client_version || ""} -> ${payload.upgrade?.release?.version || payload.latest_client_version || ""}`,
+        `UpgradeID: ${payload.upgrade?.id || "-"} | Status: ${payload.upgrade?.status || "none"}`,
+        "--- Manager Timeline Events ---",
+        ...events.map(ev => `[${ev.at || ""}] [${ev.level || "info"}] ${ev.source || ""}/${ev.stage || ""}: ${ev.message || ""}`),
+        "--- Client state/upgrade.log ---",
+        payload.client_log_tail || payload.upgrade?.client_log_tail || "(empty)"
+      ];
+      const combined = lines.join("\n");
+      const statusMsg = el("runtime-upgrade-logs-status-msg");
+      try {
+        const nav = (typeof window !== "undefined" && window.navigator) || null;
+        if (nav && nav.clipboard && nav.clipboard.writeText) {
+          await nav.clipboard.writeText(combined);
+        } else {
+          const ta = document.createElement("textarea");
+          ta.value = combined;
+          ta.style.position = "fixed";
+          ta.style.opacity = "0";
+          document.body.appendChild(ta);
+          ta.select();
+          document.execCommand("copy");
+          document.body.removeChild(ta);
+        }
+        if (statusMsg) statusMsg.textContent = "已复制完整升级日志到剪贴板。";
+      } catch (err) {
+        if (statusMsg) statusMsg.textContent = "复制失败: " + err.message;
       }
     }
   });

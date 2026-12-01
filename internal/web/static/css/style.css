@@ -8869,6 +8869,71 @@ th.sortable-th.sorted-desc .sort-indicator {
   align-items: center;
 }
 
+.ma-upgrade-log-events {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.ma-upgrade-event-row {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 7px 10px;
+  background: rgba(255, 255, 255, 0.02);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ma-upgrade-event-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ma-upgrade-event-level {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(59, 130, 246, 0.16);
+  color: #60a5fa;
+}
+
+.ma-upgrade-event-level.is-warn {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.ma-upgrade-event-level.is-error {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.ma-upgrade-event-msg {
+  font-size: 12px;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+
+.ma-upgrade-log-terminal {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: rgba(0, 0, 0, 0.35);
+  font-size: 11.5px;
+  line-height: 1.45;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
 /* ========================================================
    AI 小队协调工作台 P0+P1 紧凑 App Shell、底部协同条与右侧上下文抽屉
    ======================================================== */

@@ -14,6 +14,44 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
+const (
+	maxClientUpgradeEvents = 100
+	maxClientLogTailBytes  = 24 * 1024
+)
+
+func appendClientUpgradeEvent(up *model.ClientUpgrade, source, stage, level, message string) {
+	if up == nil {
+		return
+	}
+	msg := strings.TrimSpace(message)
+	if len(msg) > 1000 {
+		msg = msg[:997] + "..."
+	}
+	evt := model.ClientUpgradeEvent{
+		At:      time.Now().UTC(),
+		Source:  source,
+		Stage:   stage,
+		Level:   level,
+		Message: msg,
+	}
+	up.Events = append(up.Events, evt)
+	if len(up.Events) > maxClientUpgradeEvents {
+		up.Events = append([]model.ClientUpgradeEvent(nil), up.Events[len(up.Events)-maxClientUpgradeEvents:]...)
+	}
+}
+
+func trimClientLogTail(raw string) string {
+	trimmed := strings.TrimRight(raw, "\r\n")
+	if len(trimmed) > maxClientLogTailBytes {
+		cut := trimmed[len(trimmed)-maxClientLogTailBytes:]
+		if idx := strings.IndexByte(cut, '\n'); idx >= 0 && idx+1 < len(cut) {
+			cut = cut[idx+1:]
+		}
+		return cut
+	}
+	return trimmed
+}
+
 // normalizeClientVersion strips whitespace and optional leading 'v' for canonical comparison.
 func normalizeClientVersion(v string) string {
 	return strings.TrimPrefix(strings.TrimSpace(v), "v")
@@ -150,6 +188,7 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 
 		now := time.Now().UTC()
 		rt.Upgrade = &model.ClientUpgrade{ID: diagnosis.ID("upgrade-"), Release: release, PreviousVersion: rt.ClientVersion, Status: "queued", RequestedAt: now, UpdatedAt: now}
+		appendClientUpgradeEvent(rt.Upgrade, "manager", "dispatch_queued", "info", fmt.Sprintf("管理员 %s 下发升级指令：%s -> %s (sha256=%s)", u.Username, rt.ClientVersion, release.Version, release.SHA256))
 		if err = s.store.SaveDiagnosisRuntime(rt); err != nil {
 			diagnosisError(w, err)
 			return
@@ -180,6 +219,9 @@ func (s *Server) handleClientUpgradeDispatch(w http.ResponseWriter, r *http.Requ
 // applyClientUpgradeReport accepts only reports belonging to the authenticated
 // runtime's current instruction. Terminal results cannot regress on retries.
 func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUpgradeReport) {
+	if report != nil && rt != nil && rt.Upgrade != nil && report.ID == rt.Upgrade.ID && strings.TrimSpace(report.LogTail) != "" {
+		rt.Upgrade.ClientLogTail = trimClientLogTail(report.LogTail)
+	}
 	transitioned, fromStatus, rejectReason := applyClientUpgradeReportWithResult(rt, report)
 	if report == nil {
 		return
@@ -203,11 +245,23 @@ func applyClientUpgradeReport(rt *model.DiagnosisRuntime, report *model.ClientUp
 	if rejectReason != "" {
 		log.Printf("[ClientUpgrade][WARN] stage=report_ignored runtime=%s upgrade_id=%s report_id=%s current_status=%s report_status=%s rt_version=%s target_version=%s prev_version=%s reason=%s",
 			rtID, currentID, report.ID, currentStatus, report.Status, rtVersion, targetVersion, prevVersion, rejectReason)
+		if rt != nil && rt.Upgrade != nil {
+			appendClientUpgradeEvent(rt.Upgrade, "manager", "report_ignored", "warn", fmt.Sprintf("忽略客户端状态上报 (%s -> %s, report_id=%s, version=%s): %s", currentStatus, report.Status, report.ID, rtVersion, rejectReason))
+		}
 		return
 	}
 	if transitioned {
 		log.Printf("[ClientUpgrade] stage=status_changed runtime=%s upgrade_id=%s from_status=%s to_status=%s rt_version=%s message=%q",
 			rtID, currentID, fromStatus, currentStatus, rtVersion, rt.Upgrade.Message)
+		lvl := "info"
+		if currentStatus == "failed" || currentStatus == "rolled_back" {
+			lvl = "error"
+		}
+		detail := fmt.Sprintf("状态变更：%s -> %s (version=%s)", fromStatus, currentStatus, rtVersion)
+		if rt.Upgrade.Message != "" {
+			detail += " · " + rt.Upgrade.Message
+		}
+		appendClientUpgradeEvent(rt.Upgrade, "client", "status_changed", lvl, detail)
 	}
 }
 
@@ -264,6 +318,18 @@ func applyClientUpgradeReportWithResult(rt *model.DiagnosisRuntime, report *mode
 	return true, fromStatus, ""
 }
 
+func (s *Server) recordPackageEvent(rtID, stage, level, msg string) {
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	latest, err := s.store.GetDiagnosisRuntime(rtID)
+	if err != nil || latest.Upgrade == nil {
+		return
+	}
+	appendClientUpgradeEvent(latest.Upgrade, "manager", stage, level, msg)
+	latest.Upgrade.UpdatedAt = time.Now().UTC()
+	_ = s.store.SaveDiagnosisRuntime(latest)
+}
+
 func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime, parts []string) {
 	if r.Method != http.MethodGet {
 		w.WriteHeader(405)
@@ -285,6 +351,7 @@ func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Reque
 			requestedID = parts[1]
 		}
 		log.Printf("[ClientUpgrade][WARN] stage=package_rejected runtime=%s requested_id=%s reason=%s", rt.ID, requestedID, reason)
+		s.recordPackageEvent(rt.ID, "package_rejected", "warn", fmt.Sprintf("拒绝下载升级包 (requested_id=%s): %s", requestedID, reason))
 		http.NotFound(w, r)
 		return
 	}
@@ -292,12 +359,51 @@ func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Reque
 	fi, statErr := os.Stat(file)
 	if statErr != nil {
 		log.Printf("[ClientUpgrade][WARN] stage=package_missing runtime=%s upgrade_id=%s sha256=%s err=%v", rt.ID, rt.Upgrade.ID, rt.Upgrade.Release.SHA256, statErr)
+		s.recordPackageEvent(rt.ID, "package_missing", "error", fmt.Sprintf("升级包文件缺失 (sha256=%s): %v", rt.Upgrade.Release.SHA256, statErr))
 		http.NotFound(w, r)
 		return
 	}
 	log.Printf("[ClientUpgrade] stage=package_served runtime=%s upgrade_id=%s version=%s sha256=%s size=%d", rt.ID, rt.Upgrade.ID, rt.Upgrade.Release.Version, rt.Upgrade.Release.SHA256, fi.Size())
+	s.recordPackageEvent(rt.ID, "package_served", "info", fmt.Sprintf("客户端开始下载升级包 %s (%d 字节, sha256=%s)", rt.Upgrade.Release.Version, fi.Size(), rt.Upgrade.Release.SHA256))
 	w.Header().Set("Content-Type", "application/octet-stream")
 	http.ServeFile(w, r, file)
+}
+
+func (s *Server) handleRuntimeUpgradeLogsGet(w http.ResponseWriter, r *http.Request, runtimeID string, u *model.User) {
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	now := time.Now().UTC()
+	rt.Online = !rt.LastSeen.IsZero() && now.Sub(rt.LastSeen) <= 90*time.Second
+	rts := []model.DiagnosisRuntime{rt}
+	s.decorateClientVersions(rts)
+	rt = rts[0]
+
+	var events []model.ClientUpgradeEvent
+	clientLogTail := ""
+	if rt.Upgrade != nil {
+		events = rt.Upgrade.Events
+		clientLogTail = rt.Upgrade.ClientLogTail
+	}
+
+	diagnosisJSON(w, 200, map[string]interface{}{
+		"id":                    rt.ID,
+		"name":                  rt.Name,
+		"online":                rt.Online,
+		"platform":              rt.Platform,
+		"auto_upgrade":          rt.AutoUpgrade,
+		"client_version":        rt.ClientVersion,
+		"latest_client_version": rt.LatestClientVersion,
+		"upgrade_available":     rt.UpgradeAvailable,
+		"upgrade":               rt.Upgrade,
+		"events":                events,
+		"client_log_tail":       clientLogTail,
+	})
 }
 
 func (s *Server) handleClientUpgradeReport(w http.ResponseWriter, r *http.Request) {

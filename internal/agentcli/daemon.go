@@ -351,7 +351,12 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 			if readUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), &report) == nil && (trialID == "" || report.ID == trialID) {
 				cachedReport = &report
 			}
-			return cachedReport
+			if cachedReport == nil {
+				return nil
+			}
+			out := *cachedReport
+			out.LogTail = readUpgradeLogTail(dir, 80, 16*1024)
+			return &out
 		}
 		client.OnUpgrade = func(ctx context.Context, upgrade *model.ClientUpgrade) error {
 			mu.Lock()

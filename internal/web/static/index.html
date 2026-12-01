@@ -4517,6 +4517,44 @@
     </div>
   </div>
 
+  <!-- 模态框: 执行器客户端升级全链路日志与时间线 -->
+  <div class="modal-overlay" id="modal-runtime-upgrade-logs" style="z-index: 10012; display: none;">
+    <div class="modal-content" style="max-width: 900px; width: 95vw; display: flex; flex-direction: column; max-height: 90vh;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span>📜 执行器升级日志</span>
+          <span id="runtime-upgrade-logs-node-badge" class="badge" style="font-size: 12px;"></span>
+          <span id="runtime-upgrade-logs-status-badge" class="badge" style="font-size: 12px;"></span>
+        </h3>
+        <button type="button" class="modal-close" aria-label="关闭执行器升级日志" onclick="app.closeRuntimeUpgradeLogsModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="overflow-y: auto; padding: 16px 20px; display: flex; flex-direction: column; gap: 14px;">
+        <div id="runtime-upgrade-logs-summary" class="ma-drawer-section"></div>
+        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+          <input type="text" id="runtime-upgrade-logs-filter" class="form-control" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;" placeholder="🔍 过滤关键词（如 stage=、upgrade_id=、reason=、error）..." oninput="app.renderRuntimeUpgradeLogsData()">
+          <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; cursor: pointer; margin: 0;">
+            <input type="checkbox" id="runtime-upgrade-logs-autorefresh" checked onchange="app.refreshRuntimeUpgradeLogsModal()">
+            <span>升级中自动刷新</span>
+          </label>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.refreshRuntimeUpgradeLogsModal()">🔄 刷新</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyRuntimeUpgradeLogs()">📋 复制日志</button>
+        </div>
+        <div id="runtime-upgrade-logs-status-msg" role="status" style="font-size: 12px; color: var(--text-dim);"></div>
+        <div class="ma-drawer-section">
+          <h4 class="ma-drawer-section-title">Manager 状态机与下发时间线</h4>
+          <div id="runtime-upgrade-logs-events" class="ma-upgrade-log-events"></div>
+        </div>
+        <div class="ma-drawer-section">
+          <h4 class="ma-drawer-section-title">客户端宿主机升级日志 (state/upgrade.log)</h4>
+          <pre id="runtime-upgrade-logs-tail" class="ma-upgrade-log-terminal"></pre>
+        </div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; padding: 12px 20px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeRuntimeUpgradeLogsModal()">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 右侧滑出抽屉: 执行器配置查看与托管编辑 -->
   <div id="ma-executor-drawer-backdrop" class="ma-executor-drawer-backdrop" style="display: none;" onclick="if (event.target === this) app.closeRuntimeExecutorDrawer()">
     <aside id="ma-executor-drawer" class="ma-executor-drawer" role="dialog" aria-modal="true" aria-labelledby="ma-executor-drawer-title">
