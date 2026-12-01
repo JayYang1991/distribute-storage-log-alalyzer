@@ -823,6 +823,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		return parseClaudeOutput(stdoutWriter.Bytes())
 	default:
 		out := strings.TrimSpace(stdoutWriter.String())
+		if unwrapped, found, err := unwrapCommandStreamResult(out); err != nil {
+			return "", err
+		} else if found {
+			out = strings.TrimSpace(unwrapped)
+		}
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 			return out, nil
 		}
@@ -849,6 +854,73 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 		return out, nil
 	}
+}
+
+func unwrapCommandStreamResult(out string) (string, bool, error) {
+	trimmed := strings.TrimSpace(out)
+	if trimmed == "" {
+		return "", false, nil
+	}
+
+	type streamResultEnvelope struct {
+		Type    string          `json:"type"`
+		Result  json.RawMessage `json:"result"`
+		IsError bool            `json:"is_error"`
+	}
+
+	var (
+		found       bool
+		lastResult  string
+		lastIsError bool
+	)
+
+	checkCandidate := func(raw string) {
+		var evt streamResultEnvelope
+		if json.Unmarshal([]byte(raw), &evt) != nil || evt.Type != "result" {
+			return
+		}
+		if evt.IsError {
+			found = true
+			lastIsError = true
+			var errStr string
+			if len(evt.Result) > 0 && json.Unmarshal(evt.Result, &errStr) == nil {
+				lastResult = errStr
+			} else {
+				lastResult = strings.TrimSpace(string(evt.Result))
+			}
+			return
+		}
+		if len(evt.Result) == 0 {
+			return
+		}
+		var resultStr string
+		if json.Unmarshal(evt.Result, &resultStr) == nil {
+			found = true
+			lastIsError = false
+			lastResult = resultStr
+		}
+	}
+
+	for _, rawLine := range strings.Split(trimmed, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" || !strings.HasPrefix(line, "{") {
+			continue
+		}
+		checkCandidate(line)
+	}
+	if !found && strings.HasPrefix(trimmed, "{") {
+		checkCandidate(trimmed)
+	}
+	if !found {
+		return "", false, nil
+	}
+	if lastIsError {
+		if lastResult == "" {
+			return "", true, fmt.Errorf("command stream returned error result")
+		}
+		return "", true, fmt.Errorf("command stream returned error result: %s", truncateUTF8(lastResult, 500))
+	}
+	return lastResult, true, nil
 }
 
 func isSupportedWindowsExecutable(ext string) bool {

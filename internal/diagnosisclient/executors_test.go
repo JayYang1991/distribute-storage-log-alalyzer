@@ -478,6 +478,40 @@ func TestWindowsBatchCommandLine(t *testing.T) {
 	}
 }
 
+func TestCommandStreamJSONResultUnwrap(t *testing.T) {
+	ndjson := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"s-1"}`,
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"working"}]}}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":"{\"result\":{\"summary\":\"healthy\",\"root_causes\":[],\"recommendations\":[]}}"}`,
+	}, "\n")
+	unwrapped, found, err := unwrapCommandStreamResult(ndjson)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if !found {
+		t.Fatal("expected stream result envelope to be detected")
+	}
+	var envelope struct {
+		Result model.DiagnosisFinding `json:"result"`
+	}
+	if err := json.Unmarshal([]byte(unwrapped), &envelope); err != nil {
+		t.Fatalf("expected unwrapped payload to decode DiagnosisFinding, got error: %v (raw=%s)", err, unwrapped)
+	}
+	if envelope.Result.Summary != "healthy" {
+		t.Fatalf("unexpected summary: %q", envelope.Result.Summary)
+	}
+
+	plainEnvelope := `{"result":{"summary":"direct","root_causes":[],"recommendations":[]}}`
+	if _, found, err := unwrapCommandStreamResult(plainEnvelope); err != nil || found {
+		t.Fatalf("expected direct protocol envelope not to be unwrapped, got found=%v err=%v", found, err)
+	}
+
+	errStream := `{"type":"result","subtype":"error","is_error":true,"result":"auth expired"}`
+	if _, found, err := unwrapCommandStreamResult(errStream); !found || err == nil || !strings.Contains(err.Error(), "auth expired") {
+		t.Fatalf("expected error from is_error stream result, got found=%v err=%v", found, err)
+	}
+}
+
 func TestIssueUUIDStandardRFC4122(t *testing.T) {
 	uuidRegex := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	for _, id := range []string{
