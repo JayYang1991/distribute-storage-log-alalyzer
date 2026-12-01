@@ -572,12 +572,20 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if c.UpgradeReport != nil {
 		payload["upgrade_report"] = c.UpgradeReport()
 	}
+	verifyingUpgrade := false
+	if c.UpgradeReport != nil {
+		if report := c.UpgradeReport(); report != nil && report.Status == "verifying" {
+			verifyingUpgrade = true
+		}
+	}
 	workDir := c.WorkDir
 	if workDir == "" {
 		workDir = "state"
 	}
-	if stReport, stErr := InspectStorage(workDir, c.activeInstanceIDs()); stErr == nil && stReport != nil {
-		payload["storage"] = stReport.ToRuntimeStorage()
+	if !verifyingUpgrade {
+		if stReport, stErr := InspectStorage(workDir, c.activeInstanceIDs()); stErr == nil && stReport != nil {
+			payload["storage"] = stReport.ToRuntimeStorage()
+		}
 	}
 	if c.Token == "" {
 		clientID, regKey, idErr := c.getOrGenerateRegistrationIdentity()
@@ -747,8 +755,16 @@ func (c *Client) Run(ctx context.Context) error {
 				*lastLoggedApproved = rt.Approved
 			}
 			if c.Token != "" {
-				c.reapSessions(ctx)
-				cleaner.ProcessPendingCleanups(ctx)
+				isVerifying := false
+				if c.UpgradeReport != nil {
+					if report := c.UpgradeReport(); report != nil && report.Status == "verifying" {
+						isVerifying = true
+					}
+				}
+				if !isVerifying {
+					c.reapSessions(ctx)
+					cleaner.ProcessPendingCleanups(ctx)
+				}
 				if rt.CleanRequest != nil && rt.CleanRequest.RequestID != "" {
 					if c.isCleaning.CompareAndSwap(false, true) {
 						go func(req *model.RuntimeCleanRequest) {

@@ -231,7 +231,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 						finished = true
 						continue
 					}
-					if time.Since(st.HealthyAt) <= 45*time.Second {
+					if time.Since(st.HealthyAt) <= 90*time.Second {
 						lastHealthyAt = st.HealthyAt
 						if healthySince.IsZero() {
 							healthySince = time.Now()
@@ -256,7 +256,7 @@ func runSupervised(ctx context.Context, path, version string, options supervisor
 					} else {
 						healthySince = time.Time{}
 					}
-				} else if e == nil || (!lastHealthyAt.IsZero() && time.Since(lastHealthyAt) > 45*time.Second) {
+				} else if e == nil || (!lastHealthyAt.IsZero() && time.Since(lastHealthyAt) > 90*time.Second) {
 					// Do not reset observation progress on a single transient Control() timeout/error
 					// while the last observed HealthyAt is still within the freshness window.
 					healthySince = time.Time{}
