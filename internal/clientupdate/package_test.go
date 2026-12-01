@@ -98,3 +98,79 @@ func TestInspectReleaseArchives(t *testing.T) {
 		})
 	}
 }
+
+func TestExtractManagedScriptsAllowlist(t *testing.T) {
+	dir := t.TempDir()
+
+	// Linux tar.gz with allowlisted start.sh + forbidden config.json + traversal + symlink.
+	linuxPkg := filepath.Join(dir, "linux.tar.gz")
+	f, err := os.Create(linuxPkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gz := gzip.NewWriter(f)
+	tr := tar.NewWriter(gz)
+	writeTar := func(name, content string, typ byte) {
+		h := &tar.Header{Name: name, Mode: 0755, Size: int64(len(content)), Typeflag: typ}
+		if typ == tar.TypeSymlink {
+			h.Size = 0
+			h.Linkname = "/etc/passwd"
+		}
+		if err := tr.WriteHeader(h); err != nil {
+			t.Fatal(err)
+		}
+		if typ == tar.TypeReg {
+			if _, err := tr.Write([]byte(content)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	writeTar("agent-cli-linux-amd64/start.sh", "#!/bin/sh\necho start\n", tar.TypeReg)
+	writeTar("agent-cli-linux-amd64/agent-cli.service", "[Unit]\nDescription=Agent\n", tar.TypeReg)
+	writeTar("agent-cli-linux-amd64/config.json", `{"token":"overwrite-attempt"}`, tar.TypeReg)
+	writeTar("../evil.sh", "rm -rf /", tar.TypeReg)
+	writeTar("agent-cli-linux-amd64/stop.sh", "", tar.TypeSymlink)
+	_ = tr.Close()
+	_ = gz.Close()
+	_ = f.Close()
+
+	scripts, err := ExtractManagedScripts(linuxPkg, "linux-amd64")
+	if err != nil {
+		t.Fatalf("ExtractManagedScripts failed: %v", err)
+	}
+	if len(scripts) != 2 || string(scripts["start.sh"]) == "" || string(scripts["agent-cli.service"]) == "" {
+		t.Fatalf("expected only allowlisted linux scripts, got %+v", scripts)
+	}
+	if _, forbidden := scripts["config.json"]; forbidden {
+		t.Fatal("config.json must never be extracted as managed script")
+	}
+
+	// Windows zip fixture.
+	winPkg := filepath.Join(dir, "win.zip")
+	wf, err := os.Create(winPkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(wf)
+	for name, body := range map[string]string{
+		"agent-cli-windows-amd64/start.bat":                   "@echo off\r\n",
+		"agent-cli-windows-amd64/install-windows-service.ps1": "# ps1\r\n",
+		"agent-cli-windows-amd64/config.example.json":         "{}",
+	} {
+		w, err := zw.Create(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = w.Write([]byte(body))
+	}
+	_ = zw.Close()
+	_ = wf.Close()
+
+	winScripts, err := ExtractManagedScripts(winPkg, "windows-amd64")
+	if err != nil {
+		t.Fatalf("ExtractManagedScripts windows failed: %v", err)
+	}
+	if len(winScripts) != 2 || string(winScripts["start.bat"]) != "@echo off\r\n" {
+		t.Fatalf("unexpected windows scripts: %+v", winScripts)
+	}
+}

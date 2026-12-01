@@ -121,3 +121,88 @@ func TestSupervisorWaitLockHandoff(t *testing.T) {
 	}
 	_ = second.Close()
 }
+
+func TestPromoteManagedScriptsSafeFingerprintPolicy(t *testing.T) {
+	dir := t.TempDir()
+	installDir := filepath.Join(dir, "install")
+	stateDir := filepath.Join(dir, "state")
+	versionDir := filepath.Join(stateDir, "versions", "sha-v2")
+	scriptsDir := filepath.Join(versionDir, "scripts")
+	if err := os.MkdirAll(installDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(scriptsDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Install dir currently has:
+	// - start.sh matching old baseline (unmodified -> should overwrite)
+	// - status.sh customized by user (should NOT overwrite -> write status.sh.new)
+	// - run.sh already equal to new version (unchanged)
+	// - stop.sh missing (should install cleanly)
+	oldStart := []byte("#!/bin/sh\necho start v1\n")
+	newStart := []byte("#!/bin/sh\necho start v2\n")
+	customStatus := []byte("#!/bin/sh\n# user custom proxy\nexport HTTP_PROXY=http://127.0.0.1:7890\n")
+	newStatus := []byte("#!/bin/sh\necho status v2\n")
+	newRun := []byte("#!/bin/sh\necho run v2\n")
+	newStop := []byte("#!/bin/sh\necho stop v2\n")
+
+	if err := os.WriteFile(filepath.Join(installDir, "start.sh"), oldStart, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "status.sh"), customStatus, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installDir, "run.sh"), newRun, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	oldStartHash, err := fileSHA256(filepath.Join(installDir, "start.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpgradeJSON(filepath.Join(stateDir, "managed-scripts.json"), map[string]string{
+		"start.sh":  oldStartHash,
+		"status.sh": "different-old-baseline-hash",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, content := range map[string][]byte{
+		"start.sh":  newStart,
+		"status.sh": newStatus,
+		"run.sh":    newRun,
+		"stop.sh":   newStop,
+	} {
+		if err := os.WriteFile(filepath.Join(scriptsDir, name), content, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	promoteManagedScripts(stateDir, versionDir, installDir)
+
+	// 1. start.sh was unmodified -> updated in place.
+	gotStart, _ := os.ReadFile(filepath.Join(installDir, "start.sh"))
+	if string(gotStart) != string(newStart) {
+		t.Fatalf("expected unmodified start.sh overwritten with v2, got %q", string(gotStart))
+	}
+	// 2. status.sh was customized -> original untouched + status.sh.new written.
+	gotStatus, _ := os.ReadFile(filepath.Join(installDir, "status.sh"))
+	if string(gotStatus) != string(customStatus) {
+		t.Fatalf("customized status.sh was overwritten unexpectedly: %q", string(gotStatus))
+	}
+	gotSidecar, err := os.ReadFile(filepath.Join(installDir, "status.sh.new"))
+	if err != nil || string(gotSidecar) != string(newStatus) {
+		t.Fatalf("expected status.sh.new sidecar with v2 script, got %q (%v)", string(gotSidecar), err)
+	}
+	// 3. stop.sh was missing -> installed cleanly.
+	gotStop, err := os.ReadFile(filepath.Join(installDir, "stop.sh"))
+	if err != nil || string(gotStop) != string(newStop) {
+		t.Fatalf("expected missing stop.sh created, got %q (%v)", string(gotStop), err)
+	}
+
+	logBytes, err := os.ReadFile(filepath.Join(stateDir, "upgrade.log"))
+	if err != nil || !strings.Contains(string(logBytes), "stage=promote_scripts") || !strings.Contains(string(logBytes), "status.sh.new") {
+		t.Fatalf("expected promote_scripts log with status.sh.new, got %q (%v)", string(logBytes), err)
+	}
+}

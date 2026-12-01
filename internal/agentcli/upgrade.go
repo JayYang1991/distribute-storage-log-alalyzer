@@ -307,10 +307,12 @@ supervisorLoop:
 							appendUpgradeAuditLog(dir, fmt.Sprintf("[UpgradeSupervisor] decision=succeeded %s pid=%d elapsed=%s", upgradeLogMeta(state.Request), cmd.Process.Pid, time.Since(started).Round(time.Second)))
 							pruneUpgradeVersionDirs(dir, state.Active, state.Previous, exe, maxRetainedHistoryVersions)
 							if options.enablePromote {
-								promoted, backupPath, pErr := promoteActiveBinary(dir, state.Active, exe)
+								candidateExe := state.Active
+								promoted, backupPath, pErr := promoteActiveBinary(dir, candidateExe, exe)
 								if pErr != nil {
 									appendUpgradeLog(dir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_binary_failed target=%q err=%v", exe, pErr))
 								} else if promoted {
+									promoteManagedScripts(dir, filepath.Dir(candidateExe), filepath.Dir(exe))
 									if backupPath != "" && state.Previous == exe {
 										state.Previous = backupPath
 									}
@@ -436,6 +438,33 @@ supervisorLoop:
 	}
 	return nil
 }
+func stageManagedScripts(stateDir, upgradeDir, archivePath, target, upgradeID string) {
+	scripts, err := clientupdate.ExtractManagedScripts(archivePath, target)
+	if err != nil {
+		appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=stage_scripts_failed upgrade_id=%s err=%v", upgradeID, err))
+		return
+	}
+	if len(scripts) == 0 {
+		return
+	}
+	scriptsDir := filepath.Join(upgradeDir, "scripts")
+	if err := os.MkdirAll(scriptsDir, 0700); err != nil {
+		return
+	}
+	staged := make([]string, 0, len(scripts))
+	for name, data := range scripts {
+		perm := os.FileMode(0644)
+		if strings.HasSuffix(strings.ToLower(name), ".sh") {
+			perm = 0755
+		}
+		if err := writeReaderAtomic(bytes.NewReader(data), filepath.Join(scriptsDir, name), perm); err == nil {
+			staged = append(staged, name)
+		}
+	}
+	sort.Strings(staged)
+	appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=stage_scripts_ok upgrade_id=%s scripts=%v", upgradeID, staged))
+}
+
 func stopUpgradeWorker(dir, path string, cmd *exec.Cmd, done <-chan error) {
 	pid := 0
 	if cmd != nil && cmd.Process != nil {
@@ -570,6 +599,7 @@ func prepareClientUpgrade(ctx context.Context, configPath, dir string, upgrade m
 	if err = os.Rename(binary.Name(), candidate); err != nil {
 		return "", err
 	}
+	stageManagedScripts(dir, upgradeDir, archive.Name(), target, upgrade.ID)
 	probeCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	probe := exec.CommandContext(probeCtx, candidate, "version")

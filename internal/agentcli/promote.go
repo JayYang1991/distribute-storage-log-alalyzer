@@ -1,6 +1,7 @@
 package agentcli
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -8,6 +9,8 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sort"
+	"strings"
 	"time"
 
 	bolt "go.etcd.io/bbolt"
@@ -142,4 +145,89 @@ func promoteActiveBinary(stateDir, candidateExe, installExe string) (promoted bo
 	}
 	appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_binary_ok target=%q backup=%q source=%q", absInstall, backupPath, absCand))
 	return true, backupPath, nil
+}
+
+// promoteManagedScripts updates allowlisted wrapper/service scripts in installDir
+// only when missing or matching the previously installed managed SHA256 digest.
+// User-modified scripts are never overwritten; instead, a .new sidecar file is written.
+func promoteManagedScripts(stateDir, versionDir, installDir string) {
+	if versionDir == "" || installDir == "" {
+		return
+	}
+	scriptsDir := filepath.Join(versionDir, "scripts")
+	entries, err := os.ReadDir(scriptsDir)
+	if err != nil || len(entries) == 0 {
+		return
+	}
+	if wErr := checkDirWritable(installDir); wErr != nil {
+		appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_scripts_skipped reason=install_dir_not_writable dir=%q err=%v", installDir, wErr))
+		return
+	}
+
+	fpPath := filepath.Join(stateDir, "managed-scripts.json")
+	fingerprints := map[string]string{}
+	_ = readUpgradeJSON(fpPath, &fingerprints)
+
+	var updated, sidecarNew, unchanged []string
+	failed := 0
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		stagedPath := filepath.Join(scriptsDir, name)
+		data, readErr := os.ReadFile(stagedPath)
+		if readErr != nil {
+			failed++
+			continue
+		}
+		sum := sha256.Sum256(data)
+		newHash := hex.EncodeToString(sum[:])
+
+		perm := os.FileMode(0644)
+		if strings.HasSuffix(strings.ToLower(name), ".sh") {
+			perm = 0755
+		}
+
+		targetPath := filepath.Join(installDir, name)
+		sidecarPath := targetPath + ".new"
+		curHash, curErr := fileSHA256(targetPath)
+
+		switch {
+		case os.IsNotExist(curErr):
+			if writeErr := writeReaderAtomic(bytes.NewReader(data), targetPath, perm); writeErr != nil {
+				failed++
+				continue
+			}
+			_ = os.Remove(sidecarPath)
+			fingerprints[name] = newHash
+			updated = append(updated, name)
+		case curErr == nil && curHash == newHash:
+			_ = os.Remove(sidecarPath)
+			fingerprints[name] = newHash
+			unchanged = append(unchanged, name)
+		case curErr == nil && fingerprints[name] != "" && curHash == fingerprints[name]:
+			if writeErr := writeReaderAtomic(bytes.NewReader(data), targetPath, perm); writeErr != nil {
+				failed++
+				continue
+			}
+			_ = os.Remove(sidecarPath)
+			fingerprints[name] = newHash
+			updated = append(updated, name)
+		default:
+			// Target was modified locally or baseline is unknown: preserve user's copy cleanly.
+			if writeErr := writeReaderAtomic(bytes.NewReader(data), sidecarPath, perm); writeErr != nil {
+				failed++
+				continue
+			}
+			sidecarNew = append(sidecarNew, name+".new")
+		}
+	}
+
+	_ = writeUpgradeJSON(fpPath, fingerprints)
+	sort.Strings(updated)
+	sort.Strings(sidecarNew)
+	sort.Strings(unchanged)
+	appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_scripts updated=%v sidecar_new=%v unchanged=%v failed=%d", updated, sidecarNew, unchanged, failed))
 }

@@ -174,3 +174,122 @@ func Inspect(filename, target string, dst io.Writer) (model.ClientRelease, error
 	}
 	return model.ClientRelease{Version: manifest.Version, Platform: manifest.OS + "/" + manifest.Arch, SHA256: digest, Size: size, Filename: "agent-cli-" + target + ext}, nil
 }
+
+const MaxManagedScriptSize int64 = 256 << 10
+
+func managedScriptNames(target string) map[string]bool {
+	switch {
+	case strings.HasPrefix(target, "windows-"):
+		return map[string]bool{
+			"start.bat":                     true,
+			"stop.bat":                      true,
+			"status.bat":                    true,
+			"run.bat":                       true,
+			"install-windows-service.ps1":   true,
+			"uninstall-windows-service.ps1": true,
+		}
+	case strings.HasPrefix(target, "linux-"):
+		return map[string]bool{
+			"start.sh":          true,
+			"stop.sh":           true,
+			"status.sh":         true,
+			"run.sh":            true,
+			"agent-cli.service": true,
+		}
+	default:
+		return nil
+	}
+}
+
+// ExtractManagedScripts extracts only allowlisted wrapper/service scripts from a
+// verified release archive without touching config files or unknown paths.
+func ExtractManagedScripts(filename, target string) (map[string][]byte, error) {
+	if !ValidTarget(target) {
+		return nil, errors.New("unsupported upgrade platform")
+	}
+	allowed := managedScriptNames(target)
+	if len(allowed) == 0 {
+		return nil, nil
+	}
+	prefix := "agent-cli-" + target + "/"
+	out := make(map[string][]byte)
+
+	collect := func(name string, regular bool, size int64, reader io.Reader) error {
+		name = strings.TrimPrefix(name, "./")
+		if !strings.HasPrefix(name, prefix) {
+			return nil
+		}
+		base := strings.TrimPrefix(name, prefix)
+		if strings.Contains(base, "/") || !allowed[base] {
+			return nil
+		}
+		if !regular || size < 0 || size > MaxManagedScriptSize {
+			return nil
+		}
+		if _, exists := out[base]; exists {
+			return fmt.Errorf("duplicate managed script entry: %s", base)
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, MaxManagedScriptSize+1))
+		if err != nil {
+			return err
+		}
+		if int64(len(data)) > MaxManagedScriptSize {
+			return fmt.Errorf("managed script too large: %s", base)
+		}
+		out[base] = data
+		return nil
+	}
+
+	if strings.HasPrefix(target, "windows-") {
+		z, err := zip.OpenReader(filename)
+		if err != nil {
+			return nil, err
+		}
+		defer z.Close()
+		if len(z.File) > 256 {
+			return nil, errors.New("too many archive entries")
+		}
+		for _, entry := range z.File {
+			f, err := entry.Open()
+			if err != nil {
+				return nil, err
+			}
+			err = collect(entry.Name, entry.Mode().IsRegular(), int64(entry.UncompressedSize64), f)
+			f.Close()
+			if err != nil {
+				return nil, err
+			}
+		}
+		return out, nil
+	}
+
+	f, err := os.Open(filename)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return nil, err
+	}
+	defer gz.Close()
+	tr := tar.NewReader(io.LimitReader(gz, MaxPackageSize*2))
+	count := 0
+	for {
+		header, err := tr.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, err
+		}
+		count++
+		if count > 256 {
+			return nil, errors.New("oversized archive")
+		}
+		if err = collect(header.Name, header.Typeflag == tar.TypeReg, header.Size, tr); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
