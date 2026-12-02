@@ -346,10 +346,30 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 		if trialID != "" {
 			cachedReport = &model.ClientUpgradeReport{ID: trialID, Status: "verifying"}
 		}
+		selfExe, _ := os.Executable()
+		var reconcileMu sync.Mutex
+		reconciled := false
+		tryWorkerReconcile := func() {
+			reconcileMu.Lock()
+			if reconciled {
+				reconcileMu.Unlock()
+				return
+			}
+			reconcileMu.Unlock()
+			if reconcileWorkerUpgradeState(dir, selfExe) {
+				reconcileMu.Lock()
+				reconciled = true
+				reconcileMu.Unlock()
+			}
+		}
+		go tryWorkerReconcile()
 		client.UpgradeReport = func() *model.ClientUpgradeReport {
 			var report model.ClientUpgradeReport
 			if readUpgradeJSON(filepath.Join(dir, "upgrade-report.json"), &report) == nil && (trialID == "" || report.ID == trialID) {
 				cachedReport = &report
+			}
+			if cachedReport != nil && cachedReport.Status == "succeeded" {
+				go tryWorkerReconcile()
 			}
 			if cachedReport == nil {
 				return nil

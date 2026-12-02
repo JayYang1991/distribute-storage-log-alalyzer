@@ -9,10 +9,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/model"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -230,4 +232,74 @@ func promoteManagedScripts(stateDir, versionDir, installDir string) {
 	sort.Strings(sidecarNew)
 	sort.Strings(unchanged)
 	appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeSupervisor] stage=promote_scripts updated=%v sidecar_new=%v unchanged=%v failed=%d", updated, sidecarNew, unchanged, failed))
+}
+
+func resolveWorkerInstallExe(stateDir string) string {
+	if filepath.Base(stateDir) != "state" {
+		return ""
+	}
+	exeName := "agent-cli"
+	if runtime.GOOS == "windows" {
+		exeName = "agent-cli.exe"
+	}
+	cand := filepath.Join(filepath.Dir(stateDir), exeName)
+	if info, err := os.Stat(cand); err == nil && !info.IsDir() {
+		return cand
+	}
+	return ""
+}
+
+// reconcileWorkerUpgradeState runs inside the verified worker process to:
+//  1. silently promote the verified binary and managed scripts back to the install directory
+//     when an older outer supervisor did not perform self-promotion (Option 1), and
+//  2. prune obsolete directories under state/versions (Option 2).
+//
+// It never mutates anything while upgrade-state.json or upgrade-report.json is still in trial/verifying.
+func reconcileWorkerUpgradeState(stateDir, selfExe string) bool {
+	if stateDir == "" || selfExe == "" {
+		return false
+	}
+	statePath := filepath.Join(stateDir, "upgrade-state.json")
+	var state upgradeState
+	if readUpgradeJSON(statePath, &state) != nil {
+		return false
+	}
+	if state.Trial {
+		return false
+	}
+	var report model.ClientUpgradeReport
+	if readUpgradeJSON(filepath.Join(stateDir, "upgrade-report.json"), &report) == nil && report.Status == "verifying" {
+		return false
+	}
+
+	versionsRoot := filepath.Join(stateDir, "versions")
+	if versionDirEntryName(versionsRoot, selfExe) != "" {
+		if installExe := resolveWorkerInstallExe(stateDir); installExe != "" {
+			selfHash, selfErr := fileSHA256(selfExe)
+			installHash, installErr := fileSHA256(installExe)
+			if selfErr == nil && (installErr != nil || selfHash != installHash) {
+				promoted, backupPath, pErr := promoteActiveBinary(stateDir, selfExe, installExe)
+				if pErr != nil {
+					appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeWorker] stage=worker_promote_failed target=%q err=%v", installExe, pErr))
+				} else if promoted {
+					promoteManagedScripts(stateDir, filepath.Dir(selfExe), filepath.Dir(installExe))
+					absSelf, _ := filepath.Abs(selfExe)
+					absActive, _ := filepath.Abs(state.Active)
+					if absSelf != "" && absActive == absSelf {
+						if backupPath != "" && state.Previous == installExe {
+							state.Previous = backupPath
+						}
+						state.Active = installExe
+						if wErr := writeUpgradeJSON(statePath, state); wErr != nil {
+							appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeWorker] stage=worker_promote_state_save_failed err=%v", wErr))
+						}
+					}
+					appendUpgradeLog(stateDir, fmt.Sprintf("[UpgradeWorker] stage=worker_promote_ok target=%q source=%q", installExe, selfExe))
+				}
+			}
+		}
+	}
+
+	pruneUpgradeVersionDirs(stateDir, state.Active, state.Previous, selfExe, maxRetainedHistoryVersions)
+	return true
 }

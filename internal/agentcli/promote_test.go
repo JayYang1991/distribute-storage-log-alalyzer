@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"dist-log-analyzer/internal/model"
 )
 
 func TestPromoteActiveBinaryAtomicSwapAndBackup(t *testing.T) {
@@ -204,5 +206,88 @@ func TestPromoteManagedScriptsSafeFingerprintPolicy(t *testing.T) {
 	logBytes, err := os.ReadFile(filepath.Join(stateDir, "upgrade.log"))
 	if err != nil || !strings.Contains(string(logBytes), "stage=promote_scripts") || !strings.Contains(string(logBytes), "status.sh.new") {
 		t.Fatalf("expected promote_scripts log with status.sh.new, got %q (%v)", string(logBytes), err)
+	}
+}
+
+func TestReconcileWorkerUpgradeState(t *testing.T) {
+	root := t.TempDir()
+	stateDir := filepath.Join(root, "state")
+	exeName := "agent-cli"
+	if runtime.GOOS == "windows" {
+		exeName = "agent-cli.exe"
+	}
+	installExe := filepath.Join(root, exeName)
+	v1Dir := filepath.Join(stateDir, "versions", "sha-v1")
+	v2Dir := filepath.Join(stateDir, "versions", "sha-v2")
+	v3Dir := filepath.Join(stateDir, "versions", "sha-v3")
+	for _, d := range []string{v1Dir, v2Dir, v3Dir} {
+		if err := os.MkdirAll(d, 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	v1Exe := filepath.Join(v1Dir, exeName)
+	v2Exe := filepath.Join(v2Dir, exeName)
+	v3Exe := filepath.Join(v3Dir, exeName)
+	if err := os.WriteFile(installExe, []byte("old-install-v1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v1Exe, []byte("old-v1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v2Exe, []byte("old-v2"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(v3Exe, []byte("new-v3"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	_ = os.Chtimes(v1Dir, now.Add(-3*time.Hour), now.Add(-3*time.Hour))
+	_ = os.Chtimes(v2Dir, now.Add(-2*time.Hour), now.Add(-2*time.Hour))
+	_ = os.Chtimes(v3Dir, now.Add(-1*time.Hour), now.Add(-1*time.Hour))
+
+	statePath := filepath.Join(stateDir, "upgrade-state.json")
+	if err := writeUpgradeJSON(statePath, upgradeState{Active: v3Exe, Previous: v2Exe, Trial: true}); err != nil {
+		t.Fatal(err)
+	}
+	if reconcileWorkerUpgradeState(stateDir, v3Exe) {
+		t.Fatal("expected reconcileWorkerUpgradeState to skip while trial=true")
+	}
+
+	if err := writeUpgradeJSON(statePath, upgradeState{Active: v3Exe, Previous: v2Exe, Trial: false}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeUpgradeJSON(filepath.Join(stateDir, "upgrade-report.json"), model.ClientUpgradeReport{ID: "u-3", Status: "verifying"}); err != nil {
+		t.Fatal(err)
+	}
+	if reconcileWorkerUpgradeState(stateDir, v3Exe) {
+		t.Fatal("expected reconcileWorkerUpgradeState to skip while report status=verifying")
+	}
+
+	if err := writeUpgradeJSON(filepath.Join(stateDir, "upgrade-report.json"), model.ClientUpgradeReport{ID: "u-3", Status: "succeeded"}); err != nil {
+		t.Fatal(err)
+	}
+	if !reconcileWorkerUpgradeState(stateDir, v3Exe) {
+		t.Fatal("expected reconcileWorkerUpgradeState to succeed after verification")
+	}
+
+	gotInstall, err := os.ReadFile(installExe)
+	if err != nil || string(gotInstall) != "new-v3" {
+		t.Fatalf("expected installExe promoted to new-v3, got %q (%v)", string(gotInstall), err)
+	}
+	var updatedState upgradeState
+	if err := readUpgradeJSON(statePath, &updatedState); err != nil {
+		t.Fatal(err)
+	}
+	if updatedState.Active != installExe {
+		t.Fatalf("expected upgrade-state Active=%q, got %q", installExe, updatedState.Active)
+	}
+	if _, err := os.Stat(v1Dir); !os.IsNotExist(err) {
+		t.Fatalf("expected obsolete sha-v1 dir pruned, got err=%v", err)
+	}
+	if _, err := os.Stat(v2Dir); err != nil {
+		t.Fatalf("expected latest previous sha-v2 dir retained, got err=%v", err)
+	}
+	if _, err := os.Stat(v3Dir); err != nil {
+		t.Fatalf("expected running worker sha-v3 dir pinned and retained, got err=%v", err)
 	}
 }
