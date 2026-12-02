@@ -64,6 +64,7 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 		t.Fatalf("expected worker solo task without squad/tools, got agent=%q kind=%q squad=%+v tools=%d", task.Agent.ID, task.Kind, task.Squad, len(task.Tools))
 	}
 
+	longReport := "1. Backup\n2. Verify\n## 详细执行步骤\n这是很长的报告正文第一段。\n\n这是报告末尾的关键结论：FINAL_REPORT_MARKER_END"
 	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{
 		"job_id":   job.ID,
 		"run_id":   task.Run.ID,
@@ -71,7 +72,8 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 		"result": model.DiagnosisFinding{
 			Summary:        "Checklist delivered directly",
 			Memory:         "checklist ready",
-			Report:         "1. Backup\n2. Verify",
+			Report:         longReport,
+			Verdict:        "supported",
 			WorkflowAction: "complete",
 		},
 	})
@@ -85,6 +87,12 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 	}
 	if stored.Issues[0].Status != "done" || stored.Issues[0].Phase != "delivered" {
 		t.Fatalf("expected root delivered immediately, got %+v", stored.Issues[0])
+	}
+	if stored.Issues[0].Result == nil || stored.Issues[0].Result.Report != longReport {
+		t.Fatalf("expected full solo report preserved without diagnosisReport overwrite, got %q", stored.Issues[0].Result.Report)
+	}
+	if stored.Issues[1].Result == nil || stored.Issues[1].Result.Report != longReport {
+		t.Fatalf("expected full solo stage report preserved, got %q", stored.Issues[1].Result.Report)
 	}
 
 	// Escalate completed direct task to full orchestrated squad

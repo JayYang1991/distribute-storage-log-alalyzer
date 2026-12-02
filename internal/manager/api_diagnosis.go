@@ -1764,7 +1764,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		case "heartbeat":
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.LogChunk, body.Revision, time.Now())
 		case "complete":
-			if j.Kind != "squad" {
+			if j.Kind != "squad" && !j.IsSolo() {
 				body.Result.Report = diagnosisReport(&body.Result)
 			}
 			if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
@@ -1827,7 +1827,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			for _, run := range j.Runs {
 				if run.ID == body.RunID {
 					if issue := diagnosis.Issue(j, run.IssueID); issue != nil && issue.Result != nil {
-						if j.Kind != "squad" {
+						if j.Kind != "squad" && !j.IsSolo() {
 							issue.Result.Report = diagnosisReport(issue.Result)
 						}
 					}
