@@ -66,8 +66,8 @@
           <span>AI 配置中心</span>
         </div>
         <div class="nav-item" data-tab="squad-tasks" data-role="all">
-          <span class="icon">👥</span>
-          <span>AI 小队任务</span>
+          <span class="icon">🤖</span>
+          <span>AI 任务</span>
         </div>
         <div class="nav-item" data-tab="diff" data-role="all">
           <span class="icon">⚖️</span>
@@ -1646,12 +1646,12 @@
           </div>
         </section>
 
-        <!-- 8. AI 小队任务 Tab (任务中心 + 小队编排) -->
+        <!-- 8. AI 任务 Tab (任务中心 + 小队编排) -->
         <section class="tab-pane" id="pane-squad-tasks" style="display: none;">
-          <section id="ma-panel-squads" aria-label="AI 小队任务与协同中心">
+          <section id="ma-panel-squads" aria-label="AI 任务中心">
             <!-- 顶部双子视图切换条：任务中心（高频主视角） / 小队编排（低频资产配置） -->
             <div id="ma-squad-subview-bar" class="ma-squad-subview-bar">
-              <div class="ma-squad-subview-tabs" role="tablist" aria-label="小队任务中心视图切换">
+              <div class="ma-squad-subview-tabs" role="tablist" aria-label="AI 任务中心视图切换">
                 <button type="button" id="btn-squad-subview-tasks" class="squad-subview-tab active" role="tab" aria-selected="true" onclick="app.switchSquadTasksSubview('tasks')">
                   <span>📋 任务中心</span>
                   <span id="ma-squad-tasks-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 条任务</span>
@@ -1663,7 +1663,8 @@
               </div>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
-                <button type="button" class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
+                <button type="button" id="btn-open-create-solo-task" class="btn btn-secondary btn-sm" onclick="app.openCreateSoloTaskModal('')" style="border-color: rgba(14, 165, 233, 0.5); color: #38bdf8; font-weight: 500;">⚡ ＋ 新建独立专家任务</button>
+                <button type="button" id="btn-open-create-squad-task" class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
               </div>
             </div>
 
@@ -1705,16 +1706,16 @@
               <div class="card" style="margin-bottom: 16px;">
                 <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
                   <div style="display: flex; align-items: center; gap: 8px;">
-                    <h4 class="card-title" style="margin: 0;">📋 小队协同任务档案</h4>
-                    <span style="font-size: 11.5px; color: var(--text-muted);">点击任意行直接进入协同工作台</span>
+                    <h4 class="card-title" style="margin: 0;">📋 AI 任务列表</h4>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">点击任意行直接进入任务工作台</span>
                   </div>
                 </div>
                 <div class="card-body" style="padding: 12px 14px;">
                   <!-- 搜索与多维筛选工具栏 -->
                   <div style="display: flex; gap: 8px; align-items: center; margin-bottom: 12px; flex-wrap: wrap;">
-                    <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 搜索任务标题、ID、小队、归档、创建者..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
-                    <select id="ma-squad-tasks-filter-squad" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 155px; font-size: 12px; padding: 5px 10px;" aria-label="按小队筛选">
-                      <option value="all">全部执行小队</option>
+                    <input type="text" id="ma-squad-tasks-search" class="form-control" placeholder="🔍 搜索任务标题、ID、执行主体、归档、创建者..." oninput="app.filterSquadTasksTable()" style="flex: 1; min-width: 200px; font-size: 12px; padding: 5px 10px;">
+                    <select id="ma-squad-tasks-filter-squad" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 155px; font-size: 12px; padding: 5px 10px;" aria-label="按执行主体筛选">
+                      <option value="all">全部执行主体</option>
                     </select>
                     <select id="ma-squad-tasks-filter-status" class="form-control" onchange="app.filterSquadTasksTable()" style="width: 155px; font-size: 12px; padding: 5px 10px;" aria-label="按状态筛选">
                       <option value="all">全部执行状态</option>
@@ -3704,7 +3705,7 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-shortcut-help" onclick="app.showWorkbenchShortcutsHelp()" title="快捷键: J/K 上下切换任务 · 1~5 切换页签 · Shift+Enter 换行 · Esc 关抽屉" aria-label="查看工作台快捷键">?</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回小队任务</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回 AI 任务</button>
                 <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" style="display: none;">停止任务</button>
               </div>
             </div>
@@ -7544,24 +7545,6 @@
 
           <div class="form-group" style="margin-bottom: 16px;">
             <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
-              任务下发模式
-            </label>
-            <select id="ma-squad-task-execution-mode" class="form-control" style="width: 100%; font-size: 13px;" onchange="app.onSquadTaskExecutionModeChange()">
-              <option value="orchestrated">🧭 标准小队协同（队长规划与验收）</option>
-              <option value="direct">⚡ 专家直达（指定专家直接执行 · 免验收）</option>
-            </select>
-          </div>
-
-          <div class="form-group" id="ma-squad-task-direct-agent-group" style="margin-bottom: 16px;" hidden>
-            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
-              直达目标专家 <span style="color: var(--danger-color, #ef4444);">*</span>
-            </label>
-            <select id="ma-squad-task-direct-agent" class="form-control" style="width: 100%; font-size: 13px;"></select>
-            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">跳过验收标准生成与队长复核，目标专家执行完成后直接交付结果。</span>
-          </div>
-
-          <div class="form-group" style="margin-bottom: 16px;">
-            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
               关联日志归档 <span id="ma-squad-task-archive-req-hint" style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(诊断流程小队必选，通用协作小队可选)</span>
             </label>
             <select id="ma-squad-task-archive" class="form-control" style="width: 100%; font-size: 13px;"></select>
@@ -7615,6 +7598,50 @@
           <div class="modal-footer" style="padding: 12px 0 0 0; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
             <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-create-squad-task')">取消</button>
             <button type="submit" class="btn btn-primary btn-sm" id="ma-squad-task-submit">🚀 立即派发小队任务</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 创建独立专家任务 -->
+  <div class="modal-overlay" id="modal-create-solo-task" style="z-index: 1100;">
+    <div class="modal-content" style="max-width: 560px;">
+      <div class="modal-header">
+        <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
+          <span>⚡</span> <span>新建独立专家任务</span>
+        </h3>
+        <button class="modal-close" onclick="app.closeModal('modal-create-solo-task')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 20px 24px;">
+        <form id="form-create-solo-task" onsubmit="event.preventDefault(); app.createSoloTask();">
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
+              目标专家 <span style="color: var(--danger-color, #ef4444);">*</span>
+            </label>
+            <select id="ma-solo-task-agent" class="form-control" style="width: 100%; font-size: 13px;" required></select>
+            <span style="font-size: 11px; color: var(--text-muted); margin-top: 4px; display: block;">直接下发给选定专家独立执行，不绑定日志归档，跳过小队协同、证据核验与验收流程。</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
+              任务标题 / 核心目标 <span style="color: var(--danger-color, #ef4444);">*</span>
+            </label>
+            <input type="text" id="ma-solo-task-title" class="form-control" placeholder="简述任务目标，例如：编写 Ceph OSD 健康巡检脚本" style="width: 100%; font-size: 13px;" required />
+          </div>
+
+          <div class="form-group" style="margin-bottom: 16px;">
+            <label class="form-label" style="font-size: 13px; font-weight: bold; color: var(--text-secondary); margin-bottom: 6px; display: block;">
+              任务详细说明 <span style="font-size: 11px; font-weight: normal; color: var(--text-muted);">(可选)</span>
+            </label>
+            <textarea id="ma-solo-task-description" class="form-control" rows="5" placeholder="补充上下文、输入要求、期望输出格式等..." style="width: 100%; font-size: 13px;"></textarea>
+          </div>
+
+          <div id="ma-solo-task-message" class="text-sm" style="margin-bottom: 12px; min-height: 18px; color: var(--accent-color, #38bdf8); font-size: 12px;"></div>
+
+          <div class="modal-footer" style="padding: 12px 0 0 0; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-create-solo-task')">取消</button>
+            <button type="submit" class="btn btn-primary btn-sm" id="ma-solo-task-submit" style="background: linear-gradient(135deg, #0ea5e9, #2563eb); border: none; color: #fff;">⚡ 立即下发独立任务</button>
           </div>
         </form>
       </div>

@@ -204,7 +204,7 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				return diagnosis.ErrConflict
 			}
 			t := diagnosis.MakeTask(job, *r)
-			if job.Kind != "squad" {
+			if job.Kind != "squad" && job.Kind != "solo" {
 				t.Tools = diagnosisToolsForOwner(owner)
 			}
 			task = &t
@@ -415,7 +415,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		conclusionBanner := formatTaskConclusionBanner(result)
 		_ = checkpoint(result.Memory, "reporting", conclusionBanner)
-		if j.Kind != "squad" {
+		if j.Kind != "squad" && j.Kind != "solo" {
 			result.Report = diagnosisReport(&result)
 		}
 		var compErr error
@@ -425,7 +425,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 				return e
 			}
 			if issue := diagnosis.Issue(j, task.Issue.ID); issue != nil && issue.Result != nil {
-				if j.Kind != "squad" {
+				if j.Kind != "squad" && j.Kind != "solo" {
 					issue.Result.Report = diagnosisReport(issue.Result)
 				}
 			}
@@ -531,9 +531,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 
 func (s *Server) diagnosisOwner(j *model.DiagnosisJob) (*model.User, error) {
 	u, err := s.store.GetUserByUsername(j.Owner)
-	if j.Kind == "squad" {
+	if j.Kind == "squad" || j.Kind == "solo" {
 		if err != nil || u == nil || u.Role != "admin" || u.Status != "active" {
-			return nil, errors.New("小队任务所有者需要有效管理员权限")
+			return nil, errors.New("AI 任务所有者需要有效管理员权限")
 		}
 		if j.ArchiveID != "" && !s.canUserAccessArchive(u, j.ArchiveID) {
 			return nil, errors.New("squad owner no longer has archive access")

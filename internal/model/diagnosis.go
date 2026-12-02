@@ -334,6 +334,9 @@ func (j *DiagnosisJob) EffectiveWorkflowType() string {
 	if j == nil {
 		return "generic"
 	}
+	if j.Kind == "solo" {
+		return "generic"
+	}
 	if j.Kind != "squad" {
 		return "diagnostic"
 	}
@@ -344,14 +347,16 @@ func (j *DiagnosisJob) EffectiveWorkflowType() string {
 }
 
 func (j *DiagnosisJob) EffectiveExecutionMode() string {
-	if j != nil && j.ExecutionMode == "direct" {
+	if j != nil && (j.Kind == "solo" || j.ExecutionMode == "direct") {
 		return "direct"
 	}
 	return "orchestrated"
 }
 
-func (j *DiagnosisJob) IsDirectSquad() bool {
-	return j != nil && j.Kind == "squad" && j.EffectiveExecutionMode() == "direct"
+// IsSolo reports whether this job is a standalone single-expert AI task
+// (including legacy direct-dispatch squad jobs for backward compatibility).
+func (j *DiagnosisJob) IsSolo() bool {
+	return j != nil && (j.Kind == "solo" || (j.Kind == "squad" && j.ExecutionMode == "direct"))
 }
 
 // ComputeDurationMs 计算任务执行累计耗时（毫秒）；执行中任务根据当前时间计算，已完成任务根据完成时间计算。

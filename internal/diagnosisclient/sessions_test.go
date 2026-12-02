@@ -467,10 +467,9 @@ func TestRunSessionReusesDirectSquadExpertSession(t *testing.T) {
 		t.Fatal(err)
 	}
 	t1 := diagnosis.Task{
-		Kind:  "squad",
-		JobID: "job-direct",
-		Squad: &diagnosis.SquadContext{ExecutionMode: "direct"},
-		Issue: model.DiagnosisIssue{ID: "issue-1", Kind: "squad_member"},
+		Kind:  "solo",
+		JobID: "job-solo",
+		Issue: model.DiagnosisIssue{ID: "issue-1", Kind: "solo_expert"},
 		Run:   model.DiagnosisRun{ID: "run-1"},
 		Agent: model.DiagnosisAgent{ID: "storage", ExecutorID: "command-agent"},
 	}
@@ -484,7 +483,7 @@ func TestRunSessionReusesDirectSquadExpertSession(t *testing.T) {
 	}
 
 	t2 := t1
-	t2.Issue = model.DiagnosisIssue{ID: "issue-2", Kind: "squad_member"}
+	t2.Issue = model.DiagnosisIssue{ID: "issue-2", Kind: "solo_expert"}
 	t2.Run = model.DiagnosisRun{ID: "run-2"}
 	s2, err := c.runSession(t2, e, ws2)
 	if err != nil {

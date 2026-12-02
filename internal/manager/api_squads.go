@@ -32,7 +32,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0; n-- {
 				j := jobs[n]
-				if j.Kind != "squad" || !s.canViewDiagnosis(u, &j) {
+				if (j.Kind != "squad" && j.Kind != "solo") || !s.canViewDiagnosis(u, &j) {
 					continue
 				}
 				if archiveFilter != "" && j.ArchiveID != archiveFilter {
@@ -129,6 +129,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				}
 				item := map[string]interface{}{
 					"id":                      j.ID,
+					"kind":                    j.Kind,
 					"archive_id":              j.ArchiveID,
 					"archive_tag":             archiveTag,
 					"archive_tags":            archiveTags,
@@ -161,6 +162,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
+				Kind                 string `json:"kind,omitempty"`
 				SquadID              string `json:"squad_id"`
 				ArchiveID            string `json:"archive_id,omitempty"`
 				Title                string `json:"title"`
@@ -206,11 +208,13 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				diagnosisError(w, err)
 				return
 			}
-			job, err := diagnosis.NewSquadJobWithOptions(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg, diagnosis.SquadJobOptions{
-				ExecutionMode:   body.ExecutionMode,
-				DirectAgentID:   body.DirectAgentID,
-				DirectComponent: body.DirectComponent,
-			})
+			isSoloRequest := strings.TrimSpace(body.Kind) == "solo" || strings.TrimSpace(body.ExecutionMode) == "direct" || (strings.TrimSpace(body.SquadID) == "" && strings.TrimSpace(body.DirectAgentID) != "")
+			var job *model.DiagnosisJob
+			if isSoloRequest {
+				job, err = diagnosis.NewSoloJob(u.Username, body.Title, body.Description, body.DirectAgentID, body.ArchiveID, cfg)
+			} else {
+				job, err = diagnosis.NewSquadJobWithOptions(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg, diagnosis.SquadJobOptions{})
+			}
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -288,8 +292,8 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		diagnosisError(w, err)
 		return
 	}
-	if job.Kind != "squad" || !canManageSquadTask(u, job) {
-		http.Error(w, "仅管理员和任务创建者可以操作小队任务", http.StatusForbidden)
+	if (job.Kind != "squad" && job.Kind != "solo") || !canManageSquadTask(u, job) {
+		http.Error(w, "仅管理员和任务创建者可以操作 AI 任务", http.StatusForbidden)
 		return
 	}
 	if len(parts) == 3 && parts[2] == "resume" && r.Method == http.MethodPost {
@@ -302,7 +306,10 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		}
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
-				return errors.New("无小队任务访问权限")
+				return errors.New("无任务访问权限")
+			}
+			if job.IsSolo() {
+				return diagnosis.ResumeSolo(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 			}
 			return diagnosis.ResumeSquad(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 		})
@@ -320,7 +327,10 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		_ = diagnosisDecode(w, r, &body)
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
-				return errors.New("无小队任务访问权限")
+				return errors.New("无任务访问权限")
+			}
+			if job.IsSolo() {
+				return diagnosis.ResumeSolo(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 			}
 			return diagnosis.RetrySquadJob(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 		})
@@ -333,10 +343,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 	}
 	if len(parts) == 3 && parts[2] == "escalate" && r.Method == http.MethodPost {
 		if !s.canViewDiagnosis(u, job) {
-			http.Error(w, "无小队任务访问权限", http.StatusForbidden)
+			http.Error(w, "无任务访问权限", http.StatusForbidden)
 			return
 		}
 		var body struct {
+			SquadID  string `json:"squad_id"`
 			Guidance string `json:"guidance"`
 		}
 		_ = diagnosisDecode(w, r, &body)
@@ -345,7 +356,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
-		escalated, err := diagnosis.EscalateDirectSquadJob(job, u.Username, body.Guidance, cfg, time.Now().UTC())
+		escalated, err := diagnosis.EscalateSoloToSquadJob(job, u.Username, body.SquadID, body.Guidance, cfg, time.Now().UTC())
 		if err != nil {
 			diagnosisError(w, err)
 			return

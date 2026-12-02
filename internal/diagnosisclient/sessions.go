@@ -112,10 +112,10 @@ func (s *nativeSession) workDir() string {
 func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*nativeSession, error) {
 	config, _ := json.Marshal(e)
 	scopeKey := t.Issue.ID
-	if t.Kind == "squad" && t.Issue.Kind == "squad_leader" {
+	if t.Kind == "solo" {
+		scopeKey = "solo-" + t.Agent.ID
+	} else if t.Kind == "squad" && t.Issue.Kind == "squad_leader" {
 		scopeKey = "squad-" + t.Issue.Kind
-	} else if t.Kind == "squad" && t.Squad != nil && t.Squad.ExecutionMode == "direct" {
-		scopeKey = "squad-direct-" + t.Agent.ID
 	}
 	key := sessionHash(c.ManagerURL + "\x00" + c.Token + "\x00" + t.JobID + "\x00" + scopeKey + "\x00" + t.Agent.ID + "\x00" + string(config))
 	dir, err := filepath.Abs(filepath.Join(c.sessionRoot(), key))

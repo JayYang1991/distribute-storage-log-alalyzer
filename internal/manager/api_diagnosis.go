@@ -151,7 +151,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			out := []map[string]interface{}{}
 			for n := len(jobs) - 1; n >= 0 && len(out) < 100; n-- {
 				j := &jobs[n]
-				if j.Kind == "squad" {
+				if j.Kind == "squad" || j.Kind == "solo" {
 					continue
 				}
 				if archiveFilter != "" && j.ArchiveID != archiveFilter {
@@ -354,8 +354,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Global squad visibility grants read access, never control of another user's job.
-	if j.Kind == "squad" && r.Method != http.MethodGet && !canManageSquadTask(u, j) {
-		http.Error(w, "仅管理员和任务创建者可以操作小队任务", http.StatusForbidden)
+	if (j.Kind == "squad" || j.Kind == "solo") && r.Method != http.MethodGet && !canManageSquadTask(u, j) {
+		http.Error(w, "仅管理员和任务创建者可以操作 AI 任务", http.StatusForbidden)
 		return
 	}
 	if len(parts) == 5 && parts[2] == "log-analyses" && parts[4] == "content" {
@@ -448,6 +448,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = diagnosisDecode(w, r, &body)
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if job.IsSolo() {
+				return diagnosis.ResumeSolo(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
+			}
 			if job.Kind == "squad" {
 				return diagnosis.RetrySquadJob(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
 			}
@@ -504,7 +507,7 @@ func (s *Server) canViewDiagnosis(u *model.User, j *model.DiagnosisJob) bool {
 	if u.Role == "guest" {
 		return s.canGuestAccessDiagnosis(u, j)
 	}
-	if j.Kind == "squad" {
+	if j.Kind == "squad" || j.Kind == "solo" {
 		return true
 	}
 	if u.Role == "admin" || u.Username == j.Owner {

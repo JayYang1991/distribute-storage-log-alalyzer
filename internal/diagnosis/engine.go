@@ -319,6 +319,9 @@ func Ready(j *model.DiagnosisJob, issue *model.DiagnosisIssue) bool {
 	if j.Issues[0].Status != "in_progress" || issue.Kind == "root" || issue.Status != "todo" {
 		return false
 	}
+	if j.IsSolo() {
+		return issue.Kind == "solo_expert" || issue.Kind == "squad_member"
+	}
 	if j.Kind == "squad" {
 		return squadReady(j, issue)
 	}
@@ -585,6 +588,9 @@ func SanitizeInsufficientFinding(f *model.DiagnosisFinding) {
 }
 
 func ValidateFinding(j *model.DiagnosisJob, issue *model.DiagnosisIssue, f model.DiagnosisFinding) error {
+	if j != nil && j.IsSolo() {
+		return ValidateSoloFinding(&f)
+	}
 	if j != nil && j.Kind == "squad" {
 		return ValidateSquadFinding(j, issue, f)
 	}
@@ -788,6 +794,9 @@ func parseFirstTimestamp(content string) time.Time {
 }
 
 func Complete(j *model.DiagnosisJob, runID, runtime string, f model.DiagnosisFinding, revision int, now time.Time) error {
+	if j.IsSolo() {
+		return CompleteSolo(j, runID, runtime, f, revision, now)
+	}
 	if j.Kind == "squad" {
 		return CompleteSquad(j, runID, runtime, f, revision, now)
 	}
@@ -912,7 +921,7 @@ func useFallback(j *model.DiagnosisJob, i *model.DiagnosisIssue, now time.Time) 
 }
 
 func Cancel(j *model.DiagnosisJob) error {
-	if j.Issues[0].Status != "in_progress" && !(j.Kind == "squad" && j.Issues[0].Status == "blocked") {
+	if j.Issues[0].Status != "in_progress" && !((j.Kind == "squad" || j.Kind == "solo") && j.Issues[0].Status == "blocked") {
 		return ErrConflict
 	}
 	for i := range j.Issues {

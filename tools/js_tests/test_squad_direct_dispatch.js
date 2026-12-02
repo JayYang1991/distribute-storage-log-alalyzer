@@ -62,7 +62,7 @@ function createHarness() {
   };
   const getEl = id => {
     if (!nodes.has(id)) {
-      const isSelect = id.endsWith('-squad') || id.endsWith('-archive') || id.endsWith('-mode') || id.endsWith('-direct-agent') || id.startsWith('ma-squad-tasks-filter-');
+      const isSelect = id.endsWith('-squad') || id.endsWith('-archive') || id.endsWith('-mode') || id.endsWith('-agent') || id.startsWith('ma-squad-tasks-filter-');
       nodes.set(id, makeEl(isSelect ? 'select' : 'div', id));
     }
     return nodes.get(id);
@@ -111,9 +111,11 @@ function createHarness() {
 
 async function run() {
   const html = fs.readFileSync(path.join(__dirname, '../../internal/web/static/index.html'), 'utf8');
-  assert.ok(html.includes('id="ma-squad-task-execution-mode"'), 'index.html must include execution mode selector');
-  assert.ok(html.includes('id="ma-squad-task-direct-agent"'), 'index.html must include direct agent selector');
-  assert.ok(html.includes('id="ma-squad-task-direct-agent-group"'), 'index.html must include direct agent container');
+  assert.ok(html.includes('id="btn-open-create-solo-task"'), 'index.html must include standalone solo task button');
+  assert.ok(html.includes('id="btn-open-create-squad-task"'), 'index.html must include squad task button');
+  assert.ok(html.includes('id="modal-create-solo-task"'), 'index.html must include solo task creation modal');
+  assert.ok(html.includes('id="ma-solo-task-agent"'), 'index.html must include solo target agent selector');
+  assert.ok(!html.includes('id="ma-squad-task-execution-mode"'), 'squad task modal must no longer contain redundant execution mode selector');
   assert.ok(html.includes('id="ma-squad-task-escalate"'), 'index.html must include escalate button');
 
   const { app, getEl } = createHarness();
@@ -145,84 +147,74 @@ async function run() {
   };
   app.renderAgentSquads();
 
-  await app.openCreateSquadTaskModal('squad-1');
-  assert.equal(getEl('ma-squad-task-execution-mode').value, 'orchestrated');
-  assert.equal(getEl('ma-squad-task-direct-agent-group').hidden, true);
+  // Open standalone solo task modal: lists all configured agents (even outsiders)
+  await app.openCreateSoloTaskModal('');
   assert.deepEqual(
-    getEl('ma-squad-task-direct-agent').options.map(o => o.value),
-    ['agent-sre', 'agent-storage'],
-    'direct agent selector must list only squad members'
+    getEl('ma-solo-task-agent').options.map(o => o.value),
+    ['agent-sre', 'agent-storage', 'agent-other'],
+    'solo agent selector must list all configured agents'
   );
-  assert.match(getEl('ma-squad-task-direct-agent').options[1].textContent, /osd.*1项技能/);
+  assert.match(getEl('ma-solo-task-agent').options[1].textContent, /1项技能/);
 
-  // Switch to direct mode
-  getEl('ma-squad-task-execution-mode').value = 'direct';
-  app.onSquadTaskExecutionModeChange();
-  assert.equal(getEl('ma-squad-task-direct-agent-group').hidden, false);
-  assert.match(getEl('ma-squad-task-submit').textContent, /直发专家执行/);
+  // Guard: solo task without title
+  getEl('ma-solo-task-agent').value = 'agent-other';
+  getEl('ma-solo-task-title').value = '';
+  await app.createSoloTask();
+  assert.match(getEl('ma-solo-task-message').textContent, /请选择目标专家并填写任务标题/);
 
-  // Guard: direct mode without agent
-  getEl('ma-squad-task-archive').value = 'arc-1';
-  getEl('ma-squad-task-title').value = 'Check OSD stall';
-  getEl('ma-squad-task-direct-agent').value = '';
-  await app.createSquadTask();
-  assert.match(getEl('ma-squad-task-message').textContent, /请选择目标专家/);
-
-  // Submit direct mode task
+  // Submit standalone solo task
   let postCall = null;
   app.multiAgentRequest = async (reqPath, method, body) => {
     postCall = { reqPath, method, body };
-    return { id: 'task-direct-1' };
+    return { id: 'task-solo-1' };
   };
   app.loadSquadTasks = async () => {};
   app.openSquadWorkbench = async () => {};
-  getEl('ma-squad-task-direct-agent').value = 'agent-storage';
-  await app.createSquadTask();
+  getEl('ma-solo-task-title').value = '生成健康检查脚本';
+  getEl('ma-solo-task-description').value = '输出巡检步骤';
+  await app.createSoloTask();
   assert.equal(postCall.reqPath, 'squad-tasks');
   assert.equal(postCall.method, 'POST');
-  assert.equal(postCall.body.execution_mode, 'direct');
-  assert.equal(postCall.body.direct_agent_id, 'agent-storage');
+  assert.equal(postCall.body.kind, 'solo');
+  assert.equal(postCall.body.direct_agent_id, 'agent-other');
+  assert.equal(postCall.body.archive_id, undefined);
 
-  // Clone preserves execution_mode & direct_agent_id
+  // Clone solo job opens solo modal and preserves direct_agent_id
   await app.cloneSquadTask({
-    squad: { id: 'squad-1' },
-    archive_id: 'arc-1',
+    kind: 'solo',
     title: 'Original',
-    execution_mode: 'direct',
+    description: 'Orig desc',
     direct_agent_id: 'agent-storage'
   });
-  assert.equal(getEl('ma-squad-task-execution-mode').value, 'direct');
-  assert.equal(getEl('ma-squad-task-direct-agent').value, 'agent-storage');
-  assert.equal(getEl('ma-squad-task-direct-agent-group').hidden, false);
+  assert.equal(getEl('ma-solo-task-agent').value, 'agent-storage');
+  assert.equal(getEl('ma-solo-task-title').value, '(复用) Original');
 
-  // Render table & detail for direct job
-  const directJob = {
-    id: 'task-direct-1',
-    kind: 'squad',
-    title: 'Check OSD stall',
-    symptom: 'Check OSD stall',
-    execution_mode: 'direct',
+  // Render table & detail for solo job
+  const soloJob = {
+    id: 'task-solo-1',
+    kind: 'solo',
+    title: '生成健康检查脚本',
+    symptom: '生成健康检查脚本',
     direct_agent_id: 'agent-storage',
     status: 'done',
     owner: 'admin',
-    squad: { id: 'squad-1', name: '存储诊断小队', leader_agent_id: 'agent-sre', member_ids: ['agent-sre', 'agent-storage'] },
     config: { revision: 1, agents: app.multiAgentConfig.agents },
     issues: [
-      { id: 'issue-root', kind: 'root', status: 'done', result: { summary: 'Done', report: 'Direct report' } },
-      { id: 'issue-mem', kind: 'squad_member', agent_id: 'agent-storage', title: 'Check OSD stall', status: 'done', result: { summary: 'Done', report: 'Direct report' } }
+      { id: 'issue-root', kind: 'root', status: 'done', result: { summary: 'Done', report: 'Solo report' } },
+      { id: 'issue-mem', kind: 'solo_expert', agent_id: 'agent-storage', title: '生成健康检查脚本', status: 'done', result: { summary: 'Done', report: 'Solo report' } }
     ]
   };
-  app.renderSquadTasksTable([directJob]);
+  app.renderSquadTasksTable([soloJob]);
   const row = getEl('ma-squad-tasks').children[0];
-  assert.match(row.children[2].children.map(c => c.textContent).join(' '), /直达/);
-  assert.equal(row.children[4].children[0].textContent, '⚡ 免验收');
+  assert.match(row.children[2].children[0].textContent, /⚡ 独立专家/);
+  assert.equal(row.children[4].children[0].textContent, '⚡ 独立交付');
 
-  app.renderSquadTask(directJob);
-  assert.match(getEl('ma-squad-task-status').textContent, /专家直达\(存储引擎专家\) · 免验收/);
+  app.renderSquadTask(soloJob);
+  assert.match(getEl('ma-squad-task-status').textContent, /独立专家\(存储引擎专家\)/);
   assert.equal(getEl('ma-squad-detail-acceptance-card').hidden, true);
-  assert.equal(getEl('ma-squad-task-escalate').hidden, false, 'escalate button must be visible for direct task');
+  assert.equal(getEl('ma-squad-task-escalate').hidden, false, 'escalate button must be visible for solo task');
 
-  // Escalate button triggers POST /escalate and opens escalated workbench
+  // Escalate button triggers POST /escalate and opens escalated squad workbench
   let escalatedCall = null;
   let openedWorkbenchId = null;
   app.multiAgentRequest = async (reqPath, method, body) => {
@@ -230,21 +222,23 @@ async function run() {
     return { id: 'task-orch-2' };
   };
   app.openSquadWorkbench = async id => { openedWorkbenchId = id; };
-  await app.escalateSquadTask('task-direct-1');
-  assert.equal(escalatedCall.reqPath, 'squad-tasks/task-direct-1/escalate');
+  await app.escalateSquadTask('task-solo-1');
+  assert.equal(escalatedCall.reqPath, 'squad-tasks/task-solo-1/escalate');
   assert.equal(escalatedCall.method, 'POST');
   assert.equal(openedWorkbenchId, 'task-orch-2');
 
-  // Orchestrated job hides escalate button
+  // Orchestrated squad job hides escalate button
   app.renderSquadTask({
-    ...directJob,
+    ...soloJob,
     id: 'task-orch-2',
+    kind: 'squad',
     execution_mode: 'orchestrated',
+    squad: { id: 'squad-1', name: '存储诊断小队', leader_agent_id: 'agent-sre', member_ids: ['agent-sre', 'agent-storage'] },
     acceptance: { status: 'planning', criteria: [], checks: [] }
   });
   assert.equal(getEl('ma-squad-task-escalate').hidden, true, 'escalate button must stay hidden for orchestrated task');
 
-  console.log('✔ Direct squad dispatch UI contract tests passed');
+  console.log('✔ Standalone solo task & squad task UI contract tests passed');
 }
 
 run().catch(err => {

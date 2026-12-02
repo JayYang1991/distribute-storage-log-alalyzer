@@ -97,6 +97,9 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 			t.Skills = append(t.Skills, skill)
 		}
 	}
+	if j.IsSolo() {
+		return MakeSoloTask(j, r, t)
+	}
 	if j.Kind == "squad" {
 		return MakeSquadTask(j, r, t)
 	}
@@ -476,11 +479,11 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
 	instructions := executorInstructions
-	if t.Kind == "squad" {
+	if t.Kind == "solo" {
+		instructions = soloExecutorInstructions
+	} else if t.Kind == "squad" {
 		if t.Issue.Kind == "squad_leader" {
 			instructions = squadLeaderExecutorInstructions
-		} else if t.Squad != nil && t.Squad.ExecutionMode == "direct" {
-			instructions = squadDirectMemberExecutorInstructions
 		} else {
 			instructions = squadMemberExecutorInstructions
 		}
@@ -488,7 +491,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	if FindTool(t.Tools, "append_memory") != nil {
 		instructions += "\n\n【结构化记忆协议】\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组（最多 32 条），每条结构为 {\"id\":\"唯一短ID(<=160B)\",\"kind\":\"fact|hypothesis|excluded|decision|todo|unknown\",\"content\":\"精炼内容(非空且<=8000B，长篇详述请放入 report)\",\"evidence_ids\":[...](<=32)}；使用 source_issue_ids(<=64) 声明额外来源，memory_references:[{issue_id,record_id}](<=64) 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"
 	}
-	instructions += "\n\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
+	if len(t.Tools) > 0 {
+		instructions += "\n\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
+	}
 
 	knowledgeSnapshot := t.Agent.Knowledge
 	if strings.TrimSpace(knowledgeSnapshot) == "" {
@@ -691,40 +696,49 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		return nil
 	}
 
-	incompleteChecker := func(step *react.ParsedStep) string {
-		incompleteReason := checkIncompleteResult(t, step.ResultFinding, step.WasTruncated)
-		if incompleteReason == "" && t.Kind == "squad" && step.ResultFinding != nil && step.ResultFinding.BlockingReason == "" && step.ResultFinding.WorkflowAction == "blocked" && isSquadFalseTruncationBlockedFinding(step.ResultFinding.Summary, step.ResultFinding.Memory, step.ResultFinding.Report) {
-			hasReport := false
-			if t.Squad != nil {
-				for _, stage := range t.Squad.Tasks {
-					if stage.Status == "done" && strings.TrimSpace(stage.Report) != "" {
-						hasReport = true
-						break
+	var (
+		incompleteChecker func(*react.ParsedStep) string
+		bogusChecker      func(*react.ParsedStep) bool
+		codec             react.ProtocolCodec
+	)
+	if t.Kind == "solo" {
+		codec = &soloTextOrJSONCodec{}
+	} else {
+		incompleteChecker = func(step *react.ParsedStep) string {
+			incompleteReason := checkIncompleteResult(t, step.ResultFinding, step.WasTruncated)
+			if incompleteReason == "" && t.Kind == "squad" && step.ResultFinding != nil && step.ResultFinding.BlockingReason == "" && step.ResultFinding.WorkflowAction == "blocked" && isSquadFalseTruncationBlockedFinding(step.ResultFinding.Summary, step.ResultFinding.Memory, step.ResultFinding.Report) {
+				hasReport := false
+				if t.Squad != nil {
+					for _, stage := range t.Squad.Tasks {
+						if stage.Status == "done" && strings.TrimSpace(stage.Report) != "" {
+							hasReport = true
+							break
+						}
 					}
 				}
+				if hasReport {
+					return "【小队执行提醒与纠偏】阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。严禁因报告截断返回 blocked 中断任务！请直接查阅已有上下文核对验收标准，并修改输出为 complete 或 dispatch。"
+				}
 			}
-			if hasReport {
-				return "【小队执行提醒与纠偏】阶段交付报告已在当前任务上下文（task.squad.tasks）中完整提供，并未发生截断。严禁因报告截断返回 blocked 中断任务！请直接查阅已有上下文核对验收标准，并修改输出为 complete 或 dispatch。"
-			}
+			return incompleteReason
 		}
-		return incompleteReason
-	}
 
-	bogusChecker := func(step *react.ParsedStep) bool {
-		if step.ResultFinding != nil {
-			// Generic squad tasks without an archive (t.Kind == "squad" && t.ArchiveID == "")
-			// do not possess log diagnostic tools by definition; do not flag them.
-			if t.Kind == "squad" && t.ArchiveID == "" {
-				return false
+		bogusChecker = func(step *react.ParsedStep) bool {
+			if step.ResultFinding != nil {
+				// Generic squad tasks without an archive (t.Kind == "squad" && t.ArchiveID == "")
+				// do not possess log diagnostic tools by definition; do not flag them.
+				if t.Kind == "squad" && t.ArchiveID == "" {
+					return false
+				}
+				return isBogusToolMissingResult(step.ResultFinding)
 			}
-			return isBogusToolMissingResult(step.ResultFinding)
+			return false
 		}
-		return false
-	}
 
-	codec := &squadJSONCodec{
-		JSONEnvelopeCodec: react.JSONEnvelopeCodec{IsSquad: t.Kind == "squad"},
-		task:              t,
+		codec = &squadJSONCodec{
+			JSONEnvelopeCodec: react.JSONEnvelopeCodec{IsSquad: t.Kind == "squad"},
+			task:              t,
+		}
 	}
 
 	compactPrompt := func(base, latest string) string {
@@ -777,6 +791,71 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		return *runRes.FinalFinding, nil
 	}
 	return model.DiagnosisFinding{}, ErrWorkSlice
+}
+
+type soloTextOrJSONCodec struct {
+	react.JSONEnvelopeCodec
+}
+
+func (c *soloTextOrJSONCodec) Decode(raw string) (*react.ParsedStep, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return nil, errors.New("empty response")
+	}
+	if rawBytes, _ := react.ExtractEnvelopeJSONDetailed(trimmed); len(rawBytes) > 0 {
+		var env struct {
+			Tool   *ToolRequest            `json:"tool"`
+			Tools  []ToolRequest           `json:"tools"`
+			Result *model.DiagnosisFinding `json:"result"`
+			Memory string                  `json:"memory"`
+		}
+		if json.Unmarshal(rawBytes, &env) == nil && (env.Tool != nil || len(env.Tools) > 0 || env.Result != nil) {
+			var calls []react.ToolCall
+			if env.Tool != nil && env.Tool.Name != "" {
+				reqJSON, _ := json.Marshal(env.Tool)
+				calls = append(calls, react.ToolCall{Name: env.Tool.Name, InputRaw: string(reqJSON)})
+			}
+			for _, tReq := range env.Tools {
+				if tReq.Name == "" {
+					continue
+				}
+				reqJSON, _ := json.Marshal(tReq)
+				calls = append(calls, react.ToolCall{Name: tReq.Name, InputRaw: string(reqJSON)})
+			}
+			if len(calls) > 0 && env.Result == nil {
+				return &react.ParsedStep{
+					ToolCalls: calls,
+					Memory:    env.Memory,
+					Raw:       string(rawBytes),
+				}, nil
+			}
+			if env.Result != nil && len(calls) == 0 {
+				if env.Result.Memory == "" && env.Memory != "" {
+					env.Result.Memory = env.Memory
+				}
+				if ValidateSoloFinding(env.Result) == nil {
+					return &react.ParsedStep{
+						ResultFinding: env.Result,
+						IsFinal:       true,
+						Memory:        env.Memory,
+						Raw:           string(rawBytes),
+					}, nil
+				}
+			}
+		}
+	}
+	finding := &model.DiagnosisFinding{
+		Summary:        soloSummaryFromReport(trimmed),
+		Report:         trimmed,
+		WorkflowAction: "complete",
+		Verdict:        "supported",
+	}
+	return &react.ParsedStep{
+		ResultFinding: finding,
+		IsFinal:       true,
+		FinalText:     trimmed,
+		Raw:           trimmed,
+	}, nil
 }
 
 type squadJSONCodec struct {

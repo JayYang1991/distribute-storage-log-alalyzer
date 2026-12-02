@@ -23,23 +23,22 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 		t.Fatalf("expected 400 for invalid direct_agent_id, got %d %s", w.Code, w.Body)
 	}
 
-	// Create direct squad task targeting worker (skipping leader)
+	// Create standalone solo expert task targeting worker (no squad_id or archive required)
 	w = diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]any{
-		"squad_id":        "delivery",
+		"kind":            "solo",
 		"title":           "Direct checklist task",
 		"description":     "Produce checklist directly",
-		"execution_mode":  "direct",
 		"direct_agent_id": "worker",
 	})
 	var job model.DiagnosisJob
 	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &job) != nil {
-		t.Fatalf("create direct squad task failed: %d %s", w.Code, w.Body)
+		t.Fatalf("create solo task failed: %d %s", w.Code, w.Body)
 	}
-	if job.ExecutionMode != "direct" || job.DirectAgentID != "worker" || job.Acceptance != nil {
-		t.Fatalf("unexpected direct job fields: mode=%q agent=%q acceptance=%+v", job.ExecutionMode, job.DirectAgentID, job.Acceptance)
+	if job.Kind != "solo" || job.DirectAgentID != "worker" || job.Acceptance != nil || job.Squad != nil {
+		t.Fatalf("unexpected solo job fields: kind=%q agent=%q acceptance=%+v squad=%+v", job.Kind, job.DirectAgentID, job.Acceptance, job.Squad)
 	}
 
-	// List API includes execution_mode & direct_agent_id and nil acceptance_summary
+	// List API includes kind=solo & direct_agent_id and nil acceptance_summary
 	w = diagnosisRequest(s, "GET", "squad-tasks", "admin-token", nil)
 	if w.Code != 200 {
 		t.Fatalf("list squad-tasks failed: %d", w.Code)
@@ -48,21 +47,21 @@ func TestDirectSquadTaskAPIAndCompletion(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &items); err != nil || len(items) != 1 {
 		t.Fatalf("decode list failed: %v %s", err, w.Body)
 	}
-	if items[0]["execution_mode"] != "direct" || items[0]["direct_agent_id"] != "worker" {
-		t.Fatalf("expected execution_mode=direct and direct_agent_id=worker in list item, got %+v", items[0])
+	if items[0]["kind"] != "solo" || items[0]["direct_agent_id"] != "worker" {
+		t.Fatalf("expected kind=solo and direct_agent_id=worker in list item, got %+v", items[0])
 	}
 	if _, hasAcc := items[0]["acceptance_summary"]; hasAcc {
-		t.Fatalf("expected no acceptance_summary for direct task, got %+v", items[0]["acceptance_summary"])
+		t.Fatalf("expected no acceptance_summary for solo task, got %+v", items[0]["acceptance_summary"])
 	}
 
-	// Claim and complete directly by worker (no leader planning or review turn)
+	// Claim and complete directly by worker (no leader planning, no squad, no tools)
 	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
 	var task diagnosis.Task
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task) != nil {
 		t.Fatalf("claim failed: %d %s", w.Code, w.Body)
 	}
-	if task.Agent.ID != "worker" || task.Squad.ExecutionMode != "direct" {
-		t.Fatalf("expected worker direct task, got agent=%q mode=%q", task.Agent.ID, task.Squad.ExecutionMode)
+	if task.Agent.ID != "worker" || task.Kind != "solo" || task.Squad != nil || len(task.Tools) != 0 {
+		t.Fatalf("expected worker solo task without squad/tools, got agent=%q kind=%q squad=%+v tools=%d", task.Agent.ID, task.Kind, task.Squad, len(task.Tools))
 	}
 
 	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{
