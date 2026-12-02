@@ -189,7 +189,7 @@
         : Boolean(this.multiAgentJob && (this.multiAgentJob.kind === "solo" || this.multiAgentJob.execution_mode === "direct"));
       let mode = this.multiAgentWorkbenchView || (isSolo ? "console" : "board");
       const finalDeliverable = this.getMultiAgentFinalDeliverable ? this.getMultiAgentFinalDeliverable(this.multiAgentJob) : null;
-      const isJobDone = this.multiAgentJob?.status === "done";
+      const isJobDone = this.multiAgentJob?.status === "done" || this.multiAgentJob?.issues?.[0]?.status === "done";
       const hasDeliverableReport = Boolean(finalDeliverable && finalDeliverable.result && (finalDeliverable.result.report || finalDeliverable.result.summary));
       const hasJobReports = Boolean(this.multiAgentJob?.log_analyses?.length || Object.keys(this.multiAgentJob?.materializations || {}).length);
 
@@ -3300,12 +3300,30 @@
         finalIssue = withResults.slice(-1)[0];
       }
 
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(job)
+        : Boolean(job && (job.kind === "solo" || job.execution_mode === "direct"));
       const isJobDone = job.status === "done" || (job.issues && job.issues[0]?.status === "done");
       const isCompleted = isJobDone || (job.kind !== "squad" && finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis" || finalIssue.isSyntheticRoot));
 
+      const reportTitleEl = typeof panel.querySelector === "function" ? panel.querySelector(".card-header h4.card-title") : null;
+      if (reportTitleEl) {
+        reportTitleEl.textContent = isSolo
+          ? "专家交付报告 (Expert Deliverable)"
+          : "最终诊断结论与交付报告 (Final Diagnosis & Deliverable Report)";
+      }
+      const locateFinalBtn = el("btn-locate-final-issue");
+      if (locateFinalBtn) {
+        locateFinalBtn.style.display = isSolo ? "none" : "";
+      }
+
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
-        btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+        if (isSolo) {
+          btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🖥️ 查看执行过程" : "📑 交付报告";
+        } else {
+          btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+        }
       }
 
       if (!finalIssue || !finalIssue.result || !isCompleted) {
@@ -3314,17 +3332,28 @@
         if (this.multiAgentWorkbenchView === "report") {
           panel.style.display = "block";
           panel.classList.add("ma-final-report-immersive");
-          body.innerHTML = `
-            <div style="text-align: center; padding: 48px 20px;">
-              <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
-              <h4 style="margin: 0 0 8px 0; font-size: 15px; color: var(--text-primary); font-weight: 600;">诊断任务正在协同推演中</h4>
-              <p style="color: var(--text-muted); font-size: 13px; max-width: 500px; margin: 0 auto 16px; line-height: 1.6;">当前专家小队正在进行方案规划、任务分派或现场排查，最终交付报告将在队长完成综合验收后呈现。您可以切换到看板或控制台实时查看最新进展。</p>
-              <div style="display: flex; gap: 10px; justify-content: center; align-items: center;">
-                <button type="button" class="btn btn-primary btn-sm" onclick="app.switchMultiAgentWorkbenchView('board')">🧭 查看协同看板</button>
-                <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchMultiAgentWorkbenchView('console')">🖥️ 查看执行控制台</button>
+          body.innerHTML = isSolo
+            ? `
+              <div style="text-align: center; padding: 48px 20px;">
+                <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
+                <h4 style="margin: 0 0 8px 0; font-size: 15px; color: var(--text-primary); font-weight: 600;">独立专家正在执行任务中</h4>
+                <p style="color: var(--text-muted); font-size: 13px; max-width: 500px; margin: 0 auto 16px; line-height: 1.6;">指定专家正在处理当前任务，完成后将直接呈现最终交付报告。您可以切换到执行过程实时查看终端输出。</p>
+                <div style="display: flex; gap: 10px; justify-content: center; align-items: center;">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="app.switchMultiAgentWorkbenchView('console')">🖥️ 查看执行过程与终端</button>
+                </div>
               </div>
-            </div>
-          `;
+            `
+            : `
+              <div style="text-align: center; padding: 48px 20px;">
+                <div style="font-size: 36px; margin-bottom: 12px;">⏳</div>
+                <h4 style="margin: 0 0 8px 0; font-size: 15px; color: var(--text-primary); font-weight: 600;">诊断任务正在协同推演中</h4>
+                <p style="color: var(--text-muted); font-size: 13px; max-width: 500px; margin: 0 auto 16px; line-height: 1.6;">当前专家小队正在进行方案规划、任务分派或现场排查，最终交付报告将在队长完成综合验收后呈现。您可以切换到看板或控制台实时查看最新进展。</p>
+                <div style="display: flex; gap: 10px; justify-content: center; align-items: center;">
+                  <button type="button" class="btn btn-primary btn-sm" onclick="app.switchMultiAgentWorkbenchView('board')">🧭 查看协同看板</button>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchMultiAgentWorkbenchView('console')">🖥️ 查看执行控制台</button>
+                </div>
+              </div>
+            `;
           return;
         }
         panel.style.display = "none";
@@ -3342,7 +3371,11 @@
       let verdictBg = "rgba(16, 185, 129, 0.15)";
       let verdictColor = "#059669";
       const v = (res.verdict || "").toLowerCase();
-      if (v === "root_cause_found" || v === "supported") {
+      if (isSolo) {
+        verdictLabel = "✅ 独立交付完成";
+        verdictBg = "rgba(14, 165, 233, 0.15)";
+        verdictColor = "#0284c7";
+      } else if (v === "root_cause_found" || v === "supported") {
         verdictLabel = "🎯 核心根因已确证";
         verdictBg = "rgba(16, 185, 129, 0.2)";
         verdictColor = "#047857";
@@ -3723,7 +3756,8 @@
           this.multiAgentDetailID = expertIssue.id;
         }
         if (!this.multiAgentPreferredView) {
-          this.multiAgentWorkbenchView = job.status === "done" ? "report" : "console";
+          const isSoloDone = job.status === "done" || job.issues?.[0]?.status === "done";
+          this.multiAgentWorkbenchView = isSoloDone ? "report" : "console";
         }
       }
 

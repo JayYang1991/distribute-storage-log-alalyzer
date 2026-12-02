@@ -12,12 +12,12 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-const soloExecutorInstructions = `当前任务为【独立专家任务】，由用户直接下发给你独立完成并交付最终结果，无需小队协同或验收流程。
+const soloExecutorInstructions = `当前任务为【独立专家任务】，由用户直接下发给你独立完成并交付最终结果。
 
 【执行与交付要求】：
 1. 专注完成 task.issue.title 与 task.issue.question 中描述的目标，给出准确、完整、可直接使用的结论或方案。
 2. 事实与假设区分：未实际执行的命令或环境检查须明确标注为“建议步骤”，不得编造执行结果。
-3. 交付格式自由：你可以直接输出清晰的 Markdown / 纯文本作为最终报告；若需调用平台工具或返回结构化结果，也可使用标准 JSON 信封 {"result":{"summary":"简述","report":"完整报告"}}。
+3. 交付格式自由：你可以直接输出清晰的 Markdown / 纯文本作为最终报告；若需返回结构化结果，也可使用 JSON 信封 {"result":{"summary":"简述","report":"完整报告"}}。
 4. 仅当遇到必须人工介入的不可恢复阻塞时，说明阻塞原因并等待人工补充。`
 
 // NewSoloJob creates a standalone single-expert AI task without requiring a squad or log archive.

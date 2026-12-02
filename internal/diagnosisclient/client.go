@@ -1070,6 +1070,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	echo("[STEP 1/5 任务认领] 关联任务: Job=%s, Issue=%s (%s), Run=%s (第 %d 次尝试)\n", t.JobID, t.Issue.ID, t.Issue.Title, t.Run.ID, t.Issue.Attempts)
 	if t.Kind == "squad" {
 		echo("[STEP 1/5 任务认领] 任务模式: 小队协作阶段 (阶段类型: %s, 接收智能体: %s)\n", t.Issue.Kind, t.Issue.AgentID)
+	} else if t.Kind == "solo" {
+		echo("[STEP 1/5 任务认领] 任务模式: 独立专家任务 (执行专家: %s)\n", t.Issue.AgentID)
 	}
 	echo("[STEP 1/5 任务认领] 诊断专家: %s (ID: %s, 执行器: %s [%s])\n", t.Agent.Name, t.Agent.ID, execID, execKind)
 	echo("[STEP 1/5 任务认领] 租约截止期: %s (任务执行预算: %v)\n", t.Run.Deadline.Format("2006-01-02 15:04:05"), budget.Round(time.Second))
@@ -1254,6 +1256,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			IssueID:    t.Issue.ID,
 			AgentID:    t.Agent.ID,
 			ExecutorID: execID,
+			Kind:       t.Kind,
+			HasTools:   len(t.Tools) > 0,
 			Workspace:  ws,
 			SkillRoot:  skillRoot,
 			Revision:   revision,

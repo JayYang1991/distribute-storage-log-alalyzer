@@ -221,6 +221,11 @@ async function run() {
   assert.equal(getEl('ma-squad-drawer-triggers').hidden, true);
   assert.equal(getEl('ma-squad-unified-composer').hidden, true);
 
+  // Verify multi_agent.js renders solo report when only issues[0].status === 'done' (no top-level job.status)
+  const maSrc = fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8');
+  assert.ok(maSrc.includes('this.multiAgentJob?.issues?.[0]?.status === "done"'), 'applyWorkbenchViewMode must check issues[0].status for done');
+  assert.ok(maSrc.includes('job.issues?.[0]?.status === "done"'), 'renderMultiAgentJob must check issues[0].status for done');
+
   app.renderSquadTask(soloJob);
   assert.match(getEl('ma-squad-task-status').textContent, /独立专家\(存储引擎专家\)/);
   assert.equal(getEl('ma-squad-detail-acceptance-card').hidden, true);

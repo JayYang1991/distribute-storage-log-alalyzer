@@ -88,8 +88,10 @@ func TestSoloExecuteAcceptsPlainMarkdownAndJSON(t *testing.T) {
 
 	// Model returns plain Markdown directly (no JSON envelope).
 	finding, err := Execute(context.Background(), task, func(ctx context.Context, sys, prompt string) (string, error) {
-		if strings.Contains(sys, "acceptance_criteria") || strings.Contains(sys, "squad_leader") || strings.Contains(sys, "register_local_evidence") {
-			t.Fatalf("solo system prompt should not contain squad/evidence instructions: %s", sys)
+		for _, forbidden := range []string{"acceptance_criteria", "squad_leader", "register_local_evidence", "append_memory", "search_logs", "小队", "task.squad.memory"} {
+			if strings.Contains(sys, forbidden) || strings.Contains(prompt, forbidden) {
+				t.Fatalf("solo prompt leaked %q:\nsys=%s\nprompt=%s", forbidden, sys, prompt)
+			}
 		}
 		return "# 巡检方案\n\n1. 检查 SMART 状态\n2. 检查 OSD 延迟", nil
 	}, nil, func(string, string, ...string) error { return nil })

@@ -284,6 +284,8 @@ type TaskMeta struct {
 	IssueID    string
 	AgentID    string
 	ExecutorID string
+	Kind       string
+	HasTools   bool
 	Revision   int
 }
 
@@ -385,7 +387,17 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"NOTE: Platform tools (register_local_evidence, read_log_context, etc.) are handled by the platform runner protocol, NOT as local binaries or MCP tools. Do NOT search for them via local ToolSearch or ExecuteTool; emit the JSON envelope to invoke them.\n"
 	if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
 		readmeContent = "This is an isolated text-completion workspace. Follow system.txt and prompt.txt and return the requested model response. No diagnostic platform tools, archive inputs, or diagnosis session are available.\n"
-	} else if meta := getTaskMeta(ctx); meta != nil && meta.SkillRoot != "" {
+	} else if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" && !meta.HasTools {
+		readmeContent = "NOTICE: This is an isolated workspace for a standalone expert task.\n" +
+			"Host native capabilities (Shell, Python, scripts, local file analysis) are available; outputs may be written to ../outputs.\n" +
+			"Follow system.txt and prompt.txt and return your final report directly.\n"
+		if meta.SkillRoot != "" {
+			readmeContent += fmt.Sprintf("\n[INSTALLED SKILLS]:\n"+
+				"Assigned domain skills are materialized under %s/<skill_id>/ (also exported as $TASK_SKILLS/<skill_id>/).\n"+
+				"Relative paths inside a skill's SKILL.md (such as references/... or scripts/...) resolve relative to that skill's directory (%s/<skill_id>/), not this workspace root.\n",
+				meta.SkillRoot, meta.SkillRoot)
+		}
+	} else if meta != nil && meta.SkillRoot != "" {
 		readmeContent += fmt.Sprintf("\n[INSTALLED SKILLS]:\n"+
 			"Assigned domain skills are materialized under %s/<skill_id>/ (also exported as $TASK_SKILLS/<skill_id>/).\n"+
 			"Relative paths inside a skill's SKILL.md (such as references/... or scripts/...) resolve relative to that skill's directory (%s/<skill_id>/), not this workspace root.\n",
