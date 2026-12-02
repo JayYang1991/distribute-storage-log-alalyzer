@@ -208,6 +208,18 @@ async function run() {
   const row = getEl('ma-squad-tasks').children[0];
   assert.match(row.children[2].children[0].textContent, /⚡ 独立专家/);
   assert.equal(row.children[4].children[0].textContent, '⚡ 独立交付');
+  assert.equal(row.children[row.children.length - 1].children[0].children[0].textContent, '📑 查看报告');
+
+  // In-progress solo job primary button opens execution console instead of squad board
+  app.renderSquadTasksTable([{ ...soloJob, status: 'in_progress' }]);
+  const runningRow = getEl('ma-squad-tasks').children[0];
+  assert.equal(runningRow.children[runningRow.children.length - 1].children[0].children[0].textContent, '🖥️ 执行过程');
+
+  app.multiAgentJob = soloJob;
+  app.setMultiAgentWorkbenchMode(true);
+  assert.equal(getEl('diag-tab-btn-multi-agent').textContent, '⚡ 独立专家工作台');
+  assert.equal(getEl('ma-squad-drawer-triggers').hidden, true);
+  assert.equal(getEl('ma-squad-unified-composer').hidden, true);
 
   app.renderSquadTask(soloJob);
   assert.match(getEl('ma-squad-task-status').textContent, /独立专家\(存储引擎专家\)/);

@@ -184,28 +184,50 @@
     },
 
     applyWorkbenchViewMode() {
-      let mode = this.multiAgentWorkbenchView || "board";
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(this.multiAgentJob)
+        : Boolean(this.multiAgentJob && (this.multiAgentJob.kind === "solo" || this.multiAgentJob.execution_mode === "direct"));
+      let mode = this.multiAgentWorkbenchView || (isSolo ? "console" : "board");
       const finalDeliverable = this.getMultiAgentFinalDeliverable ? this.getMultiAgentFinalDeliverable(this.multiAgentJob) : null;
       const isJobDone = this.multiAgentJob?.status === "done";
       const hasDeliverableReport = Boolean(finalDeliverable && finalDeliverable.result && (finalDeliverable.result.report || finalDeliverable.result.summary));
       const hasJobReports = Boolean(this.multiAgentJob?.log_analyses?.length || Object.keys(this.multiAgentJob?.materializations || {}).length);
 
-      // 智能纠偏：若当前被设为 report 模式，但任务未完成且根本不存在任何交付报告/分析输出，自动纠偏为 board 协同工作台
+      if (isSolo && mode === "board") {
+        mode = isJobDone && hasDeliverableReport ? "report" : "console";
+        this.multiAgentWorkbenchView = mode;
+      }
+
+      // 智能纠偏：若当前被设为 report 模式，但任务未完成且根本不存在任何交付报告/分析输出，自动纠偏为看板或控制台
       if (mode === "report" && !hasDeliverableReport && !isJobDone && !hasJobReports) {
-        mode = "board";
-        this.multiAgentWorkbenchView = "board";
+        mode = isSolo ? "console" : "board";
+        this.multiAgentWorkbenchView = mode;
       }
 
       const btnReport = el("btn-ma-view-report");
       const btnBoard = el("btn-ma-view-board");
       const btnConsole = el("btn-ma-view-console");
-      if (btnReport) btnReport.classList.toggle("active", mode === "report");
-      if (btnBoard) btnBoard.classList.toggle("active", mode === "board");
-      if (btnConsole) btnConsole.classList.toggle("active", mode === "console");
+      if (btnReport) {
+        btnReport.classList.toggle("active", mode === "report");
+        btnReport.textContent = isSolo ? "📑 交付报告" : "📑 诊断报告";
+      }
+      if (btnBoard) {
+        btnBoard.classList.toggle("active", mode === "board");
+        btnBoard.style.display = isSolo ? "none" : "";
+      }
+      if (btnConsole) {
+        btnConsole.classList.toggle("active", mode === "console");
+        btnConsole.style.display = isSolo ? "inline-flex" : (mode === "console" ? "inline-flex" : "none");
+        btnConsole.textContent = isSolo ? "🖥️ 执行过程与终端" : "🖥️ 控制台";
+      }
 
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
-        btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+        if (isSolo) {
+          btnToggleReport.textContent = mode === "report" ? "🖥️ 查看执行过程" : "📑 交付报告";
+        } else {
+          btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+        }
       }
 
       const panelReport = el("ma-final-diagnosis-panel");
@@ -279,7 +301,7 @@
         }
         if (blackboardCard) blackboardCard.style.display = "none";
         if (acceptanceCard) acceptanceCard.style.display = "none";
-        if (guidanceCard) guidanceCard.style.display = isSquad ? "none" : "";
+        if (guidanceCard) guidanceCard.style.display = (isSquad || isSolo) ? "none" : "";
         if (this.multiAgentInspectorTab !== "terminal") {
           this.switchMultiAgentInspectorTab("terminal", true);
         }
@@ -316,7 +338,7 @@
         }
         if (blackboardCard) blackboardCard.style.display = "";
         if (acceptanceCard && isSquad) acceptanceCard.style.display = "";
-        if (guidanceCard) guidanceCard.style.display = isSquad ? "none" : "";
+        if (guidanceCard) guidanceCard.style.display = (isSquad || isSolo) ? "none" : "";
       }
     },
 
@@ -511,7 +533,10 @@
     },
 
     toggleReportViewFull() {
-      const target = this.multiAgentWorkbenchView === "report" ? "board" : "report";
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(this.multiAgentJob)
+        : Boolean(this.multiAgentJob && (this.multiAgentJob.kind === "solo" || this.multiAgentJob.execution_mode === "direct"));
+      const target = this.multiAgentWorkbenchView === "report" ? (isSolo ? "console" : "board") : "report";
       this.switchMultiAgentWorkbenchView(target);
     },
 
@@ -3665,7 +3690,10 @@
       const container = el("ma-issues");
       if (container) container.replaceChildren();
       const job = this.multiAgentJob;
-      this.setMultiAgentWorkbenchMode(job?.kind === "squad");
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(job)
+        : Boolean(job && (job.kind === "solo" || job.execution_mode === "direct"));
+      this.setMultiAgentWorkbenchMode(job?.kind === "squad" || isSolo);
       const problems = el("ma-problems");
       if (problems) problems.replaceChildren();
 
@@ -3689,16 +3717,31 @@
 
       this.setMultiAgentMessage("");
 
+      if (isSolo) {
+        const expertIssue = [...(job.issues || [])].reverse().find(i => i.kind !== "root") || job.issues?.[0];
+        if (expertIssue && (!this.multiAgentDetailID || !job.issues.some(i => i.id === this.multiAgentDetailID && i.kind !== "root"))) {
+          this.multiAgentDetailID = expertIssue.id;
+        }
+        if (!this.multiAgentPreferredView) {
+          this.multiAgentWorkbenchView = job.status === "done" ? "report" : "console";
+        }
+      }
+
       // 0. 置顶呈现：最终诊断结论与交付报告 (诊断完成时自动展开)
       this.renderMultiAgentFinalDiagnosis(job);
       this.applyWorkbenchViewMode();
 
-      // 1. Squad Cockpit Ribbon & Pipeline Metrics
-      this.renderMultiAgentSquadRibbon(job);
-      this.renderMultiAgentMetricsRibbon(job);
+      // 1. Squad Cockpit Ribbon & Pipeline Metrics (独立专家任务跳过小队态势与 DAG 流程流)
+      if (!isSolo) {
+        this.renderMultiAgentSquadRibbon(job);
+        this.renderMultiAgentMetricsRibbon(job);
+      } else {
+        if (el("ma-squad-ribbon")) el("ma-squad-ribbon").style.display = "none";
+        el("ma-metrics-ribbon")?.replaceChildren();
+      }
 
-      // 渲染工作台 SRE 实时指挥舱与验收卡片 (若为小队任务)
-      if (job.kind === "squad") {
+      // 渲染工作台 SRE 实时指挥舱与验收卡片 (仅标准小队协同任务)
+      if (job.kind === "squad" && !isSolo) {
         if (typeof this.renderSquadCockpit === "function") {
           this.renderSquadCockpit(job, "wb-");
         }
@@ -3712,7 +3755,11 @@
         if (quickAcceptance) { quickAcceptance.style.display = "none"; }
       }
 
-      this.renderMultiAgentDAGRibbon(job);
+      if (!isSolo) {
+        this.renderMultiAgentDAGRibbon(job);
+      } else if (el("ma-dag-ribbon")) {
+        el("ma-dag-ribbon").style.display = "none";
+      }
       this.renderMultiAgentLogData(job);
 
       // 2. Problems & Warnings
