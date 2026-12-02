@@ -5348,7 +5348,8 @@
 
           const leftTitle = document.createElement("div");
           leftTitle.style.cssText = "display: flex; align-items: center; gap: 8px;";
-          const h5 = text("h5", job.kind === "squad" ? `📋 ${isLeader ? "小队交付报告" : "阶段诊断详细报告"}` : `📋 分析结论报告 (${res.verdict || "结果"})`);
+          const isSoloIssue = typeof this.isSoloJob === "function" ? this.isSoloJob(job) : (job.kind === "solo" || job.execution_mode === "direct");
+          const h5 = text("h5", isSoloIssue ? "📋 独立专家交付报告" : (job.kind === "squad" ? `📋 ${isLeader ? "小队交付报告" : "阶段诊断详细报告"}` : `📋 分析结论报告 (${res.verdict || "结果"})`));
           h5.style.margin = "0";
           leftTitle.append(h5);
 
@@ -5387,7 +5388,7 @@
             summaryBox.innerHTML = `
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; flex-wrap: wrap; gap: 6px;">
                 <div style="font-size: 11.5px; color: var(--text-muted); font-weight: 500;">
-                  执笔者: <strong>${this.escape(agentName)}</strong> · 角色: <strong>${isLeader ? "👑 队长" : "队员"}</strong>
+                  执笔者: <strong>${this.escape(agentName)}</strong> · 角色: <strong>${isSoloIssue ? "⚡ 独立专家" : (isLeader ? "👑 队长" : "队员")}</strong>
                 </div>
                 <span style="font-size: 11px; color: var(--text-dim);">完成: ${issue.completed_at ? new Date(issue.completed_at).toLocaleString() : "-"}</span>
               </div>

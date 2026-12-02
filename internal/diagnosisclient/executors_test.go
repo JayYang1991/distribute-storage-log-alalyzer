@@ -510,6 +510,26 @@ func TestCommandStreamJSONResultUnwrap(t *testing.T) {
 	if _, found, err := unwrapCommandStreamResult(errStream); !found || err == nil || !strings.Contains(err.Error(), "auth expired") {
 		t.Fatalf("expected error from is_error stream result, got found=%v err=%v", found, err)
 	}
+
+	// Empty result field falls back to last assistant text block
+	emptyResultWithAssistant := strings.Join([]string{
+		`{"type":"assistant","message":{"content":[{"type":"text","text":"# 分析报告\n\n配置示例：{\"k\":\"v\"}\n\n执行完毕。"}]}}`,
+		`{"type":"result","subtype":"success","is_error":false,"result":""}`,
+	}, "\n")
+	fallbackOut, found, err := unwrapCommandStreamResult(emptyResultWithAssistant)
+	if err != nil || !found {
+		t.Fatalf("expected assistant fallback, got found=%v err=%v", found, err)
+	}
+	if !strings.HasPrefix(fallbackOut, "# 分析报告") || !strings.Contains(fallbackOut, "执行完毕。") {
+		t.Fatalf("expected full markdown preserved on fallback, got %q", fallbackOut)
+	}
+
+	// Object result field is preserved as JSON
+	objResult := `{"type":"result","subtype":"success","is_error":false,"result":{"summary":"ok","report":"done"}}`
+	objOut, found, err := unwrapCommandStreamResult(objResult)
+	if err != nil || !found || !strings.Contains(objOut, `"summary":"ok"`) {
+		t.Fatalf("expected object result preserved, got found=%v err=%v out=%q", found, err, objOut)
+	}
 }
 
 func TestIssueUUIDStandardRFC4122(t *testing.T) {

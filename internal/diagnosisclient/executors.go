@@ -839,8 +839,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			return "", err
 		} else if found {
 			out = strings.TrimSpace(unwrapped)
+			if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
+				return out, nil
+			}
 		}
 		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+			return out, nil
+		}
+		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
 			return out, nil
 		}
 		// If command output contains leading/trailing logs, attempt to extract the inner JSON object
@@ -878,17 +884,39 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 		Type    string          `json:"type"`
 		Result  json.RawMessage `json:"result"`
 		IsError bool            `json:"is_error"`
+		Message struct {
+			Content []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"message"`
 	}
 
 	var (
-		found       bool
-		lastResult  string
-		lastIsError bool
+		found             bool
+		lastResult        string
+		lastIsError       bool
+		lastAssistantText string
 	)
 
 	checkCandidate := func(raw string) {
 		var evt streamResultEnvelope
-		if json.Unmarshal([]byte(raw), &evt) != nil || evt.Type != "result" {
+		if json.Unmarshal([]byte(raw), &evt) != nil {
+			return
+		}
+		if evt.Type == "assistant" {
+			var parts []string
+			for _, item := range evt.Message.Content {
+				if item.Type == "text" && strings.TrimSpace(item.Text) != "" {
+					parts = append(parts, item.Text)
+				}
+			}
+			if len(parts) > 0 {
+				lastAssistantText = strings.Join(parts, "\n")
+			}
+			return
+		}
+		if evt.Type != "result" {
 			return
 		}
 		if evt.IsError {
@@ -903,6 +931,9 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 			return
 		}
 		if len(evt.Result) == 0 {
+			found = true
+			lastIsError = false
+			lastResult = ""
 			return
 		}
 		var resultStr string
@@ -910,6 +941,13 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 			found = true
 			lastIsError = false
 			lastResult = resultStr
+			return
+		}
+		rawResult := strings.TrimSpace(string(evt.Result))
+		if rawResult != "" && rawResult != "null" {
+			found = true
+			lastIsError = false
+			lastResult = rawResult
 		}
 	}
 
@@ -931,6 +969,9 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 			return "", true, fmt.Errorf("command stream returned error result")
 		}
 		return "", true, fmt.Errorf("command stream returned error result: %s", truncateUTF8(lastResult, 500))
+	}
+	if strings.TrimSpace(lastResult) == "" && strings.TrimSpace(lastAssistantText) != "" {
+		return lastAssistantText, true, nil
 	}
 	return lastResult, true, nil
 }
