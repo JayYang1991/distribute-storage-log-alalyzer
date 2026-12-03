@@ -1880,6 +1880,15 @@
           squadBadge.textContent = `⚡ 独立专家 · ${expertName}`;
           squadBadge.title = `独立专家任务 (${job.direct_agent_id || ""})`;
           tdSquad.append(squadBadge);
+          const turnCount = Number(job.solo_turn_count || (Array.isArray(job.solo_turns) ? job.solo_turns.length : 0) || job.stage_progress?.total || 1);
+          if (turnCount > 0) {
+            const turnPill = document.createElement("span");
+            turnPill.className = "badge ma-solo-turn-badge";
+            turnPill.style.marginLeft = "6px";
+            turnPill.textContent = turnCount > 1 ? `💬 ${turnCount} 轮对话` : "💬 第 1 轮";
+            turnPill.title = `独立专家多轮对话（共 ${turnCount} 轮）`;
+            tdSquad.append(turnPill);
+          }
         } else {
           squadBadge.style.background = "rgba(99, 102, 241, 0.12)";
           squadBadge.style.color = "#818cf8";
@@ -2159,13 +2168,30 @@
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       if (el("ma-squad-task-escalate")) el("ma-squad-task-escalate").hidden = !(isSolo && this.canManageSquadTask(job));
-      el("ma-squad-resume").hidden = !["failed", "blocked"].includes(root.status);
+      el("ma-squad-resume").hidden = isSolo || !["failed", "blocked"].includes(root.status);
+
+      const soloChatPanel = el("ma-solo-chat-panel");
+      const resultBox = el("ma-squad-task-result-box");
+      if (soloChatPanel) {
+        soloChatPanel.hidden = !isSolo;
+        soloChatPanel.style.display = isSolo ? "flex" : "none";
+      }
+      if (resultBox) {
+        resultBox.hidden = isSolo;
+        resultBox.style.display = isSolo ? "none" : "";
+      }
 
       // 渲染 SRE 实时指挥舱与验收卡片
       this.renderSquadCockpit(job, "");
       this.renderDetailSquadAcceptance(job);
 
       const stages = el("ma-squad-task-stages"); stages.replaceChildren();
+      if (isSolo) {
+        stages.hidden = true;
+        this.renderSoloChatPanel(job, "ma-solo");
+        return;
+      }
+      stages.hidden = false;
       (job.issues || []).filter(issue => issue.kind !== "root").forEach(issue => {
         const card = document.createElement("details"); card.className = "card card-body";
         const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";
@@ -3024,6 +3050,339 @@
         return { start: "自动识别中...", end: "自动识别中..." };
       }
       return null;
+    },
+
+    escapeSoloHtml(str) {
+      if (typeof this.escapeHtml === "function") return this.escapeHtml(str || "");
+      return String(str || "")
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;")
+        .replace(/'/g, "&#39;");
+    },
+
+    formatSoloTime(ts) {
+      if (!ts) return "";
+      const d = new Date(ts);
+      if (isNaN(d.getTime())) return "";
+      return d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    },
+
+    getSoloConversationTurns(job) {
+      if (!job) return [];
+      const runs = Array.isArray(job.runs) ? job.runs : [];
+      const findRunForTurn = (issueID, runID) => {
+        if (runID) {
+          const exact = runs.find(r => r.id === runID);
+          if (exact) return exact;
+        }
+        if (!issueID) return null;
+        const matched = runs.filter(r => r.issue_id === issueID);
+        return matched.length > 0 ? matched[matched.length - 1] : null;
+      };
+      if (Array.isArray(job.solo_turns) && job.solo_turns.length > 0) {
+        return job.solo_turns.map((turn, idx) => ({
+          turn: turn.turn || idx + 1,
+          session_gen: turn.session_gen || 0,
+          issue_id: turn.issue_id || "",
+          run_id: turn.run_id || "",
+          author: turn.author || job.owner || "user",
+          prompt: turn.prompt || "",
+          summary: turn.summary || "",
+          report: turn.report || "",
+          status: turn.status || "done",
+          error: turn.error || "",
+          session_reset: Boolean(turn.session_reset),
+          created_at: turn.created_at || "",
+          completed_at: turn.completed_at || "",
+          run: findRunForTurn(turn.issue_id, turn.run_id),
+        }));
+      }
+      const nonRoot = (job.issues || []).filter(i => i.kind !== "root");
+      if (nonRoot.length === 0) {
+        const root = job.issues?.[0];
+        if (!root) return [];
+        return [{
+          turn: 1,
+          session_gen: job.solo_session_gen || 0,
+          issue_id: root.id || "",
+          run_id: "",
+          author: job.owner || "user",
+          prompt: job.task_description || job.symptom || job.title || "",
+          summary: root.result?.summary || "",
+          report: root.result?.report || "",
+          status: root.status === "todo" ? "queued" : (root.status === "in_progress" ? "running" : (root.status || "done")),
+          error: root.error || "",
+          session_reset: false,
+          created_at: job.created_at || "",
+          completed_at: job.updated_at || "",
+          run: runs[runs.length - 1] || null,
+        }];
+      }
+      return nonRoot.map((iss, idx) => {
+        const stMap = { todo: "queued", in_progress: "running", done: "done", blocked: "failed", failed: "failed", cancelled: "cancelled" };
+        const run = findRunForTurn(iss.id, "");
+        return {
+          turn: iss.solo_turn || idx + 1,
+          session_gen: iss.solo_session_gen || 0,
+          issue_id: iss.id || "",
+          run_id: run?.id || "",
+          author: job.owner || "user",
+          prompt: iss.question || job.task_description || iss.title || "",
+          summary: iss.result?.summary || "",
+          report: iss.result?.report || "",
+          status: stMap[iss.status] || iss.status || "done",
+          error: iss.error || "",
+          session_reset: false,
+          created_at: iss.queued_at || iss.started_at || job.created_at || "",
+          completed_at: run?.completed_at || "",
+          run,
+        };
+      });
+    },
+
+    isSoloTurnRunning(job) {
+      if (!job) return false;
+      const turns = this.getSoloConversationTurns(job);
+      if (turns.some(t => ["queued", "running"].includes(t.status))) return true;
+      return Boolean((job.issues || []).some(i => i.kind !== "root" && ["todo", "in_progress"].includes(i.status)));
+    },
+
+    onSoloTraceToggle(key, isOpen) {
+      if (!this._soloTraceOpenMap) this._soloTraceOpenMap = {};
+      this._soloTraceOpenMap[key] = Boolean(isOpen);
+    },
+
+    renderSoloDeliverableHtml(rawText) {
+      const content = String(rawText || "");
+      if (typeof this.renderMarkdown === "function") {
+        return this.renderMarkdown(content);
+      }
+      return `<pre style="white-space:pre-wrap;margin:0;">${this.escapeSoloHtml(content)}</pre>`;
+    },
+
+    renderSoloConversationHTML(job, prefix = "ma-solo") {
+      const turns = this.getSoloConversationTurns(job);
+      if (!turns.length) {
+        return '<div class="ma-hint" style="padding: 16px; text-align: center;">暂无对话轮次记录，请在下方输入问题开始交流。</div>';
+      }
+      const agentName = (job.config?.agents || this.multiAgentConfig?.agents || []).find(a => a.id === job.direct_agent_id)?.name || job.direct_agent_id || "独立专家";
+      const openMap = this._soloTraceOpenMap || {};
+      const statusTextMap = {
+        queued: "⏳ 排队等待执行器认领",
+        running: "⚡ 专家执行推演中",
+        done: "✅ 已交付",
+        failed: "❌ 执行失败 / 阻塞",
+        cancelled: "⏹️ 已停止",
+      };
+      return turns.map((turn, idx) => {
+        const parts = [];
+        if (idx > 0 && turn.session_reset) {
+          parts.push(`<div class="ma-solo-session-divider">🔄 已开启全新会话上下文（第 ${Number(turn.session_gen || 0) + 1} 代）</div>`);
+        }
+        const timeStr = this.formatSoloTime(turn.created_at);
+        parts.push(`<div class="ma-solo-turn" data-solo-turn="${turn.turn}">`);
+        parts.push(
+          `<div class="ma-solo-user-bubble">` +
+          `<div class="ma-solo-user-header"><span>👤 ${this.escapeSoloHtml(turn.author || "user")} · 第 ${turn.turn} 轮</span><span>${this.escapeSoloHtml(timeStr)}</span></div>` +
+          `<div class="ma-solo-user-text">${this.escapeSoloHtml(turn.prompt)}</div>` +
+          `</div>`
+        );
+
+        const traceKey = `${prefix}:${job.id}:${turn.turn}:${turn.issue_id}`;
+        const isActive = ["queued", "running"].includes(turn.status);
+        const traceOpen = Object.prototype.hasOwnProperty.call(openMap, traceKey) ? Boolean(openMap[traceKey]) : isActive;
+        const cleanOutput = typeof this.stripAnsiSequences === "function"
+          ? this.stripAnsiSequences(turn.run?.output || "")
+          : String(turn.run?.output || "");
+        const tracePreview = cleanOutput.trim()
+          ? this.escapeSoloHtml(cleanOutput)
+          : (isActive ? "正在等待宿主机执行器实时日志回传..." : "本轮无额外终端 trace 输出");
+        parts.push(
+          `<details class="ma-solo-trace-details"${traceOpen ? " open" : ""} ontoggle="app.onSoloTraceToggle('${this.escapeSoloHtml(traceKey)}', this.open)">` +
+          `<summary>🖥️ 执行过程与终端输出 · ${this.escapeSoloHtml(statusTextMap[turn.status] || turn.status)}</summary>` +
+          `<pre class="ma-solo-trace-output">${tracePreview}</pre>` +
+          `</details>`
+        );
+
+        const deliverable = turn.report || turn.summary || "";
+        const isErr = turn.status === "failed" || turn.status === "cancelled";
+        const bodyHtml = deliverable
+          ? this.renderSoloDeliverableHtml(deliverable)
+          : (isActive
+            ? '<span style="color:var(--text-muted);">专家正在分析与生成回复，完成后将自动呈现...</span>'
+            : (turn.error ? `<span style="color:#ef4444;">⚠️ ${this.escapeSoloHtml(turn.error)}</span>` : '<span style="color:var(--text-muted);">暂无文本回复</span>'));
+        const errBanner = (isErr && turn.error && deliverable)
+          ? `<div style="color:#ef4444;font-size:12px;margin-bottom:6px;">⚠️ ${this.escapeSoloHtml(turn.error)}</div>`
+          : "";
+        const copyBtn = deliverable
+          ? `<button type="button" class="btn btn-secondary btn-xs" onclick="app.copySoloTurnReport(${turn.turn})" style="padding:1px 7px;font-size:11px;">📋 复制本轮结果</button>`
+          : "";
+        parts.push(
+          `<div class="ma-solo-assistant-card${isErr ? " is-error" : ""}">` +
+          `<div class="ma-solo-assistant-header">` +
+          `<span>⚡ ${this.escapeSoloHtml(agentName)} · 第 ${turn.turn} 轮回复 <small style="color:var(--text-muted);">(${this.escapeSoloHtml(statusTextMap[turn.status] || turn.status)})</small></span>` +
+          `${copyBtn}` +
+          `</div>` +
+          `${errBanner}` +
+          `<div class="ma-solo-assistant-body">${bodyHtml}</div>` +
+          `</div>`
+        );
+        parts.push("</div>");
+        return parts.join("");
+      }).join("");
+    },
+
+    renderSoloChatPanel(job, prefix = "ma-solo") {
+      if (!job || !this.isSoloJob(job)) return;
+      const metaEl = el(`${prefix}-chat-meta`);
+      const threadEl = el(`${prefix}-chat-thread`);
+      const sendBtn = el(`${prefix}-send-btn`);
+      const stopBtn = el(`${prefix}-stop-turn-btn`);
+      const inputEl = el(`${prefix}-composer-input`);
+      const turns = this.getSoloConversationTurns(job);
+      const running = this.isSoloTurnRunning(job);
+      const canManage = typeof this.canManageSquadTask === "function" ? this.canManageSquadTask(job) : true;
+      const agentName = (job.config?.agents || this.multiAgentConfig?.agents || []).find(a => a.id === job.direct_agent_id)?.name || job.direct_agent_id || "独立专家";
+      const sessionGen = Number(job.solo_session_gen || 0);
+      const rootStatus = job.issues?.[0]?.status || job.status || "";
+
+      if (metaEl) {
+        const sessionLabel = sessionGen > 0 ? `🔗 延续会话上下文 (Gen #${sessionGen + 1})` : "🔗 延续会话上下文";
+        metaEl.innerHTML =
+          `<strong>⚡ ${this.escapeSoloHtml(agentName)}</strong>` +
+          `<span class="ma-solo-turn-badge">💬 共 ${turns.length} 轮对话</span>` +
+          `<span class="ma-solo-session-badge">${sessionLabel}</span>` +
+          (job.archive_name || job.archive_id ? `<span>📁 ${this.escapeSoloHtml(job.archive_name || job.archive_id)}</span>` : "");
+      }
+      if (threadEl) {
+        const prevCount = Number(threadEl.dataset?.turnCount || 0);
+        const nearBottom = (threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight) < 80;
+        threadEl.innerHTML = this.renderSoloConversationHTML(job, prefix);
+        if (threadEl.dataset) threadEl.dataset.turnCount = String(turns.length);
+        if (turns.length > prevCount || (running && nearBottom)) {
+          threadEl.scrollTop = threadEl.scrollHeight;
+        }
+      }
+      if (stopBtn) {
+        stopBtn.hidden = !(running && canManage);
+        stopBtn.style.display = (running && canManage) ? "inline-flex" : "none";
+      }
+      if (sendBtn) {
+        const isBlockedCancel = !running && rootStatus === "cancelled" && turns.length === 0;
+        sendBtn.disabled = running || !canManage || isBlockedCancel;
+        sendBtn.textContent = running ? "⏳ 专家回复中..." : "➤ 发送追问";
+      }
+      if (inputEl && !canManage) {
+        inputEl.disabled = true;
+      } else if (inputEl) {
+        inputEl.disabled = false;
+      }
+    },
+
+    fillSoloQuickPrompt(prefix, promptText) {
+      const inputEl = el(`${prefix}-composer-input`);
+      if (!inputEl) return;
+      inputEl.value = promptText || "";
+      if (typeof inputEl.focus === "function") inputEl.focus();
+    },
+
+    onSoloComposerKeydown(event, prefix) {
+      if (event && event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+        if (typeof event.preventDefault === "function") event.preventDefault();
+        this.submitSoloTurn(prefix);
+      }
+    },
+
+    getActiveSoloJob() {
+      if (this.isSoloJob(this.multiAgentJob) && el("modal-diagnosis")?.classList?.contains?.("active")) {
+        return this.multiAgentJob;
+      }
+      if (this.isSoloJob(this.squadTaskJob)) return this.squadTaskJob;
+      if (this.isSoloJob(this.multiAgentJob)) return this.multiAgentJob;
+      return null;
+    },
+
+    async submitSoloTurn(prefix = "ma-solo") {
+      const job = prefix === "ma-wb-solo"
+        ? (this.multiAgentJob || this.squadTaskJob)
+        : (this.squadTaskJob || this.multiAgentJob);
+      if (!job || !job.id) return;
+      const inputEl = el(`${prefix}-composer-input`);
+      const resetEl = el(`${prefix}-reset-session`);
+      const sendBtn = el(`${prefix}-send-btn`);
+      const message = (inputEl?.value || "").trim();
+      const resetSession = Boolean(resetEl?.checked);
+      if (!message && !["failed", "blocked", "cancelled"].includes(job.issues?.[0]?.status || job.status)) {
+        if (typeof this.showNotification === "function") this.showNotification("请输入追问内容后再发送", "warning");
+        inputEl?.focus?.();
+        return;
+      }
+      if (sendBtn) sendBtn.disabled = true;
+      try {
+        const res = await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(job.id)}/solo-turn`, "POST", {
+          message,
+          reset_session: resetSession,
+        });
+        if (inputEl) inputEl.value = "";
+        if (resetEl) resetEl.checked = false;
+        const updatedJob = res?.job || await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}`);
+        if (updatedJob) {
+          if (this.squadTaskJob?.id === updatedJob.id) this.renderSquadTask(updatedJob);
+          if (this.multiAgentJob?.id === updatedJob.id) {
+            this.multiAgentJob = updatedJob;
+            if (typeof this.renderMultiAgentJob === "function") this.renderMultiAgentJob();
+          }
+        }
+        if (typeof this.loadSquadTasks === "function") this.loadSquadTasks();
+        if (typeof this.selectMultiAgentJob === "function" && this.multiAgentJob?.id === job.id) {
+          this.selectMultiAgentJob(job.id);
+        }
+      } catch (err) {
+        if (typeof this.showNotification === "function") this.showNotification(`发送追问失败: ${err.message}`, "error");
+      } finally {
+        if (sendBtn) sendBtn.disabled = this.isSoloTurnRunning(this.squadTaskJob || this.multiAgentJob);
+      }
+    },
+
+    async cancelSoloActiveTurn() {
+      const job = this.getActiveSoloJob() || this.squadTaskJob || this.multiAgentJob;
+      if (!job || !job.id) return;
+      try {
+        const res = await this.multiAgentRequest(`squad-tasks/${encodeURIComponent(job.id)}/solo-cancel-turn`, "POST", {});
+        const updatedJob = res?.job || await this.multiAgentRequest(`jobs/${encodeURIComponent(job.id)}`);
+        if (updatedJob) {
+          if (this.squadTaskJob?.id === updatedJob.id) this.renderSquadTask(updatedJob);
+          if (this.multiAgentJob?.id === updatedJob.id) {
+            this.multiAgentJob = updatedJob;
+            if (typeof this.renderMultiAgentJob === "function") this.renderMultiAgentJob();
+          }
+        }
+        if (typeof this.loadSquadTasks === "function") this.loadSquadTasks();
+        if (typeof this.showNotification === "function") this.showNotification("已停止当前轮次执行", "info");
+      } catch (err) {
+        if (typeof this.showNotification === "function") this.showNotification(`停止当前轮次失败: ${err.message}`, "error");
+      }
+    },
+
+    copySoloTurnReport(turnNumber) {
+      const job = this.getActiveSoloJob() || this.squadTaskJob || this.multiAgentJob;
+      if (!job) return;
+      const turn = this.getSoloConversationTurns(job).find(t => t.turn === turnNumber);
+      const textToCopy = turn?.report || turn?.summary || "";
+      if (!textToCopy) return;
+      if (typeof navigator !== "undefined" && navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+        navigator.clipboard.writeText(textToCopy);
+        if (typeof this.showNotification === "function") this.showNotification(`已复制第 ${turnNumber} 轮回复内容`, "info");
+      }
+    },
+
+    toggleSoloRawInspector() {
+      this.soloRawInspectorOpen = !this.soloRawInspectorOpen;
+      if (typeof this.applyWorkbenchViewMode === "function") {
+        this.applyWorkbenchViewMode();
+      }
     }
   });
 

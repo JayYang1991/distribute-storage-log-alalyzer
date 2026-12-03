@@ -1,0 +1,293 @@
+require('../../internal/web/static/js/console_timestamp.js');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+
+function createHarness() {
+  const nodes = new Map();
+  const makeEl = (tag = 'div', id = '') => {
+    const obj = {
+      tag,
+      id,
+      children: [],
+      options: [],
+      value: '',
+      checked: false,
+      disabled: false,
+      hidden: false,
+      textContent: '',
+      innerHTML: '',
+      title: '',
+      style: {},
+      dataset: {},
+      scrollHeight: 200,
+      scrollTop: 0,
+      clientHeight: 200,
+      attributes: {},
+      selectedOptions: [],
+      classList: {
+        _set: new Set(),
+        add(...cls) { cls.forEach(c => this._set.add(c)); },
+        remove(...cls) { cls.forEach(c => this._set.delete(c)); },
+        contains(c) { return this._set.has(c); },
+        toggle(c, force) {
+          const next = force === undefined ? !this._set.has(c) : Boolean(force);
+          if (next) this._set.add(c); else this._set.delete(c);
+          return next;
+        }
+      },
+      setAttribute(k, v) { this.attributes[k] = String(v); },
+      getAttribute(k) { return this.attributes[k]; },
+      append(...items) {
+        for (const item of items) {
+          if (item) {
+            this.children.push(item);
+            if (tag === 'select' && item.tag === 'option') {
+              this.options.push(item);
+              if (!this.value) this.value = item.value;
+            }
+          }
+        }
+      },
+      replaceChildren(...items) {
+        this.children = items.filter(Boolean);
+        if (tag === 'select') {
+          this.options = this.children.filter(c => c.tag === 'option');
+          this.value = this.options[0]?.value || '';
+        }
+      },
+      focus() {},
+      scrollIntoView() {},
+      querySelector() { return null; },
+      querySelectorAll() { return []; }
+    };
+    return obj;
+  };
+  const getEl = id => {
+    if (!nodes.has(id)) {
+      const isSelect = id.endsWith('-squad') || id.endsWith('-archive') || id.endsWith('-agent') || id.startsWith('ma-squad-tasks-filter-');
+      nodes.set(id, makeEl(isSelect ? 'select' : 'div', id));
+    }
+    return nodes.get(id);
+  };
+
+  [
+    'pane-squad-tasks', 'ma-squad-tasks', 'ma-squad-task-table', 'ma-squad-tasks-empty',
+    'ma-squad-tasks-badge', 'ma-squad-tasks-prev', 'ma-squad-tasks-next', 'ma-squad-tasks-page',
+    'ma-squad-tasks-page-size', 'ma-squad-tasks-pagination', 'ma-squad-tasks-search',
+    'ma-squad-tasks-filter-squad', 'ma-squad-tasks-filter-status', 'ma-squad-tasks-filter-mine',
+    'ma-squad-task-detail', 'ma-squad-task-detail-title', 'ma-squad-task-status',
+    'ma-squad-task-result-box', 'ma-squad-task-result', 'ma-squad-task-result-content',
+    'ma-squad-task-result-mask', 'btn-toggle-squad-task-expand',
+    'ma-squad-task-cancel', 'ma-squad-task-retry', 'ma-squad-task-escalate',
+    'ma-squad-resume', 'ma-squad-detail-acceptance-card', 'ma-squad-task-stages',
+    'ma-solo-chat-panel', 'ma-solo-chat-meta', 'ma-solo-chat-thread', 'ma-solo-composer',
+    'ma-solo-composer-input', 'ma-solo-reset-session', 'ma-solo-stop-turn-btn', 'ma-solo-send-btn',
+    'ma-wb-solo-chat-panel', 'ma-wb-solo-chat-meta', 'ma-wb-solo-chat-thread', 'ma-wb-solo-composer',
+    'ma-wb-solo-composer-input', 'ma-wb-solo-reset-session', 'ma-wb-solo-stop-turn-btn', 'ma-wb-solo-send-btn',
+    'btn-solo-continue-chat', 'btn-wb-solo-raw-inspector', 'ma-squad-list'
+  ].forEach(id => getEl(id));
+
+  getEl('pane-squad-tasks').style.display = 'block';
+
+  const context = vm.createContext({
+    window: { app: {} },
+    document: {
+      getElementById: id => getEl(id),
+      createElement: tag => makeEl(tag),
+      querySelector: () => null,
+      querySelectorAll: () => []
+    },
+    console,
+    localStorage: { getItem: () => '', setItem: () => {}, removeItem: () => {} },
+    navigator: { clipboard: { writeText: async () => {} } },
+    setTimeout: () => 1,
+    clearTimeout: () => {}
+  });
+  const basePath = path.join(__dirname, '../../internal/web/static/js/modules');
+  vm.runInContext(fs.readFileSync(path.join(basePath, 'core.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(basePath, 'squads.js'), 'utf8'), context);
+  return { app: context.window.app, getEl };
+}
+
+async function run() {
+  const html = fs.readFileSync(path.join(__dirname, '../../internal/web/static/index.html'), 'utf8');
+  for (const id of [
+    'ma-solo-chat-panel', 'ma-solo-chat-thread', 'ma-solo-composer-input',
+    'ma-solo-reset-session', 'ma-solo-stop-turn-btn', 'ma-solo-send-btn',
+    'ma-wb-solo-chat-panel', 'ma-wb-solo-chat-thread', 'ma-wb-solo-composer-input',
+    'btn-solo-continue-chat', 'btn-wb-solo-raw-inspector'
+  ]) {
+    assert.ok(html.includes(`id="${id}"`), `index.html must contain #${id}`);
+  }
+  assert.ok(
+    html.indexOf('id="ma-wb-solo-chat-panel"') > html.indexOf('id="ma-final-diagnosis-panel"') &&
+    html.indexOf('id="ma-wb-solo-chat-panel"') < html.indexOf('id="ma-issues-panel"'),
+    'workbench solo chat panel must appear between final report panel and issues panel'
+  );
+
+  const { app, getEl } = createHarness();
+  app.currentUser = { username: 'alice', role: 'admin' };
+  app.hasPermission = () => true;
+  app.showNotification = () => {};
+  app.loadSquadTasks = async () => {};
+  app.renderMarkdown = text => `<div class="md">${text}</div>`;
+  app.multiAgentConfig = {
+    agents: [{ id: 'agent-storage', name: '存储引擎专家' }]
+  };
+
+  // 1. Legacy solo job without solo_turns synthesizes turn from issues
+  const legacyTurns = app.getSoloConversationTurns({
+    id: 'job-legacy',
+    kind: 'solo',
+    owner: 'alice',
+    issues: [
+      { id: 'r1', kind: 'root', status: 'done' },
+      { id: 'i1', kind: 'solo_expert', question: '旧版首问', status: 'done', result: { summary: '旧版结论', report: '旧版详情' } }
+    ],
+    runs: [{ id: 'run-1', issue_id: 'i1', output: 'legacy trace line' }]
+  });
+  assert.equal(legacyTurns.length, 1);
+  assert.equal(legacyTurns[0].prompt, '旧版首问');
+  assert.equal(legacyTurns[0].report, '旧版详情');
+  assert.equal(legacyTurns[0].run.output, 'legacy trace line');
+
+  // 2. Multi-turn solo job rendering + trace drawer state + session reset divider + draft preservation
+  const multiTurnJob = {
+    id: 'job-mt-1',
+    kind: 'solo',
+    symptom: '延迟排查',
+    direct_agent_id: 'agent-storage',
+    owner: 'alice',
+    solo_session_gen: 1,
+    status: 'in_progress',
+    issues: [
+      { id: 'iss-root', kind: 'root', status: 'in_progress' },
+      { id: 'iss-1', kind: 'solo_expert', status: 'done', solo_turn: 1 },
+      { id: 'iss-2', kind: 'solo_expert', status: 'in_progress', solo_turn: 2, solo_session_gen: 1 }
+    ],
+    runs: [
+      { id: 'run-1', issue_id: 'iss-1', output: 'turn 1 trace output' },
+      { id: 'run-2', issue_id: 'iss-2', output: '[TRACE] turn 2 running...' }
+    ],
+    solo_turns: [
+      {
+        turn: 1,
+        session_gen: 0,
+        issue_id: 'iss-1',
+        run_id: 'run-1',
+        author: 'alice',
+        prompt: '第一轮分析写延迟',
+        summary: '第1轮结论',
+        report: '第1轮报告正文',
+        status: 'done',
+        created_at: '2026-12-03T10:00:00Z'
+      },
+      {
+        turn: 2,
+        session_gen: 1,
+        issue_id: 'iss-2',
+        run_id: 'run-2',
+        author: 'alice',
+        prompt: '第二轮排查网卡',
+        status: 'running',
+        session_reset: true,
+        created_at: '2026-12-03T10:02:00Z'
+      }
+    ]
+  };
+
+  getEl('ma-solo-composer-input').value = '用户正在编辑中的草稿内容';
+  app.renderSquadTask(multiTurnJob);
+  assert.equal(getEl('ma-solo-chat-panel').hidden, false);
+  assert.equal(getEl('ma-squad-task-stages').hidden, true);
+  assert.equal(getEl('ma-solo-composer-input').value, '用户正在编辑中的草稿内容', 'polling re-render must preserve unsent draft text');
+  assert.equal(getEl('ma-solo-stop-turn-btn').hidden, false, 'stop turn button must show while running');
+  assert.equal(getEl('ma-solo-send-btn').disabled, true, 'send button must stay disabled while turn is running');
+
+  const threadHtml = getEl('ma-solo-chat-thread').innerHTML;
+  assert.match(threadHtml, /共 2 轮对话|第 2 轮/);
+  assert.match(threadHtml, /已开启全新会话上下文（第 2 代）/);
+  assert.match(threadHtml, /<details class="ma-solo-trace-details" ontoggle=/, 'completed turn 1 trace must start collapsed');
+  assert.match(threadHtml, /<details class="ma-solo-trace-details" open ontoggle=/, 'running turn 2 trace must start open');
+
+  // 3. Cancel active turn triggers POST solo-cancel-turn and flips UI to idle
+  const apiCalls = [];
+  app.multiAgentRequest = async (reqPath, method, body) => {
+    apiCalls.push({ reqPath, method, body });
+    if (reqPath.endsWith('/solo-cancel-turn')) {
+      return {
+        ok: true,
+        job: {
+          ...multiTurnJob,
+          status: 'done',
+          issues: [
+            { id: 'iss-root', kind: 'root', status: 'done' },
+            { id: 'iss-1', kind: 'solo_expert', status: 'done', solo_turn: 1 },
+            { id: 'iss-2', kind: 'solo_expert', status: 'cancelled', solo_turn: 2 }
+          ],
+          solo_turns: [
+            multiTurnJob.solo_turns[0],
+            { ...multiTurnJob.solo_turns[1], status: 'cancelled', error: '用户已停止当前轮次' }
+          ]
+        }
+      };
+    }
+    if (reqPath.endsWith('/solo-turn')) {
+      return {
+        ok: true,
+        job: {
+          ...multiTurnJob,
+          status: 'in_progress',
+          solo_turns: [
+            multiTurnJob.solo_turns[0],
+            { ...multiTurnJob.solo_turns[1], status: 'cancelled' },
+            { turn: 3, session_gen: 1, issue_id: 'iss-3', author: 'alice', prompt: body.message, status: 'queued', session_reset: body.reset_session }
+          ]
+        }
+      };
+    }
+    return {};
+  };
+
+  await app.cancelSoloActiveTurn();
+  assert.equal(apiCalls[0].reqPath, 'squad-tasks/job-mt-1/solo-cancel-turn');
+  assert.equal(apiCalls[0].method, 'POST');
+  assert.equal(getEl('ma-solo-stop-turn-btn').hidden, true);
+  assert.equal(getEl('ma-solo-send-btn').disabled, false);
+
+  // 4. Submit follow-up turn with reset_session=true
+  getEl('ma-solo-composer-input').value = '请进一步给出 ethtool 命令';
+  getEl('ma-solo-reset-session').checked = true;
+  await app.submitSoloTurn('ma-solo');
+  assert.equal(apiCalls[1].reqPath, 'squad-tasks/job-mt-1/solo-turn');
+  assert.equal(apiCalls[1].method, 'POST');
+  assert.equal(apiCalls[1].body.message, '请进一步给出 ethtool 命令');
+  assert.equal(apiCalls[1].body.reset_session, true);
+  assert.equal(getEl('ma-solo-composer-input').value, '');
+  assert.equal(getEl('ma-solo-reset-session').checked, false);
+
+  // 5. Task list row displays solo turn-count badge without disturbing squad rows
+  app.renderSquadTasksTable([{ ...multiTurnJob, solo_turn_count: 3 }]);
+  const row = getEl('ma-squad-tasks').children[0];
+  assert.equal(row.children[2].children[1].textContent, '💬 3 轮对话');
+
+  // 6. Orchestrated squad job hides solo chat panel
+  app.renderSquadTask({
+    id: 'job-sq-1',
+    kind: 'squad',
+    execution_mode: 'orchestrated',
+    squad: { name: '标准小队' },
+    issues: [{ id: 'root', kind: 'root', status: 'in_progress' }]
+  });
+  assert.equal(getEl('ma-solo-chat-panel').hidden, true);
+  assert.equal(getEl('ma-squad-task-stages').hidden, false);
+
+  console.log('✔ Multi-turn standalone solo UI regression tests passed');
+}
+
+run().catch(err => {
+  console.error(err);
+  process.exit(1);
+});

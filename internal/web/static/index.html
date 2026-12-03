@@ -1828,6 +1828,30 @@
               <!-- 任务快速摘要预览卡片（仅从菜单触发，可关闭） -->
               <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 进入完整工作台</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-escalate" onclick="app.escalateSquadTask()" hidden style="margin-right:6px;">⬆️ 升级为完整小队协同</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button><button type="button" class="btn btn-secondary btn-sm" id="btn-squad-detail-close" onclick="app.closeSquadTaskDetailPreview()" title="收起摘要预览">✕ 关闭预览</button></div></div><div class="card-body">
               <p id="ma-squad-task-status" role="status"></p>
+              <!-- 独立专家多轮对话工作台（预览视图） -->
+              <section id="ma-solo-chat-panel" class="ma-solo-chat-panel" hidden>
+                <div class="ma-solo-chat-meta" id="ma-solo-chat-meta"></div>
+                <div class="ma-solo-chat-thread" id="ma-solo-chat-thread" role="log" aria-live="polite"></div>
+                <div class="ma-solo-composer" id="ma-solo-composer">
+                  <div class="ma-solo-quick-chips">
+                    <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-solo', '请给出具体可执行的排查命令与预期输出判断标准')">💡 具体命令与判据</button>
+                    <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-solo', '请进一步深入分析最可能的根因及排除依据')">🔬 深挖根因依据</button>
+                    <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-solo', '请总结一套可直接用于现场止血与预防的行动清单')">🛡️ 止血与预防清单</button>
+                  </div>
+                  <textarea id="ma-solo-composer-input" class="form-control ma-solo-composer-input" rows="3" maxlength="16000" placeholder="向独立专家继续追问或补充现场反馈（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-solo')"></textarea>
+                  <div class="ma-solo-composer-actions">
+                    <label class="ma-solo-reset-label" title="开启全新会话生成一代新会话 ID，不再延续上一轮 CLI/执行器记忆">
+                      <input type="checkbox" id="ma-solo-reset-session">
+                      <span>🔄 仅发送当前轮（新开独立会话上下文）</span>
+                    </label>
+                    <div class="ma-solo-composer-btns">
+                      <button type="button" class="btn btn-warning btn-sm" id="ma-solo-stop-turn-btn" onclick="app.cancelSoloActiveTurn()" hidden>⏹ 停止当前轮次</button>
+                      <button type="button" class="btn btn-primary btn-sm" id="ma-solo-send-btn" onclick="app.submitSoloTurn('ma-solo')">➤ 发送追问</button>
+                    </div>
+                  </div>
+                </div>
+              </section>
+
               <div id="ma-squad-task-result-box" class="ma-squad-result-collapsible" style="position: relative; margin-bottom: 14px;">
                 <div id="ma-squad-task-result-content" class="ma-squad-task-markdown collapsed" style="transition: max-height 0.25s ease;">
                   <pre id="ma-squad-task-result" style="white-space:pre-wrap; margin: 0;"></pre>
@@ -3892,6 +3916,7 @@
                     <button type="button" class="btn btn-secondary btn-xs" id="btn-report-font-increase" onclick="app.adjustReportFontSize(1)" style="padding: 2px 7px; font-size: 11px;" title="放大阅读字号 (A+)">A+</button>
                     <button type="button" class="btn btn-secondary btn-xs active" id="btn-toggle-report-toc" onclick="app.toggleReportTOC()" style="padding: 2px 7px; font-size: 11px;" title="展开/收起目录大纲">📋 目录</button>
                   </div>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-solo-continue-chat" onclick="app.switchMultiAgentWorkbenchView('console')" style="padding: 2px 8px; font-size: 11px;" hidden title="进入多轮对话工作台继续向专家追问">💬 继续多轮对话</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-report-mode" onclick="app.toggleReportViewFull()" style="padding: 2px 8px; font-size: 11px;" title="在沉浸报告与协同看板之间切换">📑 全屏报告</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-share-final-diagnosis" onclick="app.shareCurrentMultiAgentJob()" style="padding: 2px 8px; font-size: 11px;" title="一键分享此诊断结论与直达链接">🔗 一键分享</button>
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-print-final-report" onclick="app.printFinalDiagnosisReport()" style="padding: 2px 8px; font-size: 11px;" title="打印或另存为 PDF 诊断报告">🖨️ 导出 PDF</button>
@@ -3916,6 +3941,36 @@
                     <pre id="ma-events" style="white-space: pre-wrap; max-height: 240px; overflow: auto; margin-top: 8px; font-size: 11.5px;"></pre>
                   </details>
                   <button type="button" id="btn-report-scroll-top" class="ma-report-scroll-top-btn" onclick="app.scrollReportToTop()" hidden title="回到报告顶部">⬆ 顶部</button>
+                </div>
+              </div>
+            </section>
+
+            <!-- 独立专家多轮对话工作台（完整工作台弹窗主视图） -->
+            <section id="ma-wb-solo-chat-panel" class="card ma-solo-chat-panel ma-solo-chat-workbench" hidden style="display: none; margin-bottom: 14px;">
+              <div class="card-header ma-solo-wb-header">
+                <div class="ma-solo-chat-meta" id="ma-wb-solo-chat-meta"></div>
+                <div class="ma-solo-wb-header-actions">
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-wb-solo-raw-inspector" onclick="app.toggleSoloRawInspector()" title="展开或收起底层执行器明细与终端原始控制台">🖥️ 原始执行明细</button>
+                  <button type="button" class="btn btn-secondary btn-xs" id="btn-wb-solo-escalate" onclick="app.escalateSquadTask()" title="携带当前多轮探查结论升级为多专家协同小队">⬆️ 升级为小队协同</button>
+                </div>
+              </div>
+              <div class="ma-solo-chat-thread" id="ma-wb-solo-chat-thread" role="log" aria-live="polite"></div>
+              <div class="ma-solo-composer" id="ma-wb-solo-composer">
+                <div class="ma-solo-quick-chips">
+                  <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-wb-solo', '请给出具体可执行的排查命令与预期输出判断标准')">💡 具体命令与判据</button>
+                  <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-wb-solo', '请进一步深入分析最可能的根因及排除依据')">🔬 深挖根因依据</button>
+                  <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-wb-solo', '请总结一套可直接用于现场止血与预防的行动清单')">🛡️ 止血与预防清单</button>
+                </div>
+                <textarea id="ma-wb-solo-composer-input" class="form-control ma-solo-composer-input" rows="3" maxlength="16000" placeholder="向独立专家继续追问或补充现场输出（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-wb-solo')"></textarea>
+                <div class="ma-solo-composer-actions">
+                  <label class="ma-solo-reset-label" title="开启全新会话生成一代新会话 ID，不再延续上一轮 CLI/执行器记忆">
+                    <input type="checkbox" id="ma-wb-solo-reset-session">
+                    <span>🔄 仅发送当前轮（新开独立会话上下文）</span>
+                  </label>
+                  <div class="ma-solo-composer-btns">
+                    <button type="button" class="btn btn-warning btn-sm" id="ma-wb-solo-stop-turn-btn" onclick="app.cancelSoloActiveTurn()" hidden>⏹ 停止当前轮次</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="ma-wb-solo-send-btn" onclick="app.submitSoloTurn('ma-wb-solo')">➤ 发送追问</button>
+                  </div>
                 </div>
               </div>
             </section>

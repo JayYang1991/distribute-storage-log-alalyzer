@@ -905,3 +905,16 @@ func TestJavaScript_VersionRulesUI(t *testing.T) {
 	}
 	t.Logf("✔ 软件版本识别规则 UI 看护测试 100%% 通过:\n%s", string(output))
 }
+
+func TestJavaScript_SoloMultiTurnUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_solo_multiturn_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 独立专家多轮对话 UI 看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 独立专家多轮对话 UI 看护测试 100%% 通过:\n%s", string(output))
+}

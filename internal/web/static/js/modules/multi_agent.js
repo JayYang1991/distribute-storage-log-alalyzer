@@ -218,15 +218,30 @@
       if (btnConsole) {
         btnConsole.classList.toggle("active", mode === "console");
         btnConsole.style.display = isSolo ? "inline-flex" : (mode === "console" ? "inline-flex" : "none");
-        btnConsole.textContent = isSolo ? "🖥️ 执行过程与终端" : "🖥️ 控制台";
+        btnConsole.textContent = isSolo ? "💬 多轮对话与过程" : "🖥️ 控制台";
+      }
+
+      const btnContinueChat = el("btn-solo-continue-chat");
+      if (btnContinueChat) {
+        btnContinueChat.hidden = !(isSolo && mode === "report");
       }
 
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
         if (isSolo) {
-          btnToggleReport.textContent = mode === "report" ? "🖥️ 查看执行过程" : "📑 交付报告";
+          btnToggleReport.textContent = mode === "report" ? "💬 返回多轮对话" : "📑 交付报告";
         } else {
           btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
+        }
+      }
+
+      const wbSoloChat = el("ma-wb-solo-chat-panel");
+      if (wbSoloChat) {
+        const showWbChat = Boolean(isSolo && mode === "console");
+        wbSoloChat.hidden = !showWbChat;
+        wbSoloChat.style.display = showWbChat ? "flex" : "none";
+        if (showWbChat && typeof this.renderSoloChatPanel === "function" && this.multiAgentJob) {
+          this.renderSoloChatPanel(this.multiAgentJob, "ma-wb-solo");
         }
       }
 
@@ -289,10 +304,15 @@
         if (dagRibbon) dagRibbon.style.display = "none";
         if (squadRibbon) squadRibbon.style.display = "none";
         if (metricsRibbon) metricsRibbon.style.display = "none";
+        const showRawSoloCanvas = !isSolo || Boolean(this.soloRawInspectorOpen);
         if (canvasGrid) {
-          canvasGrid.style.display = "";
+          canvasGrid.style.display = showRawSoloCanvas ? "" : "none";
           canvasGrid.style.gridTemplateColumns = "1fr";
           canvasGrid.classList?.add?.("ma-canvas-console-mode");
+        }
+        const btnRawInsp = el("btn-wb-solo-raw-inspector");
+        if (btnRawInsp) {
+          btnRawInsp.textContent = this.soloRawInspectorOpen ? "🔼 收起原始明细" : "🖥️ 原始执行明细";
         }
         if (issuesPanel) issuesPanel.style.display = "none";
         if (inspectorPanel) {
@@ -3320,7 +3340,7 @@
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
         if (isSolo) {
-          btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🖥️ 查看执行过程" : "📑 交付报告";
+          btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "💬 返回多轮对话" : "📑 交付报告";
         } else {
           btnToggleReport.textContent = this.multiAgentWorkbenchView === "report" ? "🧭 切换至看板" : "📑 全屏报告";
         }
@@ -3741,6 +3761,11 @@
         el("ma-squad-ribbon") && (el("ma-squad-ribbon").style.display = "none");
         el("ma-metrics-ribbon")?.replaceChildren();
         el("ma-final-diagnosis-panel") && (el("ma-final-diagnosis-panel").style.display = "none");
+        const wbSoloChatEmpty = el("ma-wb-solo-chat-panel");
+        if (wbSoloChatEmpty) {
+          wbSoloChatEmpty.hidden = true;
+          wbSoloChatEmpty.style.display = "none";
+        }
         const completedBanner = el("ma-squad-completed-banner");
         if (completedBanner) completedBanner.hidden = true;
         const drawerTriggers = el("ma-squad-drawer-triggers");
