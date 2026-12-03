@@ -474,13 +474,36 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	if modelTask.Kind == "squad" {
 		modelTask.HumanGuidance = nil
 	}
-	data, _ := json.Marshal(modelTask)
+	var data []byte
+	if modelTask.Kind == "solo" && len(t.Tools) == 0 {
+		soloPayload := struct {
+			Kind          string                         `json:"kind"`
+			JobID         string                         `json:"job_id"`
+			Issue         model.DiagnosisIssue           `json:"issue"`
+			Agent         model.DiagnosisAgent           `json:"agent"`
+			Skills        []model.DiagnosisSkill         `json:"skills,omitempty"`
+			HumanGuidance []model.DiagnosisHumanGuidance `json:"human_guidance,omitempty"`
+		}{
+			Kind:          modelTask.Kind,
+			JobID:         modelTask.JobID,
+			Issue:         modelTask.Issue,
+			Agent:         modelTask.Agent,
+			Skills:        modelTask.Skills,
+			HumanGuidance: modelTask.HumanGuidance,
+		}
+		data, _ = json.Marshal(soloPayload)
+	} else {
+		data, _ = json.Marshal(modelTask)
+	}
 
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
 	instructions := executorInstructions
 	if t.Kind == "solo" {
 		instructions = soloExecutorInstructions
+		if len(t.Tools) == 0 {
+			instructions += "\n\n【工具与权限声明】：当前独立任务未关联任何日志归档，平台未开放任何文件/日志/证据工具。若你的角色设定或技能文档中提到这些工具，在本次任务中请忽略并禁止调用，严禁输出 {\"tool\": ...}，请直接输出最终解答或报告。"
+		}
 	} else if t.Kind == "squad" {
 		if t.Issue.Kind == "squad_leader" {
 			instructions = squadLeaderExecutorInstructions
@@ -654,6 +677,13 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 
 	toolExec := func(ctx context.Context, call react.ToolCall) react.ToolOutcome {
+		if t.Kind == "solo" && (len(t.Tools) == 0 || FindTool(t.Tools, call.Name) == nil) {
+			return react.ToolOutcome{
+				CallID: call.ID,
+				Name:   call.Name,
+				Err:    fmt.Errorf("tool %q is not enabled for this solo task", call.Name),
+			}
+		}
 		var req ToolRequest
 		if err := json.Unmarshal([]byte(call.InputRaw), &req); err != nil {
 			req.Name = call.Name
@@ -708,7 +738,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		codec             react.ProtocolCodec
 	)
 	if t.Kind == "solo" {
-		codec = &soloTextOrJSONCodec{}
+		codec = &soloTextOrJSONCodec{allowTools: len(t.Tools) > 0}
 	} else {
 		incompleteChecker = func(step *react.ParsedStep) string {
 			incompleteReason := checkIncompleteResult(t, step.ResultFinding, step.WasTruncated)
@@ -801,6 +831,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 
 type soloTextOrJSONCodec struct {
 	react.JSONEnvelopeCodec
+	allowTools bool
 }
 
 func (c *soloTextOrJSONCodec) Decode(raw string) (*react.ParsedStep, error) {
@@ -829,6 +860,9 @@ func (c *soloTextOrJSONCodec) Decode(raw string) (*react.ParsedStep, error) {
 				calls = append(calls, react.ToolCall{Name: tReq.Name, InputRaw: string(reqJSON)})
 			}
 			if len(calls) > 0 && env.Result == nil {
+				if !c.allowTools {
+					return nil, errors.New("tool calls are disabled for this solo task; answer directly without calling platform tools")
+				}
 				return &react.ParsedStep{
 					ToolCalls: calls,
 					Memory:    env.Memory,

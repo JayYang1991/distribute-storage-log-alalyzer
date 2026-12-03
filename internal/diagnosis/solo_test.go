@@ -88,7 +88,7 @@ func TestSoloExecuteAcceptsPlainMarkdownAndJSON(t *testing.T) {
 
 	// Model returns plain Markdown directly (no JSON envelope).
 	finding, err := Execute(context.Background(), task, func(ctx context.Context, sys, prompt string) (string, error) {
-		for _, forbidden := range []string{"acceptance_criteria", "squad_leader", "register_local_evidence", "append_memory", "search_logs", "小队", "task.squad.memory"} {
+		for _, forbidden := range []string{"acceptance_criteria", "squad_leader", "register_local_evidence", "append_memory", "search_logs", "小队", "task.squad.memory", "blackboard", "local_inputs", "unmaterialized_files"} {
 			if strings.Contains(sys, forbidden) || strings.Contains(prompt, forbidden) {
 				t.Fatalf("solo prompt leaked %q:\nsys=%s\nprompt=%s", forbidden, sys, prompt)
 			}
@@ -132,6 +132,29 @@ func TestSoloExecuteAcceptsPlainMarkdownAndJSON(t *testing.T) {
 	}
 	if finding2.Summary != "已补充阈值" || finding2.Report != "详细阈值配置说明" {
 		t.Fatalf("unexpected resumed solo finding: %+v", finding2)
+	}
+
+	// Tool calls must be blocked when solo task has no tools/archive.
+	toolCalled := false
+	turn := 0
+	finding3, err := Execute(context.Background(), task, func(ctx context.Context, sys, prompt string) (string, error) {
+		turn++
+		if turn == 1 {
+			return `{"tool":{"name":"register_local_evidence","materialization_id":"m1","start_line":1,"end_line":2}}`, nil
+		}
+		return "直接交付的最终答案", nil
+	}, func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
+		toolCalled = true
+		return nil, nil
+	}, func(string, string, ...string) error { return nil })
+	if err != nil {
+		t.Fatalf("Execute solo after blocked tool call failed: %v", err)
+	}
+	if toolCalled {
+		t.Fatal("expected tool callback never to be invoked for toolless solo task")
+	}
+	if finding3.Report != "直接交付的最终答案" {
+		t.Fatalf("unexpected finding after tool rejection: %+v", finding3)
 	}
 }
 

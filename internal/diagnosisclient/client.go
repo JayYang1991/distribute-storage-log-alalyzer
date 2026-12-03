@@ -1480,6 +1480,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
+		if t.Kind == "solo" && (len(t.Tools) == 0 || diagnosis.FindTool(t.Tools, req.Name) == nil) {
+			return nil, fmt.Errorf("tool %q is not enabled for this solo task", req.Name)
+		}
 		operationKey := ""
 		if t.ExecutionCapabilities.ContextProtocolVersion >= diagnosis.OperationJournalVersion && diagnosis.LocalToolNeedsJournal(req.Name) {
 			var operation struct {

@@ -582,14 +582,20 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
 		ws := meta.Workspace
-		for key, value := range map[string]string{"TASK_WORKSPACE": ws.WorkspaceDir, "TASK_INPUTS": ws.InputsDir, "TASK_OUTPUTS": ws.OutputsDir, "TASK_INSTANCE_ID": ws.InstanceID, "TMPDIR": ws.TmpDir, "TEMP": ws.TmpDir, "TMP": ws.TmpDir} {
+		envVars := map[string]string{"TASK_WORKSPACE": ws.WorkspaceDir, "TASK_OUTPUTS": ws.OutputsDir, "TASK_INSTANCE_ID": ws.InstanceID, "TMPDIR": ws.TmpDir, "TEMP": ws.TmpDir, "TMP": ws.TmpDir}
+		if meta.Kind != "solo" || meta.HasTools {
+			envVars["TASK_INPUTS"] = ws.InputsDir
+		}
+		for key, value := range envVars {
 			cmd.Env = replaceEnvironment(cmd.Env, key, value)
 		}
 		if meta.SkillRoot != "" {
 			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SKILLS", filepath.Join(ws.WorkspaceDir, filepath.FromSlash(meta.SkillRoot)))
 		}
-		if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
-			cmd.Env = replaceEnvironment(cmd.Env, "TASK_LOG_ANALYZER", executable)
+		if meta.Kind != "solo" || meta.HasTools {
+			if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
+				cmd.Env = replaceEnvironment(cmd.Env, "TASK_LOG_ANALYZER", executable)
+			}
 		}
 	}
 	cmd.Stdin = strings.NewReader(input)
