@@ -389,6 +389,10 @@
                   <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: #c084fc;">📝 备注说明:</label>
                   <input type="text" class="form-control" id="upload-remark" placeholder="例如: 2026-09 集群03节点异常宕机排查日志">
                 </div>
+                <div>
+                  <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: #34d399;">🧩 软件版本 <span style="color: var(--text-muted); font-size: 11px;">(可选，留空自动识别)</span>:</label>
+                  <input type="text" class="form-control" id="upload-software-version" placeholder="例如: Ceph 18.2.2 (留空则按版本规则自动识别)" autocomplete="off">
+                </div>
               </div>
               <div class="dropzone" id="archive-dropzone">
                 <div class="dropzone-icon">📁</div>
@@ -473,6 +477,9 @@
             </button>
             <button type="button" id="rules-subtab-btn-extract-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('extract-scripts')">
               📦 定制解压脚本 (<span id="subtab-extract-count">0</span>)
+            </button>
+            <button type="button" id="rules-subtab-btn-version-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('version-rules')">
+              🧩 版本识别规则 (<span id="subtab-version-rules-count">0</span>)
             </button>
             <button type="button" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
               🛠️ 工具程序库 (<span id="subtab-tools-count">0</span>)
@@ -844,6 +851,47 @@
                       <th style="width: 90px;">超时限制</th>
                       <th style="width: 80px;">状态</th>
                       <th style="width: 140px;">操作</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 子视图: 软件版本识别规则与自定义解析脚本 -->
+        <div id="rules-view-version-rules" class="rules-subview" style="display: none;">
+          <div class="card">
+            <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
+              <div>
+                <span class="card-title">🧩 软件版本识别规则 (支持正则提取与自定义解析脚本)</span>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">自动从上传或重新解包的日志包指定文件中提取软件版本号；若用户上传或编辑时手动指定了版本，则优先保留手动版本不被自动覆盖</p>
+              </div>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button class="btn btn-secondary btn-sm" onclick="app.openTestVersionRuleModal();">🧪 在线测试规则</button>
+                <button data-config-permission="extract_script:manage" class="btn btn-primary btn-sm" onclick="app.openCreateVersionRuleModal();">➕ 添加版本识别规则</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
+                💡 <strong>版本识别引擎说明：</strong><br>
+                • <strong>目标日志文件匹配：</strong>支持逗号分隔的多模式（如 <code>**/version*,*release*.txt,regex:.*ceph\.log$</code>），按优先级（数值越大越优先）匹配扫描。<br>
+                • <strong>正则提取模式：</strong>默认读取匹配文件前 256 KB 内容，使用包含捕获组 <code>(...)</code> 的正则提取版本号（无捕获组时取完整匹配）。<br>
+                • <strong>自定义脚本模式：</strong>在安全沙箱中执行脚本，<code>$1</code> 为匹配日志文件的绝对路径，<code>$2</code> 为解压根目录，脚本标准输出第一行即为识别出的版本号；AI Agent/执行器可通过 <code>get_archive_version</code> 工具查询归档版本。
+              </div>
+              <div class="table-responsive">
+                <table id="table-version-rules">
+                  <thead>
+                    <tr>
+                      <th style="width: 75px;">优先级</th>
+                      <th>规则名称</th>
+                      <th>软件/组件</th>
+                      <th>目标日志匹配模式</th>
+                      <th style="width: 90px;">解析模式</th>
+                      <th>正则 / 脚本摘要</th>
+                      <th style="width: 80px;">状态</th>
+                      <th style="width: 150px;">操作</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -5019,6 +5067,13 @@
             <div id="archive-meta-tag-tip" style="font-size: 11px; margin-top: 4px; min-height: 16px; display: none;"></div>
           </div>
           <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 0;">软件版本 <span id="archive-meta-version-source" class="badge badge-muted" style="font-size: 10px; margin-left: 6px; display: none;"></span></label>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-reparse-meta-version" onclick="app.reparseArchiveVersionFromModal()" title="根据最新软件版本识别规则重新解析该日志包版本">🔄 重新识别版本</button>
+            </div>
+            <input type="text" class="form-control" id="archive-meta-software-version" placeholder="例如: Ceph 18.2.2 (留空则清空手动版本)" autocomplete="off">
+          </div>
+          <div class="form-group">
             <label class="form-label">备注说明信息</label>
             <textarea class="form-control" id="archive-meta-remark" rows="3" placeholder="填写关于该日志包的背景、节点环境、异常现象等说明..."></textarea>
           </div>
@@ -5812,6 +5867,126 @@
       </div>
       <div class="modal-footer" style="padding: 14px 0 0 0; display: flex; justify-content: flex-end;">
         <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-extract-script-test')">关闭</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 添加/编辑软件版本识别规则 -->
+  <div class="modal-overlay" id="modal-version-rule">
+    <div class="modal-content" style="max-width: 720px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="version-rule-modal-title">🧩 添加软件版本识别规则</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-version-rule')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-version-rule" onsubmit="event.preventDefault(); app.submitVersionRule();">
+          <input type="hidden" id="version-rule-id">
+          <div style="display: grid; grid-template-columns: 1fr 1fr 120px; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">规则名称 *</label>
+              <input type="text" class="form-control" id="version-rule-name" required placeholder="例如: Ceph OSD 启动版本识别">
+            </div>
+            <div class="form-group">
+              <label class="form-label">软件/组件名称</label>
+              <input type="text" class="form-control" id="version-rule-software" placeholder="例如: Ceph">
+            </div>
+            <div class="form-group">
+              <label class="form-label">优先级</label>
+              <input type="number" class="form-control" id="version-rule-priority" value="100" min="1" max="9999">
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr 180px; gap: 12px;">
+            <div class="form-group">
+              <label class="form-label">目标日志文件路径模式 *</label>
+              <input type="text" class="form-control" id="version-rule-file-pattern" required placeholder="例如: **/version*,*ceph-osd*.log,regex:.*release.*">
+            </div>
+            <div class="form-group">
+              <label class="form-label">解析模式 *</label>
+              <select class="form-control" id="version-rule-mode" onchange="app.onVersionRuleModeChange()">
+                <option value="regex">正则捕获提取 (Regex)</option>
+                <option value="script">自定义脚本解析 (Script)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="form-group" id="version-rule-regex-group">
+            <label class="form-label">版本提取正则表达式 *</label>
+            <input type="text" class="form-control" id="version-rule-regex" placeholder="例如: ceph version ([0-9]+\.[0-9]+\.[0-9]+)" style="font-family: monospace;">
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">提示：建议使用捕获组 <code>(...)</code> 提取纯版本号；若填写了软件名称且版本号未包含该前缀，将自动组合展示。</div>
+          </div>
+
+          <div id="version-rule-script-group" style="display: none;">
+            <div style="display: grid; grid-template-columns: 1fr 140px; gap: 12px;">
+              <div class="form-group">
+                <label class="form-label">脚本解释器</label>
+                <select class="form-control" id="version-rule-interpreter">
+                  <option value="/bin/bash">/bin/bash</option>
+                  <option value="/bin/sh">/bin/sh</option>
+                  <option value="python3">python3</option>
+                </select>
+              </div>
+              <div class="form-group">
+                <label class="form-label">超时 (秒)</label>
+                <input type="number" class="form-control" id="version-rule-timeout" value="10" min="1" max="120">
+              </div>
+            </div>
+            <div class="form-group">
+              <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+                <label class="form-label" style="margin-bottom: 0;">解析脚本内容 * <span style="font-size: 11px; color: var(--text-muted);">($1=日志文件路径, $2=解压根目录, stdout第一行=版本号)</span></label>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.fillVersionScriptTemplate()">📋 填充示例模板</button>
+              </div>
+              <textarea class="form-control" id="version-rule-script" rows="6" style="font-family: monospace; font-size: 12px;" placeholder="#!/bin/bash&#10;grep -m1 -oE 'version [0-9]+\.[0-9]+\.[0-9]+' &quot;$1&quot; | awk '{print $2}'"></textarea>
+            </div>
+          </div>
+
+          <div style="display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: end;">
+            <div class="form-group" style="margin-bottom: 0;">
+              <label class="form-label">规则说明</label>
+              <input type="text" class="form-control" id="version-rule-description" placeholder="可选：描述适用场景或日志格式示例">
+            </div>
+            <label style="display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; padding-bottom: 8px;">
+              <input type="checkbox" id="version-rule-enabled" checked> 启用规则
+            </label>
+          </div>
+
+          <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 14px;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-version-rule')">取消</button>
+            <button type="button" class="btn btn-secondary" onclick="app.openTestVersionRuleModalFromForm()">🧪 测试当前配置</button>
+            <button type="submit" class="btn btn-primary">💾 保存规则</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 软件版本识别规则在线测试 -->
+  <div class="modal-overlay" id="modal-version-rule-test">
+    <div class="modal-content" style="max-width: 640px;">
+      <div class="modal-header">
+        <h3 class="modal-title">🧪 软件版本识别规则在线测试</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-version-rule-test')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="form-group">
+          <label class="form-label">选择已有规则 (或使用编辑框当前规则)</label>
+          <select class="form-control" id="test-version-rule-select">
+            <option value="">-- 使用当前表单配置 / 自定义临时规则 --</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">模拟日志相对路径 *</label>
+          <input type="text" class="form-control" id="test-version-sample-path" value="var/log/ceph/ceph-osd.0.log" placeholder="例如: var/log/ceph/ceph-osd.0.log">
+        </div>
+        <div class="form-group">
+          <label class="form-label">模拟日志内容 *</label>
+          <textarea class="form-control" id="test-version-sample-content" rows="5" style="font-family: monospace; font-size: 12px;">2026-10-12 09:00:01.123 ceph version 18.2.2 (531c0d11a1c5d39fbfe6aa8a521f023abf3bf3e2) reef (stable)</textarea>
+        </div>
+        <div id="test-version-rule-result" style="margin-top: 10px; display: none;"></div>
+      </div>
+      <div class="modal-footer" style="padding: 14px 0 0 0; display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-version-rule-test')">关闭</button>
+        <button type="button" class="btn btn-primary" onclick="app.runVersionRuleTest()">🚀 执行识别测试</button>
       </div>
     </div>
   </div>

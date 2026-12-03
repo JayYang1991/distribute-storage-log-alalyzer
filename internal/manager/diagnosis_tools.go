@@ -348,6 +348,33 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if req.Name == "run_log_analysis" || req.Name == "export_match_results" || req.Name == "query_analysis_results" {
 		return s.runFullLogTool(ctx, j, *i, runID, runtime, req)
 	}
+	if req.Name == "get_archive_version" {
+		if j.ArchiveID == "" {
+			return json.Marshal(map[string]any{
+				"archive_id":              "",
+				"software_version":        "",
+				"software_version_source": "",
+				"detected_versions":       []model.DetectedSoftwareVersion{},
+				"notice":                  "当前诊断任务未关联日志归档包",
+			})
+		}
+		arc, aErr := s.store.GetArchive(j.ArchiveID)
+		if aErr != nil || arc == nil {
+			return nil, fmt.Errorf("未找到归档包 %s: %v", j.ArchiveID, aErr)
+		}
+		detected := arc.DetectedVersions
+		if detected == nil {
+			detected = []model.DetectedSoftwareVersion{}
+		}
+		return json.Marshal(map[string]any{
+			"archive_id":              arc.ID,
+			"filename":                arc.Filename,
+			"category":                arc.Category,
+			"software_version":        arc.SoftwareVersion,
+			"software_version_source": arc.SoftwareVersionSource,
+			"detected_versions":       detected,
+		})
+	}
 	if req.Name == "list_directory" || req.Name == "find_files" {
 		return diagnosisFileCatalog(req, allowed, files)
 	}

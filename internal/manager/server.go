@@ -521,6 +521,11 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/extract-scripts/", s.handleExtractScriptItem)
 	mux.HandleFunc("/api/extract-scripts/test", s.handleExtractScriptTest)
 
+	// 软件版本识别规则管理与在线测试
+	mux.HandleFunc("/api/version-rules", s.handleVersionRules)
+	mux.HandleFunc("/api/version-rules/", s.handleVersionRuleItem)
+	mux.HandleFunc("/api/version-rules/test", s.handleVersionRuleTest)
+
 	// 集群工具程序管理与多节点分发 (仅管理员可配置)
 	mux.HandleFunc("/api/tools", s.handleTools)
 	mux.HandleFunc("/api/tools/", s.handleToolItem)

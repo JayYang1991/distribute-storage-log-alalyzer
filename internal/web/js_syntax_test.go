@@ -892,3 +892,16 @@ func TestJavaScript_SquadWorkbenchUXEnhancements(t *testing.T) {
 	}
 	t.Logf("✔ AI 协同工作台 UX 增强看护测试 100%% 通过:\n%s", string(output))
 }
+
+func TestJavaScript_VersionRulesUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_version_rules_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 软件版本识别规则 UI 看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 软件版本识别规则 UI 看护测试 100%% 通过:\n%s", string(output))
+}

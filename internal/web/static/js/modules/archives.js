@@ -252,6 +252,10 @@
           const extractScriptBadge = a.applied_extract_script_name
             ? `<span class="badge badge-info" style="font-size: 10px; margin-top: 2px;" title="使用定制脚本解压: ${this.escape(a.applied_extract_script_name)}">📦 脚本: ${this.escape(a.applied_extract_script_name)}</span>`
             : "";
+          const versionSourceLabel = a.software_version_source === "manual" ? "手动" : (a.software_version_source === "auto" ? "自动" : "");
+          const versionBadge = a.software_version
+            ? `<span class="badge ${a.software_version_source === 'manual' ? 'badge-primary' : 'badge-success'}" style="font-size: 10px; margin-top: 2px;" title="软件版本 (${versionSourceLabel || '已记录'}): ${this.escape(a.software_version)}">🧩 ${this.escape(a.software_version)}${versionSourceLabel ? ` (${versionSourceLabel})` : ""}</span>`
+            : "";
 
           tr.innerHTML = `
             <td>
@@ -262,6 +266,7 @@
                   ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
                 </div>
                 ${extractScriptBadge}
+                ${versionBadge}
               </div>
             </td>
             <td>${categoryBadge}</td>
@@ -311,6 +316,7 @@
                           <div style="height:1px; background:var(--border-color); margin:4px 0; opacity:0.6;"></div>
                           <button type="button" class="archive-dropdown-item" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解除保护锁定' : '🔒 开启保护锁定'}</button>
                           <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 修改标签与备注</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.reparseArchiveVersion('${a.id}')">🧩 重新识别版本</button>
                           <button type="button" class="archive-dropdown-item" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新检测分类</button>
                           ${this.currentUser?.role === 'admin' ? `<button type="button" class="archive-dropdown-item" onclick="app.reExtractArchive('${a.id}')">📦 重新解压归档包</button>` : ''}
                           <button type="button" class="archive-dropdown-item danger" onclick="app.deleteArchive('${a.id}')">🗑️ 删除归档包</button>
@@ -604,7 +610,61 @@
       tip.innerText = "";
     }
     document.getElementById("archive-meta-remark").value = a.remark || "";
+    const verInput = document.getElementById("archive-meta-software-version");
+    if (verInput) verInput.value = a.software_version || "";
+    const verSourceBadge = document.getElementById("archive-meta-version-source");
+    if (verSourceBadge) {
+      if (a.software_version && a.software_version_source) {
+        verSourceBadge.innerText = a.software_version_source === "manual" ? "手动指定" : "自动识别";
+        verSourceBadge.style.display = "inline-block";
+      } else {
+        verSourceBadge.style.display = "none";
+      }
+    }
     this.openModal("modal-archive-meta");
+  },
+
+  async reparseArchiveVersionFromModal() {
+    const id = document.getElementById("archive-meta-id").value;
+    if (!id) return;
+    const data = await this.reparseArchiveVersion(id, true);
+    if (data) {
+      const verInput = document.getElementById("archive-meta-software-version");
+      if (verInput) verInput.value = data.software_version || "";
+      const verSourceBadge = document.getElementById("archive-meta-version-source");
+      if (verSourceBadge) {
+        if (data.software_version && data.software_version_source) {
+          verSourceBadge.innerText = data.software_version_source === "manual" ? "手动指定" : "自动识别";
+          verSourceBadge.style.display = "inline-block";
+        } else {
+          verSourceBadge.style.display = "none";
+        }
+      }
+    }
+  },
+
+  async reparseArchiveVersion(id, silent = false) {
+    try {
+      const res = await this.api(`/api/archives/${id}/reparse-version`, "POST");
+      if (!res.ok) {
+        const msg = await res.text();
+        this.toastError("重新识别版本失败: " + msg);
+        return null;
+      }
+      const data = await res.json();
+      if (!silent) {
+        if (data.software_version) {
+          this.toastSuccess(`🧩 已识别软件版本: ${data.software_version}`);
+        } else {
+          this.toastInfo("未匹配到启用的软件版本识别规则");
+        }
+      }
+      this.loadArchives();
+      return data;
+    } catch (e) {
+      this.toastError("重新识别版本异常: " + e.message);
+      return null;
+    }
   },
 
   async submitArchiveMeta() {
@@ -612,6 +672,8 @@
     const tagsInput = document.getElementById("archive-meta-tags");
     const tagsVal = tagsInput ? tagsInput.value.trim() : "";
     const remarkVal = document.getElementById("archive-meta-remark").value;
+    const verInput = document.getElementById("archive-meta-software-version");
+    const softwareVersionVal = verInput ? verInput.value.trim() : undefined;
 
     if (!tagsVal) {
       alert("⚠️ 归档标签不能为空，标签为归档的唯一标识！");
@@ -632,10 +694,14 @@
       }
     } catch (e) {}
 
-    const res = await this.api(`/api/archives/${id}`, "PUT", {
+    const payload = {
       tags: tagsVal,
       remark: remarkVal
-    });
+    };
+    if (softwareVersionVal !== undefined) {
+      payload.software_version = softwareVersionVal;
+    }
+    const res = await this.api(`/api/archives/${id}`, "PUT", payload);
 
     if (!res.ok) {
       alert("更新标签备注失败: " + (await res.text()));
@@ -790,8 +856,10 @@
 
     const tagsInput = document.getElementById("upload-tags");
     const remarkInput = document.getElementById("upload-remark");
+    const versionInput = document.getElementById("upload-software-version");
     const tagsVal = tagsInput ? tagsInput.value.trim() : "";
     const remarkVal = remarkInput ? remarkInput.value.trim() : "";
+    const versionVal = versionInput ? versionInput.value.trim() : "";
 
     // 1. 强制必填标签校验
     if (!tagsVal) {
@@ -854,6 +922,7 @@
     fd.append("target_node_id", targetNodeID);
     fd.append("tags", tagsVal);
     if (remarkVal) fd.append("remark", remarkVal);
+    if (versionVal) fd.append("software_version", versionVal);
 
     const xhr = new XMLHttpRequest();
     xhr.open("POST", "/api/archives/upload");
@@ -883,6 +952,7 @@
           tagsInput.classList.remove("input-error", "input-valid");
         }
         if (remarkInput) remarkInput.value = "";
+        if (versionInput) versionInput.value = "";
         const uploadTip = document.getElementById("upload-tag-tip");
         if (uploadTip) {
           uploadTip.style.display = "none";

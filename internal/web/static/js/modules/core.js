@@ -1546,6 +1546,7 @@ const app = {
       this.loadPreprocessRules();
       this.loadChartScripts();
       this.loadExtractScripts();
+      if (typeof this.loadVersionRules === "function") this.loadVersionRules();
       this.loadTools();
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
     } else if (tabName === "squad-tasks") {
@@ -1588,6 +1589,7 @@ const app = {
         this.loadPreprocessRules(),
         this.loadChartScripts(),
         this.loadExtractScripts(),
+        typeof this.loadVersionRules === "function" ? this.loadVersionRules() : Promise.resolve(),
         this.loadTools(),
         this.loadNoiseRules(),
         this.fetchHAStatus(),

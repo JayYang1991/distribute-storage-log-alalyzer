@@ -184,15 +184,17 @@ func (s *Server) handleArchives(w http.ResponseWriter, r *http.Request) {
 }
 
 type workerUploadResult struct {
-	Status                   string                 `json:"status"`
-	ArchiveID                string                 `json:"archive_id"`
-	Category                 string                 `json:"category,omitempty"`
-	Files                    []*model.LogFileItem   `json:"files,omitempty"`
-	TotalLines               int64                  `json:"total_lines,omitempty"`
-	ExtractPath              string                 `json:"extract_path"`
-	Report                   *model.DiagnosisReport `json:"report,omitempty"`
-	AppliedExtractScriptID   string                 `json:"applied_extract_script_id,omitempty"`
-	AppliedExtractScriptName string                 `json:"applied_extract_script_name,omitempty"`
+	Status                   string                          `json:"status"`
+	ArchiveID                string                          `json:"archive_id"`
+	Category                 string                          `json:"category,omitempty"`
+	Files                    []*model.LogFileItem            `json:"files,omitempty"`
+	TotalLines               int64                           `json:"total_lines,omitempty"`
+	ExtractPath              string                          `json:"extract_path"`
+	Report                   *model.DiagnosisReport          `json:"report,omitempty"`
+	AppliedExtractScriptID   string                          `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string                          `json:"applied_extract_script_name,omitempty"`
+	SoftwareVersion          string                          `json:"software_version,omitempty"`
+	DetectedVersions         []model.DetectedSoftwareVersion `json:"detected_versions,omitempty"`
 }
 
 func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, noiseRules []model.AINoiseRule, customPrefixes []string) (*workerUploadResult, error) {
@@ -205,6 +207,8 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 	categoriesData, _ := json.Marshal(categories)
 	extractRules, _ := s.store.ListExtractScripts()
 	extractRulesData, _ := json.Marshal(extractRules)
+	versionRules, _ := s.store.ListVersionRules()
+	versionRulesData, _ := json.Marshal(versionRules)
 
 	go func() {
 		var copyErr error
@@ -246,6 +250,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 		}
 		if len(extractRules) > 0 {
 			if err := mw.WriteField("extract_rules", string(extractRulesData)); err != nil {
+				copyErr = err
+				return
+			}
+		}
+		if len(versionRules) > 0 {
+			if err := mw.WriteField("version_rules", string(versionRulesData)); err != nil {
 				copyErr = err
 				return
 			}
@@ -556,6 +566,13 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 			archive.AppliedExtractScriptID = req.AppliedExtractScriptID
 			archive.AppliedExtractScriptName = req.AppliedExtractScriptName
 		}
+		if len(req.DetectedVersions) > 0 {
+			archive.DetectedVersions = req.DetectedVersions
+		}
+		if archive.SoftwareVersionSource != "manual" && req.SoftwareVersion != "" {
+			archive.SoftwareVersion = req.SoftwareVersion
+			archive.SoftwareVersionSource = "auto"
+		}
 	}
 
 	if req.Report != nil {
@@ -714,6 +731,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	targetNodeID := r.FormValue("target_node_id")
 	tagsStr := r.FormValue("tags")
 	remark := r.FormValue("remark")
+	softwareVersion := strings.TrimSpace(r.FormValue("software_version"))
 	tags := parseTags(tagsStr)
 	// 仅由管理员在系统全局设置中统一配置，上传日志压缩包页面不提供配置，自动应用管理员全局配置
 	var customPrefixes []string
@@ -797,6 +815,15 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	var resolvedVersion, resolvedVersionSource string
+	if softwareVersion != "" {
+		resolvedVersion = softwareVersion
+		resolvedVersionSource = "manual"
+	} else if wRes.SoftwareVersion != "" {
+		resolvedVersion = wRes.SoftwareVersion
+		resolvedVersionSource = "auto"
+	}
+
 	archive := &model.LogArchive{
 		ID:                       archiveID,
 		UserID:                   currentUser.ID,
@@ -821,6 +848,9 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		CustomMergePrefixes:      customPrefixes,
 		AppliedExtractScriptID:   appliedScriptID,
 		AppliedExtractScriptName: appliedScriptName,
+		SoftwareVersion:          resolvedVersion,
+		SoftwareVersionSource:    resolvedVersionSource,
+		DetectedVersions:         wRes.DetectedVersions,
 		UploadTime:               time.Now(),
 		ExtractStartTime:         time.Now(),
 		FinishTime:               time.Now(),
@@ -1511,8 +1541,9 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		var req struct {
-			Tags   interface{} `json:"tags"`
-			Remark string      `json:"remark"`
+			Tags            interface{} `json:"tags"`
+			Remark          string      `json:"remark"`
+			SoftwareVersion *string     `json:"software_version"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
@@ -1542,6 +1573,16 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 
 		archive.Remark = strings.TrimSpace(req.Remark)
+		if req.SoftwareVersion != nil {
+			ver := strings.TrimSpace(*req.SoftwareVersion)
+			if ver != "" {
+				archive.SoftwareVersion = ver
+				archive.SoftwareVersionSource = "manual"
+			} else {
+				archive.SoftwareVersion = ""
+				archive.SoftwareVersionSource = ""
+			}
+		}
 		if err := s.store.SaveArchive(archive); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -1578,6 +1619,86 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			"category":     newCat,
 			"changed":      oldCat != newCat,
 			"message":      fmt.Sprintf("重新检测完成，分类为: %s", newCat),
+		})
+		return
+	}
+
+	// 重新识别软件版本
+	if len(parts) == 2 && parts[1] == "reparse-version" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
+		if !isAdmin && !isOwner {
+			http.Error(w, "无权重新识别该日志包的软件版本", http.StatusForbidden)
+			return
+		}
+		if archive.ExtractPath == "" {
+			http.Error(w, "日志包解包尚未完成，请稍后重试", http.StatusBadRequest)
+			return
+		}
+		versionRules, _ := s.store.ListVersionRules()
+		var primary string
+		var detected []model.DetectedSoftwareVersion
+		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
+			reqBody, _ := json.Marshal(map[string]interface{}{
+				"extract_dir":   archive.ExtractPath,
+				"version_rules": versionRules,
+			})
+			targetURL := fmt.Sprintf("http://%s:%d/api/worker/version/identify", archive.StorageNodeIP, archive.StorageNodePort)
+			reqWorker, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(reqBody))
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusInternalServerError)
+				return
+			}
+			reqWorker.Header.Set("Content-Type", "application/json")
+			if s.cfg.ClusterToken != "" {
+				reqWorker.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+			}
+			respWorker, err := (&http.Client{Timeout: 2 * time.Minute}).Do(reqWorker)
+			if err != nil {
+				http.Error(w, "请求业务节点识别版本失败: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			defer respWorker.Body.Close()
+			if respWorker.StatusCode != http.StatusOK {
+				b, _ := io.ReadAll(respWorker.Body)
+				http.Error(w, fmt.Sprintf("业务节点识别版本失败 (%d): %s", respWorker.StatusCode, strings.TrimSpace(string(b))), http.StatusBadGateway)
+				return
+			}
+			var wRes struct {
+				SoftwareVersion  string                          `json:"software_version"`
+				DetectedVersions []model.DetectedSoftwareVersion `json:"detected_versions"`
+			}
+			if err := json.NewDecoder(respWorker.Body).Decode(&wRes); err != nil {
+				http.Error(w, "解析业务节点版本响应失败: "+err.Error(), http.StatusBadGateway)
+				return
+			}
+			primary = wRes.SoftwareVersion
+			detected = wRes.DetectedVersions
+		} else {
+			files := s.getArchiveFiles(archive)
+			primary, detected = worker.IdentifyArchiveVersions(r.Context(), archive.ExtractPath, files, versionRules)
+		}
+
+		archive.DetectedVersions = detected
+		if primary != "" {
+			archive.SoftwareVersion = primary
+			archive.SoftwareVersionSource = "auto"
+		} else if archive.SoftwareVersionSource == "auto" {
+			archive.SoftwareVersion = ""
+			archive.SoftwareVersionSource = ""
+		}
+		if err := s.store.SaveArchive(archive); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		s.RecordAuditLog(r, currentUser, "archive", "reparse_version", archive.ID, archive.Filename,
+			fmt.Sprintf("重新识别版本: %s (匹配 %d 条)", archive.SoftwareVersion, len(detected)),
+			"success", "", 0)
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]interface{}{
+			"status":                  "ok",
+			"archive_id":              archive.ID,
+			"software_version":        archive.SoftwareVersion,
+			"software_version_source": archive.SoftwareVersionSource,
+			"detected_versions":       archive.DetectedVersions,
 		})
 		return
 	}

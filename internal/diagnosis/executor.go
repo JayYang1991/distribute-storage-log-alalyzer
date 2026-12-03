@@ -37,6 +37,8 @@ type Task struct {
 	InferenceBudget         *model.InferenceBudgetState        `json:"inference_budget,omitempty"`
 	ExecutionCapabilities   TaskExecutionCapabilities          `json:"execution_capabilities"`
 	ArchiveID               string                             `json:"archive_id,omitempty"`
+	SoftwareVersion         string                             `json:"software_version,omitempty"`
+	DetectedVersions        []model.DetectedSoftwareVersion    `json:"detected_versions,omitempty"`
 	LogAnalyses             []model.LogAnalysisRecord          `json:"log_analyses,omitempty"`
 	ModelRequest            *model.ExecutionModelRequest       `json:"model_request,omitempty"`
 	Kind                    string                             `json:"kind,omitempty"`

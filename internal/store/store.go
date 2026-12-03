@@ -28,6 +28,7 @@ var (
 	bucketPreprocessRules     = []byte("preprocess_rules")
 	bucketChartScripts        = []byte("chart_script_rules")
 	bucketExtractScripts      = []byte("extract_script_rules")
+	bucketVersionRules        = []byte("software_version_rules")
 	bucketTools               = []byte("tool_programs")
 	bucketShares              = []byte("shares")
 	bucketCategories          = []byte("categories")
@@ -74,7 +75,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns, bucketAPITokens, bucketLogKBBundles} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketVersionRules, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns, bucketAPITokens, bucketLogKBBundles} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

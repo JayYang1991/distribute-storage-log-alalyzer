@@ -204,6 +204,12 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				return diagnosis.ErrConflict
 			}
 			t := diagnosis.MakeTask(job, *r)
+			if job.ArchiveID != "" {
+				if arc, aErr := s.store.GetArchive(job.ArchiveID); aErr == nil && arc != nil {
+					t.SoftwareVersion = arc.SoftwareVersion
+					t.DetectedVersions = arc.DetectedVersions
+				}
+			}
 			if job.Kind != "squad" && job.Kind != "solo" {
 				t.Tools = diagnosisToolsForOwner(owner)
 			}

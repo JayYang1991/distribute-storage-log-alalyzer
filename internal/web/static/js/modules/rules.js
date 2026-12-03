@@ -10,7 +10,7 @@
       this.switchTab('ai-center');
       return this.switchAICenterSubTab(tabId);
     }
-    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'tools'];
+    const validTabs = ['service-categories', 'fault-rules', 'noise-shield', 'preprocess', 'chart-scripts', 'extract-scripts', 'version-rules', 'tools'];
     if (!validTabs.includes(tabId)) tabId = 'service-categories';
     this.closeMultiAgentCenter();
     this.activeRulesSubTab = tabId;
@@ -40,6 +40,8 @@
       if (typeof this.renderChartScripts === 'function') this.renderChartScripts();
     } else if (tabId === 'extract-scripts') {
       if (typeof this.renderExtractScripts === 'function') this.renderExtractScripts();
+    } else if (tabId === 'version-rules') {
+      if (typeof this.renderVersionRules === 'function') this.renderVersionRules();
     } else if (tabId === 'tools') {
       if (typeof this.renderTools === 'function') this.renderTools();
     }
@@ -2823,6 +2825,279 @@
     }
 
     this.openModal("modal-tool-sync-detail");
+  },
+
+  // ================= 软件版本识别规则管理 =================
+
+  async loadVersionRules() {
+    try {
+      const res = await this.api("/api/version-rules");
+      if (res.ok) {
+        this.versionRules = await res.json() || [];
+        const badge = document.getElementById("subtab-version-rules-count");
+        if (badge) badge.innerText = this.versionRules.length;
+        this.renderVersionRules();
+      }
+    } catch (e) {
+      console.error("加载软件版本识别规则失败:", e);
+    }
+  },
+
+  renderVersionRules() {
+    const tbody = document.querySelector("#table-version-rules tbody");
+    if (!tbody) return;
+    const list = Array.isArray(this.versionRules) ? this.versionRules : [];
+    tbody.innerHTML = "";
+    if (list.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="8" style="text-align: center; color: var(--text-muted); padding: 24px;">暂无软件版本识别规则，请点击右上角「➕ 添加版本识别规则」</td></tr>`;
+      return;
+    }
+
+    const canManage = this.hasPermission && (this.hasPermission("extract_script:manage") || this.hasPermission("rule:edit"));
+    list.forEach(rule => {
+      const tr = document.createElement("tr");
+      const modeBadge = rule.parser_mode === "script"
+        ? `<span class="badge badge-info">📜 脚本 (${this.escape(rule.interpreter || "/bin/bash")})</span>`
+        : `<span class="badge badge-primary">🔎 正则</span>`;
+      const summaryText = rule.parser_mode === "script"
+        ? (rule.script_content || "").split("\n")[0]
+        : (rule.regex_pattern || "");
+      const statusBadge = rule.enabled
+        ? `<span class="badge badge-success" style="${canManage ? 'cursor:pointer;' : ''}" onclick="${canManage ? `app.toggleVersionRule('${rule.id}', false)` : ''}">已启用</span>`
+        : `<span class="badge badge-muted" style="${canManage ? 'cursor:pointer;' : ''}" onclick="${canManage ? `app.toggleVersionRule('${rule.id}', true)` : ''}">已禁用</span>`;
+
+      tr.innerHTML = `
+        <td><span class="badge badge-muted">${rule.priority || 100}</span></td>
+        <td><strong>${this.escape(rule.name)}</strong>${rule.description ? `<div style="font-size:11px;color:var(--text-muted);">${this.escape(rule.description)}</div>` : ""}</td>
+        <td>${rule.software ? `<span class="badge badge-info">${this.escape(rule.software)}</span>` : `<span style="color:var(--text-muted);">-</span>`}</td>
+        <td><code style="font-size:11px;">${this.escape(rule.file_pattern)}</code></td>
+        <td>${modeBadge}</td>
+        <td><code style="font-size:11px; max-width: 240px; display: inline-block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" title="${this.escape(summaryText)}">${this.escape(summaryText)}</code></td>
+        <td>${statusBadge}</td>
+        <td>
+          ${canManage ? `
+            <button class="btn btn-secondary btn-xs" onclick="app.openEditVersionRuleModal('${rule.id}')">✏️ 编辑</button>
+            <button class="btn btn-danger btn-xs" onclick="app.deleteVersionRule('${rule.id}')">🗑️ 删除</button>
+          ` : `<span style="color:var(--text-muted); font-size:12px;">只读</span>`}
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  },
+
+  onVersionRuleModeChange() {
+    const mode = document.getElementById("version-rule-mode")?.value || "regex";
+    const regexGroup = document.getElementById("version-rule-regex-group");
+    const scriptGroup = document.getElementById("version-rule-script-group");
+    if (regexGroup) regexGroup.style.display = mode === "script" ? "none" : "block";
+    if (scriptGroup) scriptGroup.style.display = mode === "script" ? "block" : "none";
+  },
+
+  fillVersionScriptTemplate() {
+    const interp = document.getElementById("version-rule-interpreter")?.value || "/bin/bash";
+    const area = document.getElementById("version-rule-script");
+    if (!area) return;
+    if (interp === "python3") {
+      area.value = `import re, sys\nwith open(sys.argv[1], "r", errors="ignore") as f:\n    for line in f:\n        m = re.search(r"version\\s+([0-9]+\\.[0-9]+\\.[0-9]+)", line)\n        if m:\n            print(m.group(1))\n            break\n`;
+    } else {
+      area.value = `#!/bin/bash\ngrep -m1 -oE 'version [0-9]+\\.[0-9]+\\.[0-9]+' "$1" | awk '{print $2}'\n`;
+    }
+  },
+
+  openCreateVersionRuleModal() {
+    document.getElementById("version-rule-modal-title").innerText = "🧩 添加软件版本识别规则";
+    document.getElementById("version-rule-id").value = "";
+    document.getElementById("version-rule-name").value = "";
+    document.getElementById("version-rule-software").value = "";
+    document.getElementById("version-rule-priority").value = "100";
+    document.getElementById("version-rule-file-pattern").value = "**/version*,*release*";
+    document.getElementById("version-rule-mode").value = "regex";
+    document.getElementById("version-rule-regex").value = "";
+    document.getElementById("version-rule-interpreter").value = "/bin/bash";
+    document.getElementById("version-rule-timeout").value = "10";
+    document.getElementById("version-rule-script").value = "";
+    document.getElementById("version-rule-description").value = "";
+    document.getElementById("version-rule-enabled").checked = true;
+    this.onVersionRuleModeChange();
+    this.openModal("modal-version-rule");
+  },
+
+  openEditVersionRuleModal(id) {
+    const rule = (this.versionRules || []).find(r => r.id === id);
+    if (!rule) return;
+    document.getElementById("version-rule-modal-title").innerText = "✏️ 编辑软件版本识别规则";
+    document.getElementById("version-rule-id").value = rule.id;
+    document.getElementById("version-rule-name").value = rule.name || "";
+    document.getElementById("version-rule-software").value = rule.software || "";
+    document.getElementById("version-rule-priority").value = rule.priority || 100;
+    document.getElementById("version-rule-file-pattern").value = rule.file_pattern || "";
+    document.getElementById("version-rule-mode").value = rule.parser_mode || "regex";
+    document.getElementById("version-rule-regex").value = rule.regex_pattern || "";
+    document.getElementById("version-rule-interpreter").value = rule.interpreter || "/bin/bash";
+    document.getElementById("version-rule-timeout").value = rule.timeout_sec || 10;
+    document.getElementById("version-rule-script").value = rule.script_content || "";
+    document.getElementById("version-rule-description").value = rule.description || "";
+    document.getElementById("version-rule-enabled").checked = rule.enabled !== false;
+    this.onVersionRuleModeChange();
+    this.openModal("modal-version-rule");
+  },
+
+  collectVersionRuleFormPayload() {
+    return {
+      name: document.getElementById("version-rule-name").value.trim(),
+      software: document.getElementById("version-rule-software").value.trim(),
+      priority: parseInt(document.getElementById("version-rule-priority").value, 10) || 100,
+      file_pattern: document.getElementById("version-rule-file-pattern").value.trim(),
+      parser_mode: document.getElementById("version-rule-mode").value || "regex",
+      regex_pattern: document.getElementById("version-rule-regex").value.trim(),
+      interpreter: document.getElementById("version-rule-interpreter").value || "/bin/bash",
+      timeout_sec: parseInt(document.getElementById("version-rule-timeout").value, 10) || 10,
+      script_content: document.getElementById("version-rule-script").value,
+      description: document.getElementById("version-rule-description").value.trim(),
+      enabled: document.getElementById("version-rule-enabled").checked,
+    };
+  },
+
+  async submitVersionRule() {
+    const id = document.getElementById("version-rule-id").value;
+    const payload = this.collectVersionRuleFormPayload();
+    if (!payload.name || !payload.file_pattern) {
+      this.toast("请填写规则名称与目标日志文件路径模式", "warning");
+      return;
+    }
+    try {
+      const url = id ? `/api/version-rules/${id}` : "/api/version-rules";
+      const method = id ? "PUT" : "POST";
+      const res = await this.api(url, method, payload);
+      if (res.ok) {
+        this.toast(id ? "版本识别规则已更新" : "版本识别规则已添加", "success");
+        this.closeModal("modal-version-rule");
+        this.loadVersionRules();
+      } else {
+        const errText = await res.text();
+        this.toast("保存失败: " + errText, "error");
+      }
+    } catch (e) {
+      this.toast("保存版本识别规则异常: " + e.message, "error");
+    }
+  },
+
+  async toggleVersionRule(id, state) {
+    const rule = (this.versionRules || []).find(r => r.id === id);
+    if (!rule) return;
+    const payload = Object.assign({}, rule, { enabled: state });
+    try {
+      const res = await this.api(`/api/version-rules/${id}`, "PUT", payload);
+      if (res.ok) {
+        this.toast(`版本规则已${state ? '启用' : '禁用'}`, "success");
+        this.loadVersionRules();
+      } else {
+        this.toast("状态切换失败: " + (await res.text()), "error");
+      }
+    } catch (e) {
+      this.toast("切换状态异常: " + e.message, "error");
+    }
+  },
+
+  async deleteVersionRule(id) {
+    const ok = await this.confirmModal({
+      title: "删除软件版本识别规则",
+      message: "确定要删除该软件版本识别规则吗？",
+      description: "删除后新上传或重新识别的日志包将不再使用该规则提取版本。",
+      type: "danger",
+      confirmText: "删除规则",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+    try {
+      const res = await this.api(`/api/version-rules/${id}`, "DELETE");
+      if (res.ok) {
+        this.toast("版本识别规则已删除", "success");
+        this.loadVersionRules();
+      } else {
+        this.toast("删除失败: " + (await res.text()), "error");
+      }
+    } catch (e) {
+      this.toast("删除异常: " + e.message, "error");
+    }
+  },
+
+  populateVersionTestSelect(selectedId = "") {
+    const sel = document.getElementById("test-version-rule-select");
+    if (!sel) return;
+    sel.innerHTML = `<option value="">-- 使用当前表单配置 / 自定义临时规则 --</option>`;
+    (this.versionRules || []).forEach(r => {
+      const opt = document.createElement("option");
+      opt.value = r.id;
+      opt.textContent = `[${r.priority}] ${r.name} (${r.parser_mode})`;
+      if (r.id === selectedId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+  },
+
+  openTestVersionRuleModal() {
+    this._tempVersionRuleForTest = null;
+    this.populateVersionTestSelect((this.versionRules && this.versionRules[0]) ? this.versionRules[0].id : "");
+    const resBox = document.getElementById("test-version-rule-result");
+    if (resBox) {
+      resBox.style.display = "none";
+      resBox.innerHTML = "";
+    }
+    this.openModal("modal-version-rule-test");
+  },
+
+  openTestVersionRuleModalFromForm() {
+    this._tempVersionRuleForTest = this.collectVersionRuleFormPayload();
+    this.populateVersionTestSelect("");
+    const resBox = document.getElementById("test-version-rule-result");
+    if (resBox) {
+      resBox.style.display = "none";
+      resBox.innerHTML = "";
+    }
+    this.openModal("modal-version-rule-test");
+  },
+
+  async runVersionRuleTest() {
+    const selId = document.getElementById("test-version-rule-select")?.value || "";
+    let rule = null;
+    if (selId) {
+      rule = (this.versionRules || []).find(r => r.id === selId) || null;
+    } else if (this._tempVersionRuleForTest) {
+      rule = this._tempVersionRuleForTest;
+    } else {
+      rule = this.collectVersionRuleFormPayload();
+    }
+    if (!rule || !rule.file_pattern) {
+      this.toast("请先选择已有规则或填写规则表单", "warning");
+      return;
+    }
+    const samplePath = document.getElementById("test-version-sample-path")?.value.trim() || "";
+    const sampleContent = document.getElementById("test-version-sample-content")?.value || "";
+    const resBox = document.getElementById("test-version-rule-result");
+    if (!resBox) return;
+    resBox.style.display = "block";
+    resBox.innerHTML = `<div style="padding: 10px; color: var(--text-muted);">⏳ 正在执行识别测试...</div>`;
+
+    try {
+      const res = await this.api("/api/version-rules/test", "POST", {
+        rule,
+        sample_path: samplePath,
+        sample_content: sampleContent,
+      });
+      if (!res.ok) {
+        resBox.innerHTML = `<div class="alert alert-danger" style="padding:10px;border-radius:6px;background:rgba(239,68,68,0.12);border:1px solid rgba(239,68,68,0.35);color:#fca5a5;">❌ 规则校验失败: ${this.escape(await res.text())}</div>`;
+        return;
+      }
+      const data = await res.json();
+      if (data.matched) {
+        resBox.innerHTML = `<div style="padding:12px;border-radius:6px;background:rgba(16,185,129,0.12);border:1px solid rgba(16,185,129,0.35);color:#6ee7b7;">✅ 识别成功！文件路径已命中，提取版本号：<strong>${this.escape(data.version)}</strong></div>`;
+      } else {
+        const reason = data.error ? data.error : (data.file_matched ? "路径已命中，但未提取到版本号" : "目标日志路径未命中 file_pattern");
+        resBox.innerHTML = `<div style="padding:12px;border-radius:6px;background:rgba(245,158,11,0.12);border:1px solid rgba(245,158,11,0.35);color:#fcd34d;">⚠️ 未识别到版本：${this.escape(reason)}</div>`;
+      }
+    } catch (e) {
+      resBox.innerHTML = `<div style="padding:10px;color:#fca5a5;">❌ 请求异常: ${this.escape(e.message)}</div>`;
+    }
   },
 
   });

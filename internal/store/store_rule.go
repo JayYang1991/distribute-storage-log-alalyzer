@@ -636,6 +636,77 @@ func (s *Store) DeleteExtractScript(id string) error {
 	})
 }
 
+// ================= 软件版本识别规则管理 =================
+
+func (s *Store) SaveVersionRule(rule *model.SoftwareVersionRule) error {
+	if rule.ID == "" {
+		rule.ID = fmt.Sprintf("version_rule_%d", time.Now().UnixNano())
+	}
+	if rule.CreatedAt.IsZero() {
+		rule.CreatedAt = time.Now()
+	}
+	if rule.Priority == 0 {
+		rule.Priority = 10
+	}
+	if rule.TimeoutSec <= 0 {
+		rule.TimeoutSec = 15
+	}
+	rule.UpdatedAt = time.Now()
+
+	data, err := json.Marshal(rule)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketVersionRules)
+		return b.Put([]byte(rule.ID), data)
+	})
+}
+
+func (s *Store) GetVersionRule(id string) (*model.SoftwareVersionRule, error) {
+	var r *model.SoftwareVersionRule
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketVersionRules)
+		data := b.Get([]byte(id))
+		if data == nil {
+			return errors.New("version rule not found")
+		}
+		return json.Unmarshal(data, &r)
+	})
+	return r, err
+}
+
+func (s *Store) ListVersionRules() ([]*model.SoftwareVersionRule, error) {
+	var list []*model.SoftwareVersionRule
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketVersionRules)
+		return b.ForEach(func(k, v []byte) error {
+			var r model.SoftwareVersionRule
+			if err := json.Unmarshal(v, &r); err == nil {
+				list = append(list, &r)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Priority != list[j].Priority {
+			return list[i].Priority > list[j].Priority
+		}
+		return list[i].CreatedAt.Before(list[j].CreatedAt)
+	})
+	return list, nil
+}
+
+func (s *Store) DeleteVersionRule(id string) error {
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketVersionRules)
+		return b.Delete([]byte(id))
+	})
+}
+
 func (s *Store) FindMatchingExtractScript(filename string) (*model.ExtractScriptRule, error) {
 	rules, err := s.ListExtractScripts()
 	if err != nil {

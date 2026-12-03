@@ -300,37 +300,40 @@ type ArchiveAppendRecord struct {
 
 // LogArchive 用户上传的压缩包日志记录
 type LogArchive struct {
-	ID                       string    `json:"id"`
-	UserID                   string    `json:"user_id"`
-	Username                 string    `json:"username"`
-	Filename                 string    `json:"filename"`
-	Size                     int64     `json:"size"`
-	Format                   string    `json:"format"` // tar.gz, zip, tgz, tar, gz, bz2
-	Status                   string    `json:"status"` // uploading, extracting, analyzing, ready, failed
-	ErrorMsg                 string    `json:"error_msg,omitempty"`
-	FileCount                int       `json:"file_count"`
-	TotalLines               int64     `json:"total_lines"`
-	ExtractPath              string    `json:"extract_path"`
-	StorageNodeID            string    `json:"storage_node_id"`             // 存放该日志包的目标业务节点ID
-	StorageNodeName          string    `json:"storage_node_name,omitempty"` // 存放业务节点名称
-	StorageNodeIP            string    `json:"storage_node_ip,omitempty"`   // 存放业务节点IP
-	StorageNodePort          int       `json:"storage_node_port,omitempty"` // 存放业务节点端口
-	AssignedWorker           string    `json:"assigned_worker,omitempty"`
-	Tags                     []string  `json:"tags,omitempty"`                        // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
-	Category                 string    `json:"category,omitempty"`                    // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
-	Remark                   string    `json:"remark,omitempty"`                      // 备注说明信息
-	CustomMergePrefixes      []string  `json:"custom_merge_prefixes,omitempty"`       // 客户自定义合并字符串前缀
-	AppliedExtractScriptID   string    `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
-	AppliedExtractScriptName string    `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
-	Pinned                   bool      `json:"pinned"`                                // 保护锁定标记（锁定后禁止自动生命周期清理）
-	DiagnoseStatus           string                `json:"diagnose_status"`                       // pending, running, completed, failed
-	HasReport                bool                  `json:"has_report"`                            // 是否已生成就绪诊断报告
-	Revision                 int                   `json:"revision,omitempty"`                    // 内容版本号，每次追加合并成功递增
-	RepackStatus             string                `json:"repack_status,omitempty"`               // 原压缩包后台重打包状态: running, completed, failed
-	MergeHistory             []ArchiveAppendRecord `json:"merge_history,omitempty"`               // 追加合并历史记录
-	UploadTime               time.Time             `json:"upload_time"`
-	ExtractStartTime         time.Time `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
-	FinishTime               time.Time `json:"finish_time"`
+	ID                       string                    `json:"id"`
+	UserID                   string                    `json:"user_id"`
+	Username                 string                    `json:"username"`
+	Filename                 string                    `json:"filename"`
+	Size                     int64                     `json:"size"`
+	Format                   string                    `json:"format"` // tar.gz, zip, tgz, tar, gz, bz2
+	Status                   string                    `json:"status"` // uploading, extracting, analyzing, ready, failed
+	ErrorMsg                 string                    `json:"error_msg,omitempty"`
+	FileCount                int                       `json:"file_count"`
+	TotalLines               int64                     `json:"total_lines"`
+	ExtractPath              string                    `json:"extract_path"`
+	StorageNodeID            string                    `json:"storage_node_id"`             // 存放该日志包的目标业务节点ID
+	StorageNodeName          string                    `json:"storage_node_name,omitempty"` // 存放业务节点名称
+	StorageNodeIP            string                    `json:"storage_node_ip,omitempty"`   // 存放业务节点IP
+	StorageNodePort          int                       `json:"storage_node_port,omitempty"` // 存放业务节点端口
+	AssignedWorker           string                    `json:"assigned_worker,omitempty"`
+	Tags                     []string                  `json:"tags,omitempty"`                        // 自定义标签列表，如 ["Ceph", "OSD故障", "生产环境"]
+	Category                 string                    `json:"category,omitempty"`                    // 解包识别出的系统组件分类 (如 "Generic", "Kubernetes" 等)
+	SoftwareVersion          string                    `json:"software_version,omitempty"`            // 识别或手动设置的软件版本 (如 "Ceph 17.2.6")
+	SoftwareVersionSource    string                    `json:"software_version_source,omitempty"`     // 版本来源: "manual" | "auto"
+	DetectedVersions         []DetectedSoftwareVersion `json:"detected_versions,omitempty"`           // 自动识别出的软件版本明细
+	Remark                   string                    `json:"remark,omitempty"`                      // 备注说明信息
+	CustomMergePrefixes      []string                  `json:"custom_merge_prefixes,omitempty"`       // 客户自定义合并字符串前缀
+	AppliedExtractScriptID   string                    `json:"applied_extract_script_id,omitempty"`   // 命中的定制解压脚本规则ID (若使用了定制脚本)
+	AppliedExtractScriptName string                    `json:"applied_extract_script_name,omitempty"` // 命中的定制解压脚本名称
+	Pinned                   bool                      `json:"pinned"`                                // 保护锁定标记（锁定后禁止自动生命周期清理）
+	DiagnoseStatus           string                    `json:"diagnose_status"`                       // pending, running, completed, failed
+	HasReport                bool                      `json:"has_report"`                            // 是否已生成就绪诊断报告
+	Revision                 int                       `json:"revision,omitempty"`                    // 内容版本号，每次追加合并成功递增
+	RepackStatus             string                    `json:"repack_status,omitempty"`               // 原压缩包后台重打包状态: running, completed, failed
+	MergeHistory             []ArchiveAppendRecord     `json:"merge_history,omitempty"`               // 追加合并历史记录
+	UploadTime               time.Time                 `json:"upload_time"`
+	ExtractStartTime         time.Time                 `json:"extract_start_time,omitempty"` // 本轮解压/分析实际启动时间，避免重新解压时被后台巡检依据历史 UploadTime 误杀
+	FinishTime               time.Time                 `json:"finish_time"`
 }
 
 // ComponentCategory 系统组件分类实体
@@ -949,21 +952,24 @@ type DiagnosisReport struct {
 
 // ArchiveCallbackReq Worker 异步解包与诊断完成后向 Manager 回调上报的数据包
 type ArchiveCallbackReq struct {
-	ArchiveID                string               `json:"archive_id"`
-	Category                 string               `json:"category,omitempty"`        // 自动识别出的分类
-	Status                   string               `json:"status"`                    // ready, failed
-	DiagnoseStatus           string               `json:"diagnose_status,omitempty"` // pending, running, completed, failed
-	ErrorMsg                 string               `json:"error_msg,omitempty"`
-	Files                    []*LogFileItem       `json:"files,omitempty"`
-	FileCount                int                  `json:"file_count"`
-	TotalLines               int64                `json:"total_lines"`
-	Size                     int64                `json:"size,omitempty"`
-	ExtractPath              string               `json:"extract_path"`
-	Report                   *DiagnosisReport     `json:"report,omitempty"`
-	AppliedExtractScriptID   string               `json:"applied_extract_script_id,omitempty"`
-	AppliedExtractScriptName string               `json:"applied_extract_script_name,omitempty"`
-	RepackStatus             string               `json:"repack_status,omitempty"`
-	AppendRecord             *ArchiveAppendRecord `json:"append_record,omitempty"`
+	ArchiveID                string                    `json:"archive_id"`
+	Category                 string                    `json:"category,omitempty"` // 自动识别出的分类
+	SoftwareVersion          string                    `json:"software_version,omitempty"`
+	SoftwareVersionSource    string                    `json:"software_version_source,omitempty"`
+	DetectedVersions         []DetectedSoftwareVersion `json:"detected_versions,omitempty"`
+	Status                   string                    `json:"status"`                    // ready, failed
+	DiagnoseStatus           string                    `json:"diagnose_status,omitempty"` // pending, running, completed, failed
+	ErrorMsg                 string                    `json:"error_msg,omitempty"`
+	Files                    []*LogFileItem            `json:"files,omitempty"`
+	FileCount                int                       `json:"file_count"`
+	TotalLines               int64                     `json:"total_lines"`
+	Size                     int64                     `json:"size,omitempty"`
+	ExtractPath              string                    `json:"extract_path"`
+	Report                   *DiagnosisReport          `json:"report,omitempty"`
+	AppliedExtractScriptID   string                    `json:"applied_extract_script_id,omitempty"`
+	AppliedExtractScriptName string                    `json:"applied_extract_script_name,omitempty"`
+	RepackStatus             string                    `json:"repack_status,omitempty"`
+	AppendRecord             *ArchiveAppendRecord      `json:"append_record,omitempty"`
 }
 
 // SearchQuery 日志检索请求
@@ -1392,6 +1398,36 @@ func IsValidToolFileName(name string) bool {
 		return false
 	}
 	return true
+}
+
+// DetectedSoftwareVersion 记录从日志包中识别出的单个软件版本结果
+type DetectedSoftwareVersion struct {
+	RuleID   string `json:"rule_id,omitempty"`
+	RuleName string `json:"rule_name,omitempty"`
+	Software string `json:"software,omitempty"`
+	Version  string `json:"version"`
+	File     string `json:"file,omitempty"`
+	Source   string `json:"source,omitempty"` // "auto" | "manual"
+}
+
+// SoftwareVersionRule 软件版本识别规则 (支持正则提取或自定义解析脚本)
+type SoftwareVersionRule struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	Software      string    `json:"software,omitempty"`
+	FilePattern   string    `json:"file_pattern"`
+	ParserMode    string    `json:"parser_mode"` // "regex" | "script"
+	RegexPattern  string    `json:"regex_pattern,omitempty"`
+	Interpreter   string    `json:"interpreter,omitempty"`
+	ScriptName    string    `json:"script_name,omitempty"`
+	ScriptContent string    `json:"script_content,omitempty"`
+	TimeoutSec    int       `json:"timeout_sec"`
+	Priority      int       `json:"priority"`
+	Description   string    `json:"description,omitempty"`
+	Author        string    `json:"author,omitempty"`
+	Enabled       bool      `json:"enabled"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 // ExtractScriptRule 压缩包定制解压脚本规则 (仅管理员可配置)

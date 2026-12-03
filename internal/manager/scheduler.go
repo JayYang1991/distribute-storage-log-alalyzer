@@ -193,6 +193,16 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 	categories, _ := sc.store.ListCategories()
 	archive.Category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
 
+	// 自动识别软件版本（用户手动指定版本时不覆盖）
+	versionRules, _ := sc.store.ListVersionRules()
+	if detectedVer, detectedVersions := worker.IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules); len(detectedVersions) > 0 || detectedVer != "" {
+		archive.DetectedVersions = detectedVersions
+		if archive.SoftwareVersionSource != "manual" && detectedVer != "" {
+			archive.SoftwareVersion = detectedVer
+			archive.SoftwareVersionSource = "auto"
+		}
+	}
+
 	archive.Status = "analyzing"
 	archive.FileCount = len(files)
 	archive.TotalLines = totalLines
@@ -238,6 +248,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	categories, _ := sc.store.ListCategories()
 	noiseRules, _ := sc.store.GetAINoiseRules()
 	extractRules, _ := sc.store.ListExtractScripts()
+	versionRules, _ := sc.store.ListVersionRules()
 	reqBody := worker.AnalyzeTaskRequest{
 		ArchiveID:           archive.ID,
 		UserID:              archive.UserID,
@@ -248,6 +259,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		Rules:               ruleList,
 		CustomMergePrefixes: archive.CustomMergePrefixes,
 		ExtractRules:        extractRules,
+		VersionRules:        versionRules,
 		Categories:          categories,
 		NoiseRules:          noiseRules,
 	}
@@ -280,13 +292,15 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	}
 
 	var res struct {
-		Files                    []*model.LogFileItem   `json:"files"`
-		TotalLines               int64                  `json:"total_lines"`
-		Report                   *model.DiagnosisReport `json:"report"`
-		Category                 string                 `json:"category"`
-		ExtractPath              string                 `json:"extract_path,omitempty"`
-		AppliedExtractScriptID   string                 `json:"applied_extract_script_id,omitempty"`
-		AppliedExtractScriptName string                 `json:"applied_extract_script_name,omitempty"`
+		Files                    []*model.LogFileItem            `json:"files"`
+		TotalLines               int64                           `json:"total_lines"`
+		Report                   *model.DiagnosisReport          `json:"report"`
+		Category                 string                          `json:"category"`
+		ExtractPath              string                          `json:"extract_path,omitempty"`
+		AppliedExtractScriptID   string                          `json:"applied_extract_script_id,omitempty"`
+		AppliedExtractScriptName string                          `json:"applied_extract_script_name,omitempty"`
+		SoftwareVersion          string                          `json:"software_version,omitempty"`
+		DetectedVersions         []model.DetectedSoftwareVersion `json:"detected_versions,omitempty"`
 	}
 	if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
 		return err
@@ -301,6 +315,14 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	if res.AppliedExtractScriptID != "" {
 		archive.AppliedExtractScriptID = res.AppliedExtractScriptID
 		archive.AppliedExtractScriptName = res.AppliedExtractScriptName
+	}
+
+	if len(res.DetectedVersions) > 0 {
+		archive.DetectedVersions = res.DetectedVersions
+	}
+	if archive.SoftwareVersionSource != "manual" && res.SoftwareVersion != "" {
+		archive.SoftwareVersion = res.SoftwareVersion
+		archive.SoftwareVersionSource = "auto"
 	}
 
 	if res.Report != nil {

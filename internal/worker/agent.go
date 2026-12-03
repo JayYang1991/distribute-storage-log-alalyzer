@@ -77,6 +77,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/readyz", a.handleReadyz)
 	mux.HandleFunc("/metrics", a.handleMetrics)
 	mux.HandleFunc("/api/worker/tasks/analyze", a.handleAnalyzeTask)
+	mux.HandleFunc("/api/worker/version/identify", a.handleVersionIdentify)
 	mux.HandleFunc("/api/worker/tasks/diagnose", a.handleDiagnoseTask)
 	mux.HandleFunc("/api/worker/tasks/search", a.handleSearchTask)
 	mux.HandleFunc("/api/worker/tasks/log-analysis", a.handleLogAnalysis)
@@ -409,6 +410,12 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(extractRulesJSON), &extractRules)
 	}
 
+	versionRulesJSON := r.FormValue("version_rules")
+	var versionRules []*model.SoftwareVersionRule
+	if versionRulesJSON != "" {
+		_ = json.Unmarshal([]byte(versionRulesJSON), &versionRules)
+	}
+
 	a.mu.Lock()
 	a.activeTask++
 	a.mu.Unlock()
@@ -450,7 +457,7 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 
 	// 2. 后台异步执行大文件解包、行数统计与规则诊断
 	model.SafeGo("worker_async_archive", func() {
-		a.asyncProcessArchive(archiveID, userID, username, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, customPrefixesStr)
+		a.asyncProcessArchive(archiveID, userID, username, header.Filename, destPath, extractDir, ruleList, noiseList, categoryList, extractRules, versionRules, customPrefixesStr)
 	})
 
 	w.Header().Set("Content-Type", "application/json")
@@ -705,7 +712,7 @@ func (a *Agent) asyncAppendArchive(
 }
 
 // asyncProcessArchive 业务节点后台异步解包与规则匹配诊断
-func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, customPrefixes ...string) {
+func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destPath, extractDir string, ruleList []*model.Rule, noiseList []model.AINoiseRule, categoryList []*model.ComponentCategory, extractRules []*model.ExtractScriptRule, versionRules []*model.SoftwareVersionRule, customPrefixes ...string) {
 	lockKey := extractDir
 	if lockKey == "" {
 		lockKey = archiveID
@@ -749,8 +756,9 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destP
 
 	// 自动通过特征规则识别压缩包所属组件分类 (默认为 Generic)
 	category := rules.IdentifyArchiveCategory(filename, files, categoryList)
+	detectedVer, detectedVersions := IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules)
 
-	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d, 分类: %s)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files), category)
+	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d, 分类: %s, 版本: %s)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files), category, detectedVer)
 
 	var appliedScriptID, appliedScriptName string
 	if appliedRule != nil {
@@ -770,6 +778,8 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destP
 		ExtractPath:              extractDir,
 		AppliedExtractScriptID:   appliedScriptID,
 		AppliedExtractScriptName: appliedScriptName,
+		SoftwareVersion:          detectedVer,
+		DetectedVersions:         detectedVersions,
 	})
 
 	// 第二阶段：后台异步进行索引预热与规则匹配诊断，不阻塞用户日志浏览
@@ -1546,17 +1556,18 @@ func (a *Agent) handleStorageTreeNodes(w http.ResponseWriter, r *http.Request) {
 
 // AnalyzeTaskRequest 分布式诊断分析请求
 type AnalyzeTaskRequest struct {
-	ArchiveID           string                     `json:"archive_id"`
-	UserID              string                     `json:"user_id"`
-	Username            string                     `json:"username,omitempty"`
-	Filename            string                     `json:"filename,omitempty"`
-	ArchivePath         string                     `json:"archive_path"`
-	ExtractDir          string                     `json:"extract_dir"`
-	Rules               []*model.Rule              `json:"rules"`
-	CustomMergePrefixes []string                   `json:"custom_merge_prefixes,omitempty"`
-	ExtractRules        []*model.ExtractScriptRule `json:"extract_rules,omitempty"`
-	Categories          []*model.ComponentCategory `json:"categories,omitempty"`
-	NoiseRules          []model.AINoiseRule        `json:"noise_rules,omitempty"`
+	ArchiveID           string                       `json:"archive_id"`
+	UserID              string                       `json:"user_id"`
+	Username            string                       `json:"username,omitempty"`
+	Filename            string                       `json:"filename,omitempty"`
+	ArchivePath         string                       `json:"archive_path"`
+	ExtractDir          string                       `json:"extract_dir"`
+	Rules               []*model.Rule                `json:"rules"`
+	CustomMergePrefixes []string                     `json:"custom_merge_prefixes,omitempty"`
+	ExtractRules        []*model.ExtractScriptRule   `json:"extract_rules,omitempty"`
+	VersionRules        []*model.SoftwareVersionRule `json:"version_rules,omitempty"`
+	Categories          []*model.ComponentCategory   `json:"categories,omitempty"`
+	NoiseRules          []model.AINoiseRule          `json:"noise_rules,omitempty"`
 }
 
 func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
@@ -1686,8 +1697,9 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		}
 	})
 
-	// 自动识别组件分类
+	// 自动识别组件分类与软件版本
 	category := rules.IdentifyArchiveCategory(filepath.Base(archivePath), files, req.Categories)
+	detectedVer, detectedVersions := IdentifyArchiveVersions(r.Context(), extractDir, files, req.VersionRules)
 
 	// 规则诊断：按分类隔离执行
 	engine := rules.NewEngineWithNoise(req.Rules, req.NoiseRules)
@@ -1713,6 +1725,8 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 		"extract_path":                extractDir,
 		"applied_extract_script_id":   appliedScriptID,
 		"applied_extract_script_name": appliedScriptName,
+		"software_version":            detectedVer,
+		"detected_versions":           detectedVersions,
 	})
 }
 
@@ -2839,4 +2853,51 @@ func (a *Agent) handleWorkerTools(w http.ResponseWriter, r *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(list)
+}
+
+func (a *Agent) handleVersionIdentify(w http.ResponseWriter, r *http.Request) {
+	if !a.checkClusterAuth(w, r) {
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	var req struct {
+		ExtractDir   string                       `json:"extract_dir"`
+		VersionRules []*model.SoftwareVersionRule `json:"version_rules"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if strings.TrimSpace(req.ExtractDir) == "" {
+		http.Error(w, "extract_dir is required", http.StatusBadRequest)
+		return
+	}
+	var files []*model.LogFileItem
+	err := filepath.WalkDir(req.ExtractDir, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		rel, rErr := filepath.Rel(req.ExtractDir, p)
+		if rErr != nil || rel == "." {
+			return nil
+		}
+		files = append(files, &model.LogFileItem{
+			RelativePath: filepath.ToSlash(rel),
+			IsDirectory:  d.IsDir(),
+		})
+		return nil
+	})
+	if err != nil {
+		http.Error(w, fmt.Sprintf("扫描解压目录失败: %v", err), http.StatusInternalServerError)
+		return
+	}
+	primary, detected := IdentifyArchiveVersions(r.Context(), req.ExtractDir, files, req.VersionRules)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"software_version":  primary,
+		"detected_versions": detected,
+	})
 }
