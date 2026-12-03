@@ -1205,7 +1205,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
 	var session *nativeSession
-	if selectErr == nil && nativeKind(executor.Kind) {
+	if selectErr == nil && supportsNativeSessionForTask(t, executor) {
 		session, selectErr = c.runSession(t, executor, ws)
 		if selectErr == nil && session != nil {
 			sessIDToLog := session.ID
@@ -1251,16 +1251,18 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return "", selectErr
 		}
 		ctx = WithTaskMeta(ctx, TaskMeta{
-			JobID:      t.JobID,
-			RunID:      t.Run.ID,
-			IssueID:    t.Issue.ID,
-			AgentID:    t.Agent.ID,
-			ExecutorID: execID,
-			Kind:       t.Kind,
-			HasTools:   len(t.Tools) > 0,
-			Workspace:  ws,
-			SkillRoot:  skillRoot,
-			Revision:   revision,
+			JobID:          t.JobID,
+			RunID:          t.Run.ID,
+			IssueID:        t.Issue.ID,
+			AgentID:        t.Agent.ID,
+			ExecutorID:     execID,
+			Kind:           t.Kind,
+			HasTools:       len(t.Tools) > 0,
+			Workspace:      ws,
+			SkillRoot:      skillRoot,
+			Revision:       revision,
+			SoloTurn:       t.SoloTurn,
+			SoloSessionGen: t.SoloSessionGen,
 		})
 		if executor.Kind != "api" {
 			output := executor.Model.MaxTokens
@@ -1376,6 +1378,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return "", selectErr
 		}
 		var lastErr error
+		rotatedMissingSolo := false
 		for attempt := 1; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
 				if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
@@ -1392,9 +1395,16 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				}
 			})
 			if nativeBootstrap == "" {
-				nativeBootstrap = prompt
+				if t.Kind == "solo" && len(t.SoloHistory) > 0 && t.NativeSessionActive {
+					nativeBootstrap = diagnosis.FormatSoloConversationPrompt(t.SoloHistory, t.SoloTurn, t.Issue.Question)
+				} else {
+					nativeBootstrap = prompt
+				}
 			}
 			promptToSend := prompt
+			if rotatedMissingSolo && t.Kind == "solo" && len(t.SoloHistory) > 0 {
+				promptToSend = diagnosis.FormatSoloConversationPrompt(t.SoloHistory, t.SoloTurn, t.Issue.Question)
+			}
 			if attempt > 1 && lastErr != nil {
 				promptToSend += fmt.Sprintf("\n\n[PLATFORM RETRY NOTICE]: Previous execution attempt failed with error: %v. Please ensure you output strictly plain text JSON (do not invoke native function calls) following the platform protocol.", lastErr)
 			}
@@ -1406,6 +1416,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if session != nil && (isSessionNotFoundError(err) || (session.RanOnce && isSessionCollisionError(err))) {
 				c.logf("[AgentClient] detected broken or unrecoverable session (%s): %v, rotating to fresh session", session.ID, err)
 				session.rotateMissingSession()
+				rotatedMissingSolo = true
 			}
 			if ai.IsContextExceeded(err) {
 				if session != nil && nativeRecoveries < 1 {
@@ -1733,6 +1744,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	execute := diagnosis.Execute
 	if session != nil {
 		execute = diagnosis.ExecuteSession
+		t.NativeSessionActive = session.RanOnce
 	}
 	var err error
 	var lastValidationDetail string

@@ -157,6 +157,14 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if acceptanceSummary != nil {
 					item["acceptance_summary"] = acceptanceSummary
 				}
+				if j.IsSolo() {
+					turnCount := len(j.SoloTurns)
+					if turnCount == 0 {
+						turnCount = stageTotal
+					}
+					item["solo_turn_count"] = turnCount
+					item["solo_session_gen"] = j.SoloSessionGen
+				}
 				out = append(out, item)
 			}
 			diagnosisJSON(w, 200, out)
@@ -294,6 +302,55 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 	}
 	if (job.Kind != "squad" && job.Kind != "solo") || !canManageSquadTask(u, job) {
 		http.Error(w, "仅管理员和任务创建者可以操作 AI 任务", http.StatusForbidden)
+		return
+	}
+	if len(parts) == 3 && parts[2] == "solo-turn" && r.Method == http.MethodPost {
+		var body struct {
+			Message      string `json:"message"`
+			Guidance     string `json:"guidance"`
+			ResetSession bool   `json:"reset_session"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		msg := strings.TrimSpace(body.Message)
+		if msg == "" {
+			msg = strings.TrimSpace(body.Guidance)
+		}
+		var createdTurn *model.SoloTurn
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无任务访问权限")
+			}
+			t, e := diagnosis.SendSoloTurn(job, msg, time.Now().UTC(), u.Username, body.ResetSession)
+			if e != nil {
+				return e
+			}
+			createdTurn = t
+			return nil
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		updated, _ := s.store.GetDiagnosis(parts[1])
+		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "turn": createdTurn, "job": updated})
+		return
+	}
+	if len(parts) == 3 && parts[2] == "solo-cancel-turn" && r.Method == http.MethodPost {
+		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) {
+				return errors.New("无任务访问权限")
+			}
+			return diagnosis.CancelSoloTurn(job, time.Now().UTC(), u.Username)
+		})
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		updated, _ := s.store.GetDiagnosis(parts[1])
+		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "job": updated})
 		return
 	}
 	if len(parts) == 3 && parts[2] == "resume" && r.Method == http.MethodPost {

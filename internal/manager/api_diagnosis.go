@@ -1679,6 +1679,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		terminal := issue.Status == "done" || issue.Status == "cancelled" || issue.Status == "failed" || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed"
+		if j.IsSolo() {
+			terminal = soloSessionTerminal(j, issue, time.Now().UTC())
+		}
 		diagnosisJSON(w, 200, map[string]interface{}{"status": issue.Status, "terminal": terminal})
 		return
 	}
@@ -1695,6 +1698,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 		terminal := len(j.Issues) > 0 && (j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed")
+		if j.IsSolo() {
+			terminal = soloSessionTerminal(j, nil, time.Now().UTC())
+		}
 		diagnosisJSON(w, 200, map[string]interface{}{"status": j.Issues[0].Status, "terminal": terminal})
 		return
 	}
@@ -1864,9 +1870,30 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	terminal := false
 	if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil && len(updatedJob.Issues) > 0 {
-		terminal = updatedJob.Issues[0].Status == "done" || updatedJob.Issues[0].Status == "cancelled" || updatedJob.Issues[0].Status == "failed"
+		if updatedJob.IsSolo() {
+			terminal = updatedJob.Issues[0].Status == "cancelled"
+		} else {
+			terminal = updatedJob.Issues[0].Status == "done" || updatedJob.Issues[0].Status == "cancelled" || updatedJob.Issues[0].Status == "failed"
+		}
 	}
 	diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "terminal": terminal})
+}
+
+func soloSessionTerminal(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now time.Time) bool {
+	if j == nil || len(j.Issues) == 0 {
+		return true
+	}
+	if j.Issues[0].Status == "cancelled" {
+		return true
+	}
+	if issue != nil && issue.SoloSessionGen < j.SoloSessionGen {
+		return true
+	}
+	st := j.Issues[0].Status
+	if (st == "done" || st == "failed") && !j.UpdatedAt.IsZero() && now.Sub(j.UpdatedAt) > 24*time.Hour {
+		return true
+	}
+	return false
 }
 
 func (s *Server) streamDiagnosisEvents(w http.ResponseWriter, r *http.Request, u *model.User, id string) {

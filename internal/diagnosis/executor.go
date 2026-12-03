@@ -32,6 +32,13 @@ func TaskCapabilities(executor string) TaskExecutionCapabilities {
 	return TaskExecutionCapabilities{ContextProtocolVersion: ContextProtocolVersion, PlatformTools: true, HostTools: host, InputAccess: "authorized platform tools; native files require verified materialization"}
 }
 
+type SoloHistoryEntry struct {
+	Turn    int    `json:"turn"`
+	Prompt  string `json:"prompt"`
+	Summary string `json:"summary,omitempty"`
+	Report  string `json:"report,omitempty"`
+}
+
 type Task struct {
 	InferenceBudgetPolicy   *model.InferenceBudgetPolicy       `json:"inference_budget_policy,omitempty"`
 	InferenceBudget         *model.InferenceBudgetState        `json:"inference_budget,omitempty"`
@@ -42,6 +49,10 @@ type Task struct {
 	LogAnalyses             []model.LogAnalysisRecord          `json:"log_analyses,omitempty"`
 	ModelRequest            *model.ExecutionModelRequest       `json:"model_request,omitempty"`
 	Kind                    string                             `json:"kind,omitempty"`
+	SoloTurn                int                                `json:"solo_turn,omitempty"`
+	SoloSessionGen          int                                `json:"solo_session_gen,omitempty"`
+	SoloHistory             []SoloHistoryEntry                 `json:"solo_history,omitempty"`
+	NativeSessionActive     bool                               `json:"-"`
 	Squad                   *SquadContext                      `json:"squad,omitempty"`
 	Skills                  []model.DiagnosisSkill             `json:"skills,omitempty"`
 	JobID                   string                             `json:"job_id"`
@@ -481,6 +492,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		soloPayload := struct {
 			Kind          string                         `json:"kind"`
 			JobID         string                         `json:"job_id"`
+			SoloTurn      int                            `json:"solo_turn,omitempty"`
 			Issue         model.DiagnosisIssue           `json:"issue"`
 			Agent         model.DiagnosisAgent           `json:"agent"`
 			Skills        []model.DiagnosisSkill         `json:"skills,omitempty"`
@@ -488,6 +500,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}{
 			Kind:          modelTask.Kind,
 			JobID:         modelTask.JobID,
+			SoloTurn:      modelTask.SoloTurn,
 			Issue:         modelTask.Issue,
 			Agent:         modelTask.Agent,
 			Skills:        modelTask.Skills,
@@ -495,7 +508,10 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		data, _ = json.Marshal(soloPayload)
 	} else {
-		data, _ = json.Marshal(modelTask)
+		// Avoid duplicating SoloHistory in raw JSON when rendered cleanly in Markdown.
+		jsonTask := modelTask
+		jsonTask.SoloHistory = nil
+		data, _ = json.Marshal(jsonTask)
 	}
 
 	// The Manager's catalog travels in every task, including native session
@@ -537,8 +553,22 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		system += "\n\n---\n" + formatSharedSkillSection(skill, t.SkillRoot)
 	}
 
-	renderTaskPrompt := func(taskData []byte) string {
+	renderTaskPrompt := func(taskData []byte, soloHist []SoloHistoryEntry) string {
+		if t.Kind == "solo" && len(soloHist) > 0 && incremental && t.NativeSessionActive {
+			p := FormatSoloIncrementalPrompt(t.SoloTurn, t.Issue.Question)
+			if len(t.HumanGuidance) > 0 {
+				var guides []string
+				for _, g := range t.HumanGuidance {
+					guides = append(guides, fmt.Sprintf("- [%s at %s]: %s", g.Author, g.CreatedAt.Format("15:04:05"), g.Content))
+				}
+				p += "\n\n---\n## [人工专家指导] Human Expert Guidance (High Priority Non-blocking Advice):\n" + strings.Join(guides, "\n")
+			}
+			return p
+		}
 		p := taskPromptHeader + string(taskData)
+		if t.Kind == "solo" && len(soloHist) > 0 {
+			p += "\n\n---\n" + FormatSoloConversationPrompt(soloHist, t.SoloTurn, t.Issue.Question)
+		}
 		if len(t.ConfiguredFiles) > 0 {
 			if t.Agent.Executor == "remote" {
 				p += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n这些授权日志文件可在本地 $TASK_INPUTS (inputs/) 目录下直接访问，或通过 request_log_materialization 按需获取。\n"
@@ -598,7 +628,8 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		return p
 	}
 
-	prompt := renderTaskPrompt(data)
+	activeSoloHist := modelTask.SoloHistory
+	prompt := renderTaskPrompt(data, activeSoloHist)
 	// Historical stage bodies are retrievable data, not immutable task constraints.
 	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && budget.Total() > budget.Window*8/10 && modelTask.Squad != nil {
 		compactSquad := *modelTask.Squad
@@ -619,16 +650,23 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		if err != nil {
 			return model.DiagnosisFinding{}, err
 		}
-		prompt = renderTaskPrompt(compactData)
+		prompt = renderTaskPrompt(compactData, activeSoloHist)
 	}
 	if budget, ok := aicontext.Plan(ctx, system, prompt); ok && budget.Window > 0 && !budget.Fits() {
 		reduced := compactInitialHistory(modelTask)
+		reduced.SoloHistory = nil
 		reducedData, err := json.Marshal(reduced)
 		if err != nil {
 			return model.DiagnosisFinding{}, err
 		}
+		if len(activeSoloHist) > 0 {
+			activeSoloHist = boundSoloHistoryEntries(activeSoloHist, 4000)
+			for idx := range activeSoloHist {
+				activeSoloHist[idx].Report = ""
+			}
+		}
 		// Rebuild from authoritative task state rather than an oversized bootstrap.
-		prompt = renderTaskPrompt(reducedData)
+		prompt = renderTaskPrompt(reducedData, activeSoloHist)
 		if final, available := aicontext.Plan(ctx, system, prompt); available && final.Window > 0 && !final.Fits() {
 			return model.DiagnosisFinding{}, fmt.Errorf("%w: immutable task and required working set cannot fit (window=%d total=%d)", aicontext.ErrExceeded, final.Window, final.Total())
 		}

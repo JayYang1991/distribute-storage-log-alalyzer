@@ -77,6 +77,38 @@ func nativeKind(kind string) bool {
 	return kind == "codex" || kind == "claude" || kind == "opencode" || kind == "command"
 }
 
+// isStatefulCommandExecutor reports whether a "command" executor participates in
+// multi-turn session continuity via resume arguments or session placeholders.
+func isStatefulCommandExecutor(e Executor) bool {
+	if e.Kind != "command" {
+		return false
+	}
+	if len(e.ResumeArgs) > 0 {
+		return true
+	}
+	for _, arg := range e.Args {
+		if strings.Contains(arg, "{session_id}") || strings.Contains(arg, "{is_resume}") {
+			return true
+		}
+	}
+	for _, val := range e.Env {
+		if strings.Contains(val, "{session_id}") || strings.Contains(val, "{is_resume}") {
+			return true
+		}
+	}
+	return false
+}
+
+func supportsNativeSessionForTask(t diagnosis.Task, e Executor) bool {
+	if !nativeKind(e.Kind) {
+		return false
+	}
+	if e.Kind == "command" && t.Kind == "solo" {
+		return isStatefulCommandExecutor(e)
+	}
+	return true
+}
+
 func sessionHash(value string) string {
 	h := sha256.Sum256([]byte(value))
 	return hex.EncodeToString(h[:16])
@@ -114,6 +146,9 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 	scopeKey := t.Issue.ID
 	if t.Kind == "solo" {
 		scopeKey = "solo-" + t.Agent.ID
+		if t.SoloSessionGen > 0 {
+			scopeKey = fmt.Sprintf("solo-%s-g%d", t.Agent.ID, t.SoloSessionGen)
+		}
 	} else if t.Kind == "squad" && t.Issue.Kind == "squad_leader" {
 		scopeKey = "squad-" + t.Issue.Kind
 	}
@@ -232,9 +267,14 @@ func issueSessionID(issueID string, retired []string) string {
 	return issueUUID(fmt.Sprintf("%s-retired-%d", issueID, len(retired)))
 }
 
+var safeCommandSession = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{3,127}$`)
+
 func validSessionID(kind, id string) bool {
 	if kind == "opencode" {
 		return openCodeSession.MatchString(id)
+	}
+	if kind == "command" {
+		return uuidSession.MatchString(id) || (safeCommandSession.MatchString(id) && !strings.Contains(id, ".."))
 	}
 	return uuidSession.MatchString(id)
 }

@@ -101,20 +101,162 @@ func NewSoloJob(owner, title, description, agentID, archiveID string, cfg model.
 		StartedAt: now,
 	}
 	expert := model.DiagnosisIssue{
-		ID:        ID("issue-"),
-		ParentID:  root.ID,
-		Kind:      "solo_expert",
-		AgentID:   agentID,
-		Component: comp,
-		Title:     title,
-		Question:  description,
-		Status:    "todo",
-		Phase:     "queued",
-		QueuedAt:  now,
+		ID:             ID("issue-"),
+		ParentID:       root.ID,
+		Kind:           "solo_expert",
+		AgentID:        agentID,
+		Component:      comp,
+		Title:          title,
+		Question:       description,
+		Status:         "todo",
+		Phase:          "queued",
+		QueuedAt:       now,
+		SoloTurn:       1,
+		SoloSessionGen: 0,
 	}
 	j.Issues = []model.DiagnosisIssue{root, expert}
+	j.SoloTurns = []model.SoloTurn{
+		{
+			Turn:       1,
+			SessionGen: 0,
+			IssueID:    expert.ID,
+			Author:     owner,
+			Prompt:     description,
+			Status:     "queued",
+			CreatedAt:  now,
+		},
+	}
 	Event(j, root.ID, "solo.created", fmt.Sprintf("独立专家任务已下发给 %s，执行完成后将直接交付", targetAgent.Name))
 	return j, nil
+}
+
+func soloTurnStatusFromIssue(status string) string {
+	switch status {
+	case "todo":
+		return "queued"
+	case "in_progress":
+		return "running"
+	case "done":
+		return "done"
+	case "cancelled":
+		return "cancelled"
+	case "failed", "blocked":
+		return "failed"
+	default:
+		return status
+	}
+}
+
+func ensureSoloTurns(j *model.DiagnosisJob) {
+	if j == nil || !j.IsSolo() || len(j.SoloTurns) > 0 {
+		return
+	}
+	turnNum := 0
+	for idx := range j.Issues {
+		iss := &j.Issues[idx]
+		if iss.Kind == "root" {
+			continue
+		}
+		turnNum++
+		if iss.SoloTurn == 0 {
+			iss.SoloTurn = turnNum
+		}
+		var lastRun *model.DiagnosisRun
+		for rIdx := len(j.Runs) - 1; rIdx >= 0; rIdx-- {
+			if j.Runs[rIdx].IssueID == iss.ID {
+				lastRun = &j.Runs[rIdx]
+				break
+			}
+		}
+		t := model.SoloTurn{
+			Turn:       iss.SoloTurn,
+			SessionGen: iss.SoloSessionGen,
+			IssueID:    iss.ID,
+			Author:     j.Owner,
+			Prompt:     iss.Question,
+			Status:     soloTurnStatusFromIssue(iss.Status),
+			Error:      iss.Error,
+			CreatedAt:  iss.QueuedAt,
+		}
+		if t.CreatedAt.IsZero() {
+			t.CreatedAt = iss.StartedAt
+		}
+		if t.CreatedAt.IsZero() {
+			t.CreatedAt = j.CreatedAt
+		}
+		if lastRun != nil {
+			t.RunID = lastRun.ID
+			t.CompletedAt = lastRun.CompletedAt
+		}
+		if iss.Result != nil {
+			t.Summary = iss.Result.Summary
+			t.Report = iss.Result.Report
+		}
+		j.SoloTurns = append(j.SoloTurns, t)
+	}
+}
+
+func findSoloTurnByIssue(j *model.DiagnosisJob, issueID string) *model.SoloTurn {
+	if j == nil || issueID == "" {
+		return nil
+	}
+	for idx := range j.SoloTurns {
+		if j.SoloTurns[idx].IssueID == issueID {
+			return &j.SoloTurns[idx]
+		}
+	}
+	return nil
+}
+
+func syncSoloTurnRunStart(j *model.DiagnosisJob, issueID, runID string) {
+	if j == nil || !j.IsSolo() {
+		return
+	}
+	ensureSoloTurns(j)
+	if turn := findSoloTurnByIssue(j, issueID); turn != nil {
+		turn.Status = "running"
+		if runID != "" {
+			turn.RunID = runID
+		}
+		turn.Error = ""
+	}
+}
+
+func syncSoloTurnFail(j *model.DiagnosisJob, issueID, errMsg string, isBlocked bool, now time.Time) {
+	if j == nil || !j.IsSolo() {
+		return
+	}
+	ensureSoloTurns(j)
+	if turn := findSoloTurnByIssue(j, issueID); turn != nil {
+		if isBlocked {
+			turn.Status = "failed"
+			turn.Error = errMsg
+			turn.CompletedAt = now
+		} else {
+			turn.Status = "queued"
+			turn.Error = errMsg
+		}
+	}
+	if isBlocked && len(j.Issues) > 0 {
+		j.Issues[0].Status = "blocked"
+		j.Issues[0].Phase = "execution_failed"
+		j.Issues[0].Error = errMsg
+		j.UpdatedAt = now
+	}
+}
+
+func syncSoloTurnCancel(j *model.DiagnosisJob, now time.Time) {
+	if j == nil || !j.IsSolo() {
+		return
+	}
+	ensureSoloTurns(j)
+	for idx := range j.SoloTurns {
+		st := j.SoloTurns[idx].Status
+		if st == "queued" || st == "running" {
+			j.SoloTurns[idx].Status = "cancelled"
+			j.SoloTurns[idx].CompletedAt = now
+		}
+	}
 }
 
 // MakeSoloTask prepares a lightweight execution Task for a standalone expert job.
@@ -125,6 +267,35 @@ func MakeSoloTask(j *model.DiagnosisJob, _ model.DiagnosisRun, t Task) Task {
 	t.Collaborators = nil
 	t.WindowStart = j.WindowStart
 	t.WindowEnd = j.WindowEnd
+	t.SoloTurn = t.Issue.SoloTurn
+	t.SoloSessionGen = t.Issue.SoloSessionGen
+
+	ensureSoloTurns(j)
+	if len(j.SoloTurns) > 0 {
+		var history []SoloHistoryEntry
+		for _, turn := range j.SoloTurns {
+			if turn.IssueID == t.Issue.ID {
+				continue
+			}
+			if turn.SessionGen != t.Issue.SoloSessionGen {
+				continue
+			}
+			if t.Issue.SoloTurn > 0 && turn.Turn >= t.Issue.SoloTurn {
+				continue
+			}
+			if turn.Status != "done" {
+				continue
+			}
+			history = append(history, SoloHistoryEntry{
+				Turn:    turn.Turn,
+				Prompt:  strings.TrimSpace(turn.Prompt),
+				Summary: strings.TrimSpace(turn.Summary),
+				Report:  strings.TrimSpace(turn.Report),
+			})
+		}
+		t.SoloHistory = boundSoloHistoryEntries(history, 36000)
+	}
+
 	if j.ArchiveID == "" {
 		// Standalone tasks without an archive must not carry log/evidence tools.
 		t.Tools = nil
@@ -142,6 +313,43 @@ func MakeSoloTask(j *model.DiagnosisJob, _ model.DiagnosisRun, t Task) Task {
 		t.Tools = tools
 	}
 	return t
+}
+
+func boundSoloHistoryEntries(entries []SoloHistoryEntry, totalBudget int) []SoloHistoryEntry {
+	if len(entries) == 0 {
+		return nil
+	}
+	if totalBudget <= 0 {
+		totalBudget = 36000
+	}
+	out := make([]SoloHistoryEntry, 0, len(entries))
+	total := 0
+	recentCutoff := len(entries) - 4
+	for idx, item := range entries {
+		copyItem := item
+		copyItem.Prompt = boundedText(copyItem.Prompt, 3000)
+		copyItem.Summary = boundedText(copyItem.Summary, 800)
+		if idx < recentCutoff {
+			// Compress older turns to summary only so recent turns retain full fidelity.
+			copyItem.Report = ""
+		} else {
+			copyItem.Report = boundedText(copyItem.Report, 8000)
+		}
+		entryLen := len(copyItem.Prompt) + len(copyItem.Summary) + len(copyItem.Report)
+		if total+entryLen > totalBudget {
+			remaining := totalBudget - total
+			if remaining < 400 {
+				break
+			}
+			copyItem.Report = ""
+			copyItem.Prompt = boundedText(copyItem.Prompt, remaining/2)
+			copyItem.Summary = boundedText(copyItem.Summary, remaining/2)
+			entryLen = len(copyItem.Prompt) + len(copyItem.Summary)
+		}
+		total += entryLen
+		out = append(out, copyItem)
+	}
+	return out
 }
 
 func soloSummaryFromReport(report string) string {
@@ -221,10 +429,21 @@ func CompleteSolo(j *model.DiagnosisJob, runID, runtime string, f model.Diagnosi
 	i.MemoryRevision++
 	j.UpdatedAt = now
 
+	ensureSoloTurns(j)
+	turn := findSoloTurnByIssue(j, i.ID)
+
 	if f.WorkflowAction == "blocked" {
 		i.Status = "failed"
 		i.Phase = "expert_blocked"
 		i.Error = f.Summary
+		if turn != nil {
+			turn.Status = "failed"
+			turn.RunID = runID
+			turn.Summary = f.Summary
+			turn.Report = f.Report
+			turn.Error = f.Summary
+			turn.CompletedAt = now
+		}
 		j.Issues[0].Status = "blocked"
 		j.Issues[0].Phase = "human_input_required"
 		j.Issues[0].Error = f.Summary
@@ -234,6 +453,14 @@ func CompleteSolo(j *model.DiagnosisJob, runID, runtime string, f model.Diagnosi
 
 	i.Status = "done"
 	i.Phase = "completed"
+	if turn != nil {
+		turn.Status = "done"
+		turn.RunID = runID
+		turn.Summary = f.Summary
+		turn.Report = f.Report
+		turn.Error = ""
+		turn.CompletedAt = now
+	}
 	j.Issues[0].Status = "done"
 	j.Issues[0].Phase = "delivered"
 	j.Issues[0].Result = &f
@@ -242,21 +469,37 @@ func CompleteSolo(j *model.DiagnosisJob, runID, runtime string, f model.Diagnosi
 	return nil
 }
 
-// ResumeSolo resumes or retries a standalone expert job with optional follow-up guidance.
-func ResumeSolo(j *model.DiagnosisJob, guidance string, now time.Time, actor string) error {
+// SendSoloTurn appends a new conversational turn to a standalone expert task and queues it for execution.
+// When resetSession is true, SoloSessionGen increments so stateful executors start a fresh native session.
+func SendSoloTurn(j *model.DiagnosisJob, message string, now time.Time, actor string, resetSession bool) (*model.SoloTurn, error) {
 	if j == nil || !j.IsSolo() || len(j.Issues) == 0 {
-		return errors.New("仅独立专家任务支持该操作")
+		return nil, errors.New("仅独立专家任务支持该操作")
 	}
-	guidance = strings.TrimSpace(guidance)
-	if len(guidance) > 16000 {
-		return errors.New("补充说明过长")
-	}
+	ensureSoloTurns(j)
 	root := &j.Issues[0]
 	if root.Status == "in_progress" {
-		return ErrConflict
+		return nil, ErrConflict
 	}
-	if root.Status == "done" && guidance == "" {
-		return errors.New("已完成的任务需要提供补充说明才能继续执行")
+	for idx := 1; idx < len(j.Issues); idx++ {
+		if j.Issues[idx].Status == "todo" || j.Issues[idx].Status == "in_progress" {
+			return nil, ErrConflict
+		}
+	}
+	prompt := strings.TrimSpace(message)
+	if len(prompt) > 16000 {
+		return nil, errors.New("追问或补充说明过长（最多 16000 字节）")
+	}
+	if prompt == "" {
+		if root.Status == "done" {
+			return nil, errors.New("请输入追问或补充指令后再发送")
+		}
+		if n := len(j.SoloTurns); n > 0 && strings.TrimSpace(j.SoloTurns[n-1].Prompt) != "" {
+			prompt = strings.TrimSpace(j.SoloTurns[n-1].Prompt)
+		} else if strings.TrimSpace(j.TaskDescription) != "" {
+			prompt = strings.TrimSpace(j.TaskDescription)
+		} else {
+			prompt = strings.TrimSpace(j.Symptom)
+		}
 	}
 	agentID := j.DirectAgentID
 	if agentID == "" {
@@ -268,45 +511,113 @@ func ResumeSolo(j *model.DiagnosisJob, guidance string, now time.Time, actor str
 		}
 	}
 	if agentID == "" {
-		return errors.New("未找到关联的执行专家")
+		return nil, errors.New("未找到关联的执行专家")
 	}
 
-	if guidance != "" {
-		if actor == "" {
-			actor = "admin"
-		}
-		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
-			ID:        ID("guide-"),
-			IssueID:   root.ID,
-			Author:    actor,
-			Content:   guidance,
-			CreatedAt: now,
-		})
+	if actor == "" {
+		actor = "admin"
 	}
+	if resetSession {
+		j.SoloSessionGen++
+		Event(j, root.ID, "solo.session_reset", "用户请求重置专家会话上下文，下一轮将开启全新会话")
+	}
+	nextTurn := len(j.SoloTurns) + 1
 	root.Status = "in_progress"
 	root.Phase = "solo_execution"
 	root.Error = ""
 	j.UpdatedAt = now
 
-	question := j.TaskDescription
-	if guidance != "" {
-		question = strings.TrimSpace(question + "\n\n【补充指令】\n" + guidance)
-	}
 	expert := model.DiagnosisIssue{
-		ID:        ID("issue-"),
-		ParentID:  root.ID,
-		Kind:      "solo_expert",
-		AgentID:   agentID,
-		Component: j.DirectComponent,
-		Title:     j.Symptom,
-		Question:  question,
-		Status:    "todo",
-		Phase:     "queued",
-		QueuedAt:  now,
+		ID:             ID("issue-"),
+		ParentID:       root.ID,
+		Kind:           "solo_expert",
+		AgentID:        agentID,
+		Component:      j.DirectComponent,
+		Title:          j.Symptom,
+		Question:       prompt,
+		Status:         "todo",
+		Phase:          "queued",
+		QueuedAt:       now,
+		SoloTurn:       nextTurn,
+		SoloSessionGen: j.SoloSessionGen,
 	}
 	j.Issues = append(j.Issues, expert)
-	Event(j, root.ID, "solo.resumed", "独立专家任务已重新派发执行")
+	turn := model.SoloTurn{
+		Turn:         nextTurn,
+		SessionGen:   j.SoloSessionGen,
+		IssueID:      expert.ID,
+		Author:       actor,
+		Prompt:       prompt,
+		Status:       "queued",
+		SessionReset: resetSession,
+		CreatedAt:    now,
+	}
+	j.SoloTurns = append(j.SoloTurns, turn)
+	Event(j, expert.ID, "solo.turn_submitted", fmt.Sprintf("独立专家第 %d 轮对话已提交", nextTurn))
+	return &j.SoloTurns[len(j.SoloTurns)-1], nil
+}
+
+// CancelSoloTurn stops the currently queued or running turn without discarding earlier completed turns.
+func CancelSoloTurn(j *model.DiagnosisJob, now time.Time, actor string) error {
+	if j == nil || !j.IsSolo() || len(j.Issues) == 0 {
+		return errors.New("仅独立专家任务支持该操作")
+	}
+	ensureSoloTurns(j)
+	var activeIdx = -1
+	for idx := 1; idx < len(j.Issues); idx++ {
+		st := j.Issues[idx].Status
+		if st == "todo" || st == "in_progress" {
+			activeIdx = idx
+			break
+		}
+	}
+	if activeIdx < 0 {
+		return ErrConflict
+	}
+	active := &j.Issues[activeIdx]
+	active.Status = "cancelled"
+	active.Phase = "cancelled"
+	active.Error = "用户停止了当前轮次执行"
+	for rIdx := range j.Runs {
+		if j.Runs[rIdx].IssueID == active.ID && j.Runs[rIdx].Status == "running" {
+			j.Runs[rIdx].Status = "cancelled"
+			j.Runs[rIdx].CompletedAt = now
+		}
+	}
+	if turn := findSoloTurnByIssue(j, active.ID); turn != nil {
+		turn.Status = "cancelled"
+		turn.Error = "用户已停止当前轮次"
+		turn.CompletedAt = now
+	}
+	hasDoneTurn := false
+	for _, t := range j.SoloTurns {
+		if t.Status == "done" {
+			hasDoneTurn = true
+			break
+		}
+	}
+	if hasDoneTurn {
+		j.Issues[0].Status = "done"
+		j.Issues[0].Phase = "delivered"
+		j.Issues[0].Error = ""
+	} else {
+		j.Issues[0].Status = "cancelled"
+		j.Issues[0].Phase = "cancelled"
+		j.Issues[0].Error = ""
+	}
+	j.UpdatedAt = now
+	msg := "用户已停止当前轮次执行"
+	if strings.TrimSpace(actor) != "" {
+		msg = fmt.Sprintf("操作人 %s 已停止当前轮次执行", actor)
+	}
+	Event(j, active.ID, "solo.turn_cancelled", msg)
 	return nil
+}
+
+// ResumeSolo resumes or retries a standalone expert job with optional follow-up guidance.
+func ResumeSolo(j *model.DiagnosisJob, guidance string, now time.Time, actor string) error {
+	_, err := SendSoloTurn(j, guidance, now, actor, false)
+	return err
 }
 
 // EscalateSoloToSquadJob creates a standard orchestrated squad job from a standalone expert job,
@@ -353,20 +664,41 @@ func EscalateSoloToSquadJob(source *model.DiagnosisJob, owner, squadID, extraGui
 	if base := strings.TrimSpace(source.TaskDescription); base != "" {
 		sections = append(sections, base)
 	}
-	for n := len(source.Issues) - 1; n >= 0; n-- {
-		iss := &source.Issues[n]
-		if iss.Kind == "root" || iss.Result == nil {
+	ensureSoloTurns(source)
+	var turnSummaries []string
+	for _, turn := range source.SoloTurns {
+		if turn.Status != "done" {
 			continue
 		}
-		var body string
-		if strings.TrimSpace(iss.Result.Report) != "" {
-			body = strings.TrimSpace(iss.Result.Report)
-		} else if strings.TrimSpace(iss.Result.Summary) != "" {
-			body = strings.TrimSpace(iss.Result.Summary)
+		reply := strings.TrimSpace(turn.Report)
+		if reply == "" {
+			reply = strings.TrimSpace(turn.Summary)
 		}
-		if body != "" {
-			sections = append(sections, fmt.Sprintf("---\n【前序独立专家探查摘要 (%s)】\n%s", source.DirectAgentID, boundedText(body, 12000)))
-			break
+		if reply == "" && turn.Prompt == "" {
+			continue
+		}
+		block := fmt.Sprintf("#### 第 %d 轮对话\n**用户提问**: %s\n\n**专家回复**:\n%s", turn.Turn, boundedText(strings.TrimSpace(turn.Prompt), 1500), boundedText(reply, 6000))
+		turnSummaries = append(turnSummaries, block)
+	}
+	if len(turnSummaries) > 0 {
+		digest := strings.Join(turnSummaries, "\n\n---\n\n")
+		sections = append(sections, fmt.Sprintf("---\n【前序独立专家多轮探查摘要 (%s, 共 %d 轮已完成对话)】\n%s", source.DirectAgentID, len(turnSummaries), boundedText(digest, 16000)))
+	} else {
+		for n := len(source.Issues) - 1; n >= 0; n-- {
+			iss := &source.Issues[n]
+			if iss.Kind == "root" || iss.Result == nil {
+				continue
+			}
+			var body string
+			if strings.TrimSpace(iss.Result.Report) != "" {
+				body = strings.TrimSpace(iss.Result.Report)
+			} else if strings.TrimSpace(iss.Result.Summary) != "" {
+				body = strings.TrimSpace(iss.Result.Summary)
+			}
+			if body != "" {
+				sections = append(sections, fmt.Sprintf("---\n【前序独立专家探查摘要 (%s)】\n%s", source.DirectAgentID, boundedText(body, 12000)))
+				break
+			}
 		}
 	}
 	if extra := strings.TrimSpace(extraGuidance); extra != "" {
@@ -390,4 +722,42 @@ func EscalateSoloToSquadJob(source *model.DiagnosisJob, owner, squadID, extraGui
 	escalated.CreatedAt = now
 	Event(escalated, escalated.Issues[0].ID, "squad.escalated_from_solo", fmt.Sprintf("由独立专家任务 %s 升级为标准小队协同任务", source.ID))
 	return escalated, nil
+}
+
+// FormatSoloConversationPrompt formats multi-turn standalone expert conversation history
+// plus the current follow-up input for stateless executors or session recovery.
+func FormatSoloConversationPrompt(history []SoloHistoryEntry, currentTurn int, question string) string {
+	var b strings.Builder
+	if len(history) > 0 {
+		b.WriteString("## [历史对话上下文 / CONVERSATION HISTORY]\n")
+		b.WriteString("以下是你在本任务中已完成的历史对话轮次，请结合前序结论回答本轮用户追问：\n\n")
+		for _, item := range history {
+			b.WriteString(fmt.Sprintf("### 第 %d 轮 · 用户\n%s\n\n", item.Turn, strings.TrimSpace(item.Prompt)))
+			reply := strings.TrimSpace(item.Report)
+			if reply == "" {
+				reply = strings.TrimSpace(item.Summary)
+			}
+			if reply != "" {
+				b.WriteString(fmt.Sprintf("### 第 %d 轮 · 专家回复\n%s\n\n", item.Turn, reply))
+			}
+		}
+		b.WriteString("---\n")
+	}
+	turnNum := currentTurn
+	if turnNum <= 0 {
+		turnNum = len(history) + 1
+	}
+	b.WriteString(fmt.Sprintf("## [当前第 %d 轮用户追问 / CURRENT TURN]\n", turnNum))
+	b.WriteString(strings.TrimSpace(question))
+	return b.String()
+}
+
+// FormatSoloIncrementalPrompt formats only the new user follow-up turn for executors that
+// already hold prior conversation turns inside an active native or command session.
+func FormatSoloIncrementalPrompt(currentTurn int, question string) string {
+	turnNum := currentTurn
+	if turnNum <= 0 {
+		turnNum = 2
+	}
+	return fmt.Sprintf("## [第 %d 轮用户追问 / FOLLOW-UP TURN]\n%s", turnNum, strings.TrimSpace(question))
 }

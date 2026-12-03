@@ -475,6 +475,7 @@ func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtim
 		r.SourceReportHashes = sourceReportSnapshot(j, issue)
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
+		syncSoloTurnRunStart(j, issue.ID, r.ID)
 		Event(j, issue.ID, "run.started", "已分配至 "+runtime)
 		return &j.Runs[len(j.Runs)-1], nil
 	}
@@ -901,6 +902,7 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	pauseRecovery(i, message, now)
 	ReportProblem(j, i, i.Phase, "warning", message, now)
 	useFallback(j, i, now)
+	syncSoloTurnFail(j, i.ID, message, i.Status == "blocked", now)
 	Event(j, i.ID, "run.failed", message)
 	return nil
 }
@@ -936,6 +938,7 @@ func Cancel(j *model.DiagnosisJob) error {
 			j.Runs[i].CompletedAt = time.Now().UTC()
 		}
 	}
+	syncSoloTurnCancel(j, time.Now().UTC())
 	Event(j, j.Issues[0].ID, "job.cancelled", "用户取消任务")
 	return nil
 }

@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "codeagent-not-found-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && !strings.Contains(string(input), "test-role") {
+		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "codeagent-not-found-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && kind != "solo-cmd-multiturn-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -198,6 +198,25 @@ func TestMain(m *testing.M) {
 		case "claude":
 			payload, _ := json.Marshal(map[string]interface{}{"result": answer, "is_error": false})
 			fmt.Println(string(payload))
+		case "solo-cmd-multiturn-helper":
+			traceFile := os.Getenv("SOLO_CMD_TRACE_FILE")
+			rec := map[string]any{
+				"args":        os.Args[1:],
+				"stdin":       string(input),
+				"session_id":  os.Getenv("TASK_SESSION_ID"),
+				"is_resume":   os.Getenv("TASK_IS_RESUME"),
+				"solo_turn":   os.Getenv("TASK_SOLO_TURN"),
+				"session_gen": os.Getenv("TASK_SOLO_SESSION_GEN"),
+			}
+			line, _ := json.Marshal(rec)
+			if traceFile != "" {
+				f, err := os.OpenFile(traceFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
+				if err == nil {
+					_, _ = f.Write(append(line, '\n'))
+					_ = f.Close()
+				}
+			}
+			fmt.Printf("solo helper ok turn=%s resume=%s sid=%s", os.Getenv("TASK_SOLO_TURN"), os.Getenv("TASK_IS_RESUME"), os.Getenv("TASK_SESSION_ID"))
 		default:
 			var envelope map[string]string
 			if json.Unmarshal(input, &envelope) != nil || envelope["system"] != "test-role" {

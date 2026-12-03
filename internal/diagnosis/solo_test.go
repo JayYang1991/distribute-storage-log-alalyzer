@@ -199,3 +199,148 @@ func TestEscalateSoloToSquadJob(t *testing.T) {
 		t.Fatalf("expected escalated description to preserve summary and guidance: %s", escalated.TaskDescription)
 	}
 }
+
+func TestSoloMultiTurnLifecycleAndPrompt(t *testing.T) {
+	cfg := soloTestConfig()
+	now := time.Now().UTC()
+
+	job, err := NewSoloJob("alice", "写入毛刺分析", "分析第一轮写入毛刺可能原因", "outsider", "", cfg)
+	if err != nil {
+		t.Fatalf("NewSoloJob failed: %v", err)
+	}
+	if len(job.SoloTurns) != 1 || job.SoloTurns[0].Turn != 1 || job.SoloTurns[0].Status != "queued" || job.SoloTurns[0].Prompt != "分析第一轮写入毛刺可能原因" {
+		t.Fatalf("unexpected initial solo turns: %+v", job.SoloTurns)
+	}
+
+	run1, err := Claim(job, "builtin", now)
+	if err != nil || run1 == nil {
+		t.Fatalf("Claim turn 1 failed: %v", err)
+	}
+	if job.SoloTurns[0].Status != "running" || job.SoloTurns[0].RunID != run1.ID {
+		t.Fatalf("expected turn 1 running with run_id=%q, got %+v", run1.ID, job.SoloTurns[0])
+	}
+	if err := Complete(job, run1.ID, "builtin", model.DiagnosisFinding{
+		Summary: "第1轮结论：WAL sync 尖峰",
+		Report:  "详细分析第1轮：nvme0n1 fsync 耗时达到 420ms，导致日志落盘阻塞。",
+	}, 0, now.Add(time.Second)); err != nil {
+		t.Fatalf("Complete turn 1 failed: %v", err)
+	}
+	if job.SoloTurns[0].Status != "done" || !strings.Contains(job.SoloTurns[0].Report, "nvme0n1 fsync") {
+		t.Fatalf("expected turn 1 done with report, got %+v", job.SoloTurns[0])
+	}
+
+	// Send follow-up Turn 2
+	turn2, err := SendSoloTurn(job, "请给出排查 nvme0n1 smartctl 的具体命令", now.Add(2*time.Second), "bob", false)
+	if err != nil {
+		t.Fatalf("SendSoloTurn turn 2 failed: %v", err)
+	}
+	if turn2.Turn != 2 || turn2.SessionGen != 0 || turn2.Author != "bob" || turn2.Status != "queued" {
+		t.Fatalf("unexpected turn 2 metadata: %+v", turn2)
+	}
+	// Duplicate turn while queued/running must conflict
+	if _, err := SendSoloTurn(job, "concurrent msg", now.Add(2*time.Second), "bob", false); err == nil {
+		t.Fatal("expected concurrent SendSoloTurn while queued to conflict")
+	}
+
+	run2, err := Claim(job, "builtin", now.Add(3*time.Second))
+	if err != nil || run2 == nil {
+		t.Fatalf("Claim turn 2 failed: %v", err)
+	}
+	task2 := MakeTask(job, *run2)
+	if task2.SoloTurn != 2 || len(task2.SoloHistory) != 1 || task2.SoloHistory[0].Turn != 1 {
+		t.Fatalf("expected task2 to carry SoloTurn=2 and 1 SoloHistory entry, got SoloTurn=%d history=%+v", task2.SoloTurn, task2.SoloHistory)
+	}
+
+	// Stateless Execute must include Turn 1 history + Turn 2 prompt with zero forbidden keywords.
+	var statelessPrompt string
+	_, err = Execute(context.Background(), task2, func(ctx context.Context, sys, prompt string) (string, error) {
+		statelessPrompt = prompt
+		forbidden := []string{
+			"acceptance_criteria", "squad_leader", "register_local_evidence",
+			"append_memory", "search_logs", "小队", "task.squad.memory",
+			"blackboard", "local_inputs", "unmaterialized_files",
+		}
+		for _, kw := range forbidden {
+			if strings.Contains(sys, kw) || strings.Contains(prompt, kw) {
+				t.Fatalf("toolless multi-turn solo prompt leaked forbidden keyword %q", kw)
+			}
+		}
+		return "执行 smartctl -a /dev/nvme0n1", nil
+	}, nil, func(string, string, ...string) error { return nil })
+	if err != nil {
+		t.Fatalf("stateless Execute turn 2 failed: %v", err)
+	}
+	if !strings.Contains(statelessPrompt, "nvme0n1 fsync") || !strings.Contains(statelessPrompt, "请给出排查 nvme0n1 smartctl 的具体命令") {
+		t.Fatalf("expected stateless prompt to carry turn 1 history and turn 2 follow-up, got:\n%s", statelessPrompt)
+	}
+
+	// Incremental ExecuteSession with NativeSessionActive=true must send only Turn 2 follow-up.
+	task2Active := task2
+	task2Active.NativeSessionActive = true
+	var sessionPrompt string
+	_, err = ExecuteSession(context.Background(), task2Active, func(ctx context.Context, sys, prompt string) (string, error) {
+		sessionPrompt = prompt
+		return "执行 smartctl -a /dev/nvme0n1", nil
+	}, nil, func(string, string, ...string) error { return nil })
+	if err != nil {
+		t.Fatalf("ExecuteSession turn 2 failed: %v", err)
+	}
+	if strings.Contains(sessionPrompt, "nvme0n1 fsync 耗时达到 420ms") || !strings.Contains(sessionPrompt, "请给出排查 nvme0n1 smartctl 的具体命令") {
+		t.Fatalf("expected active native session prompt to stay incremental without repeating turn 1 report body, got:\n%s", sessionPrompt)
+	}
+
+	// Cancel Turn 2 while running -> root must remain done so Turn 1 stays intact and conversation stays open.
+	if err := CancelSoloTurn(job, now.Add(4*time.Second), "bob"); err != nil {
+		t.Fatalf("CancelSoloTurn turn 2 failed: %v", err)
+	}
+	if job.SoloTurns[1].Status != "cancelled" || job.Issues[0].Status != "done" || job.SoloTurns[0].Status != "done" {
+		t.Fatalf("expected cancelled turn 2 with delivered root and done turn 1, got root=%q t1=%q t2=%q", job.Issues[0].Status, job.SoloTurns[0].Status, job.SoloTurns[1].Status)
+	}
+
+	// Turn 3 with resetSession=true increments SoloSessionGen and clears prior SoloHistory for the new generation.
+	turn3, err := SendSoloTurn(job, "换个角度检查网络 RTT", now.Add(5*time.Second), "alice", true)
+	if err != nil {
+		t.Fatalf("SendSoloTurn resetSession failed: %v", err)
+	}
+	if !turn3.SessionReset || turn3.SessionGen != 1 || job.SoloSessionGen != 1 || turn3.Turn != 3 {
+		t.Fatalf("unexpected turn 3 session reset metadata: gen=%d turn=%+v", job.SoloSessionGen, turn3)
+	}
+	run3, err := Claim(job, "builtin", now.Add(6*time.Second))
+	if err != nil || run3 == nil {
+		t.Fatalf("Claim turn 3 failed: %v", err)
+	}
+	task3 := MakeTask(job, *run3)
+	if task3.SoloSessionGen != 1 || len(task3.SoloHistory) != 0 {
+		t.Fatalf("expected fresh SoloSessionGen=1 to start with empty SoloHistory, got gen=%d history=%+v", task3.SoloSessionGen, task3.SoloHistory)
+	}
+	if err := Complete(job, run3.ID, "builtin", model.DiagnosisFinding{
+		Summary: "第3轮结论：网络 RTT 正常",
+		Report:  "ping 平均 0.18ms，无丢包。",
+	}, 0, now.Add(7*time.Second)); err != nil {
+		t.Fatalf("Complete turn 3 failed: %v", err)
+	}
+
+	// Escalate carries multi-turn digest of all completed turns.
+	escalated, err := EscalateSoloToSquadJob(job, "alice", "sq1", "需要联合排查", cfg, now.Add(8*time.Second))
+	if err != nil {
+		t.Fatalf("EscalateSoloToSquadJob multi-turn failed: %v", err)
+	}
+	if !strings.Contains(escalated.TaskDescription, "第 1 轮对话") || !strings.Contains(escalated.TaskDescription, "第 3 轮对话") || !strings.Contains(escalated.TaskDescription, "共 2 轮已完成对话") {
+		t.Fatalf("expected multi-turn digest in escalated job, got:\n%s", escalated.TaskDescription)
+	}
+
+	// Also verify cancelling Turn 1 when no completed turn exists marks root cancelled.
+	jobFresh, err := NewSoloJob("alice", "首轮取消测试", "question 1", "outsider", "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(jobFresh, "builtin", now); err != nil {
+		t.Fatal(err)
+	}
+	if err := CancelSoloTurn(jobFresh, now.Add(time.Second), "alice"); err != nil {
+		t.Fatalf("CancelSoloTurn turn 1 failed: %v", err)
+	}
+	if jobFresh.Issues[0].Status != "cancelled" || jobFresh.SoloTurns[0].Status != "cancelled" {
+		t.Fatalf("expected fresh job root and turn 1 cancelled, got root=%q turn=%q", jobFresh.Issues[0].Status, jobFresh.SoloTurns[0].Status)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -277,16 +278,18 @@ type taskMetaContextKey struct{}
 
 // TaskMeta carries task telemetry through context for executor execution.
 type TaskMeta struct {
-	Workspace  *TaskWorkspace
-	SkillRoot  string
-	JobID      string
-	RunID      string
-	IssueID    string
-	AgentID    string
-	ExecutorID string
-	Kind       string
-	HasTools   bool
-	Revision   int
+	Workspace      *TaskWorkspace
+	SkillRoot      string
+	JobID          string
+	RunID          string
+	IssueID        string
+	AgentID        string
+	ExecutorID     string
+	Kind           string
+	HasTools       bool
+	Revision       int
+	SoloTurn       int
+	SoloSessionGen int
 }
 
 func WithTaskMeta(ctx context.Context, meta TaskMeta) context.Context {
@@ -353,6 +356,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	isResumeStr := "false"
 	if isResume {
 		isResumeStr = "true"
+	}
+	soloTurnStr := "0"
+	soloSessionGenStr := "0"
+	if meta := getTaskMeta(ctx); meta != nil {
+		if meta.SoloTurn > 0 {
+			soloTurnStr = strconv.Itoa(meta.SoloTurn)
+		}
+		if meta.SoloSessionGen > 0 {
+			soloSessionGenStr = strconv.Itoa(meta.SoloSessionGen)
+		}
 	}
 
 	execIdentifier := e.ID
@@ -429,6 +442,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 				"{run_id}", runID,
 				"{job_id}", jobID,
 				"{is_resume}", isResumeStr,
+				"{solo_turn}", soloTurnStr,
+				"{solo_session_gen}", soloSessionGenStr,
 			)
 			args[i] = r.Replace(arg)
 		}
@@ -530,6 +545,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	cmd := executorCommand(execCtx, path, args...)
 	cmd.Dir = dir
 	cmd.Env = executorEnvironment(c.Token)
+	if e.Kind == "command" {
+		cmd.Env = replaceEnvironment(cmd.Env, "TASK_SESSION_ID", sessID)
+		cmd.Env = replaceEnvironment(cmd.Env, "TASK_IS_RESUME", isResumeStr)
+		if soloTurnStr != "0" {
+			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_TURN", soloTurnStr)
+		}
+		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
+			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_SESSION_GEN", soloSessionGenStr)
+		}
+	}
 	for k, v := range e.Env {
 		r := strings.NewReplacer(
 			"{prompt}", prompt,
@@ -542,6 +567,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			"{run_id}", runID,
 			"{job_id}", jobID,
 			"{is_resume}", isResumeStr,
+			"{solo_turn}", soloTurnStr,
+			"{solo_session_gen}", soloSessionGenStr,
 		)
 		cmd.Env = replaceEnvironment(cmd.Env, k, r.Replace(v))
 	}

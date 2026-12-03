@@ -328,6 +328,25 @@ type DiagnosisJob struct {
 	ToolBudgets                map[string]*ToolBudgetRecord      `json:"tool_budgets,omitempty"`
 	Materializations           map[string]*MaterializationRecord `json:"materializations,omitempty"`
 	Artifacts                  []AnalysisArtifact                `json:"artifacts,omitempty"`
+	SoloTurns                  []SoloTurn                        `json:"solo_turns,omitempty"`
+	SoloSessionGen             int                               `json:"solo_session_gen,omitempty"`
+}
+
+// SoloTurn records one conversational turn of a standalone single-expert task.
+type SoloTurn struct {
+	Turn         int       `json:"turn"`
+	SessionGen   int       `json:"session_gen,omitempty"`
+	IssueID      string    `json:"issue_id"`
+	RunID        string    `json:"run_id,omitempty"`
+	Author       string    `json:"author,omitempty"`
+	Prompt       string    `json:"prompt"`
+	Summary      string    `json:"summary,omitempty"`
+	Report       string    `json:"report,omitempty"`
+	Status       string    `json:"status"` // queued, running, done, failed, cancelled
+	Error        string    `json:"error,omitempty"`
+	SessionReset bool      `json:"session_reset,omitempty"`
+	CreatedAt    time.Time `json:"created_at"`
+	CompletedAt  time.Time `json:"completed_at,omitempty"`
 }
 
 func (j *DiagnosisJob) EffectiveWorkflowType() string {
@@ -480,6 +499,8 @@ type DiagnosisIssue struct {
 	RequestHash          string                 `json:"request_hash,omitempty"`
 	RequestAliases       []string               `json:"request_aliases,omitempty"`
 	InjectedBy           string                 `json:"injected_by,omitempty"`
+	SoloTurn             int                    `json:"solo_turn,omitempty"`
+	SoloSessionGen       int                    `json:"solo_session_gen,omitempty"`
 	TriageOutput         string                 `json:"triage_output,omitempty"`
 	TriagePrompt         string                 `json:"triage_prompt,omitempty"`
 	TriageSystem         string                 `json:"triage_system,omitempty"`
