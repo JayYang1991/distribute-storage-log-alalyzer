@@ -612,6 +612,7 @@
     },
 
     async returnToSquadTasks() {
+      this._squadTasksFingerprint = null;
       this.closeMultiAgentCenter(); this.closeModal("modal-diagnosis");
       this.switchTab("squad-tasks");
     },

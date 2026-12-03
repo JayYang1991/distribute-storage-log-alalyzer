@@ -1675,6 +1675,10 @@ const app = {
     }
     if (id === "modal-diagnosis") {
       this.closeMultiAgentCenter();
+      if (this.activeTab === "squad-tasks" && typeof this.loadSquadTasks === "function") {
+        this._squadTasksFingerprint = null;
+        this.loadSquadTasks();
+      }
     }
     if (id === "modal-file-browser") {
       const retSingleAiBtn = document.getElementById("btn-return-single-ai");

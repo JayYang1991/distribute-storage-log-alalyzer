@@ -226,6 +226,10 @@ async function run() {
   assert.ok(maSrc.includes('this.multiAgentJob?.issues?.[0]?.status === "done"'), 'applyWorkbenchViewMode must check issues[0].status for done');
   assert.ok(maSrc.includes('job.issues?.[0]?.status === "done"'), 'renderMultiAgentJob must check issues[0].status for done');
 
+  // Closing modal-diagnosis from squad-tasks tab must refresh the AI task list
+  const coreSrc = fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/core.js'), 'utf8');
+  assert.ok(coreSrc.includes('this.activeTab === "squad-tasks" && typeof this.loadSquadTasks === "function"'), 'closeModal(modal-diagnosis) must trigger loadSquadTasks when on squad-tasks tab');
+
   app.renderSquadTask(soloJob);
   assert.match(getEl('ma-squad-task-status').textContent, /独立专家\(存储引擎专家\)/);
   assert.equal(getEl('ma-squad-detail-acceptance-card').hidden, true);
