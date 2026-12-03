@@ -86,7 +86,12 @@ function createHarness() {
     'ma-solo-composer-input', 'ma-solo-reset-session', 'ma-solo-stop-turn-btn', 'ma-solo-send-btn',
     'ma-wb-solo-chat-panel', 'ma-wb-solo-chat-meta', 'ma-wb-solo-chat-thread', 'ma-wb-solo-composer',
     'ma-wb-solo-composer-input', 'ma-wb-solo-reset-session', 'ma-wb-solo-stop-turn-btn', 'ma-wb-solo-send-btn',
-    'btn-solo-continue-chat', 'btn-wb-solo-raw-inspector', 'ma-squad-list'
+    'btn-wb-solo-raw-inspector', 'ma-squad-list',
+    'modal-diagnosis', 'ma-workbench-view-switcher', 'btn-ma-view-report', 'btn-ma-view-board', 'btn-ma-view-console',
+    'ma-subtab-btn-active', 'ma-subtab-btn-history', 'ma-subpane-active', 'ma-subpane-history',
+    'ma-final-diagnosis-panel', 'ma-final-diagnosis-body', 'ma-final-verdict-badge',
+    'ma-history-button', 'diag-modal-title', 'diag-tab-btn-multi-agent',
+    'ma-squad-drawer-triggers', 'ma-squad-unified-composer', 'btn-toggle-report-mode'
   ].forEach(id => getEl(id));
 
   getEl('pane-squad-tasks').style.display = 'block';
@@ -107,6 +112,7 @@ function createHarness() {
   });
   const basePath = path.join(__dirname, '../../internal/web/static/js/modules');
   vm.runInContext(fs.readFileSync(path.join(basePath, 'core.js'), 'utf8'), context);
+  vm.runInContext(fs.readFileSync(path.join(basePath, 'multi_agent.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(basePath, 'squads.js'), 'utf8'), context);
   return { app: context.window.app, getEl };
 }
@@ -117,10 +123,13 @@ async function run() {
     'ma-solo-chat-panel', 'ma-solo-chat-thread', 'ma-solo-composer-input',
     'ma-solo-reset-session', 'ma-solo-stop-turn-btn', 'ma-solo-send-btn',
     'ma-wb-solo-chat-panel', 'ma-wb-solo-chat-thread', 'ma-wb-solo-composer-input',
-    'btn-solo-continue-chat', 'btn-wb-solo-raw-inspector'
+    'btn-wb-solo-raw-inspector'
   ]) {
     assert.ok(html.includes(`id="${id}"`), `index.html must contain #${id}`);
   }
+  const css = fs.readFileSync(path.join(__dirname, '../../internal/web/static/css/style.css'), 'utf8');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-solo-workbench .sre-workbench-subtabs-bar'), 'style.css must hide subtabs bar in solo studio');
+  assert.ok(css.includes('#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel'), 'style.css must stretch solo chat studio full height');
   assert.ok(
     html.indexOf('id="ma-wb-solo-chat-panel"') > html.indexOf('id="ma-final-diagnosis-panel"') &&
     html.indexOf('id="ma-wb-solo-chat-panel"') < html.indexOf('id="ma-issues-panel"'),
@@ -283,6 +292,48 @@ async function run() {
   });
   assert.equal(getEl('ma-solo-chat-panel').hidden, true);
   assert.equal(getEl('ma-squad-task-stages').hidden, false);
+
+  // 7. Standalone solo workbench hides history subtab AND deliverable report view even when completed
+  const completedSoloJob = {
+    ...multiTurnJob,
+    status: 'done',
+    issues: [
+      { id: 'iss-root', kind: 'root', status: 'done', result: { summary: '第1轮结论', report: '第1轮完整分析' } },
+      { id: 'iss-1', kind: 'solo_expert', agent_id: 'agent-storage', status: 'done', solo_turn: 1, result: { summary: '第1轮结论', report: '第1轮完整分析' } }
+    ]
+  };
+  app.multiAgentJob = completedSoloJob;
+  app.multiAgentWorkbenchView = 'report';
+  app.renderMultiAgentFinalDiagnosis(completedSoloJob);
+  assert.equal(getEl('ma-final-diagnosis-panel').style.display, 'none', 'completed solo job must NOT display deliverable report panel');
+
+  app.applyWorkbenchViewMode();
+  assert.equal(app.multiAgentWorkbenchView, 'console', 'solo job must stay in conversational studio mode');
+  assert.equal(getEl('modal-diagnosis').classList.contains('ma-modal-solo-workbench'), true);
+  assert.equal(getEl('ma-subtab-btn-history').hidden, true, 'history subtab must be hidden for solo workbench');
+  assert.equal(getEl('ma-workbench-view-switcher').hidden, true, 'view/report switcher must be hidden for solo workbench');
+  assert.equal(getEl('btn-ma-view-report').hidden, true, 'report view button must be hidden for solo workbench');
+  assert.equal(getEl('ma-wb-solo-chat-panel').hidden, false, 'workbench conversational studio must be visible for completed solo job');
+
+  app.switchWorkbenchSubTab('history');
+  assert.equal(app.workbenchSubTab, 'active', 'solo workbench must block switching to history subtab');
+
+  // Switching back to orchestrated squad job restores history tab & view switcher
+  app.multiAgentJob = {
+    id: 'job-sq-2',
+    kind: 'squad',
+    execution_mode: 'orchestrated',
+    status: 'in_progress',
+    squad: { name: '存储小队' },
+    issues: [{ id: 'root', kind: 'root', status: 'in_progress' }]
+  };
+  app.multiAgentWorkbenchView = 'board';
+  app.applyWorkbenchViewMode();
+  assert.equal(getEl('modal-diagnosis').classList.contains('ma-modal-solo-workbench'), false);
+  assert.equal(getEl('ma-subtab-btn-history').hidden, false, 'history subtab must be restored for squad workbench');
+  assert.equal(getEl('ma-workbench-view-switcher').hidden, false, 'view switcher must be restored for squad workbench');
+  assert.equal(getEl('btn-ma-view-report').hidden, false);
+  assert.equal(getEl('ma-wb-solo-chat-panel').hidden, true);
 
   console.log('✔ Multi-turn standalone solo UI regression tests passed');
 }

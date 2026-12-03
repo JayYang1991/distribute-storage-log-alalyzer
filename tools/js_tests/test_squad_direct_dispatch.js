@@ -208,23 +208,26 @@ async function run() {
   const row = getEl('ma-squad-tasks').children[0];
   assert.match(row.children[2].children[0].textContent, /⚡ 独立专家/);
   assert.equal(row.children[4].children[0].textContent, '⚡ 独立交付');
-  assert.equal(row.children[row.children.length - 1].children[0].children[0].textContent, '📑 查看报告');
+  assert.equal(row.children[row.children.length - 1].children[0].children[0].textContent, '💬 进入对话');
 
-  // In-progress solo job primary button opens execution console instead of squad board
+  // In-progress solo job primary button opens conversational workbench
   app.renderSquadTasksTable([{ ...soloJob, status: 'in_progress' }]);
   const runningRow = getEl('ma-squad-tasks').children[0];
-  assert.equal(runningRow.children[runningRow.children.length - 1].children[0].children[0].textContent, '🖥️ 执行过程');
+  assert.equal(runningRow.children[runningRow.children.length - 1].children[0].children[0].textContent, '💬 查看对话');
 
   app.multiAgentJob = soloJob;
   app.setMultiAgentWorkbenchMode(true);
   assert.equal(getEl('diag-tab-btn-multi-agent').textContent, '⚡ 独立专家工作台');
   assert.equal(getEl('ma-squad-drawer-triggers').hidden, true);
   assert.equal(getEl('ma-squad-unified-composer').hidden, true);
+  assert.equal(getEl('ma-subtab-btn-history').hidden, true, 'solo workbench must hide history query subtab');
+  assert.equal(getEl('ma-workbench-view-switcher').hidden, true, 'solo workbench must hide view/report switcher');
 
-  // Verify multi_agent.js renders solo report when only issues[0].status === 'done' (no top-level job.status)
+  // Verify multi_agent.js forces conversational studio mode & hides report/history for solo jobs
   const maSrc = fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8');
   assert.ok(maSrc.includes('this.multiAgentJob?.issues?.[0]?.status === "done"'), 'applyWorkbenchViewMode must check issues[0].status for done');
-  assert.ok(maSrc.includes('job.issues?.[0]?.status === "done"'), 'renderMultiAgentJob must check issues[0].status for done');
+  assert.ok(maSrc.includes('this.multiAgentWorkbenchView = "console";'), 'renderMultiAgentJob must keep solo workbench in conversational mode');
+  assert.ok(maSrc.includes('modal.classList.toggle("ma-modal-solo-workbench", Boolean(isSolo))'), 'applyWorkbenchViewMode must toggle solo studio modal class');
 
   // Closing modal-diagnosis from squad-tasks tab must refresh the AI task list
   const coreSrc = fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/core.js'), 'utf8');

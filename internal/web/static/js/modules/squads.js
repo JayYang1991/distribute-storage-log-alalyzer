@@ -349,6 +349,7 @@
       if (modal?.classList?.toggle) {
         modal.classList.toggle("ma-modal-squad-workbench", Boolean(isSquad));
         modal.classList.toggle("ma-modal-squad-standalone", Boolean(isSquad && !this.currentDiagnosisArchiveID));
+        modal.classList.toggle("ma-modal-solo-workbench", Boolean(isSolo));
       }
       const drawerTriggers = el("ma-squad-drawer-triggers");
       if (drawerTriggers) drawerTriggers.hidden = !isSquad || isSolo;
@@ -357,10 +358,26 @@
         dagToggle.classList.toggle("active", Boolean(this.squadDagRibbonExpanded));
       }
       if (el("diag-tab-btn-rules")) el("diag-tab-btn-rules").hidden = Boolean(isSquad && !this.currentDiagnosisArchiveID);
-      if (el("ma-history-button")) el("ma-history-button").hidden = false;
+      if (el("ma-history-button")) el("ma-history-button").hidden = Boolean(isSolo);
+      if (el("ma-subtab-btn-history")) {
+        el("ma-subtab-btn-history").hidden = Boolean(isSolo);
+        el("ma-subtab-btn-history").style.display = isSolo ? "none" : "inline-flex";
+      }
+      if (el("ma-workbench-view-switcher")) {
+        el("ma-workbench-view-switcher").hidden = Boolean(isSolo);
+        el("ma-workbench-view-switcher").style.display = isSolo ? "none" : "";
+      }
       if (el("btn-ma-toggle-new")) el("btn-ma-toggle-new").hidden = false;
       if (el("ma-return-squad-tasks")) el("ma-return-squad-tasks").hidden = !isSquad;
       if (el("diag-tab-btn-multi-agent")) el("diag-tab-btn-multi-agent").textContent = isSolo ? "⚡ 独立专家工作台" : "🤖 Agent 协同工作台";
+      if (el("diag-modal-title")) {
+        if (isSolo) {
+          const soloAgentName = (job?.config?.agents || this.multiAgentConfig?.agents || []).find(a => a.id === job?.direct_agent_id)?.name || job?.direct_agent_id || "独立专家";
+          el("diag-modal-title").textContent = `⚡ 独立专家对话工作台 · ${soloAgentName}`;
+        } else if (isSquad && this.multiAgentJob?.kind === "squad") {
+          el("diag-modal-title").textContent = `🤖 小队协作工作台 · ${this.multiAgentJob.squad?.name || "专家小队"}`;
+        }
+      }
       if (el("ma-current-label")) el("ma-current-label").textContent = isSquad ? "当前任务:" : "当前诊断:";
       if (el("ma-dag-label")) el("ma-dag-label").textContent = "⚡ 小队阶段因果依赖流 (DAG Topology Flow):";
       if (el("ma-guidance-title")) el("ma-guidance-title").textContent = isSquad ? "💬 小队讨论与补充说明" : "🧑‍💻 专家在线协同指导（非阻塞 HITL）";
@@ -1499,7 +1516,7 @@
           this.showNotification("独立专家任务已创建并下发执行", "success");
         }
         await this.loadSquadTasks();
-        await this.openSquadWorkbench(job.id);
+        await this.openSquadWorkbench(job.id, "console");
       } catch (error) { if (message) message.textContent = error.message; }
       finally { if (submitBtn) submitBtn.disabled = false; }
     },
@@ -1738,7 +1755,7 @@
         tr.onclick = async (e) => {
           if (e?.target?.closest && e.target.closest("button, a, select, input, .squad-dropdown-container, code")) return;
           this.squadTaskID = job.id;
-          const preferredMode = job.status === "done" ? "report" : "board";
+          const preferredMode = this.isSoloJob(job) ? "console" : (job.status === "done" ? "report" : "board");
           await this.openSquadWorkbench(job.id, preferredMode);
         };
 
@@ -1814,7 +1831,7 @@
         titleLink.style.color = "var(--text-main)";
         titleLink.style.textDecoration = "none";
         titleLink.textContent = job.title || job.symptom || job.id;
-        titleLink.onclick = () => this.openSquadWorkbench(job.id, job.status === "done" ? "report" : "board");
+        titleLink.onclick = () => this.openSquadWorkbench(job.id, this.isSoloJob(job) ? "console" : (job.status === "done" ? "report" : "board"));
         tdTitle.append(titleLink);
 
         const metaRow = document.createElement("div");
@@ -2016,15 +2033,15 @@
         opsWrap.style.alignItems = "center";
 
         const isSoloRow = this.isSoloJob(job);
-        let primaryLabel = isSoloRow ? "🖥️ 执行过程" : "🧭 进入工作台";
+        let primaryLabel = isSoloRow ? "💬 查看对话" : "🧭 进入工作台";
         let primaryMode = isSoloRow ? "console" : "board";
         let primaryClass = "btn btn-secondary btn-xs";
         if (job.status === "done") {
-          primaryLabel = "📑 查看报告";
-          primaryMode = "report";
+          primaryLabel = isSoloRow ? "💬 进入对话" : "📑 查看报告";
+          primaryMode = isSoloRow ? "console" : "report";
           primaryClass = "btn btn-primary btn-xs";
         } else if (["blocked", "failed"].includes(job.status)) {
-          primaryLabel = "⚡ 立即处理";
+          primaryLabel = isSoloRow ? "⚡ 继续对话" : "⚡ 立即处理";
           primaryMode = isSoloRow ? "console" : "board";
           primaryClass = "btn btn-warning btn-xs";
         }
@@ -2060,7 +2077,7 @@
           dropdownMenu.append(item);
         };
 
-        addMenuItem(isSoloRow ? "🖥️ 执行过程" : "🧭 协同看板", () => this.openSquadWorkbench(job.id, isSoloRow ? "console" : "board"));
+        addMenuItem(isSoloRow ? "💬 进入多轮对话" : "🧭 协同看板", () => this.openSquadWorkbench(job.id, isSoloRow ? "console" : "board"));
         addMenuItem("📋 阶段摘要", async () => {
           this.squadTaskID = job.id;
           await this.selectSquadTask(job.id);
@@ -2937,6 +2954,10 @@
     openSquadWorkbenchFromDetail() {
       if (!this.squadTaskID) return;
       const currentTask = this.squadTaskJob || (this.squadTasksList || []).find(t => t.id === this.squadTaskID);
+      if (this.isSoloJob(currentTask)) {
+        this.openSquadWorkbench(this.squadTaskID, "console");
+        return;
+      }
       const isJobDone = currentTask?.status === "done";
       const hasReport = Boolean(currentTask?.result?.report || currentTask?.result?.summary || (currentTask?.issues && currentTask.issues.some(i => i.result && (i.result.report || i.result.summary))));
       const targetMode = (isJobDone && hasReport) ? "report" : "board";

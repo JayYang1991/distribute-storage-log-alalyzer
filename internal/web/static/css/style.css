@@ -9991,6 +9991,110 @@ th.sortable-th.sorted-desc .sort-indicator {
   gap: 8px;
 }
 
+.ma-solo-composer-inner {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+/* 独立专家全屏对话工作台专属聚焦布局：隐藏历史查询页签与交付报告切换，全屏空间让渡多轮对话流 */
+#modal-diagnosis.ma-modal-solo-workbench .sre-workbench-subtabs-bar,
+#modal-diagnosis.ma-modal-solo-workbench #ma-subtab-btn-history,
+#modal-diagnosis.ma-modal-solo-workbench #ma-workbench-view-switcher,
+#modal-diagnosis.ma-modal-solo-workbench #ma-final-diagnosis-panel,
+#modal-diagnosis.ma-modal-solo-workbench #ma-squad-status-strip,
+#modal-diagnosis.ma-modal-solo-workbench #ma-squad-completed-banner {
+  display: none !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #diag-view-multi-agent {
+  padding: 10px 14px !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-workbench-topbar {
+  margin-bottom: 10px !important;
+  padding: 6px 12px !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-subpane-active {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench.ma-modal-solo-raw-open #ma-subpane-active {
+  overflow-y: auto !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin-bottom: 0 !important;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  border-radius: 10px;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench.ma-modal-solo-raw-open #ma-wb-solo-chat-panel {
+  flex: 0 0 auto;
+  max-height: 70vh;
+  margin-bottom: 12px !important;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-wb-header {
+  padding: 10px 18px;
+  border-radius: 10px 10px 0 0;
+  flex-shrink: 0;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-chat-thread {
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: none;
+  padding: 18px 24px;
+  gap: 18px;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-turn,
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-session-divider {
+  width: 100%;
+  max-width: 960px;
+  margin-left: auto;
+  margin-right: auto;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-user-bubble {
+  max-width: 78%;
+  padding: 10px 14px;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-chat-panel .ma-solo-assistant-card {
+  padding: 14px 18px;
+  border-left: 3px solid rgba(14, 165, 233, 0.55);
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-composer {
+  position: static;
+  flex-shrink: 0;
+  padding: 12px 24px 14px;
+  background: var(--bg-card);
+  border-top: 1px solid var(--border-color);
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-composer .ma-solo-composer-inner {
+  max-width: 960px;
+  margin: 0 auto;
+}
+
+#modal-diagnosis.ma-modal-solo-workbench #ma-wb-solo-composer-input:focus {
+  border-color: rgba(14, 165, 233, 0.7);
+  box-shadow: 0 0 0 2px rgba(14, 165, 233, 0.16);
+}
+
 /* 打印与导出 PDF 专属排版样式 */
 @media print {
   .sidebar,

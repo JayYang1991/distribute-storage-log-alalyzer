@@ -193,9 +193,10 @@
       const hasDeliverableReport = Boolean(finalDeliverable && finalDeliverable.result && (finalDeliverable.result.report || finalDeliverable.result.summary));
       const hasJobReports = Boolean(this.multiAgentJob?.log_analyses?.length || Object.keys(this.multiAgentJob?.materializations || {}).length);
 
-      if (isSolo && mode === "board") {
-        mode = isJobDone && hasDeliverableReport ? "report" : "console";
-        this.multiAgentWorkbenchView = mode;
+      // 独立专家工作台采用纯对话式流式工作区，不展示交付报告模式
+      if (isSolo) {
+        mode = "console";
+        this.multiAgentWorkbenchView = "console";
       }
 
       // 智能纠偏：若当前被设为 report 模式，但任务未完成且根本不存在任何交付报告/分析输出，自动纠偏为看板或控制台
@@ -204,35 +205,42 @@
         this.multiAgentWorkbenchView = mode;
       }
 
+      const viewSwitcher = el("ma-workbench-view-switcher");
       const btnReport = el("btn-ma-view-report");
       const btnBoard = el("btn-ma-view-board");
       const btnConsole = el("btn-ma-view-console");
+      const btnSubHistory = el("ma-subtab-btn-history");
+      const paneSubHistory = el("ma-subpane-history");
+      if (viewSwitcher) {
+        viewSwitcher.hidden = isSolo;
+        viewSwitcher.style.display = isSolo ? "none" : "";
+      }
       if (btnReport) {
-        btnReport.classList.toggle("active", mode === "report");
-        btnReport.textContent = isSolo ? "📑 交付报告" : "📑 诊断报告";
+        btnReport.hidden = isSolo;
+        btnReport.style.display = isSolo ? "none" : "";
+        btnReport.classList.toggle("active", !isSolo && mode === "report");
+        btnReport.textContent = "📑 诊断报告";
       }
       if (btnBoard) {
-        btnBoard.classList.toggle("active", mode === "board");
+        btnBoard.classList.toggle("active", !isSolo && mode === "board");
         btnBoard.style.display = isSolo ? "none" : "";
       }
       if (btnConsole) {
-        btnConsole.classList.toggle("active", mode === "console");
-        btnConsole.style.display = isSolo ? "inline-flex" : (mode === "console" ? "inline-flex" : "none");
-        btnConsole.textContent = isSolo ? "💬 多轮对话与过程" : "🖥️ 控制台";
+        btnConsole.classList.toggle("active", !isSolo && mode === "console");
+        btnConsole.style.display = isSolo ? "none" : (mode === "console" ? "inline-flex" : "none");
+        btnConsole.textContent = "🖥️ 控制台";
       }
-
-      const btnContinueChat = el("btn-solo-continue-chat");
-      if (btnContinueChat) {
-        btnContinueChat.hidden = !(isSolo && mode === "report");
+      if (btnSubHistory) {
+        btnSubHistory.hidden = isSolo;
+        btnSubHistory.style.display = isSolo ? "none" : "inline-flex";
+      }
+      if (paneSubHistory && isSolo) {
+        paneSubHistory.style.display = "none";
       }
 
       const btnToggleReport = el("btn-toggle-report-mode");
       if (btnToggleReport) {
-        if (isSolo) {
-          btnToggleReport.textContent = mode === "report" ? "💬 返回多轮对话" : "📑 交付报告";
-        } else {
-          btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
-        }
+        btnToggleReport.textContent = mode === "report" ? "🧭 切换至看板" : "📑 全屏报告";
       }
 
       const wbSoloChat = el("ma-wb-solo-chat-panel");
@@ -265,6 +273,8 @@
         modal.classList.toggle("ma-modal-report-mode", mode === "report");
         modal.classList.toggle("ma-modal-squad-workbench", Boolean(isSquad));
         modal.classList.toggle("ma-modal-squad-standalone", Boolean(isSquad && !this.currentDiagnosisArchiveID));
+        modal.classList.toggle("ma-modal-solo-workbench", Boolean(isSolo));
+        modal.classList.toggle("ma-modal-solo-raw-open", Boolean(isSolo && this.soloRawInspectorOpen));
         if (mode === "report") {
           modal.classList.add("maximized");
           const icon = el("icon-diag-maximize");
@@ -1860,8 +1870,14 @@
     },
 
     switchWorkbenchSubTab(subTab = "active") {
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(this.multiAgentJob)
+        : Boolean(this.multiAgentJob && (this.multiAgentJob.kind === "solo" || this.multiAgentJob.execution_mode === "direct"));
+      if (isSolo && subTab === "history") {
+        subTab = "active";
+      }
       this.workbenchSubTab = subTab;
-      const isHistory = subTab === "history";
+      const isHistory = !isSolo && subTab === "history";
       const btnActive = el("ma-subtab-btn-active");
       const btnHistory = el("ma-subtab-btn-history");
       const paneActive = el("ma-subpane-active");
@@ -3323,6 +3339,13 @@
       const isSolo = typeof this.isSoloJob === "function"
         ? this.isSoloJob(job)
         : Boolean(job && (job.kind === "solo" || job.execution_mode === "direct"));
+      if (isSolo) {
+        panel.style.display = "none";
+        body.replaceChildren();
+        const completedBanner = el("ma-squad-completed-banner");
+        if (completedBanner) completedBanner.hidden = true;
+        return;
+      }
       const isJobDone = job.status === "done" || (job.issues && job.issues[0]?.status === "done");
       const isCompleted = isJobDone || (job.kind !== "squad" && finalIssue && (finalIssue.status === "done" || finalIssue.kind === "synthesis" || finalIssue.isSyntheticRoot));
 
@@ -3780,9 +3803,9 @@
         if (expertIssue && (!this.multiAgentDetailID || !job.issues.some(i => i.id === this.multiAgentDetailID && i.kind !== "root"))) {
           this.multiAgentDetailID = expertIssue.id;
         }
-        if (!this.multiAgentPreferredView) {
-          const isSoloDone = job.status === "done" || job.issues?.[0]?.status === "done";
-          this.multiAgentWorkbenchView = isSoloDone ? "report" : "console";
+        this.multiAgentWorkbenchView = "console";
+        if (this.workbenchSubTab === "history" && typeof this.switchWorkbenchSubTab === "function") {
+          this.switchWorkbenchSubTab("active");
         }
       }
 
