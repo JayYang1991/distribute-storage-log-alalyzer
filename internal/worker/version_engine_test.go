@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"dist-log-analyzer/internal/config"
@@ -240,5 +241,69 @@ func TestHandleAnalyzeTask_SkipVersionDetect(t *testing.T) {
 	}
 	if res.SoftwareVersion != "" {
 		t.Fatalf("expected empty software_version when skipped, got %q", res.SoftwareVersion)
+	}
+}
+
+func TestIdentifyArchiveVersions_ReverseMatchAndMultiFileFirstMatch(t *testing.T) {
+	dir := t.TempDir()
+	rule := &model.SoftwareVersionRule{
+		ID:           "r_ceph_rev",
+		Name:         "Ceph Reverse Regex",
+		Software:     "Ceph",
+		FilePattern:  "*ceph-osd*.log",
+		ParserMode:   "regex",
+		RegexPattern: `ceph version ([0-9]+\.[0-9]+\.[0-9]+)`,
+		Priority:     100,
+		Enabled:      true,
+	}
+
+	// 1. Large file (> 256 KB) with old version at head and new version at tail -> must pick tail version.
+	padding := strings.Repeat("2026-10-12 09:00:00 INFO filler line for padding\n", 6500) // ~318 KB
+	largeLog := filepath.Join(dir, "ceph-osd.large.log")
+	largeContent := "2026-10-12 08:00:00 ceph version 17.2.0\n" + padding + "2026-10-12 10:00:00 ceph version 18.2.5\n"
+	if err := os.WriteFile(largeLog, []byte(largeContent), 0644); err != nil {
+		t.Fatal(err)
+	}
+	verLarge, _ := IdentifyArchiveVersionsForService(context.Background(), dir, []*model.LogFileItem{
+		{RelativePath: "ceph-osd.large.log"},
+	}, []*model.SoftwareVersionRule{rule}, "Ceph")
+	if verLarge != "Ceph 18.2.5" {
+		t.Fatalf("expected tail version Ceph 18.2.5, got %q", verLarge)
+	}
+
+	// 2. Large file (> 256 KB) with version only at head -> backward chunk scan must still find it.
+	headOnlyLog := filepath.Join(dir, "ceph-osd.head.log")
+	if err := os.WriteFile(headOnlyLog, []byte("2026-10-12 08:00:00 ceph version 17.2.9\n"+padding), 0644); err != nil {
+		t.Fatal(err)
+	}
+	verHead, _ := IdentifyArchiveVersionsForService(context.Background(), dir, []*model.LogFileItem{
+		{RelativePath: "ceph-osd.head.log"},
+	}, []*model.SoftwareVersionRule{rule}, "Ceph")
+	if verHead != "Ceph 17.2.9" {
+		t.Fatalf("expected head-only version Ceph 17.2.9 via backward scan, got %q", verHead)
+	}
+
+	// 3. Multiple matching log files (> 5): first 6 have no version, 7th matches (with 2 versions -> picks last), 8th is skipped.
+	var multiFiles []*model.LogFileItem
+	for i := 0; i < 6; i++ {
+		name := fmt.Sprintf("ceph-osd.%d.log", i)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("no version here\n"), 0644); err != nil {
+			t.Fatal(err)
+		}
+		multiFiles = append(multiFiles, &model.LogFileItem{RelativePath: name})
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ceph-osd.6.log"), []byte("ceph version 18.2.1\nceph version 18.2.6\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "ceph-osd.7.log"), []byte("ceph version 19.0.0\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	multiFiles = append(multiFiles,
+		&model.LogFileItem{RelativePath: "ceph-osd.6.log"},
+		&model.LogFileItem{RelativePath: "ceph-osd.7.log"},
+	)
+	verMulti, detectedMulti := IdentifyArchiveVersionsForService(context.Background(), dir, multiFiles, []*model.SoftwareVersionRule{rule}, "Ceph")
+	if verMulti != "Ceph 18.2.6" || len(detectedMulti) != 1 || detectedMulti[0].File != "ceph-osd.6.log" {
+		t.Fatalf("expected Ceph 18.2.6 from ceph-osd.6.log only, got (%q, %+v)", verMulti, detectedMulti)
 	}
 }

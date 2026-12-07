@@ -19,7 +19,7 @@ import (
 
 const (
 	maxVersionScanBytes       = 256 * 1024
-	maxVersionFilesPerRule    = 5
+	versionScanOverlapBytes   = 1024
 	maxVersionStringBytes     = 160
 	defaultVersionTimeoutSecs = 15
 	maxVersionTimeoutSecs     = 60
@@ -152,14 +152,61 @@ func formatDetectedVersion(software, rawVer string) string {
 }
 
 func extractVersionWithRegex(re *regexp.Regexp, content string) string {
-	m := re.FindStringSubmatch(content)
-	if len(m) == 0 {
+	matches := re.FindAllStringSubmatch(content, -1)
+	if len(matches) == 0 {
 		return ""
 	}
+	m := matches[len(matches)-1]
 	if len(m) > 1 && strings.TrimSpace(m[1]) != "" {
 		return strings.TrimSpace(m[1])
 	}
 	return strings.TrimSpace(m[0])
+}
+
+func extractVersionWithRegexBackwards(ctx context.Context, re *regexp.Regexp, filePath string, fileSize int64) string {
+	if fileSize <= 0 {
+		return ""
+	}
+	fh, err := os.Open(filePath)
+	if err != nil {
+		return ""
+	}
+	defer fh.Close()
+
+	if fileSize <= maxVersionScanBytes {
+		buf, rErr := io.ReadAll(io.LimitReader(fh, maxVersionScanBytes))
+		if rErr != nil {
+			return ""
+		}
+		return extractVersionWithRegex(re, string(buf))
+	}
+
+	buf := make([]byte, maxVersionScanBytes)
+	end := fileSize
+	for end > 0 {
+		if ctx != nil && ctx.Err() != nil {
+			break
+		}
+		start := end - maxVersionScanBytes
+		if start < 0 {
+			start = 0
+		}
+		chunkLen := int(end - start)
+		n, rErr := fh.ReadAt(buf[:chunkLen], start)
+		if rErr != nil && rErr != io.EOF {
+			return ""
+		}
+		if n > 0 {
+			if ver := extractVersionWithRegex(re, string(buf[:n])); ver != "" {
+				return ver
+			}
+		}
+		if start == 0 {
+			break
+		}
+		end = start + versionScanOverlapBytes
+	}
+	return ""
 }
 
 func runVersionParserScript(ctx context.Context, rule *model.SoftwareVersionRule, targetFile, extractDir string) (string, error) {
@@ -287,8 +334,10 @@ func IdentifyArchiveVersions(ctx context.Context, extractDir string, files []*mo
 				continue
 			}
 		}
-		matchedFiles := 0
 		for _, f := range files {
+			if ctx.Err() != nil {
+				break
+			}
 			if f == nil || f.IsDirectory || f.RelativePath == "" {
 				continue
 			}
@@ -300,10 +349,6 @@ func IdentifyArchiveVersions(ctx context.Context, extractDir string, files []*mo
 			if err != nil || info.IsDir() {
 				continue
 			}
-			matchedFiles++
-			if matchedFiles > maxVersionFilesPerRule {
-				break
-			}
 
 			var rawVer string
 			if rule.ParserMode == "script" {
@@ -313,16 +358,7 @@ func IdentifyArchiveVersions(ctx context.Context, extractDir string, files []*mo
 				}
 				rawVer = v
 			} else {
-				fh, oErr := os.Open(fullPath)
-				if oErr != nil {
-					continue
-				}
-				buf, rErr := io.ReadAll(io.LimitReader(fh, maxVersionScanBytes))
-				fh.Close()
-				if rErr != nil {
-					continue
-				}
-				rawVer = extractVersionWithRegex(re, string(buf))
+				rawVer = extractVersionWithRegexBackwards(ctx, re, fullPath, info.Size())
 			}
 
 			formatted := formatDetectedVersion(rule.Software, rawVer)

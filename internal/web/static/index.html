@@ -878,7 +878,7 @@
                 💡 <strong>版本识别引擎说明：</strong><br>
                 • <strong>目标日志文件匹配：</strong>支持逗号分隔的多模式（如 <code>**/version*,*release*.txt,regex:.*ceph\.log$</code>），按优先级（数值越大越优先）匹配扫描。<br>
                 • <strong>按服务隔离解析：</strong>每条规则需关联「系统服务定义」中的服务名称；系统识别日志包所属服务后，仅调用对应服务的启用规则/脚本解析版本号。<br>
-                • <strong>正则提取模式：</strong>默认读取匹配文件前 256 KB 内容，使用包含捕获组 <code>(...)</code> 的正则提取版本号（无捕获组时取完整匹配）。<br>
+                • <strong>正则提取模式：</strong>默认从文件末尾往前按块扫描（每块 256 KB），使用包含捕获组 <code>(...)</code> 的正则从后往前提取最新版本号（无捕获组时取完整匹配）；若日志包内存在多个匹配文件，只要其中有 1 个文件匹配成功即完成识别。<br>
                 • <strong>自定义脚本模式：</strong>在安全沙箱中执行脚本，<code>$1</code> 为匹配日志文件的绝对路径，<code>$2</code> 为解压根目录，脚本标准输出第一行即为识别出的版本号；AI Agent/执行器可通过 <code>get_archive_version</code> 工具查询归档版本。
               </div>
               <div class="table-responsive">
