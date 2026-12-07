@@ -242,7 +242,7 @@ func (s *Server) handleRemoveNode(w http.ResponseWriter, r *http.Request, nodeID
 			}
 
 			noiseRules, _ := s.store.GetAINoiseRules()
-			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList, noiseRules, arc.CustomMergePrefixes)
+			upRes, err := s.forwardUploadToWorker(targetWorker, reader, arc.Filename, arc.ID, arc.Username, arc.UserID, rulesList, noiseRules, arc.CustomMergePrefixes, hasManualSoftwareVersion(arc))
 			reader.Close()
 			if err == nil && upRes != nil {
 				arc.StorageNodeID = targetWorker.ID

@@ -193,13 +193,20 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 	categories, _ := sc.store.ListCategories()
 	archive.Category = rules.IdentifyArchiveCategory(archive.Filename, files, categories)
 
-	// 自动识别软件版本（用户手动指定版本时不覆盖）
-	versionRules, _ := sc.store.ListVersionRules()
-	if detectedVer, detectedVersions := worker.IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules); len(detectedVersions) > 0 || detectedVer != "" {
-		archive.DetectedVersions = detectedVersions
-		if archive.SoftwareVersionSource != "manual" && detectedVer != "" {
-			archive.SoftwareVersion = detectedVer
-			archive.SoftwareVersionSource = "auto"
+	// 自动识别软件版本（用户手动指定版本时跳过检测规则与脚本）
+	if hasManualSoftwareVersion(archive) {
+		log.Printf("[Scheduler] 归档 %s 已手动设置软件版本 (%s)，跳过本地版本检测脚本", archive.ID, archive.SoftwareVersion)
+		if extractLogger != nil {
+			extractLogger.Info("已手动设置软件版本 (%s)，跳过版本识别规则与检测脚本", archive.SoftwareVersion)
+		}
+	} else {
+		versionRules, _ := sc.store.ListVersionRules()
+		if detectedVer, detectedVersions := worker.IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules); len(detectedVersions) > 0 || detectedVer != "" {
+			archive.DetectedVersions = detectedVersions
+			if detectedVer != "" {
+				archive.SoftwareVersion = detectedVer
+				archive.SoftwareVersionSource = "auto"
+			}
 		}
 	}
 
@@ -248,7 +255,13 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	categories, _ := sc.store.ListCategories()
 	noiseRules, _ := sc.store.GetAINoiseRules()
 	extractRules, _ := sc.store.ListExtractScripts()
-	versionRules, _ := sc.store.ListVersionRules()
+	skipVersionDetect := hasManualSoftwareVersion(archive)
+	var versionRules []*model.SoftwareVersionRule
+	if !skipVersionDetect {
+		versionRules, _ = sc.store.ListVersionRules()
+	} else {
+		log.Printf("[Scheduler] 归档 %s 已手动设置软件版本 (%s)，通知远程 Worker 跳过版本检测脚本", archive.ID, archive.SoftwareVersion)
+	}
 	reqBody := worker.AnalyzeTaskRequest{
 		ArchiveID:           archive.ID,
 		UserID:              archive.UserID,
@@ -260,6 +273,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		CustomMergePrefixes: archive.CustomMergePrefixes,
 		ExtractRules:        extractRules,
 		VersionRules:        versionRules,
+		SkipVersionDetect:   skipVersionDetect,
 		Categories:          categories,
 		NoiseRules:          noiseRules,
 	}
@@ -317,12 +331,14 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 		archive.AppliedExtractScriptName = res.AppliedExtractScriptName
 	}
 
-	if len(res.DetectedVersions) > 0 {
-		archive.DetectedVersions = res.DetectedVersions
-	}
-	if archive.SoftwareVersionSource != "manual" && res.SoftwareVersion != "" {
-		archive.SoftwareVersion = res.SoftwareVersion
-		archive.SoftwareVersionSource = "auto"
+	if !hasManualSoftwareVersion(archive) {
+		if len(res.DetectedVersions) > 0 {
+			archive.DetectedVersions = res.DetectedVersions
+		}
+		if res.SoftwareVersion != "" {
+			archive.SoftwareVersion = res.SoftwareVersion
+			archive.SoftwareVersionSource = "auto"
+		}
 	}
 
 	if res.Report != nil {

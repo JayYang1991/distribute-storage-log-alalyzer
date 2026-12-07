@@ -390,7 +390,7 @@
                   <input type="text" class="form-control" id="upload-remark" placeholder="例如: 2026-09 集群03节点异常宕机排查日志">
                 </div>
                 <div>
-                  <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: #34d399;">🧩 软件版本 <span style="color: var(--text-muted); font-size: 11px;">(可选，留空自动识别)</span>:</label>
+                  <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: #34d399;">🧩 软件版本 <span style="color: var(--text-muted); font-size: 11px;">(可选，手动填写后不调用检测脚本)</span>:</label>
                   <input type="text" class="form-control" id="upload-software-version" placeholder="例如: Ceph 18.2.2 (留空则按版本规则自动识别)" autocomplete="off">
                 </div>
               </div>
@@ -866,7 +866,7 @@
             <div class="card-header" style="flex-wrap: wrap; gap: 10px;">
               <div>
                 <span class="card-title">🧩 软件版本识别规则 (支持正则提取与自定义解析脚本)</span>
-                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">自动从上传或重新解包的日志包指定文件中提取软件版本号；若用户上传或编辑时手动指定了版本，则优先保留手动版本不被自动覆盖</p>
+                <p style="font-size: 12px; color: var(--text-muted); margin-top: 4px;">自动从上传或重新解包的日志包指定文件中提取软件版本号；若用户上传或编辑时手动指定了版本，则直接使用手动版本且不再调用检测脚本</p>
               </div>
               <div style="display: flex; gap: 8px; flex-wrap: wrap;">
                 <button class="btn btn-secondary btn-sm" onclick="app.openTestVersionRuleModal();">🧪 在线测试规则</button>
@@ -5096,11 +5096,11 @@
     </div>
   </div>
 
-  <!-- 模态框 6: 修改日志包自定义标签与备注 -->
+  <!-- 模态框 6: 修改日志包自定义标签、版本与备注 -->
   <div class="modal-overlay" id="modal-archive-meta">
     <div class="modal-content" style="max-width: 500px;">
       <div class="modal-header">
-        <h3 class="modal-title">🏷️ 修改日志包标签与备注</h3>
+        <h3 class="modal-title">🏷️ 修改日志包标签、版本与备注</h3>
         <button class="modal-close" onclick="app.closeModal('modal-archive-meta')">&times;</button>
       </div>
       <div class="modal-body">
@@ -5128,6 +5128,7 @@
               <button type="button" class="btn btn-secondary btn-xs" id="btn-reparse-meta-version" onclick="app.reparseArchiveVersionFromModal()" title="根据最新软件版本识别规则重新解析该日志包版本">🔄 重新识别版本</button>
             </div>
             <input type="text" class="form-control" id="archive-meta-software-version" placeholder="例如: Ceph 18.2.2 (留空则清空手动版本)" autocomplete="off">
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">手动填写版本号后将跳过自动版本检测脚本；清空并保存后可恢复自动识别。</div>
           </div>
           <div class="form-group">
             <label class="form-label">备注说明信息</label>
@@ -5136,6 +5137,39 @@
           <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 10px;">
             <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-archive-meta')">取消</button>
             <button type="submit" class="btn btn-primary">保存修改</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框 6B: 快速手动编辑日志包软件版本 -->
+  <div class="modal-overlay" id="modal-archive-version">
+    <div class="modal-content" style="max-width: 460px;">
+      <div class="modal-header">
+        <h3 class="modal-title">🧩 编辑软件版本</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-archive-version')">&times;</button>
+      </div>
+      <div class="modal-body">
+        <form id="form-archive-version" onsubmit="event.preventDefault(); app.submitArchiveVersion();">
+          <input type="hidden" id="archive-version-id">
+          <div class="form-group">
+            <label class="form-label">日志包文件名</label>
+            <input type="text" class="form-control" id="archive-version-filename" disabled style="opacity: 0.7; cursor: not-allowed;">
+          </div>
+          <div class="form-group">
+            <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+              <label class="form-label" style="margin-bottom: 0;">软件版本号 <span id="archive-version-source" class="badge badge-muted" style="font-size: 10px; margin-left: 6px; display: none;"></span></label>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-reparse-archive-version" onclick="app.reparseArchiveVersionFromVersionModal()" title="根据最新软件版本识别规则重新解析该日志包版本">🔄 重新识别版本</button>
+            </div>
+            <input type="text" class="form-control" id="archive-version-input" placeholder="例如: Ceph 18.2.2 (留空并保存则清空手动版本)" autocomplete="off">
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 6px; line-height: 1.5;">
+              💡 手动设置软件版本号后，系统将直接使用该版本并跳过所有版本检测规则与脚本；清空版本并保存后可重新触发自动识别。
+            </div>
+          </div>
+          <div class="modal-footer" style="padding: 14px 0 0 0; margin-top: 10px;">
+            <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-archive-version')">取消</button>
+            <button type="submit" class="btn btn-primary">保存版本</button>
           </div>
         </form>
       </div>

@@ -197,7 +197,11 @@ type workerUploadResult struct {
 	DetectedVersions         []model.DetectedSoftwareVersion `json:"detected_versions,omitempty"`
 }
 
-func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, noiseRules []model.AINoiseRule, customPrefixes []string) (*workerUploadResult, error) {
+func hasManualSoftwareVersion(archive *model.LogArchive) bool {
+	return archive != nil && archive.SoftwareVersionSource == "manual" && strings.TrimSpace(archive.SoftwareVersion) != ""
+}
+
+func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filename string, archiveID, username, userID string, rulesList []*model.Rule, noiseRules []model.AINoiseRule, customPrefixes []string, skipVersionDetect bool) (*workerUploadResult, error) {
 	pr, pw := io.Pipe()
 	mw := multipart.NewWriter(pw)
 
@@ -207,8 +211,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 	categoriesData, _ := json.Marshal(categories)
 	extractRules, _ := s.store.ListExtractScripts()
 	extractRulesData, _ := json.Marshal(extractRules)
-	versionRules, _ := s.store.ListVersionRules()
-	versionRulesData, _ := json.Marshal(versionRules)
+	var versionRules []*model.SoftwareVersionRule
+	var versionRulesData []byte
+	if !skipVersionDetect {
+		versionRules, _ = s.store.ListVersionRules()
+		versionRulesData, _ = json.Marshal(versionRules)
+	}
 
 	go func() {
 		var copyErr error
@@ -254,7 +262,12 @@ func (s *Server) forwardUploadToWorker(node *model.Node, file io.Reader, filenam
 				return
 			}
 		}
-		if len(versionRules) > 0 {
+		if skipVersionDetect {
+			if err := mw.WriteField("skip_version_detect", "true"); err != nil {
+				copyErr = err
+				return
+			}
+		} else if len(versionRules) > 0 {
 			if err := mw.WriteField("version_rules", string(versionRulesData)); err != nil {
 				copyErr = err
 				return
@@ -788,7 +801,8 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		currentUser.Username, uploadFilename, targetWorker.Name, targetWorker.IP, targetWorker.Port)
 
 	noiseRules, _ := s.store.GetAINoiseRules()
-	wRes, err := s.forwardUploadToWorker(targetWorker, uploadStream, uploadFilename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes)
+	skipVersionDetect := softwareVersion != ""
+	wRes, err := s.forwardUploadToWorker(targetWorker, uploadStream, uploadFilename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes, skipVersionDetect)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("上传至目标业务节点存储失败: %v", err), http.StatusInternalServerError)
 		return
@@ -816,12 +830,16 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var resolvedVersion, resolvedVersionSource string
+	var detectedVersions []model.DetectedSoftwareVersion
 	if softwareVersion != "" {
 		resolvedVersion = softwareVersion
 		resolvedVersionSource = "manual"
-	} else if wRes.SoftwareVersion != "" {
-		resolvedVersion = wRes.SoftwareVersion
-		resolvedVersionSource = "auto"
+	} else {
+		detectedVersions = wRes.DetectedVersions
+		if wRes.SoftwareVersion != "" {
+			resolvedVersion = wRes.SoftwareVersion
+			resolvedVersionSource = "auto"
+		}
 	}
 
 	archive := &model.LogArchive{
@@ -850,7 +868,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		AppliedExtractScriptName: appliedScriptName,
 		SoftwareVersion:          resolvedVersion,
 		SoftwareVersionSource:    resolvedVersionSource,
-		DetectedVersions:         wRes.DetectedVersions,
+		DetectedVersions:         detectedVersions,
 		UploadTime:               time.Now(),
 		ExtractStartTime:         time.Now(),
 		FinishTime:               time.Now(),
@@ -1534,7 +1552,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 更新归档包标签与备注信息
+	// 更新归档包标签、备注与软件版本信息（支持局部更新，例如仅修改软件版本）
 	if len(parts) == 1 && (r.Method == http.MethodPut || r.Method == http.MethodPost) {
 		if !isAdmin && !isOwner {
 			http.Error(w, "无权修改该日志包的标签与备注", http.StatusForbidden)
@@ -1542,42 +1560,48 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		}
 		var req struct {
 			Tags            interface{} `json:"tags"`
-			Remark          string      `json:"remark"`
+			Remark          *string     `json:"remark"`
 			SoftwareVersion *string     `json:"software_version"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		switch t := req.Tags.(type) {
-		case string:
-			archive.Tags = parseTags(t)
-		case []interface{}:
-			var rawList []string
-			for _, item := range t {
-				if s, ok := item.(string); ok {
-					rawList = append(rawList, s)
+		if req.Tags != nil {
+			switch t := req.Tags.(type) {
+			case string:
+				archive.Tags = parseTags(t)
+			case []interface{}:
+				var rawList []string
+				for _, item := range t {
+					if s, ok := item.(string); ok {
+						rawList = append(rawList, s)
+					}
 				}
+				data, _ := json.Marshal(rawList)
+				archive.Tags = parseTags(string(data))
 			}
-			data, _ := json.Marshal(rawList)
-			archive.Tags = parseTags(string(data))
+
+			if len(archive.Tags) == 0 {
+				http.Error(w, "日志归档标签不能为空，标签为归档唯一标识", http.StatusBadRequest)
+				return
+			}
+			if dupTag, matchedArc := s.findDuplicateTag(archive.Tags, archive.ID); dupTag != "" {
+				http.Error(w, fmt.Sprintf("标签 “%s” 已被归档包 [%s] 占用，归档标签必须保持全系统唯一", dupTag, matchedArc.Filename), http.StatusBadRequest)
+				return
+			}
 		}
 
-		if len(archive.Tags) == 0 {
-			http.Error(w, "日志归档标签不能为空，标签为归档唯一标识", http.StatusBadRequest)
-			return
+		if req.Remark != nil {
+			archive.Remark = strings.TrimSpace(*req.Remark)
 		}
-		if dupTag, matchedArc := s.findDuplicateTag(archive.Tags, archive.ID); dupTag != "" {
-			http.Error(w, fmt.Sprintf("标签 “%s” 已被归档包 [%s] 占用，归档标签必须保持全系统唯一", dupTag, matchedArc.Filename), http.StatusBadRequest)
-			return
-		}
-
-		archive.Remark = strings.TrimSpace(req.Remark)
 		if req.SoftwareVersion != nil {
 			ver := strings.TrimSpace(*req.SoftwareVersion)
 			if ver != "" {
-				archive.SoftwareVersion = ver
-				archive.SoftwareVersionSource = "manual"
+				if (req.Tags == nil && req.Remark == nil) || ver != archive.SoftwareVersion || archive.SoftwareVersionSource != "auto" {
+					archive.SoftwareVersion = ver
+					archive.SoftwareVersionSource = "manual"
+				}
 			} else {
 				archive.SoftwareVersion = ""
 				archive.SoftwareVersionSource = ""
@@ -1588,7 +1612,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.RecordAuditLog(r, currentUser, "archive", "update", archive.ID, archive.Filename,
-			fmt.Sprintf("更新标签: %s, 备注: %s", strings.Join(archive.Tags, ","), archive.Remark),
+			fmt.Sprintf("更新标签: %s, 备注: %s, 软件版本: %s", strings.Join(archive.Tags, ","), archive.Remark, archive.SoftwareVersion),
 			"success", "", 0)
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(archive)
@@ -1627,6 +1651,23 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 && parts[1] == "reparse-version" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 		if !isAdmin && !isOwner {
 			http.Error(w, "无权重新识别该日志包的软件版本", http.StatusForbidden)
+			return
+		}
+		if hasManualSoftwareVersion(archive) {
+			detected := archive.DetectedVersions
+			if detected == nil {
+				detected = []model.DetectedSoftwareVersion{}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"status":                  "skipped",
+				"skipped":                 true,
+				"message":                 "已手动设置软件版本号，已跳过版本检测脚本；如需重新自动识别请先清空手动版本号",
+				"archive_id":              archive.ID,
+				"software_version":        archive.SoftwareVersion,
+				"software_version_source": archive.SoftwareVersionSource,
+				"detected_versions":       detected,
+			})
 			return
 		}
 		if archive.ExtractPath == "" {

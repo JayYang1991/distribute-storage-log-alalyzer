@@ -410,9 +410,10 @@ func (a *Agent) handleStorageUpload(w http.ResponseWriter, r *http.Request) {
 		_ = json.Unmarshal([]byte(extractRulesJSON), &extractRules)
 	}
 
+	skipVersionDetect := strings.EqualFold(strings.TrimSpace(r.FormValue("skip_version_detect")), "true")
 	versionRulesJSON := r.FormValue("version_rules")
 	var versionRules []*model.SoftwareVersionRule
-	if versionRulesJSON != "" {
+	if !skipVersionDetect && versionRulesJSON != "" {
 		_ = json.Unmarshal([]byte(versionRulesJSON), &versionRules)
 	}
 
@@ -756,7 +757,14 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destP
 
 	// 自动通过特征规则识别压缩包所属组件分类 (默认为 Generic)
 	category := rules.IdentifyArchiveCategory(filename, files, categoryList)
-	detectedVer, detectedVersions := IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules)
+	var detectedVer string
+	var detectedVersions []model.DetectedSoftwareVersion
+	if len(versionRules) > 0 {
+		detectedVer, detectedVersions = IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules)
+	} else {
+		log.Printf("[Worker Storage] 归档 %s 已手动设置版本或未下发版本识别规则，跳过版本检测脚本", archiveID)
+		logger.Info("已手动设置软件版本或无启用版本规则，跳过版本检测脚本")
+	}
 
 	log.Printf("[Worker Storage] 异步解包完成: %s (总行数: %d, 文件数: %d, 分类: %s, 版本: %s)，立即上报 Manager 就绪状态，启动后台异步诊断与索引预热...", filename, totalLines, len(files), category, detectedVer)
 
@@ -1566,6 +1574,7 @@ type AnalyzeTaskRequest struct {
 	CustomMergePrefixes []string                     `json:"custom_merge_prefixes,omitempty"`
 	ExtractRules        []*model.ExtractScriptRule   `json:"extract_rules,omitempty"`
 	VersionRules        []*model.SoftwareVersionRule `json:"version_rules,omitempty"`
+	SkipVersionDetect   bool                         `json:"skip_version_detect,omitempty"`
 	Categories          []*model.ComponentCategory   `json:"categories,omitempty"`
 	NoiseRules          []model.AINoiseRule          `json:"noise_rules,omitempty"`
 }
@@ -1699,7 +1708,16 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 
 	// 自动识别组件分类与软件版本
 	category := rules.IdentifyArchiveCategory(filepath.Base(archivePath), files, req.Categories)
-	detectedVer, detectedVersions := IdentifyArchiveVersions(r.Context(), extractDir, files, req.VersionRules)
+	var detectedVer string
+	var detectedVersions []model.DetectedSoftwareVersion
+	if !req.SkipVersionDetect && len(req.VersionRules) > 0 {
+		detectedVer, detectedVersions = IdentifyArchiveVersions(r.Context(), extractDir, files, req.VersionRules)
+	} else if req.SkipVersionDetect {
+		log.Printf("[Worker Analyze] 归档 %s 已手动设置软件版本，跳过版本检测脚本", req.ArchiveID)
+		if extractLogger != nil {
+			extractLogger.Info("已手动设置软件版本，跳过版本识别规则与检测脚本")
+		}
+	}
 
 	// 规则诊断：按分类隔离执行
 	engine := rules.NewEngineWithNoise(req.Rules, req.NoiseRules)

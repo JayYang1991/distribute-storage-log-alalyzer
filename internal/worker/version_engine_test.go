@@ -1,11 +1,17 @@
 package worker
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -156,5 +162,66 @@ func TestTestVersionRule(t *testing.T) {
 	}
 	if !matched || ver != "Ceph 19.2.0" {
 		t.Fatalf("got matched=%v ver=%q, want matched=true ver='Ceph 19.2.0'", matched, ver)
+	}
+}
+
+func TestHandleAnalyzeTask_SkipVersionDetect(t *testing.T) {
+	tempWorkerDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.ClusterToken = "test-cluster-token"
+	cfg.DataDir = tempWorkerDir
+	agent := NewAgent(cfg)
+
+	archiveName := "skip-ver-test.tar.gz"
+	localArchivePath := filepath.Join(tempWorkerDir, "users", "admin", "archives", archiveName)
+	createTestTarGz(t, localArchivePath, "version.txt", []byte("version=3.1.4\n"))
+
+	markerPath := filepath.Join(t.TempDir(), "worker_version_script.flag")
+	reqBody := AnalyzeTaskRequest{
+		ArchiveID:         "arc_skip_ver_1",
+		UserID:            "usr_admin",
+		Username:          "admin",
+		Filename:          archiveName,
+		ArchivePath:       localArchivePath,
+		ExtractDir:        filepath.Join(tempWorkerDir, "users", "admin", "extracted", "arc_skip_ver_1"),
+		SkipVersionDetect: true,
+		VersionRules: []*model.SoftwareVersionRule{
+			{
+				ID:            "vr_worker_skip",
+				Name:          "Should Skip",
+				Software:      "StorX",
+				FilePattern:   "version.txt",
+				ParserMode:    "script",
+				Interpreter:   "/bin/bash",
+				ScriptContent: fmt.Sprintf("touch %q\necho 3.1.4", markerPath),
+				Priority:      100,
+				Enabled:       true,
+			},
+		},
+	}
+	bodyData, err := json.Marshal(reqBody)
+	if err != nil {
+		t.Fatalf("Marshal failed: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/worker/tasks/analyze", bytes.NewReader(bodyData))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Cluster-Token", cfg.ClusterToken)
+	w := httptest.NewRecorder()
+	agent.handleAnalyzeTask(w, req)
+
+	if w.Code != http.StatusOK {
+		t.Fatalf("handleAnalyzeTask status = %d, body = %s", w.Code, w.Body.String())
+	}
+	if _, err := os.Stat(markerPath); !os.IsNotExist(err) {
+		t.Fatalf("expected version script NOT to run when SkipVersionDetect=true, stat err=%v", err)
+	}
+	var res struct {
+		SoftwareVersion string `json:"software_version"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if res.SoftwareVersion != "" {
+		t.Fatalf("expected empty software_version when skipped, got %q", res.SoftwareVersion)
 	}
 }

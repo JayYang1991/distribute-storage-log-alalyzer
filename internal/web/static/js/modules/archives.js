@@ -102,6 +102,7 @@
           if (a.filename && a.filename.toLowerCase().includes(q)) return true;
           if (a.category && a.category.toLowerCase().includes(q)) return true;
           if (a.remark && a.remark.toLowerCase().includes(q)) return true;
+          if (a.software_version && a.software_version.toLowerCase().includes(q)) return true;
           if (a.tags && a.tags.some(t => t.toLowerCase().includes(q))) return true;
           return false;
         });
@@ -170,6 +171,20 @@
           <button class="btn btn-primary btn-sm btn-archive-copilot" onclick="app.openArchiveCopilot('${a.id}')" title="开启该日志包的 AI 专属副驾驶，通过对话开启排障、检索、差分对比等功能" style="background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%); border: none; font-weight: 600;">🤖 Copilot</button>
         ` : "";
 
+        const versionSourceLabel = a.software_version_source === "manual" ? "手动" : (a.software_version_source === "auto" ? "自动" : "");
+        let versionBadge = "";
+        if (a.software_version) {
+          const badgeClass = a.software_version_source === "manual" ? "badge-primary" : "badge-success";
+          const versionText = `🧩 ${this.escape(a.software_version)}${versionSourceLabel ? ` (${versionSourceLabel})` : ""}`;
+          if (isManagerOrOwner) {
+            versionBadge = `<span class="badge ${badgeClass}" style="font-size: 10px; margin-top: 2px; cursor: pointer;" onclick="app.openEditArchiveVersionModal('${a.id}')" title="软件版本 (${versionSourceLabel || '已记录'}): ${this.escape(a.software_version)} — 点击手动编辑">${versionText} ✏️</span>`;
+          } else {
+            versionBadge = `<span class="badge ${badgeClass}" style="font-size: 10px; margin-top: 2px;" title="软件版本 (${versionSourceLabel || '已记录'}): ${this.escape(a.software_version)}">${versionText}</span>`;
+          }
+        } else if (isManagerOrOwner) {
+          versionBadge = `<span class="badge badge-muted" style="font-size: 10px; margin-top: 2px; cursor: pointer; border: 1px dashed var(--border-color); background: transparent;" onclick="app.openEditArchiveVersionModal('${a.id}')" title="未设置软件版本 — 点击手动设置（手动设置后将不调用检测脚本）">🧩 设置版本 ✏️</span>`;
+        }
+
         if (isRecentOnly) {
           tr.innerHTML = `
             <td>
@@ -178,6 +193,7 @@
                   <strong class="archive-filename" title="${this.escape(a.filename)}">${this.escape(a.filename)}</strong>
                   ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
                 </div>
+                ${versionBadge}
               </div>
             </td>
             <td>${categoryBadge}</td>
@@ -213,6 +229,12 @@
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 生成分享链接</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.openAppendArchiveModal('${a.id}')">➕ 追加日志包</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原压缩包</button>
+                        ${isManagerOrOwner ? `
+                          <div style="height:1px; background:var(--border-color); margin:4px 0; opacity:0.6;"></div>
+                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 编辑软件版本</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 修改标签、版本与备注</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.reparseArchiveVersion('${a.id}')">🧩 重新识别版本</button>
+                        ` : ''}
                       </div>
                     </div>
                   </div>
@@ -220,12 +242,14 @@
                   <div class="archive-actions-group">
                     <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 失败原因</button>
                     <button class="btn btn-secondary btn-sm" title="查看解包流水线与脚本审计日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-secondary btn-sm" title="编辑软件版本" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 版本</button>` : ''}
                     ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
                   </div>
                 ` : `
                   <div class="archive-actions-group">
                     ${reportBtn}
                     <button class="btn btn-secondary btn-sm" title="查看解包流水线实时日志" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-secondary btn-sm" title="编辑软件版本" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 版本</button>` : ''}
                   </div>
                 `)}
               </div>
@@ -251,10 +275,6 @@
 
           const extractScriptBadge = a.applied_extract_script_name
             ? `<span class="badge badge-info" style="font-size: 10px; margin-top: 2px;" title="使用定制脚本解压: ${this.escape(a.applied_extract_script_name)}">📦 脚本: ${this.escape(a.applied_extract_script_name)}</span>`
-            : "";
-          const versionSourceLabel = a.software_version_source === "manual" ? "手动" : (a.software_version_source === "auto" ? "自动" : "");
-          const versionBadge = a.software_version
-            ? `<span class="badge ${a.software_version_source === 'manual' ? 'badge-primary' : 'badge-success'}" style="font-size: 10px; margin-top: 2px;" title="软件版本 (${versionSourceLabel || '已记录'}): ${this.escape(a.software_version)}">🧩 ${this.escape(a.software_version)}${versionSourceLabel ? ` (${versionSourceLabel})` : ""}</span>`
             : "";
 
           tr.innerHTML = `
@@ -315,7 +335,8 @@
                         ${isManagerOrOwner ? `
                           <div style="height:1px; background:var(--border-color); margin:4px 0; opacity:0.6;"></div>
                           <button type="button" class="archive-dropdown-item" onclick="app.toggleArchivePin('${a.id}', ${!a.pinned})">${a.pinned ? '🔓 解除保护锁定' : '🔒 开启保护锁定'}</button>
-                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 修改标签与备注</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveMetaModal('${a.id}')">🏷️ 修改标签、版本与备注</button>
+                          <button type="button" class="archive-dropdown-item" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 编辑软件版本</button>
                           <button type="button" class="archive-dropdown-item" onclick="app.reparseArchiveVersion('${a.id}')">🧩 重新识别版本</button>
                           <button type="button" class="archive-dropdown-item" onclick="app.redetectArchiveCategory('${a.id}')">🔄 重新检测分类</button>
                           ${this.currentUser?.role === 'admin' ? `<button type="button" class="archive-dropdown-item" onclick="app.reExtractArchive('${a.id}')">📦 重新解压归档包</button>` : ''}
@@ -328,6 +349,7 @@
                   <div class="archive-actions-group">
                     <button class="btn btn-danger btn-sm" title="查看详细失败原因与解决方案" onclick="app.showArchiveError('${a.id}')">❓ 失败原因</button>
                     <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-secondary btn-sm" title="编辑软件版本" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 版本</button>` : ''}
                     ${isManagerOrOwner ? `<button class="btn btn-warning btn-sm" title="重新尝试解包与分析" onclick="app.retryArchive('${a.id}')">🔄 重试</button>` : ''}
                     ${isManagerOrOwner ? `<button class="btn btn-danger btn-sm" onclick="app.deleteArchive('${a.id}')">删除</button>` : ''}
                   </div>
@@ -335,6 +357,7 @@
                   <div class="archive-actions-group">
                     ${reportBtn}
                     <button class="btn btn-secondary btn-sm" title="查看解包全过程流水线日志与自定义脚本执行记录" onclick="app.viewExtractLogs('${a.id}')">📋 解压日志</button>
+                    ${isManagerOrOwner ? `<button class="btn btn-secondary btn-sm" title="编辑软件版本" onclick="app.openEditArchiveVersionModal('${a.id}')">✏️ 版本</button>` : ''}
                   </div>
                 `)}
               </div>
@@ -594,6 +617,16 @@
     this.filterArchives(tag);
   },
 
+  _updateArchiveVersionSourceBadge(el, version, source) {
+    if (!el) return;
+    if (version && source) {
+      el.innerText = source === "manual" ? "手动指定" : "自动识别";
+      el.style.display = "inline-block";
+    } else {
+      el.style.display = "none";
+    }
+  },
+
   openEditArchiveMetaModal(id) {
     const a = this.archives.find(item => item.id === id);
     if (!a) return;
@@ -613,34 +646,87 @@
     const verInput = document.getElementById("archive-meta-software-version");
     if (verInput) verInput.value = a.software_version || "";
     const verSourceBadge = document.getElementById("archive-meta-version-source");
-    if (verSourceBadge) {
-      if (a.software_version && a.software_version_source) {
-        verSourceBadge.innerText = a.software_version_source === "manual" ? "手动指定" : "自动识别";
-        verSourceBadge.style.display = "inline-block";
+    this._updateArchiveVersionSourceBadge(verSourceBadge, a.software_version, a.software_version_source);
+    this.openModal("modal-archive-meta");
+  },
+
+  openEditArchiveVersionModal(id) {
+    const a = (this.archives || []).find(item => item.id === id);
+    if (!a) return;
+    const idInput = document.getElementById("archive-version-id");
+    if (idInput) idInput.value = a.id;
+    const filenameInput = document.getElementById("archive-version-filename");
+    if (filenameInput) filenameInput.value = a.filename || "";
+    const verInput = document.getElementById("archive-version-input");
+    if (verInput) verInput.value = a.software_version || "";
+    const verSourceBadge = document.getElementById("archive-version-source");
+    this._updateArchiveVersionSourceBadge(verSourceBadge, a.software_version, a.software_version_source);
+    const reparseBtn = document.getElementById("btn-reparse-archive-version");
+    if (reparseBtn) {
+      reparseBtn.disabled = a.status !== "ready";
+      if (a.status !== "ready") {
+        reparseBtn.title = "日志包解包尚未就绪，暂无法执行自动识别";
+      } else if (a.software_version && a.software_version_source === "manual") {
+        reparseBtn.title = "当前已手动指定版本，不调用检测脚本；清空手动版本保存后可重新自动识别";
       } else {
-        verSourceBadge.style.display = "none";
+        reparseBtn.title = "根据最新软件版本识别规则重新解析该日志包版本";
       }
     }
-    this.openModal("modal-archive-meta");
+    this.openModal("modal-archive-version");
+    setTimeout(() => verInput?.focus(), 30);
+  },
+
+  async submitArchiveVersion() {
+    const id = document.getElementById("archive-version-id")?.value;
+    if (!id) return;
+    const verInput = document.getElementById("archive-version-input");
+    const softwareVersionVal = verInput ? verInput.value.trim() : "";
+    try {
+      const res = await this.api(`/api/archives/${id}`, "PUT", {
+        software_version: softwareVersionVal
+      });
+      if (!res.ok) {
+        this.toastError("保存软件版本失败: " + (await res.text()));
+        return;
+      }
+      this.closeModal("modal-archive-version");
+      if (softwareVersionVal) {
+        this.toastSuccess(`🧩 软件版本已手动设置为: ${softwareVersionVal}（已跳过检测脚本）`);
+      } else {
+        this.toastInfo("已清空手动软件版本，可通过重新识别恢复自动检测");
+      }
+      this.loadArchives();
+    } catch (e) {
+      this.toastError("保存软件版本异常: " + e.message);
+    }
+  },
+
+  async _reparseIntoInputs(id, inputId, badgeId) {
+    const data = await this.reparseArchiveVersion(id, true);
+    if (!data) return;
+    const verInput = document.getElementById(inputId);
+    if (verInput) verInput.value = data.software_version || "";
+    const verSourceBadge = document.getElementById(badgeId);
+    this._updateArchiveVersionSourceBadge(verSourceBadge, data.software_version, data.software_version_source);
+    if (data.skipped) {
+      this.toastInfo(data.message || "已手动设置软件版本号，已跳过版本检测脚本");
+    } else if (data.software_version) {
+      this.toastSuccess(`🧩 已识别软件版本: ${data.software_version}`);
+    } else {
+      this.toastInfo("未匹配到启用的软件版本识别规则");
+    }
   },
 
   async reparseArchiveVersionFromModal() {
     const id = document.getElementById("archive-meta-id").value;
     if (!id) return;
-    const data = await this.reparseArchiveVersion(id, true);
-    if (data) {
-      const verInput = document.getElementById("archive-meta-software-version");
-      if (verInput) verInput.value = data.software_version || "";
-      const verSourceBadge = document.getElementById("archive-meta-version-source");
-      if (verSourceBadge) {
-        if (data.software_version && data.software_version_source) {
-          verSourceBadge.innerText = data.software_version_source === "manual" ? "手动指定" : "自动识别";
-          verSourceBadge.style.display = "inline-block";
-        } else {
-          verSourceBadge.style.display = "none";
-        }
-      }
-    }
+    await this._reparseIntoInputs(id, "archive-meta-software-version", "archive-meta-version-source");
+  },
+
+  async reparseArchiveVersionFromVersionModal() {
+    const id = document.getElementById("archive-version-id")?.value;
+    if (!id) return;
+    await this._reparseIntoInputs(id, "archive-version-input", "archive-version-source");
   },
 
   async reparseArchiveVersion(id, silent = false) {
@@ -653,7 +739,9 @@
       }
       const data = await res.json();
       if (!silent) {
-        if (data.software_version) {
+        if (data.skipped) {
+          this.toastInfo(data.message || "已手动设置软件版本号，已跳过版本检测脚本");
+        } else if (data.software_version) {
           this.toastSuccess(`🧩 已识别软件版本: ${data.software_version}`);
         } else {
           this.toastInfo("未匹配到启用的软件版本识别规则");
