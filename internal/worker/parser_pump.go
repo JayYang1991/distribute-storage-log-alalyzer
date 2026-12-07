@@ -78,20 +78,6 @@ type pumpCompactRecord struct {
 	SumVal     float64 // 周期求和
 }
 
-func toCompactRecord(r pumpRawRecord) pumpCompactRecord {
-	return pumpCompactRecord{
-		Timestamp:  r.Timestamp,
-		LineNumber: r.LineNumber,
-		ReqCount:   r.ReqCount,
-		SuccCount:  r.SuccCount,
-		FailCount:  r.FailCount,
-		AvgVal:     r.AvgVal,
-		MaxVal:     r.MaxVal,
-		MinVal:     r.MinVal,
-		SumVal:     r.SumVal,
-	}
-}
-
 // pumpBucketEnvelope 描述单个点位在某个时间桶内的双极值保真物理状态
 type pumpBucketEnvelope struct {
 	hasData   bool

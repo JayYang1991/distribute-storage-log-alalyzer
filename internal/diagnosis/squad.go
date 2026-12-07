@@ -981,16 +981,6 @@ func suspendActiveMemberRunsOnRootBlocked(j *model.DiagnosisJob, sourceIssueID s
 	}
 }
 
-func latestCompletedMemberArtifactIDs(j *model.DiagnosisJob) []string {
-	for n := len(j.Issues) - 1; n >= 0; n-- {
-		s := &j.Issues[n]
-		if s.Kind == "squad_member" && s.Status == "done" && s.Result != nil && s.Result.Report != "" {
-			return []string{s.ID}
-		}
-	}
-	return nil
-}
-
 func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors ...string) error {
 	if j.Kind != "squad" || (j.Issues[0].Status != "blocked" && j.Issues[0].Status != "failed") || len(guidance) > 16000 {
 		return errors.New("仅可用有效补充说明恢复等待人工处理或失败的小队任务")

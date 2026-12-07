@@ -325,7 +325,7 @@ func TestRegistrationLogsOnlyOnInitialOrStatusChange(t *testing.T) {
 	cancel()
 	<-done
 	_ = customLog
-	_ = logCount
+	_ = logCount.Load()
 }
 
 func TestCustomCommandParameterMapping(t *testing.T) {

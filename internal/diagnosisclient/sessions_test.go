@@ -187,8 +187,7 @@ func TestNativeIssueSessions(t *testing.T) {
 				t.Fatal("native continuation lost peer reply or changed session", err)
 			}
 			id, dir := current.ID, current.dir
-			anotherRuntime := c
-			anotherRuntime.Token = "another-runtime"
+			anotherRuntime := Client{ManagerURL: c.ManagerURL, Token: "another-runtime", WorkDir: c.WorkDir, Executors: c.Executors, HTTP: c.HTTP}
 			isolated, err := anotherRuntime.issueSession(task, e)
 			if err != nil || isolated.Project == current.Project || isolated.dir == dir {
 				t.Fatal("runtime scopes share native project state", err)

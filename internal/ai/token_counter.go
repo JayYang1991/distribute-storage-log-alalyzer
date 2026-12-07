@@ -68,23 +68,6 @@ func (c *Client) RequestBudget(ctx context.Context, messages []map[string]string
 	return b
 }
 
-func (c *Client) clampedOutput(requested, window int) int {
-	if window <= 0 {
-		return requested
-	}
-	maxSafe := window / 2
-	if window-512 < maxSafe {
-		maxSafe = window - 512
-	}
-	if maxSafe < 1024 {
-		maxSafe = 1024
-	}
-	if requested > maxSafe {
-		return maxSafe
-	}
-	return requested
-}
-
 // EstimateTextTokens returns the token count for arbitrary text, taking into
 // account model-specific tokenScale calibrations.
 func (c *Client) EstimateTextTokens(text string) int {

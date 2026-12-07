@@ -1313,10 +1313,6 @@ func isDigit(b byte) bool {
 	return b >= '0' && b <= '9'
 }
 
-func extractTimestamp(line string) string {
-	return extractTimestampWithRef(line, time.Time{})
-}
-
 func extractTimestampWithRef(line string, refTime time.Time) string {
 	t, tsStr, ok := indexer.ExtractSearchTimestampWithRef(line, refTime)
 	if !ok || tsStr == "" {

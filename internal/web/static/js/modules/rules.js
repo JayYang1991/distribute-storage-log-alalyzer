@@ -1363,12 +1363,6 @@
     }
   },
 
-  exportNoiseRules() {
-    if (typeof this.downloadNoiseTemplate === "function") {
-      return this.downloadNoiseTemplate();
-    }
-  },
-
   importNoiseRules(event) {
     this.handleNoiseFileImport(event);
   },
