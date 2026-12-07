@@ -19,6 +19,8 @@ assert(html.includes('id="rules-subtab-btn-version-rules"'), "version-rules subt
 assert(html.includes('id="rules-view-version-rules"'), "rules-view-version-rules container should exist in index.html");
 assert(html.includes('id="modal-version-rule"'), "modal-version-rule should exist in index.html");
 assert(html.includes('id="modal-version-rule-test"'), "modal-version-rule-test should exist in index.html");
+assert(html.includes('<select class="form-control" id="version-rule-software" required>'), "version-rule-software must be a required select dropdown");
+assert(html.includes('<th>服务名称</th>'), "version rules table header must display 服务名称");
 
 // 2. Verify archives.js sends software_version on upload and edit
 assert(archivesJs.includes('fd.append("software_version", versionVal)'), "uploadArchive must append software_version");
@@ -85,6 +87,10 @@ assert.strictEqual(typeof app.switchRulesSubTab, "function");
 assert.strictEqual(typeof app.renderVersionRules, "function");
 assert.strictEqual(typeof app.collectVersionRuleFormPayload, "function");
 
+app.categories = [
+  { id: "cat_generic", name: "Generic", remark: "通用 Linux" },
+  { id: "cat_ceph", name: "Ceph", remark: "Ceph 分布式存储" },
+];
 app.versionRules = [
   {
     id: "v1",
@@ -108,7 +114,14 @@ assert(tbodyMock.children[0].innerHTML.includes("Ceph"));
 app.openEditVersionRuleModal("v1");
 assert.strictEqual(makeEl("version-rule-id").value, "v1");
 assert.strictEqual(makeEl("version-rule-name").value, "Ceph OSD Version");
+assert.strictEqual(makeEl("version-rule-software").value, "Ceph");
+assert(makeEl("version-rule-software").innerHTML.includes('value="Generic"'), "service dropdown must include defined Generic service");
+assert(makeEl("version-rule-software").innerHTML.includes('value="Ceph"'), "service dropdown must include defined Ceph service");
 assert.strictEqual(makeEl("version-rule-mode").value, "regex");
+
+app.openCreateVersionRuleModal();
+assert.strictEqual(makeEl("version-rule-software").value, "");
+assert(makeEl("version-rule-software").innerHTML.includes('value="Ceph"'), "create modal must populate defined services");
 
 // 4. Evaluate archives.js in lightweight VM sandbox and verify post-upload manual version editing & skip behavior
 const archiveEls = {};

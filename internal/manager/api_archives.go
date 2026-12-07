@@ -1677,10 +1677,15 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 		versionRules, _ := s.store.ListVersionRules()
 		var primary string
 		var detected []model.DetectedSoftwareVersion
+		serviceCat := strings.TrimSpace(archive.Category)
+		if serviceCat == "" {
+			serviceCat = "Generic"
+		}
 		if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 			reqBody, _ := json.Marshal(map[string]interface{}{
 				"extract_dir":   archive.ExtractPath,
 				"version_rules": versionRules,
+				"category":      serviceCat,
 			})
 			targetURL := fmt.Sprintf("http://%s:%d/api/worker/version/identify", archive.StorageNodeIP, archive.StorageNodePort)
 			reqWorker, err := http.NewRequestWithContext(r.Context(), http.MethodPost, targetURL, bytes.NewReader(reqBody))
@@ -1715,7 +1720,7 @@ func (s *Server) handleArchiveItem(w http.ResponseWriter, r *http.Request) {
 			detected = wRes.DetectedVersions
 		} else {
 			files := s.getArchiveFiles(archive)
-			primary, detected = worker.IdentifyArchiveVersions(r.Context(), archive.ExtractPath, files, versionRules)
+			primary, detected = worker.IdentifyArchiveVersionsForService(r.Context(), archive.ExtractPath, files, versionRules, serviceCat)
 		}
 
 		archive.DetectedVersions = detected

@@ -49,12 +49,33 @@ func newVersionTestServer(t *testing.T) (*Server, *store.Store, string) {
 }
 
 func TestVersionRules_CRUDAndOnlineTest(t *testing.T) {
-	srv, _, token := newVersionTestServer(t)
+	srv, st, token := newVersionTestServer(t)
+	_ = st.SaveCategory(&model.ComponentCategory{
+		ID:   "cat_ceph",
+		Name: "Ceph",
+	})
 
-	// 1. Create rule
+	// 0. Reject undefined service name or empty service name
+	badBody := `{
+		"name": "Undefined Service Rule",
+		"software": "NotDefinedSvc",
+		"file_pattern": "**/ceph-*.log",
+		"parser_mode": "regex",
+		"regex_pattern": "ceph version ([0-9]+\\.[0-9]+\\.[0-9]+)"
+	}`
+	reqBad := httptest.NewRequest(http.MethodPost, "/api/version-rules", bytes.NewBufferString(badBody))
+	reqBad.Header.Set("Authorization", "Bearer "+token)
+	reqBad.Header.Set("Content-Type", "application/json")
+	wBad := httptest.NewRecorder()
+	srv.handleVersionRules(wBad, reqBad)
+	if wBad.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for undefined service name, got %d (%s)", wBad.Code, wBad.Body.String())
+	}
+
+	// 1. Create rule (case-insensitive service name normalized to canonical "Ceph")
 	createBody := `{
 		"name": "Ceph Version Rule",
-		"software": "Ceph",
+		"software": "ceph",
 		"file_pattern": "**/ceph-*.log",
 		"parser_mode": "regex",
 		"regex_pattern": "ceph version ([0-9]+\\.[0-9]+\\.[0-9]+)",
@@ -73,7 +94,7 @@ func TestVersionRules_CRUDAndOnlineTest(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &created); err != nil {
 		t.Fatalf("unmarshal created rule: %v", err)
 	}
-	if created.ID == "" || created.Name != "Ceph Version Rule" {
+	if created.ID == "" || created.Name != "Ceph Version Rule" || created.Software != "Ceph" {
 		t.Fatalf("unexpected created rule: %+v", created)
 	}
 
@@ -135,7 +156,19 @@ func TestArchiveVersion_ManualOverridePreservedOnCallbackAndReparse(t *testing.T
 		t.Fatal(err)
 	}
 	markerPath := filepath.Join(t.TempDir(), "version_script_ran.flag")
+	otherMarkerPath := filepath.Join(t.TempDir(), "other_service_script_ran.flag")
 
+	_ = st.SaveVersionRule(&model.SoftwareVersionRule{
+		ID:            "vr_other_svc",
+		Name:          "Other Service Script",
+		Software:      "OtherSvc",
+		FilePattern:   "version.txt",
+		ParserMode:    "script",
+		Interpreter:   "/bin/bash",
+		ScriptContent: fmt.Sprintf("touch %q\necho 9.9.9", otherMarkerPath),
+		Priority:      999,
+		Enabled:       true,
+	})
 	_ = st.SaveVersionRule(&model.SoftwareVersionRule{
 		ID:            "vr_auto",
 		Name:          "Auto Version Script",
@@ -153,6 +186,7 @@ func TestArchiveVersion_ManualOverridePreservedOnCallbackAndReparse(t *testing.T
 		UserID:                "u_admin",
 		Username:              "admin",
 		Filename:              "cluster.tar.gz",
+		Category:              "StorX",
 		Status:                "ready",
 		ExtractPath:           extractDir,
 		Tags:                  []string{"tag-manual-1"},
@@ -256,6 +290,9 @@ func TestArchiveVersion_ManualOverridePreservedOnCallbackAndReparse(t *testing.T
 	}
 	if _, err := os.Stat(markerPath); err != nil {
 		t.Fatalf("expected detection script marker file after clearing manual version: %v", err)
+	}
+	if _, err := os.Stat(otherMarkerPath); !os.IsNotExist(err) {
+		t.Fatalf("other service detection script MUST NOT run for StorX archive, stat err=%v", err)
 	}
 	afterReparse, _ := st.GetArchive(arc.ID)
 	if afterReparse.SoftwareVersion != "StorX 2.0.0" || afterReparse.SoftwareVersionSource != "auto" {

@@ -201,7 +201,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		}
 	} else {
 		versionRules, _ := sc.store.ListVersionRules()
-		if detectedVer, detectedVersions := worker.IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules); len(detectedVersions) > 0 || detectedVer != "" {
+		if detectedVer, detectedVersions := worker.IdentifyArchiveVersionsForService(context.Background(), extractDir, files, versionRules, archive.Category); len(detectedVersions) > 0 || detectedVer != "" {
 			archive.DetectedVersions = detectedVersions
 			if detectedVer != "" {
 				archive.SoftwareVersion = detectedVer

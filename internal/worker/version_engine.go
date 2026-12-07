@@ -102,6 +102,9 @@ func ValidateVersionRule(rule *model.SoftwareVersionRule) error {
 	if rule.Name == "" {
 		return errors.New("规则名称不能为空")
 	}
+	if rule.Software == "" {
+		return errors.New("服务名称不能为空")
+	}
 	if rule.FilePattern == "" {
 		return errors.New("需要解析的日志匹配模式不能为空")
 	}
@@ -218,6 +221,30 @@ func runVersionParserScript(ctx context.Context, rule *model.SoftwareVersionRule
 		}
 	}
 	return "", nil
+}
+
+// FilterVersionRulesByService returns only rules bound to the given service name (case-insensitive).
+func FilterVersionRulesByService(rules []*model.SoftwareVersionRule, serviceName string) []*model.SoftwareVersionRule {
+	target := strings.TrimSpace(serviceName)
+	if target == "" || len(rules) == 0 {
+		return nil
+	}
+	filtered := make([]*model.SoftwareVersionRule, 0, len(rules))
+	for _, r := range rules {
+		if r == nil {
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(r.Software), target) {
+			filtered = append(filtered, r)
+		}
+	}
+	return filtered
+}
+
+// IdentifyArchiveVersionsForService scans extracted files using enabled SoftwareVersionRules
+// that match the archive's detected service name, ordered by priority descending.
+func IdentifyArchiveVersionsForService(ctx context.Context, extractDir string, files []*model.LogFileItem, rules []*model.SoftwareVersionRule, serviceName string) (string, []model.DetectedSoftwareVersion) {
+	return IdentifyArchiveVersions(ctx, extractDir, files, FilterVersionRulesByService(rules, serviceName))
 }
 
 // IdentifyArchiveVersions scans extracted files using enabled SoftwareVersionRules

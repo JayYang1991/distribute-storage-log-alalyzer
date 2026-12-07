@@ -877,6 +877,7 @@
               <div style="font-size: 12px; color: var(--text-muted); margin-bottom: 14px; line-height: 1.6; background: var(--bg-subtle); padding: 10px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 💡 <strong>版本识别引擎说明：</strong><br>
                 • <strong>目标日志文件匹配：</strong>支持逗号分隔的多模式（如 <code>**/version*,*release*.txt,regex:.*ceph\.log$</code>），按优先级（数值越大越优先）匹配扫描。<br>
+                • <strong>按服务隔离解析：</strong>每条规则需关联「系统服务定义」中的服务名称；系统识别日志包所属服务后，仅调用对应服务的启用规则/脚本解析版本号。<br>
                 • <strong>正则提取模式：</strong>默认读取匹配文件前 256 KB 内容，使用包含捕获组 <code>(...)</code> 的正则提取版本号（无捕获组时取完整匹配）。<br>
                 • <strong>自定义脚本模式：</strong>在安全沙箱中执行脚本，<code>$1</code> 为匹配日志文件的绝对路径，<code>$2</code> 为解压根目录，脚本标准输出第一行即为识别出的版本号；AI Agent/执行器可通过 <code>get_archive_version</code> 工具查询归档版本。
               </div>
@@ -886,7 +887,7 @@
                     <tr>
                       <th style="width: 75px;">优先级</th>
                       <th>规则名称</th>
-                      <th>软件/组件</th>
+                      <th>服务名称</th>
                       <th>目标日志匹配模式</th>
                       <th style="width: 90px;">解析模式</th>
                       <th>正则 / 脚本摘要</th>
@@ -5977,8 +5978,10 @@
               <input type="text" class="form-control" id="version-rule-name" required placeholder="例如: Ceph OSD 启动版本识别">
             </div>
             <div class="form-group">
-              <label class="form-label">软件/组件名称</label>
-              <input type="text" class="form-control" id="version-rule-software" placeholder="例如: Ceph">
+              <label class="form-label">服务名称 *</label>
+              <select class="form-control" id="version-rule-software" required>
+                <option value="">-- 请选择已定义的服务 --</option>
+              </select>
             </div>
             <div class="form-group">
               <label class="form-label">优先级</label>
@@ -6003,7 +6006,7 @@
           <div class="form-group" id="version-rule-regex-group">
             <label class="form-label">版本提取正则表达式 *</label>
             <input type="text" class="form-control" id="version-rule-regex" placeholder="例如: ceph version ([0-9]+\.[0-9]+\.[0-9]+)" style="font-family: monospace;">
-            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">提示：建议使用捕获组 <code>(...)</code> 提取纯版本号；若填写了软件名称且版本号未包含该前缀，将自动组合展示。</div>
+            <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">提示：建议使用捕获组 <code>(...)</code> 提取纯版本号；若选择了服务名称且版本号未包含该前缀，将自动组合展示。</div>
           </div>
 
           <div id="version-rule-script-group" style="display: none;">

@@ -57,6 +57,14 @@ func TestValidateVersionRule(t *testing.T) {
 		t.Fatal("expected error for unsafe script")
 	}
 	if err := ValidateVersionRule(&model.SoftwareVersionRule{
+		Name:         "missing-service",
+		FilePattern:  "*.log",
+		ParserMode:   "regex",
+		RegexPattern: `version ([0-9]+)`,
+	}); err == nil {
+		t.Fatal("expected error for empty service name")
+	}
+	if err := ValidateVersionRule(&model.SoftwareVersionRule{
 		Name:         "valid-regex",
 		Software:     "Ceph",
 		FilePattern:  "*ceph*.log",
@@ -144,6 +152,15 @@ func TestIdentifyArchiveVersions_RegexAndScript(t *testing.T) {
 	}
 	if detected[1].Version != "Ceph 18.2.2" {
 		t.Fatalf("detected[1].Version = %q, want %q", detected[1].Version, "Ceph 18.2.2")
+	}
+
+	// Service-scoped detection only runs rules matching the archive's service name (case-insensitive)
+	cephVer, cephDetected := IdentifyArchiveVersionsForService(context.Background(), dir, files, rules, "ceph")
+	if cephVer != "Ceph 18.2.2" || len(cephDetected) != 1 || cephDetected[0].RuleID != "r_low" {
+		t.Fatalf("IdentifyArchiveVersionsForService(ceph) = (%q, %+v), want Ceph 18.2.2 only", cephVer, cephDetected)
+	}
+	if noneVer, noneDetected := IdentifyArchiveVersionsForService(context.Background(), dir, files, rules, "Generic"); noneVer != "" || len(noneDetected) != 0 {
+		t.Fatalf("IdentifyArchiveVersionsForService(Generic) = (%q, %+v), want empty", noneVer, noneDetected)
 	}
 }
 

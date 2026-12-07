@@ -89,6 +89,24 @@ func parseVersionRuleRequest(r *http.Request) (*model.SoftwareVersionRule, error
 	return &rule, nil
 }
 
+// validateVersionRuleService 校验版本识别规则关联的服务名称必须存在于系统服务定义中，并规范化为标准名称
+func (s *Server) validateVersionRuleService(serviceName string) (string, error) {
+	trimmed := strings.TrimSpace(serviceName)
+	if trimmed == "" {
+		return "", fmt.Errorf("请选择服务名称")
+	}
+	cats, err := s.store.ListCategories()
+	if err != nil {
+		return "", fmt.Errorf("读取系统服务定义失败: %w", err)
+	}
+	for _, c := range cats {
+		if c != nil && strings.EqualFold(strings.TrimSpace(c.Name), trimmed) {
+			return c.Name, nil
+		}
+	}
+	return "", fmt.Errorf("服务名称 %q 未在系统服务定义中配置，请先在「系统服务定义」中添加", trimmed)
+}
+
 // handleVersionRules 列表与新建软件版本识别规则
 func (s *Server) handleVersionRules(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -121,6 +139,12 @@ func (s *Server) handleVersionRules(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		canonicalService, err := s.validateVersionRuleService(rule.Software)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		rule.Software = canonicalService
 		rule.ID = fmt.Sprintf("vrule_%d", time.Now().UnixNano())
 		rule.Author = currentUser.Username
 		rule.CreatedAt = time.Now()
@@ -182,6 +206,12 @@ func (s *Server) handleVersionRuleItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		canonicalService, err := s.validateVersionRuleService(updated.Software)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		updated.Software = canonicalService
 		updated.ID = existing.ID
 		updated.Author = existing.Author
 		updated.CreatedAt = existing.CreatedAt

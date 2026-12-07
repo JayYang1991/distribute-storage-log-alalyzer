@@ -760,7 +760,7 @@ func (a *Agent) asyncProcessArchive(archiveID, userID, username, filename, destP
 	var detectedVer string
 	var detectedVersions []model.DetectedSoftwareVersion
 	if len(versionRules) > 0 {
-		detectedVer, detectedVersions = IdentifyArchiveVersions(context.Background(), extractDir, files, versionRules)
+		detectedVer, detectedVersions = IdentifyArchiveVersionsForService(context.Background(), extractDir, files, versionRules, category)
 	} else {
 		log.Printf("[Worker Storage] 归档 %s 已手动设置版本或未下发版本识别规则，跳过版本检测脚本", archiveID)
 		logger.Info("已手动设置软件版本或无启用版本规则，跳过版本检测脚本")
@@ -1711,7 +1711,7 @@ func (a *Agent) handleAnalyzeTask(w http.ResponseWriter, r *http.Request) {
 	var detectedVer string
 	var detectedVersions []model.DetectedSoftwareVersion
 	if !req.SkipVersionDetect && len(req.VersionRules) > 0 {
-		detectedVer, detectedVersions = IdentifyArchiveVersions(r.Context(), extractDir, files, req.VersionRules)
+		detectedVer, detectedVersions = IdentifyArchiveVersionsForService(r.Context(), extractDir, files, req.VersionRules, category)
 	} else if req.SkipVersionDetect {
 		log.Printf("[Worker Analyze] 归档 %s 已手动设置软件版本，跳过版本检测脚本", req.ArchiveID)
 		if extractLogger != nil {
@@ -2884,6 +2884,7 @@ func (a *Agent) handleVersionIdentify(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		ExtractDir   string                       `json:"extract_dir"`
 		VersionRules []*model.SoftwareVersionRule `json:"version_rules"`
+		Category     string                       `json:"category"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -2912,7 +2913,13 @@ func (a *Agent) handleVersionIdentify(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("扫描解压目录失败: %v", err), http.StatusInternalServerError)
 		return
 	}
-	primary, detected := IdentifyArchiveVersions(r.Context(), req.ExtractDir, files, req.VersionRules)
+	var primary string
+	var detected []model.DetectedSoftwareVersion
+	if strings.TrimSpace(req.Category) != "" {
+		primary, detected = IdentifyArchiveVersionsForService(r.Context(), req.ExtractDir, files, req.VersionRules, req.Category)
+	} else {
+		primary, detected = IdentifyArchiveVersions(r.Context(), req.ExtractDir, files, req.VersionRules)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(map[string]interface{}{
 		"software_version":  primary,

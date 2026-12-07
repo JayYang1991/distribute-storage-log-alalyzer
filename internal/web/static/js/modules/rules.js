@@ -41,6 +41,9 @@
     } else if (tabId === 'extract-scripts') {
       if (typeof this.renderExtractScripts === 'function') this.renderExtractScripts();
     } else if (tabId === 'version-rules') {
+      if ((!this.categories || this.categories.length === 0) && typeof this.loadCategories === 'function') {
+        this.loadCategories();
+      }
       if (typeof this.renderVersionRules === 'function') this.renderVersionRules();
     } else if (tabId === 'tools') {
       if (typeof this.renderTools === 'function') this.renderTools();
@@ -2904,11 +2907,33 @@
     }
   },
 
+  populateVersionRuleServiceSelect(selectedService = "") {
+    const sel = document.getElementById("version-rule-software");
+    if (!sel) return;
+    const cats = (this.categories && this.categories.length > 0)
+      ? this.categories
+      : [{ name: "Generic", remark: "通用 Linux 操作系统与底层硬件" }];
+    let html = `<option value="">-- 请选择已定义的服务 --</option>`;
+    let matched = false;
+    cats.forEach(c => {
+      if (!c || !c.name) return;
+      const isSelected = selectedService && c.name.toLowerCase() === selectedService.toLowerCase();
+      if (isSelected) matched = true;
+      const label = c.remark ? `${c.name} (${c.remark})` : c.name;
+      html += `<option value="${this.escape(c.name)}"${isSelected ? " selected" : ""}>${this.escape(label)}</option>`;
+    });
+    if (selectedService && !matched) {
+      html += `<option value="${this.escape(selectedService)}" selected>${this.escape(selectedService)} (未在系统服务定义中)</option>`;
+    }
+    sel.innerHTML = html;
+    sel.value = matched ? (cats.find(c => c && c.name && c.name.toLowerCase() === selectedService.toLowerCase())?.name || selectedService) : (selectedService || "");
+  },
+
   openCreateVersionRuleModal() {
     document.getElementById("version-rule-modal-title").innerText = "🧩 添加软件版本识别规则";
     document.getElementById("version-rule-id").value = "";
     document.getElementById("version-rule-name").value = "";
-    document.getElementById("version-rule-software").value = "";
+    this.populateVersionRuleServiceSelect("");
     document.getElementById("version-rule-priority").value = "100";
     document.getElementById("version-rule-file-pattern").value = "**/version*,*release*";
     document.getElementById("version-rule-mode").value = "regex";
@@ -2928,7 +2953,7 @@
     document.getElementById("version-rule-modal-title").innerText = "✏️ 编辑软件版本识别规则";
     document.getElementById("version-rule-id").value = rule.id;
     document.getElementById("version-rule-name").value = rule.name || "";
-    document.getElementById("version-rule-software").value = rule.software || "";
+    this.populateVersionRuleServiceSelect(rule.software || "");
     document.getElementById("version-rule-priority").value = rule.priority || 100;
     document.getElementById("version-rule-file-pattern").value = rule.file_pattern || "";
     document.getElementById("version-rule-mode").value = rule.parser_mode || "regex";
@@ -2961,8 +2986,8 @@
   async submitVersionRule() {
     const id = document.getElementById("version-rule-id").value;
     const payload = this.collectVersionRuleFormPayload();
-    if (!payload.name || !payload.file_pattern) {
-      this.toast("请填写规则名称与目标日志文件路径模式", "warning");
+    if (!payload.name || !payload.software || !payload.file_pattern) {
+      this.toast("请填写规则名称、选择服务名称与目标日志文件路径模式", "warning");
       return;
     }
     try {
