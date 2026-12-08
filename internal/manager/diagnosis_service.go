@@ -545,8 +545,8 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 func (s *Server) diagnosisOwner(j *model.DiagnosisJob) (*model.User, error) {
 	u, err := s.store.GetUserByUsername(j.Owner)
 	if j.Kind == "squad" || j.Kind == "solo" {
-		if err != nil || u == nil || u.Role != "admin" || u.Status != "active" {
-			return nil, errors.New("AI 任务所有者需要有效管理员权限")
+		if err != nil || u == nil || u.Status != "active" || u.Role == "guest" {
+			return nil, errors.New("AI 任务所有者需要有效登录账号权限")
 		}
 		if j.ArchiveID != "" && !s.canUserAccessArchive(u, j.ArchiveID) {
 			return nil, errors.New("squad owner no longer has archive access")

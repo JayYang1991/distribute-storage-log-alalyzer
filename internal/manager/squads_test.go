@@ -178,12 +178,33 @@ func TestSquadOwnerDemotionStopsExecution(t *testing.T) {
 	}
 	u, _ := s.store.GetUserByUsername("admin")
 	u.Role = "user"
+	u.Status = "active"
+	if err = s.store.SaveUser(u); err != nil {
+		t.Fatal(err)
+	}
+	// Active regular users are permitted to own and run squad tasks
+	w = diagnosisRequest(s, "POST", "client/heartbeat", "squad-runtime-token", map[string]any{"job_id": task.JobID, "run_id": task.Run.ID})
+	if w.Code != 200 {
+		t.Fatalf("active regular user owner should retain execution: %d %s", w.Code, w.Body)
+	}
+	// Demoting owner to guest must revoke execution
+	u.Role = "guest"
 	if err = s.store.SaveUser(u); err != nil {
 		t.Fatal(err)
 	}
 	w = diagnosisRequest(s, "POST", "client/heartbeat", "squad-runtime-token", map[string]any{"job_id": task.JobID, "run_id": task.Run.ID})
 	if w.Code != 403 {
-		t.Fatalf("demoted owner retained execution: %d %s", w.Code, w.Body)
+		t.Fatalf("guest demoted owner retained execution: %d %s", w.Code, w.Body)
+	}
+	// Disabling regular user owner must revoke execution
+	u.Role = "user"
+	u.Status = "disabled"
+	if err = s.store.SaveUser(u); err != nil {
+		t.Fatal(err)
+	}
+	w = diagnosisRequest(s, "POST", "client/heartbeat", "squad-runtime-token", map[string]any{"job_id": task.JobID, "run_id": task.Run.ID})
+	if w.Code != 403 {
+		t.Fatalf("disabled owner retained execution: %d %s", w.Code, w.Body)
 	}
 }
 

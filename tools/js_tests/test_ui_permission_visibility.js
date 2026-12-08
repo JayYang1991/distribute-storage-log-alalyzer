@@ -194,6 +194,14 @@ async function run() {
     assert.equal(scopeToggle.style.display, 'none', 'system scope toggle must be hidden for ordinary user without ai:manage');
     assert.equal(app._currentAIScope, 'user', 'ordinary user must be strictly locked to user scope');
 
+    // Verify solo and squad task creation controls remain visible and enabled for ordinary user
+    for (const id of ['btn-open-create-solo-task', 'btn-open-create-squad-task', 'ma-solo-task-submit', 'ma-squad-task-submit']) {
+      const btn = get(id);
+      assert.ok(btn, `${id} must exist in index.html`);
+      assert.equal(btn.hidden, false, `${id} must be visible for ordinary user`);
+      assert.equal(btn.disabled, false, `${id} must be enabled for ordinary user`);
+    }
+
     // Verify squad card rendering hides edit and remove buttons for non-manager
     app.multiAgentConfig = {
       agents: [{ id: 'sre', name: 'SRE专家' }],

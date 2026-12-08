@@ -97,10 +97,6 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if parts[0] == "squad-tasks" {
-		if u.Role != "admin" && len(parts) == 1 && r.Method != http.MethodGet {
-			http.Error(w, "小队任务需要管理员权限", http.StatusForbidden)
-			return
-		}
 		s.handleSquadTasks(w, r, parts, u)
 		return
 	}
