@@ -3386,10 +3386,11 @@
               </div>
             </div>
 
-            <!-- 悬浮快捷导航胶囊 (顶部/尾部/上个错误/下个错误) -->
+            <!-- 悬浮快捷导航胶囊 (顶部/尾部/返回/上个错误/下个错误) -->
             <div class="viewer-floating-nav" id="viewer-floating-nav" style="display: none;">
-              <button type="button" class="v-float-btn" onclick="app.scrollViewerToTop()" title="直达文件顶部">↑ 顶部</button>
-              <button type="button" class="v-float-btn" onclick="app.scrollViewerToBottom()" title="直达文件尾部 (Tail)">↓ 尾部</button>
+              <button type="button" id="btn-viewer-nav-top" class="v-float-btn" onclick="app.scrollViewerToTop()" title="直达文件顶部 (Ctrl+Home)">↑ 顶部</button>
+              <button type="button" id="btn-viewer-nav-bottom" class="v-float-btn" onclick="app.scrollViewerToBottom()" title="直达文件尾部 (Ctrl+End)">↓ 尾部</button>
+              <button type="button" id="btn-viewer-nav-return" class="v-float-btn v-float-return" onclick="app.returnToPreviousViewerLine()" title="返回跳转前位置" style="display: none;">↩ 返回</button>
               <span class="v-float-sep"></span>
               <button type="button" class="v-float-btn v-float-err" onclick="app.jumpToNextErrorLine(-1)" title="跳到上一个 ERROR 行">▲ 上个错误</button>
               <button type="button" class="v-float-btn v-float-err" onclick="app.jumpToNextErrorLine(1)" title="跳到下一个 ERROR 行">▼ 下个错误</button>

@@ -542,8 +542,13 @@
       limit = Math.max(500, targetLine - startLine + 100);
     }
 
-    // 若切换至全新文件且未携带搜索高亮，重置搜索输入框、过滤模式和命中集
+    const isTailRequest = typeof startLine === "number" && startLine < 0;
     const isDifferentFile = !this.currentViewingFile || this.currentViewingFile.archiveID !== archiveID || this.currentViewingFile.relPath !== relPath;
+    if (isDifferentFile) {
+      this.viewerJumpReturnLine = 0;
+      const returnBtn = document.getElementById("btn-viewer-nav-return");
+      if (returnBtn) returnBtn.style.display = "none";
+    }
     if (isDifferentFile && !highlightKeyword) {
       this.viewerFileSearchHits = [];
       this.viewerFileSearchIndex = -1;
@@ -567,6 +572,10 @@
       if (filterWrap) filterWrap.style.display = "none";
       const filterBadge = document.getElementById("viewer-filter-badge");
       if (filterBadge) filterBadge.style.display = "none";
+      const navTopBtn = document.getElementById("btn-viewer-nav-top");
+      if (navTopBtn) navTopBtn.title = "直达文件顶部 (Ctrl+Home)";
+      const navBottomBtn = document.getElementById("btn-viewer-nav-bottom");
+      if (navBottomBtn) navBottomBtn.title = "直达文件尾部 (Ctrl+End)";
       const counter = document.getElementById("viewer-search-counter");
       if (counter) counter.innerText = "0 / 0";
     }
@@ -605,6 +614,7 @@
 
     const viewer = document.getElementById("viewer-content");
     viewer.innerHTML = `
+      <div id="v-top-sentinel" class="v-sentinel v-sentinel-top" style="display: none;"></div>
       <div id="v-top-spacer" style="height: 0px; width: 100%; flex-shrink: 0;"></div>
       <div id="v-lines-container" style="display: flex; flex-direction: column; width: 100%;"></div>
       <div id="v-bottom-sentinel" class="v-sentinel">
@@ -645,8 +655,8 @@
       singleFileAiBtn.style.display = "inline-flex";
     }
 
-    // 嗅探当前文件是否匹配自定义时序图表解析规则 (默认打开时展示图表；若携带特定行号/关键字跳转则展示文本日志)
-    const shouldAutoOpenChart = (targetLine === 0 && !highlightKeyword && !targetSubMatch);
+    // 嗅探当前文件是否匹配自定义时序图表解析规则 (仅首次打开该文件且未指定行号/关键字/尾部跳转时自动展示图表)
+    const shouldAutoOpenChart = (targetLine === 0 && !highlightKeyword && !targetSubMatch && !isTailRequest && isDifferentFile);
     this.checkFileChartRule(archiveID, relPath, shouldAutoOpenChart);
 
     try {
@@ -659,13 +669,24 @@
       }
       const data = await res.json();
       const lines = data.lines || [];
+      if (typeof data.start_line === "number" && data.start_line > 0) {
+        this.viewerStream.baseStartLine = data.start_line;
+      } else if (this.viewerStream.baseStartLine < 1) {
+        this.viewerStream.baseStartLine = 1;
+      }
       this.viewerStream.loadedLines = lines;
       this.viewerStream.hasMore = !!data.has_more;
       this.currentFileLines = lines;
 
-      // 提取文件总行数
+      // 提取文件总行数（优先服务端真实总行数，其次目录元信息，已达文件尾时可反推精确总行数）
       const fileItem = this.browserFiles ? this.browserFiles.find(f => f.relative_path === relPath) : null;
-      this.viewerStream.totalLines = (fileItem && fileItem.line_count > 0) ? fileItem.line_count : (data.total_lines || 0);
+      let resolvedTotal = (data.total_lines && data.total_lines > 0)
+        ? data.total_lines
+        : ((fileItem && fileItem.line_count > 0) ? fileItem.line_count : 0);
+      if (!resolvedTotal && !this.viewerStream.hasMore && lines.length > 0) {
+        resolvedTotal = this.viewerStream.baseStartLine + lines.length - 1;
+      }
+      this.viewerStream.totalLines = resolvedTotal;
 
       const container = document.getElementById("v-lines-container");
       if (lines.length === 0) {
@@ -690,6 +711,14 @@
           }
         }
         this.updateViewerStatusUI();
+        if (isTailRequest) {
+          const scrollToTail = () => {
+            if (viewer) viewer.scrollTop = viewer.scrollHeight;
+          };
+          scrollToTail();
+          if (typeof requestAnimationFrame === "function") requestAnimationFrame(scrollToTail);
+          setTimeout(scrollToTail, 60);
+        }
       } else {
         this.initCsvView(lines.join("\n"));
         if (statusBadge) {
@@ -850,7 +879,7 @@
     return lineDiv;
   },
 
-  // 更新查看器状态栏信息（已载入行数统计与触底流式状态）
+  // 更新查看器状态栏信息（已载入行数统计、位置百分比与双向哨兵提示）
   updateViewerStatusUI() {
     if (!this.viewerStream) return;
     const { baseStartLine, loadedLines, hasMore, totalLines, renderedStartIdx } = this.viewerStream;
@@ -860,23 +889,49 @@
     const endNo = domCount > 0 ? (startNo + domCount - 1) : startNo;
     const totalLoaded = loadedLines.length;
 
-    const totalStr = totalLines > 0 ? ` (共 ${totalLines.toLocaleString()} 行)` : '';
+    let totalStr = "";
+    if (totalLines > 0) {
+      const pct = Math.min(100, Math.max(0, Math.round((endNo / totalLines) * 100)));
+      totalStr = ` (共 ${totalLines.toLocaleString()} 行 · ${pct}%)`;
+    }
     const metaEl = document.getElementById("viewer-meta");
     if (metaEl) {
       metaEl.innerText = `已载入 ${totalLoaded.toLocaleString()} 行 · 视口第 ${startNo.toLocaleString()} ~ ${endNo.toLocaleString()} 行${totalStr}`;
+    }
+
+    const topSentinel = document.getElementById("v-top-sentinel");
+    if (topSentinel) {
+      if (baseStartLine > 1 && renderedStartIdx === 0) {
+        topSentinel.style.display = "flex";
+        topSentinel.innerHTML = `<span style="color: var(--text-muted); font-size: 11px;">⬆ 顶部还有 ${(baseStartLine - 1).toLocaleString()} 行更早日志，上滑自动加载</span>`;
+      } else {
+        topSentinel.style.display = "none";
+      }
     }
 
     const statusBadge = document.getElementById("viewer-scroll-status");
     const sentinel = document.getElementById("v-bottom-sentinel");
 
     if (!hasMore) {
-      if (statusBadge) {
-        statusBadge.style.display = "inline-flex";
-        statusBadge.className = "badge badge-success";
-        statusBadge.innerText = "已加载全部内容";
-      }
-      if (sentinel) {
-        sentinel.innerHTML = `<span style="color: var(--text-dim); font-size: 11px;">✔ 已到达尾部，全部日志已就绪 (共 ${totalLoaded.toLocaleString()} 行)</span>`;
+      if (baseStartLine > 1) {
+        if (statusBadge) {
+          statusBadge.style.display = "inline-flex";
+          statusBadge.className = "badge badge-success";
+          statusBadge.innerText = "已定位至文件尾部";
+        }
+        if (sentinel) {
+          const totalTailStr = totalLines > 0 ? `，全文共 ${totalLines.toLocaleString()} 行` : "";
+          sentinel.innerHTML = `<span style="color: var(--text-dim); font-size: 11px;">✔ 已到达文件尾部 (当前窗口 第 ${startNo.toLocaleString()} ~ ${endNo.toLocaleString()} 行${totalTailStr})</span>`;
+        }
+      } else {
+        if (statusBadge) {
+          statusBadge.style.display = "inline-flex";
+          statusBadge.className = "badge badge-success";
+          statusBadge.innerText = "已加载全部内容";
+        }
+        if (sentinel) {
+          sentinel.innerHTML = `<span style="color: var(--text-dim); font-size: 11px;">✔ 已到达文件尾部，全部日志已就绪 (共 ${totalLoaded.toLocaleString()} 行)</span>`;
+        }
       }
     } else {
       if (statusBadge) {
@@ -991,6 +1046,12 @@
 
         this.viewerStream.loadedLines = this.viewerStream.loadedLines.concat(newLines);
         this.currentFileLines = this.viewerStream.loadedLines;
+        if (!this.viewerStream.hasMore) {
+          this.viewerStream.totalLines = Math.max(
+            this.viewerStream.totalLines || 0,
+            this.viewerStream.baseStartLine + this.viewerStream.loadedLines.length - 1
+          );
+        }
 
         // 剪枝检查
         if (container.children.length > this.viewerStream.maxDomLines) {
@@ -1008,6 +1069,10 @@
         }
       } else {
         this.viewerStream.hasMore = false;
+        this.viewerStream.totalLines = Math.max(
+          this.viewerStream.totalLines || 0,
+          this.viewerStream.baseStartLine + this.viewerStream.loadedLines.length - 1
+        );
         this.updateViewerStatusUI();
       }
     } catch (e) {
@@ -1022,6 +1087,11 @@
     if (!this.viewerStream || this.viewerStream.isLoadingPrev || this.viewerStream.baseStartLine <= 1) return;
     this.viewerStream.isLoadingPrev = true;
 
+    const topSentinel = document.getElementById("v-top-sentinel");
+    if (topSentinel && topSentinel.style.display !== "none") {
+      topSentinel.innerHTML = `<span class="spinner-border spinner-border-sm" style="margin-right: 6px;"></span>正在自动加载更早日志...`;
+    }
+
     const prevStartLine = Math.max(1, this.viewerStream.baseStartLine - this.viewerStream.batchSize);
     const limit = this.viewerStream.baseStartLine - prevStartLine;
     if (limit <= 0) {
@@ -1032,6 +1102,7 @@
     try {
       const res = await this.api(`/api/archives/${this.currentViewingFile.archiveID}/file-content?path=${encodeURIComponent(this.currentViewingFile.relPath)}&start_line=${prevStartLine}&limit=${limit}`);
       if (!res.ok) {
+        this.updateViewerStatusUI();
         return;
       }
       const data = await res.json();
@@ -1500,6 +1571,15 @@
     const btnFilter = document.getElementById("btn-mode-filter");
     if (btnHighlight) btnHighlight.classList.toggle("active", !isFilter);
     if (btnFilter) btnFilter.classList.toggle("active", isFilter);
+
+    const navTopBtn = document.getElementById("btn-viewer-nav-top");
+    if (navTopBtn) {
+      navTopBtn.title = isFilter ? "跳到首条匹配行 (Ctrl+Home)" : "直达文件顶部 (Ctrl+Home)";
+    }
+    const navBottomBtn = document.getElementById("btn-viewer-nav-bottom");
+    if (navBottomBtn) {
+      navBottomBtn.title = isFilter ? "跳到末条匹配行 (Ctrl+End)" : "直达文件尾部 (Ctrl+End)";
+    }
 
     const banner = document.getElementById("viewer-filter-status-banner");
     const textEl = document.getElementById("viewer-filter-status-text");
@@ -2465,20 +2545,125 @@
   scrollViewerToTop() {
     const viewer = document.getElementById("viewer-content");
     if (!viewer) return;
-    if (this.viewerStream && this.viewerStream.baseStartLine > 1 && this.currentViewingFile) {
-      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, 1, "");
+    if (this.viewerIsFilterMode) {
+      const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+      if (total > 0 && typeof this.jumpToFilteredIndex === "function") {
+        this.jumpToFilteredIndex(0);
+        return;
+      }
+      viewer.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
+    if (this.viewerStream && this.viewerStream.baseStartLine > 1 && this.currentViewingFile) {
+      const curLine = this.getCurrentViewerVisibleLine();
+      this.recordViewerJumpReturn(curLine);
+      this.loadFileContent(
+        this.currentViewingFile.archiveID,
+        this.currentViewingFile.relPath,
+        this.currentViewingFile.size || 0,
+        0,
+        "",
+        1,
+        this.viewerStream.batchSize || 500
+      );
+      return;
+    }
+    if ((viewer.scrollTop || 0) > 300) {
+      this.recordViewerJumpReturn(this.getCurrentViewerVisibleLine());
+    }
     viewer.scrollTo({ top: 0, behavior: "smooth" });
+  },
+
+  getCurrentViewerVisibleLine() {
+    if (!this.viewerStream || !this.viewerStream.loadedLines || this.viewerStream.loadedLines.length === 0) {
+      return 0;
+    }
+    const viewer = document.getElementById("viewer-content");
+    const base = this.viewerStream.baseStartLine || 1;
+    const renderedIdx = this.viewerStream.renderedStartIdx || 0;
+    const topSpacer = this.viewerStream.topSpacerHeight || 0;
+    const rowH = this.viewerStream.rowHeight || 22;
+    const scrollTop = (viewer && typeof viewer.scrollTop === "number") ? viewer.scrollTop : 0;
+    const offsetLines = Math.floor(Math.max(0, scrollTop - topSpacer) / rowH);
+    const maxLine = base + this.viewerStream.loadedLines.length - 1;
+    return Math.min(maxLine, Math.max(base, base + renderedIdx + offsetLines));
+  },
+
+  recordViewerJumpReturn(lineNo) {
+    if (!lineNo || lineNo < 1) return;
+    this.viewerJumpReturnLine = lineNo;
+    const returnBtn = document.getElementById("btn-viewer-nav-return");
+    if (returnBtn) {
+      returnBtn.style.display = "inline-flex";
+      returnBtn.innerText = `↩ 第 ${lineNo} 行`;
+      returnBtn.title = `返回跳转前位置 (第 ${lineNo} 行)`;
+    }
+  },
+
+  returnToPreviousViewerLine() {
+    const lineNo = this.viewerJumpReturnLine || 0;
+    this.viewerJumpReturnLine = 0;
+    const returnBtn = document.getElementById("btn-viewer-nav-return");
+    if (returnBtn) returnBtn.style.display = "none";
+    if (!lineNo || lineNo < 1) return;
+
+    const targetEl = document.getElementById(`v-line-${lineNo}`);
+    if (targetEl) {
+      document.querySelectorAll(".v-line.v-line-highlight").forEach(el => el.classList.remove("v-line-highlight"));
+      targetEl.classList.add("v-line-highlight");
+      targetEl.scrollIntoView({ block: "center", behavior: "smooth" });
+    } else if (this.currentViewingFile) {
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, lineNo, "");
+    }
   },
 
   scrollViewerToBottom() {
     const viewer = document.getElementById("viewer-content");
     if (!viewer) return;
-    if (this.viewerStream && this.viewerStream.hasMore && this.viewerStream.totalLines > 0 && this.currentViewingFile) {
-      const tailLine = Math.max(1, this.viewerStream.totalLines - 30);
-      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size || 0, tailLine, "");
+    if (this.viewerIsFilterMode) {
+      const total = this.viewerSearchTotalHits || (this.viewerFileAllHits ? this.viewerFileAllHits.length : 0);
+      if (total > 0 && typeof this.jumpToFilteredIndex === "function") {
+        this.jumpToFilteredIndex(total - 1);
+        return;
+      }
+      viewer.scrollTo({ top: viewer.scrollHeight, behavior: "smooth" });
       return;
+    }
+    if (this._viewerJumpingTail) return;
+    if (this.viewerStream && this.viewerStream.hasMore && this.currentViewingFile) {
+      const curLine = this.getCurrentViewerVisibleLine();
+      this.recordViewerJumpReturn(curLine);
+      const batchSize = this.viewerStream.batchSize || 500;
+      const tailBtn = document.getElementById("btn-viewer-nav-bottom");
+      this._viewerJumpingTail = true;
+      if (tailBtn) {
+        tailBtn.disabled = true;
+        tailBtn.innerText = "⏳ 加载尾部...";
+      }
+      const restoreBtn = () => {
+        this._viewerJumpingTail = false;
+        if (tailBtn) {
+          tailBtn.disabled = false;
+          tailBtn.innerText = "↓ 尾部";
+        }
+      };
+      Promise.resolve(
+        this.loadFileContent(
+          this.currentViewingFile.archiveID,
+          this.currentViewingFile.relPath,
+          this.currentViewingFile.size || 0,
+          0,
+          "",
+          -batchSize,
+          batchSize
+        )
+      ).finally(restoreBtn);
+      return;
+    }
+    const clientH = viewer.clientHeight || 0;
+    const curTop = viewer.scrollTop || 0;
+    if (viewer.scrollHeight - (curTop + clientH) > 300) {
+      this.recordViewerJumpReturn(this.getCurrentViewerVisibleLine());
     }
     viewer.scrollTo({ top: viewer.scrollHeight, behavior: "smooth" });
   },

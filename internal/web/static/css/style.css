@@ -3329,6 +3329,13 @@ tr:hover td {
   gap: 8px;
 }
 
+.v-sentinel.v-sentinel-top {
+  padding: 8px 10px;
+  font-size: 11px;
+  border-bottom: 1px dashed rgba(148, 163, 184, 0.22);
+  margin-bottom: 4px;
+}
+
 .file-viewer-content {
   flex: 1;
   display: flex;
@@ -3495,6 +3502,16 @@ tr:hover td {
 .v-float-btn.v-float-err:hover {
   background: rgba(239, 68, 68, 0.2);
   color: #fca5a5;
+}
+
+.v-float-btn.v-float-return {
+  color: #fbbf24;
+  background: rgba(245, 158, 11, 0.12);
+}
+
+.v-float-btn.v-float-return:hover {
+  background: rgba(245, 158, 11, 0.24);
+  color: #fde68a;
 }
 
 .v-float-sep {

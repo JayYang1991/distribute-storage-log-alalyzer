@@ -918,3 +918,17 @@ func TestJavaScript_SoloMultiTurnUI(t *testing.T) {
 	}
 	t.Logf("✔ 独立专家多轮对话 UI 看护测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerTrueTail 看护单文件查看器真实文件尾部跳转、顶部哨兵提示与返回跳前位置交互
+func TestJavaScript_ViewerTrueTail(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_true_tail.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 单文件真实尾部导航回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 单文件真实尾部导航回归测试 100%% 通过:\n%s", string(output))
+}

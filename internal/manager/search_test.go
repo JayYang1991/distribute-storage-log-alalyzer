@@ -201,6 +201,52 @@ func TestFileContentPagingAndHasMore(t *testing.T) {
 	if data2["has_more"] != false {
 		t.Errorf("已到文件末尾 has_more 预期为 false，实际: %v", data2["has_more"])
 	}
+
+	// 请求负数 start_line=-5 (小于 4MB 文件直接定位真实文件尾部)
+	reqTail := httptest.NewRequest(http.MethodGet, "/api/archives/arc-content-02/file-content?path=audit.log&start_line=-5&limit=5&token="+testToken, nil)
+	wTail := httptest.NewRecorder()
+	srv.handleArchiveItem(wTail, reqTail)
+	if wTail.Code != http.StatusOK {
+		t.Fatalf("tail file-content 预期 200，实际: %d, body: %s", wTail.Code, wTail.Body.String())
+	}
+	var dataTail map[string]interface{}
+	_ = json.Unmarshal(wTail.Body.Bytes(), &dataTail)
+	if int(dataTail["start_line"].(float64)) != 16 {
+		t.Errorf("tail start_line 预期 16，实际: %v", dataTail["start_line"])
+	}
+	if int(dataTail["total_lines"].(float64)) != 20 {
+		t.Errorf("tail total_lines 预期 20，实际: %v", dataTail["total_lines"])
+	}
+	tailLines := dataTail["lines"].([]interface{})
+	if len(tailLines) != 5 {
+		t.Errorf("tail 预期返回 5 行，实际: %d", len(tailLines))
+	}
+	if dataTail["has_more"] != false {
+		t.Errorf("tail has_more 预期为 false，实际: %v", dataTail["has_more"])
+	}
+
+	// 请求超长负数 start_line=-50 (超出总行数时应回退到第 1 行)
+	reqTailOver := httptest.NewRequest(http.MethodGet, "/api/archives/arc-content-02/file-content?path=audit.log&start_line=-50&limit=50&token="+testToken, nil)
+	wTailOver := httptest.NewRecorder()
+	srv.handleArchiveItem(wTailOver, reqTailOver)
+	if wTailOver.Code != http.StatusOK {
+		t.Fatalf("tail overflow file-content 预期 200，实际: %d, body: %s", wTailOver.Code, wTailOver.Body.String())
+	}
+	var dataTailOver map[string]interface{}
+	_ = json.Unmarshal(wTailOver.Body.Bytes(), &dataTailOver)
+	if int(dataTailOver["start_line"].(float64)) != 1 {
+		t.Errorf("tail overflow start_line 预期 1，实际: %v", dataTailOver["start_line"])
+	}
+	if int(dataTailOver["total_lines"].(float64)) != 20 {
+		t.Errorf("tail overflow total_lines 预期 20，实际: %v", dataTailOver["total_lines"])
+	}
+	tailOverLines := dataTailOver["lines"].([]interface{})
+	if len(tailOverLines) != 20 {
+		t.Errorf("tail overflow 预期返回 20 行，实际: %d", len(tailOverLines))
+	}
+	if dataTailOver["has_more"] != false {
+		t.Errorf("tail overflow has_more 预期为 false，实际: %v", dataTailOver["has_more"])
+	}
 }
 
 func TestSingleFileLargeSearchAndLastLineLoop(t *testing.T) {

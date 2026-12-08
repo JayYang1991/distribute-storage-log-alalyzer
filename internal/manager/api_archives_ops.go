@@ -460,7 +460,7 @@ func (s *Server) handleArchiveFileContent(w http.ResponseWriter, r *http.Request
 	startLine, _ := strconv.Atoi(r.URL.Query().Get("start_line"))
 	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
 
-	lines, hasMore, totalLines, err := worker.ReadFileLinesWithIndex(fullPath, startLine, limit)
+	lines, hasMore, actualStart, totalLines, err := worker.ReadFileLinesWithIndexAndStart(fullPath, startLine, limit)
 	if err != nil {
 		http.Error(w, fmt.Sprintf("无法读取文件: %v", err), http.StatusInternalServerError)
 		return
@@ -468,7 +468,7 @@ func (s *Server) handleArchiveFileContent(w http.ResponseWriter, r *http.Request
 
 	respMap := map[string]interface{}{
 		"file_path":  relPath,
-		"start_line": startLine,
+		"start_line": actualStart,
 		"line_count": len(lines),
 		"lines":      lines,
 		"has_more":   hasMore,

@@ -52,7 +52,7 @@ const ctx = {
         "2026-11-26 14:23:08 [ERROR] io failed"
       ]
     },
-    loadFileContent(a, p, s, line) { loadCalls.push({ a, p, line }); },
+    loadFileContent(a, p, s, line, kw, startLine, limit) { loadCalls.push({ a, p, line, kw, startLine, limit }); },
     toastInfo() {},
     toastError() {},
     api: async () => ({ hits: [] })
@@ -69,10 +69,12 @@ assert.strictEqual(ctx.app.viewerLastErrorJumpLine, 4);
 ctx.app.jumpToNextErrorLine(-1);
 assert.strictEqual(ctx.app.viewerLastErrorJumpLine, 2);
 
-// 测试直达尾部（大文件未加载完时直接跳转到 totalLines - 30）
+// 测试直达真实文件尾部（不依赖 totalLines，使用负数 start_line=-500 倒读）
 ctx.app.scrollViewerToBottom();
 assert.strictEqual(loadCalls.length, 1);
-assert.strictEqual(loadCalls[0].line, 1170);
+assert.strictEqual(loadCalls[0].line, 0);
+assert.strictEqual(loadCalls[0].startLine, -500);
+assert.strictEqual(loadCalls[0].limit, 500);
 
 // 测试当前窗口内时间点命中
 ctx.app.jumpToTimestamp();

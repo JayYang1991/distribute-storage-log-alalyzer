@@ -794,6 +794,22 @@ const app = {
       }
     }
 
+    // 2.2 Ctrl/Cmd + Home / End: 非文本输入态下直达文件顶部 / 文件尾部
+    const navTargetTag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
+    const isNavInputActive = navTargetTag === "input" || navTargetTag === "textarea" || navTargetTag === "select";
+    if ((e.ctrlKey || e.metaKey) && (e.key === "Home" || e.key === "End") && !isNavInputActive) {
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("active") && !this.isArchiveSearchTabActive && !(this.csvState && this.csvState.active)) {
+        e.preventDefault();
+        if (e.key === "Home" && typeof this.scrollViewerToTop === "function") {
+          this.scrollViewerToTop();
+        } else if (e.key === "End" && typeof this.scrollViewerToBottom === "function") {
+          this.scrollViewerToBottom();
+        }
+        return;
+      }
+    }
+
     // 3. Ctrl/Cmd + K 或非输入态下的 '/': 快捷唤醒全局检索
     const targetTag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
     const isInputActive = targetTag === "input" || targetTag === "textarea" || targetTag === "select";
