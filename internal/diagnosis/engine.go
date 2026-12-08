@@ -357,6 +357,13 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 		if issue.Attempts >= 3 {
 			issue.Status, issue.Phase, issue.Error = "blocked", "attempts_exhausted", "执行重试次数已耗尽"
 		}
+		if j.IsSolo() {
+			if issue.Status == "blocked" {
+				syncSoloTurnFail(j, issue.ID, issue.Error, true, now)
+			} else {
+				syncSoloTurnFail(j, issue.ID, "任务执行租约到期，已重新排队等待重试", false, now)
+			}
+		}
 		ReportProblem(j, issue, "run_timed_out", "warning", "执行租约或总时限已到期", now)
 		useFallback(j, issue, now)
 		Event(j, issue.ID, "run.timed_out", issue.Phase)

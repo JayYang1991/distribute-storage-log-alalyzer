@@ -587,6 +587,51 @@
       return String(text || "").replace(/\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b/g, "");
     },
 
+    buildNoRunDiagnosticText(job, issue) {
+      const root = Array.isArray(job?.issues) ? job.issues[0] : null;
+      const rootID = root?.id || "";
+      const agentID = issue?.agent_id || job?.direct_agent_id || "-";
+      const lines = [
+        "================ 平台调度与生命周期诊断 (No Active Run) ================",
+        `Job ID   : ${job?.id || "-"} (Kind: ${job?.kind || "-"})`,
+        `Issue ID : ${issue?.id || "-"} (Kind: ${issue?.kind || "-"}, Agent: ${agentID})`,
+        `当前状态 : Status=${issue?.status || "-"} | Phase=${issue?.phase || "-"} (Root: ${root?.status || "-"}/${root?.phase || "-"})`,
+      ];
+      const errMsg = issue?.error || root?.error || "";
+      if (errMsg) {
+        lines.push(`错误原因 : ${errMsg}`);
+      }
+      const problems = (Array.isArray(job?.problems) ? job.problems : []).filter(p =>
+        (issue?.id && p.issue_id === issue.id) || !p.issue_id || (rootID && p.issue_id === rootID)
+      );
+      if (problems.length > 0) {
+        lines.push("", "--- [调度问题与告警 (Problems)] ---");
+        problems.forEach(p => {
+          const ts = p.at ? new Date(p.at).toLocaleTimeString() : "";
+          lines.push(`[${ts || "-"}] [${p.severity || "warning"}/${p.code || "-"}] ${p.message || ""}`);
+        });
+      }
+      const events = (Array.isArray(job?.events) ? job.events : []).filter(ev =>
+        (issue?.id && ev.issue_id === issue.id) ||
+        !ev.issue_id ||
+        (rootID && ev.issue_id === rootID)
+      );
+      if (events.length > 0) {
+        lines.push("", "--- [近期调度事件时间线 (Events)] ---");
+        events.slice(-25).forEach(ev => {
+          const ts = ev.at ? new Date(ev.at).toLocaleTimeString() : "";
+          lines.push(`[${ts || "-"}] (${ev.type || "-"}) ${ev.detail || ""}`);
+        });
+      }
+      lines.push("", "--- [排查指引] ---");
+      if (issue?.status === "todo" || issue?.phase === "queued") {
+        lines.push("当前轮次已进入调度队列，尚未被宿主机执行器 (agent-cli) 认领。请检查宿主机在线状态、执行器能力审批或上述问题告警。");
+      } else {
+        lines.push("当前节点在执行器启动 Run 实例前已终止或受阻，未产生宿主机终端流；请根据上方错误原因、告警与调度事件定位并重新下发。");
+      }
+      return lines.join("\n");
+    },
+
     applyTerminalFilter(preEl, fullText) {
       if (!preEl) return;
       const cleanText = this.stripAnsiSequences(fullText);
@@ -3799,9 +3844,16 @@
       this.setMultiAgentMessage("");
 
       if (isSolo) {
-        const expertIssue = [...(job.issues || [])].reverse().find(i => i.kind !== "root") || job.issues?.[0];
-        if (expertIssue && (!this.multiAgentDetailID || !job.issues.some(i => i.id === this.multiAgentDetailID && i.kind !== "root"))) {
-          this.multiAgentDetailID = expertIssue.id;
+        const expertIssues = (job.issues || []).filter(i => i.kind !== "root");
+        const latestExpert = expertIssues[expertIssues.length - 1] || job.issues?.[0];
+        if (latestExpert) {
+          const hasCurrentDetail = this.multiAgentDetailID && (job.issues || []).some(i => i.id === this.multiAgentDetailID && i.kind !== "root");
+          if (!hasCurrentDetail || (this._lastSoloJobID === job.id && this._lastSoloLatestIssueID && this._lastSoloLatestIssueID !== latestExpert.id)) {
+            this.multiAgentDetailID = latestExpert.id;
+            this.multiAgentSelectedRunID = null;
+          }
+          this._lastSoloJobID = job.id;
+          this._lastSoloLatestIssueID = latestExpert.id;
         }
         this.multiAgentWorkbenchView = "console";
         if (this.workbenchSubTab === "history" && typeof this.switchWorkbenchSubTab === "function") {
@@ -4725,7 +4777,7 @@
       const evidence = issue.kind === "synthesis" ? (job.evidence || []) : (job.evidence || []).filter(item => item.issue_id === issue.id);
 
       // Versioning to prevent excessive re-renders during polling
-      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${messages.length}:${evidence.length}:${runs.length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentSelectedRunID}:${this.multiAgentInspectorTab}`;
+      const version = `${job.id}:${issue.id}:${issue.memory_revision}:${issue.status}:${issue.phase}:${messages.length}:${evidence.length}:${runs.length}:${(job.problems || []).length}:${(job.events || []).length}:${activeRun?.id}:${activeRun?.status}:${this.multiAgentSelectedRunID}:${this.multiAgentInspectorTab}`;
       if (!force && detail.dataset.version === version) {
         this.updateMultiAgentLiveProgress();
         return;
@@ -4981,8 +5033,44 @@
       } else if (activeTab === "terminal") {
         // === Tab 2: 🖥️ IDE 沉浸式终端控制台 ===
         if (!activeRun) {
+          const diagText = this.buildNoRunDiagnosticText(job, issue);
           const isWaiting = issue.status === "todo" || issue.phase === "queued" || issue.phase === "waiting_members";
-          detail.innerHTML = `<div class="ma-empty">${isWaiting ? "⏳ 阶段已下发就绪，等待 Worker 认领并启动执行环境..." : "暂无活动运行实例 (Run)"}</div>`;
+          const termContainer = document.createElement("div");
+          termContainer.className = "ma-terminal-block";
+          termContainer.style.margin = "0";
+
+          const termBar = document.createElement("div");
+          termBar.className = "ma-terminal-summary";
+          termBar.style.display = "flex";
+          termBar.style.justifyContent = "space-between";
+          termBar.style.alignItems = "center";
+
+          const summaryText = document.createElement("span");
+          summaryText.className = "ma-terminal-summary-text";
+          summaryText.textContent = `${isWaiting ? "⏳ 等待执行器认领" : "⚠️ 调度与生命周期诊断"} · Job: ${job.id} · Issue: ${issue.id} · 阶段: ${issue.phase || issue.status || "-"}`;
+
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn btn-secondary btn-xs";
+          copyBtn.textContent = "📋 复制诊断信息";
+          copyBtn.onclick = async () => {
+            if (typeof this.copyToClipboard === "function") {
+              const ok = await this.copyToClipboard(diagText);
+              if (ok && typeof this.showNotification === "function") {
+                this.showNotification("调度诊断信息已复制到剪贴板", "success");
+              }
+            }
+          };
+          termBar.append(summaryText, copyBtn);
+
+          const pre = document.createElement("pre");
+          pre.className = "ma-agent-terminal";
+          pre.style.maxHeight = "460px";
+          pre.textContent = diagText;
+
+          termContainer.append(termBar, pre);
+          detail.innerHTML = "";
+          detail.append(termContainer);
         } else {
           const termContainer = document.createElement("div");
           termContainer.className = "ma-terminal-block";

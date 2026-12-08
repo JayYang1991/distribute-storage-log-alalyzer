@@ -158,3 +158,97 @@ func indexString(s, sub string) int {
 	}
 	return -1
 }
+
+func TestSoloHistoricalFollowUpEndToEndAndReadSelfHeal(t *testing.T) {
+	s, _ := squadServer(t)
+
+	// 1. Create and finish Turn 1
+	w := diagnosisRequest(s, "POST", "squad-tasks", "admin-token", map[string]any{
+		"kind":            "solo",
+		"title":           "Historical solo follow-up",
+		"description":     "Turn 1 prompt",
+		"direct_agent_id": "worker",
+	})
+	var created model.DiagnosisJob
+	if w.Code != 201 || json.Unmarshal(w.Body.Bytes(), &created) != nil {
+		t.Fatalf("create solo task failed: %d %s", w.Code, w.Body)
+	}
+	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	var task1 diagnosis.Task
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task1) != nil {
+		t.Fatalf("claim turn 1 failed: %d %s", w.Code, w.Body)
+	}
+	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{
+		"job_id":   created.ID,
+		"run_id":   task1.Run.ID,
+		"revision": task1.Issue.MemoryRevision,
+		"result": model.DiagnosisFinding{
+			Summary: "Turn 1 OK",
+			Report:  "Turn 1 report",
+		},
+	})
+	if w.Code != 200 {
+		t.Fatalf("complete turn 1 failed: %d %s", w.Code, w.Body)
+	}
+
+	// 2. Backdate job CreatedAt by 10 hours in store (> default 4h JobTimeout)
+	if err := s.store.UpdateDiagnosis(created.ID, func(j *model.DiagnosisJob) error {
+		old := time.Now().UTC().Add(-10 * time.Hour)
+		j.CreatedAt = old
+		j.Issues[0].StartedAt = old
+		return nil
+	}); err != nil {
+		t.Fatalf("backdate created_at failed: %v", err)
+	}
+
+	// 3. Submit follow-up Turn 2 -> claimDiagnosisLocked runs MaintainQueues -> Turn 2 MUST be claimed and completed!
+	w = diagnosisRequest(s, "POST", "squad-tasks/"+created.ID+"/solo-turn", "admin-token", map[string]any{
+		"message": "Follow-up 10 hours later",
+	})
+	if w.Code != 200 {
+		t.Fatalf("solo-turn 2 failed: %d %s", w.Code, w.Body)
+	}
+	w = diagnosisRequest(s, "POST", "client/claim", "squad-runtime-token", struct{}{})
+	var task2 diagnosis.Task
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &task2) != nil {
+		t.Fatalf("expected historical follow-up turn 2 to be claimed without timing out on CreatedAt, got code=%d body=%s", w.Code, w.Body.String())
+	}
+	if task2.SoloTurn != 2 {
+		t.Fatalf("expected SoloTurn=2 claimed, got %d", task2.SoloTurn)
+	}
+	w = diagnosisRequest(s, "POST", "client/complete", "squad-runtime-token", map[string]any{
+		"job_id":   created.ID,
+		"run_id":   task2.Run.ID,
+		"revision": task2.Issue.MemoryRevision,
+		"result": model.DiagnosisFinding{
+			Summary: "Turn 2 OK",
+			Report:  "Historical follow-up succeeded",
+		},
+	})
+	if w.Code != 200 {
+		t.Fatalf("complete turn 2 failed: %d %s", w.Code, w.Body)
+	}
+
+	// 4. Verify GET /api/diagnosis/jobs/{id} self-heals legacy corrupted queued turn state on read
+	if err := s.store.UpdateDiagnosis(created.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "failed"
+		j.Issues[0].Error = "模拟历史遗留超时错误"
+		j.SoloTurns = append(j.SoloTurns, model.SoloTurn{
+			Turn:   3,
+			Author: "admin",
+			Prompt: "stuck queued turn",
+			Status: "queued",
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("corrupt stored job failed: %v", err)
+	}
+	w = diagnosisRequest(s, "GET", "jobs/"+created.ID, "admin-token", nil)
+	var fetched model.DiagnosisJob
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &fetched) != nil {
+		t.Fatalf("GET job failed: %d %s", w.Code, w.Body)
+	}
+	if len(fetched.SoloTurns) != 3 || fetched.SoloTurns[2].Status != "failed" || !stringsContains(fetched.SoloTurns[2].Error, "模拟历史遗留超时错误") {
+		t.Fatalf("expected GET job to self-heal stuck turn status & error, got %+v", fetched.SoloTurns)
+	}
+}

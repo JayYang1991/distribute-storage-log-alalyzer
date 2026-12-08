@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -259,6 +260,281 @@ func syncSoloTurnCancel(j *model.DiagnosisJob, now time.Time) {
 	}
 }
 
+// ReconcileSoloState repairs solo turn statuses and errors against issue/root states
+// so interrupted, timed-out, or legacy corrupted jobs never stay stuck in queued/running.
+func ReconcileSoloState(j *model.DiagnosisJob) bool {
+	if j == nil || !j.IsSolo() {
+		return false
+	}
+	beforeTurns := len(j.SoloTurns)
+	ensureSoloTurns(j)
+	changed := len(j.SoloTurns) != beforeTurns
+
+	var root *model.DiagnosisIssue
+	if len(j.Issues) > 0 {
+		root = &j.Issues[0]
+	}
+
+	findLastRun := func(issueID string) *model.DiagnosisRun {
+		for rIdx := len(j.Runs) - 1; rIdx >= 0; rIdx-- {
+			if j.Runs[rIdx].IssueID == issueID {
+				return &j.Runs[rIdx]
+			}
+		}
+		return nil
+	}
+
+	for idx := range j.SoloTurns {
+		turn := &j.SoloTurns[idx]
+		iss := Issue(j, turn.IssueID)
+		lastRun := findLastRun(turn.IssueID)
+
+		if iss != nil && iss.Result != nil {
+			if strings.TrimSpace(turn.Summary) == "" && strings.TrimSpace(iss.Result.Summary) != "" {
+				turn.Summary = iss.Result.Summary
+				changed = true
+			}
+			if strings.TrimSpace(turn.Report) == "" && strings.TrimSpace(iss.Result.Report) != "" {
+				turn.Report = iss.Result.Report
+				changed = true
+			}
+		}
+		if lastRun != nil {
+			if turn.RunID == "" && lastRun.ID != "" {
+				turn.RunID = lastRun.ID
+				changed = true
+			}
+			if turn.CompletedAt.IsZero() && !lastRun.CompletedAt.IsZero() {
+				turn.CompletedAt = lastRun.CompletedAt
+				changed = true
+			}
+		}
+
+		if turn.Status == "queued" || turn.Status == "running" {
+			if iss != nil && (iss.Status == "done" || iss.Status == "failed" || iss.Status == "blocked" || iss.Status == "cancelled") {
+				nextStatus := soloTurnStatusFromIssue(iss.Status)
+				if turn.Status != nextStatus {
+					turn.Status = nextStatus
+					changed = true
+				}
+				if (nextStatus == "failed" || nextStatus == "cancelled") && strings.TrimSpace(turn.Error) == "" {
+					errMsg := strings.TrimSpace(iss.Error)
+					if errMsg == "" && root != nil {
+						errMsg = strings.TrimSpace(root.Error)
+					}
+					if errMsg == "" {
+						if iss.Phase == "job_timeout" || iss.Phase == "turn_timeout" {
+							errMsg = "本轮任务执行超时已终止"
+						} else {
+							errMsg = "本轮任务已被系统终止"
+						}
+					}
+					turn.Error = errMsg
+					changed = true
+				}
+				if turn.CompletedAt.IsZero() && !j.UpdatedAt.IsZero() {
+					turn.CompletedAt = j.UpdatedAt
+					changed = true
+				}
+			} else if root != nil && (root.Status == "failed" || root.Status == "blocked" || root.Status == "cancelled" || root.Status == "done") {
+				nextStatus := "failed"
+				switch root.Status {
+				case "cancelled":
+					nextStatus = "cancelled"
+				case "done":
+					nextStatus = "done"
+				}
+				if turn.Status != nextStatus {
+					turn.Status = nextStatus
+					changed = true
+				}
+				errMsg := ""
+				if iss != nil {
+					errMsg = strings.TrimSpace(iss.Error)
+				}
+				if errMsg == "" {
+					errMsg = strings.TrimSpace(root.Error)
+				}
+				if errMsg == "" && (nextStatus == "failed" || nextStatus == "cancelled") {
+					errMsg = "任务已终止，请查看调度诊断明细"
+				}
+				if (nextStatus == "failed" || nextStatus == "cancelled") && strings.TrimSpace(turn.Error) == "" && errMsg != "" {
+					turn.Error = errMsg
+					changed = true
+				}
+				if turn.CompletedAt.IsZero() && !j.UpdatedAt.IsZero() {
+					turn.CompletedAt = j.UpdatedAt
+					changed = true
+				}
+				if iss != nil && (iss.Status == "todo" || iss.Status == "in_progress") && nextStatus != "done" {
+					iss.Status = nextStatus
+					if iss.Error == "" {
+						iss.Error = errMsg
+					}
+					changed = true
+				}
+			}
+			continue
+		}
+
+		if iss != nil && iss.Status == "done" && turn.Status != "done" {
+			turn.Status = "done"
+			changed = true
+		}
+	}
+	return changed
+}
+
+// MaintainSoloQueues manages queueing, per-turn timeout, and failure propagation for solo expert tasks.
+// Unlike single-shot diagnosis jobs, solo sessions span arbitrary lifetimes and timeout per active turn.
+func MaintainSoloQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	if j == nil || !j.IsSolo() {
+		return false
+	}
+	changed := ReconcileSoloState(j)
+	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+		return changed
+	}
+
+	turnTimeout := j.Config.GetJobTimeout()
+	for n := range j.Issues {
+		i := &j.Issues[n]
+		if i.Kind == "root" {
+			continue
+		}
+		if i.Status == "todo" || i.Status == "in_progress" {
+			turn := findSoloTurnByIssue(j, i.ID)
+			turnStart := i.StartedAt
+			if turnStart.IsZero() {
+				turnStart = i.QueuedAt
+			}
+			if turnStart.IsZero() && turn != nil {
+				turnStart = turn.CreatedAt
+			}
+			if turnStart.IsZero() {
+				turnStart = j.UpdatedAt
+			}
+			if turnStart.IsZero() {
+				turnStart = now
+			}
+			if now.Sub(turnStart) >= turnTimeout {
+				turnNo := i.SoloTurn
+				if turnNo <= 0 {
+					turnNo = 1
+				}
+				timeoutMsg := fmt.Sprintf("独立专家第 %d 轮执行超过单轮最大时限 (%v，已耗时 %v)", turnNo, turnTimeout, now.Sub(turnStart).Round(time.Second))
+				i.Status = "failed"
+				i.Phase = "turn_timeout"
+				i.Error = timeoutMsg
+				for rIdx := range j.Runs {
+					if j.Runs[rIdx].IssueID == i.ID && j.Runs[rIdx].Status == "running" {
+						j.Runs[rIdx].Status = "cancelled"
+						j.Runs[rIdx].CompletedAt = now
+						if j.Runs[rIdx].Output != "" && !strings.HasSuffix(j.Runs[rIdx].Output, "\n") {
+							j.Runs[rIdx].Output += "\n"
+						}
+						j.Runs[rIdx].Output += console.TimestampText("[TIMEOUT] "+timeoutMsg+"\n", now, true)
+					}
+				}
+				syncSoloTurnFail(j, i.ID, timeoutMsg, true, now)
+				j.Issues[0].Phase = "turn_timeout"
+				ReportProblem(j, i, "solo_turn_timeout", "error", timeoutMsg, now)
+				Event(j, i.ID, "solo.turn_timeout", timeoutMsg)
+				return true
+			}
+
+			if i.Status == "todo" && Ready(j, i) {
+				if i.QueuedAt.IsZero() {
+					i.QueuedAt = now
+					changed = true
+				}
+				if isAgentBusyInJob(j, i, now) {
+					if now.Sub(i.QueuedAt) > 30*time.Second {
+						i.QueuedAt = now
+						changed = true
+					}
+					continue
+				}
+				reason := ""
+				if unavailable != nil {
+					reason = unavailable(Agent(j, i.AgentID))
+				}
+				if reason != "" {
+					prevProbCount := len(j.Problems)
+					ReportProblem(j, i, "solo_runtime_unavailable", "warning", "等待执行环境就绪："+reason, now)
+					if len(j.Problems) > prevProbCount {
+						changed = true
+					}
+				}
+				timeout := QueueTimeout(j.Config)
+				if reason != "" && timeout > 30*time.Second {
+					timeout = 30 * time.Second
+				}
+				if now.Sub(i.QueuedAt) < timeout {
+					continue
+				}
+				detail := reason
+				if detail == "" {
+					detail = "执行环境繁忙或未领取任务（请检查宿主机 agent-cli 是否在线、并发配额或审批状态）"
+				}
+				fullReason := fmt.Sprintf("排队超过 %v：%s", timeout, detail)
+				i.Status = "failed"
+				i.Phase = "queue_timeout"
+				i.Error = fullReason
+				syncSoloTurnFail(j, i.ID, fullReason, true, now)
+				j.Issues[0].Phase = "queue_timeout"
+				ReportProblem(j, i, "queue_timeout", "error", fullReason, now)
+				Event(j, i.ID, "solo.queue_timeout", fullReason)
+				changed = true
+			}
+		} else if i.Status == "blocked" {
+			errMsg := strings.TrimSpace(i.Error)
+			if errMsg == "" {
+				errMsg = "独立专家执行失败，请查看控制台与事件明细"
+			}
+			i.Status = "failed"
+			if i.Phase == "" {
+				i.Phase = "execution_failed"
+			}
+			i.Error = errMsg
+			syncSoloTurnFail(j, i.ID, errMsg, true, now)
+			ReportProblem(j, i, "solo_execution_failed", "error", errMsg, now)
+			changed = true
+		}
+	}
+
+	if j.Issues[0].Status == "in_progress" {
+		hasNonRoot := false
+		hasActive := false
+		for n := range j.Issues {
+			iss := &j.Issues[n]
+			if iss.Kind == "root" {
+				continue
+			}
+			hasNonRoot = true
+			if iss.Status == "todo" || iss.Status == "in_progress" {
+				hasActive = true
+				break
+			}
+		}
+		if hasNonRoot && !hasActive {
+			ReconcileSoloState(j)
+			if len(j.SoloTurns) > 0 && j.SoloTurns[len(j.SoloTurns)-1].Status == "done" {
+				j.Issues[0].Status = "done"
+				j.Issues[0].Phase = "delivered"
+				j.Issues[0].Error = ""
+			} else {
+				j.Issues[0].Status = "blocked"
+				j.Issues[0].Phase = "solo_stalled"
+				j.Issues[0].Error = "独立专家当前轮次已结束但任务状态未收口，已自动停止等待，可直接重新发送追问"
+				Event(j, j.Issues[0].ID, "solo.stalled", j.Issues[0].Error)
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
 // MakeSoloTask prepares a lightweight execution Task for a standalone expert job.
 func MakeSoloTask(j *model.DiagnosisJob, _ model.DiagnosisRun, t Task) Task {
 	t.Kind = "solo"
@@ -476,6 +752,7 @@ func SendSoloTurn(j *model.DiagnosisJob, message string, now time.Time, actor st
 		return nil, errors.New("仅独立专家任务支持该操作")
 	}
 	ensureSoloTurns(j)
+	ReconcileSoloState(j)
 	root := &j.Issues[0]
 	if root.Status == "in_progress" {
 		return nil, ErrConflict

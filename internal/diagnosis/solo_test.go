@@ -344,3 +344,160 @@ func TestSoloMultiTurnLifecycleAndPrompt(t *testing.T) {
 		t.Fatalf("expected fresh job root and turn 1 cancelled, got root=%q turn=%q", jobFresh.Issues[0].Status, jobFresh.SoloTurns[0].Status)
 	}
 }
+
+func TestSoloHistoricalFollowUpDoesNotTimeoutOnCreatedAt(t *testing.T) {
+	cfg := soloTestConfig()
+	now := time.Now().UTC()
+
+	job, err := NewSoloJob("alice", "历史会话续问测试", "首轮检查", "outsider", "", cfg)
+	if err != nil {
+		t.Fatalf("NewSoloJob failed: %v", err)
+	}
+	// Backdate job creation well past default 4h JobTimeout
+	oldTime := now.Add(-12 * time.Hour)
+	job.CreatedAt = oldTime
+	job.Issues[0].StartedAt = oldTime
+	job.Issues[1].QueuedAt = oldTime
+	job.SoloTurns[0].CreatedAt = oldTime
+
+	run1, err := Claim(job, "builtin", oldTime.Add(time.Second))
+	if err != nil || run1 == nil {
+		t.Fatalf("Claim turn 1 failed: %v", err)
+	}
+	if err := Complete(job, run1.ID, "builtin", model.DiagnosisFinding{
+		Summary: "第1轮结论",
+		Report:  "第1轮已完成",
+	}, 0, oldTime.Add(5*time.Second)); err != nil {
+		t.Fatalf("Complete turn 1 failed: %v", err)
+	}
+
+	// Follow-up appended 12 hours later must NOT be killed by MaintainQueues on CreatedAt
+	turn2, err := SendSoloTurn(job, "12小时后追加提问", now, "alice", false)
+	if err != nil {
+		t.Fatalf("SendSoloTurn failed: %v", err)
+	}
+	if MaintainQueues(job, now.Add(2*time.Second), func(model.DiagnosisAgent) string { return "" }) {
+		t.Fatalf("expected historical follow-up not to trigger queue mutation before timeout, root=%+v turn=%+v", job.Issues[0], job.SoloTurns[1])
+	}
+	if job.Issues[0].Status != "in_progress" || job.SoloTurns[1].Status != "queued" || turn2.Turn != 2 {
+		t.Fatalf("expected follow-up to stay in_progress/queued, got root=%q turn2=%+v", job.Issues[0].Status, job.SoloTurns[1])
+	}
+
+	run2, err := Claim(job, "builtin", now.Add(3*time.Second))
+	if err != nil || run2 == nil {
+		t.Fatalf("Claim turn 2 failed: %v", err)
+	}
+	if err := Complete(job, run2.ID, "builtin", model.DiagnosisFinding{
+		Summary: "第2轮结论",
+		Report:  "12小时后追问已正常回复",
+	}, 0, now.Add(5*time.Second)); err != nil {
+		t.Fatalf("Complete turn 2 failed: %v", err)
+	}
+
+	// Verify per-turn timeout applies cleanly to Turn 3 if Turn 3 itself runs longer than GetJobTimeout()
+	if _, err := SendSoloTurn(job, "测试单轮超时", now.Add(10*time.Second), "alice", false); err != nil {
+		t.Fatalf("SendSoloTurn turn 3 failed: %v", err)
+	}
+	run3, err := Claim(job, "builtin", now.Add(11*time.Second))
+	if err != nil || run3 == nil {
+		t.Fatalf("Claim turn 3 failed: %v", err)
+	}
+	turnTimeoutAt := now.Add(11*time.Second + job.Config.GetJobTimeout() + time.Minute)
+	if !MaintainQueues(job, turnTimeoutAt, func(model.DiagnosisAgent) string { return "" }) {
+		t.Fatal("expected MaintainQueues to time out active turn 3 when per-turn timeout exceeded")
+	}
+	if job.SoloTurns[2].Status != "failed" || !strings.Contains(job.SoloTurns[2].Error, "单轮最大时限") {
+		t.Fatalf("expected turn 3 synced failed with per-turn timeout error, got %+v", job.SoloTurns[2])
+	}
+	if job.Issues[0].Status != "blocked" || job.Issues[3].Status != "failed" || job.Runs[2].Status != "cancelled" {
+		t.Fatalf("expected blocked root / failed issue / cancelled run, got root=%q iss=%q run=%q", job.Issues[0].Status, job.Issues[3].Status, job.Runs[2].Status)
+	}
+	if len(job.Problems) == 0 || job.Problems[len(job.Problems)-1].Code != "solo_turn_timeout" {
+		t.Fatalf("expected solo_turn_timeout problem recorded, got %+v", job.Problems)
+	}
+}
+
+func TestSoloQueueTimeoutAndReapSyncSoloTurn(t *testing.T) {
+	cfg := soloTestConfig()
+	now := time.Now().UTC()
+
+	job, err := NewSoloJob("alice", "排队超时与重试同步测试", "question 1", "outsider", "", cfg)
+	if err != nil {
+		t.Fatalf("NewSoloJob failed: %v", err)
+	}
+	//Unavailable runtime immediately records warning problem at T+1s without failing yet
+	if !MaintainQueues(job, now.Add(time.Second), func(model.DiagnosisAgent) string { return "宿主机客户端离线" }) {
+		t.Fatal("expected immediate solo_runtime_unavailable warning recorded")
+	}
+	if len(job.Problems) == 0 || job.Problems[len(job.Problems)-1].Code != "solo_runtime_unavailable" {
+		t.Fatalf("expected solo_runtime_unavailable problem, got %+v", job.Problems)
+	}
+	if job.SoloTurns[0].Status != "queued" || job.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected job still queued at T+1s, got root=%q turn=%q", job.Issues[0].Status, job.SoloTurns[0].Status)
+	}
+
+	// After 30s unavailable, queue timeout fails Turn 1 and syncs SoloTurn (never leaving turn stuck in queued)
+	if !MaintainQueues(job, now.Add(35*time.Second), func(model.DiagnosisAgent) string { return "宿主机客户端离线" }) {
+		t.Fatal("expected MaintainQueues to fail solo turn on queue timeout")
+	}
+	if job.SoloTurns[0].Status != "failed" || !strings.Contains(job.SoloTurns[0].Error, "宿主机客户端离线") {
+		t.Fatalf("expected SoloTurn failed with offline reason, got %+v", job.SoloTurns[0])
+	}
+	if job.Issues[0].Status != "blocked" || job.Issues[1].Status != "failed" {
+		t.Fatalf("expected root=blocked and expert=failed, got root=%q expert=%q", job.Issues[0].Status, job.Issues[1].Status)
+	}
+
+	// Reap after 3 attempts also syncs SoloTurn to failed
+	jobReap, err := NewSoloJob("alice", "租约重试耗尽同步", "q", "outsider", "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for attempt := 0; attempt < 3; attempt++ {
+		r, claimErr := Claim(jobReap, "builtin", now.Add(time.Duration(attempt)*time.Minute))
+		if claimErr != nil || r == nil {
+			t.Fatalf("claim attempt %d failed: %v", attempt+1, claimErr)
+		}
+		Reap(jobReap, r.LeaseUntil.Add(time.Second))
+	}
+	if jobReap.Issues[1].Status != "blocked" || jobReap.SoloTurns[0].Status != "failed" || !strings.Contains(jobReap.SoloTurns[0].Error, "重试次数已耗尽") {
+		t.Fatalf("expected 3rd Reap to mark SoloTurn failed, got iss=%+v turn=%+v", jobReap.Issues[1], jobReap.SoloTurns[0])
+	}
+}
+
+func TestReconcileSoloStateHealsCorruptedHistoricalJob(t *testing.T) {
+	cfg := soloTestConfig()
+	now := time.Now().UTC()
+	job, err := NewSoloJob("alice", "历史损坏状态自愈", "first q", "outsider", "", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run1, _ := Claim(job, "builtin", now.Add(-6*time.Hour))
+	_ = Complete(job, run1.ID, "builtin", model.DiagnosisFinding{Summary: "首轮完成", Report: "首轮正文"}, 0, now.Add(-6*time.Hour+time.Second))
+
+	if _, err := SendSoloTurn(job, "追问导致旧版超时", now, "alice", false); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate the exact legacy corruption bug: root failed with timeout, issue cancelled, turn stuck queued
+	job.Issues[0].Status = "failed"
+	job.Issues[0].Phase = "timeout"
+	job.Issues[0].Error = "诊断任务执行超过最大总时限 (4h0m0s)，已超时终止"
+	job.Issues[2].Status = "cancelled"
+	job.Issues[2].Phase = "job_timeout"
+	job.UpdatedAt = now.Add(time.Second)
+
+	if !ReconcileSoloState(job) {
+		t.Fatal("expected ReconcileSoloState to report changes")
+	}
+	if job.SoloTurns[1].Status != "cancelled" || !strings.Contains(job.SoloTurns[1].Error, "已超时终止") {
+		t.Fatalf("expected turn 2 reconciled to cancelled with root error, got %+v", job.SoloTurns[1])
+	}
+
+	// User can subsequently append Turn 3 cleanly
+	turn3, err := SendSoloTurn(job, "继续分析", now.Add(2*time.Second), "alice", false)
+	if err != nil {
+		t.Fatalf("SendSoloTurn after self-heal failed: %v", err)
+	}
+	if turn3.Turn != 3 || job.Issues[0].Status != "in_progress" {
+		t.Fatalf("expected turn 3 queued and root active, got turn=%+v root=%q", turn3, job.Issues[0].Status)
+	}
+}

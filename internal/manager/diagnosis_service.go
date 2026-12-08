@@ -102,8 +102,12 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			}
 			continue
 		}
+		curJob := jobs[idx]
 		unavailable := func(agent model.DiagnosisAgent) string {
-			return diagnosis.RuntimeUnavailableForConfig(j.Config, agent, runtimes, now)
+			if _, ownerErr := s.diagnosisOwner(&curJob); ownerErr != nil {
+				return "任务权限或关联归档校验未通过：" + ownerErr.Error()
+			}
+			return diagnosis.RuntimeUnavailableForConfig(curJob.Config, agent, runtimes, now)
 		}
 		if expired {
 			diagnosis.Reap(j, now)
@@ -407,6 +411,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 	baseInstructions := task.Agent.Instructions
 	if task.ValidateResult == nil {
 		task.ValidateResult = func(res model.DiagnosisFinding) error {
+			if j != nil && j.IsSolo() {
+				return diagnosis.ValidateSoloFinding(&res)
+			}
 			if j != nil && j.Kind == "squad" {
 				return diagnosis.ValidateSquadFinding(j, &task.Issue, res)
 			}

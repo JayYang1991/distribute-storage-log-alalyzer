@@ -91,6 +91,7 @@ function createHarness() {
     'ma-subtab-btn-active', 'ma-subtab-btn-history', 'ma-subpane-active', 'ma-subpane-history',
     'ma-final-diagnosis-panel', 'ma-final-diagnosis-body', 'ma-final-verdict-badge',
     'ma-history-button', 'diag-modal-title', 'diag-tab-btn-multi-agent',
+    'ma-detail', 'ma-selected-issue-title', 'ma-selected-issue-badges',
     'ma-squad-drawer-triggers', 'ma-squad-unified-composer', 'btn-toggle-report-mode'
   ].forEach(id => getEl(id));
 
@@ -334,6 +335,58 @@ async function run() {
   assert.equal(getEl('ma-workbench-view-switcher').hidden, false, 'view switcher must be restored for squad workbench');
   assert.equal(getEl('btn-ma-view-report').hidden, false);
   assert.equal(getEl('ma-wb-solo-chat-panel').hidden, true);
+
+  // 8. Reconcile corrupted historical solo job where solo_turns[1].status stayed "queued" while root failed/cancelled without Run
+  const corruptedSoloJob = {
+    id: 'job-corrupted-1',
+    kind: 'solo',
+    symptom: '历史会话追问异常',
+    direct_agent_id: 'agent-storage',
+    owner: 'alice',
+    status: 'failed',
+    issues: [
+      { id: 'iss-root', kind: 'root', status: 'failed', phase: 'timeout', error: '诊断任务执行超过最大总时限 (4h0m0s)，已超时终止' },
+      { id: 'iss-1', kind: 'solo_expert', agent_id: 'agent-storage', status: 'done', solo_turn: 1 },
+      { id: 'iss-2', kind: 'solo_expert', agent_id: 'agent-storage', status: 'cancelled', phase: 'job_timeout', solo_turn: 2 }
+    ],
+    runs: [
+      { id: 'run-1', issue_id: 'iss-1', status: 'succeeded', output: 'turn 1 trace' }
+    ],
+    problems: [
+      { id: 'prob-1', issue_id: 'iss-2', code: 'solo_runtime_unavailable', severity: 'warning', message: '等待执行环境就绪：宿主机客户端离线', at: '2026-12-08T06:00:00Z' }
+    ],
+    events: [
+      { type: 'job.timeout', issue_id: 'iss-root', detail: '诊断任务执行超过最大总时限 (4h0m0s)，已超时终止', at: '2026-12-08T06:00:05Z' }
+    ],
+    solo_turns: [
+      { turn: 1, issue_id: 'iss-1', run_id: 'run-1', author: 'alice', prompt: '首问', report: '首轮结果', status: 'done' },
+      { turn: 2, issue_id: 'iss-2', author: 'alice', prompt: '历史会话追问', status: 'queued' }
+    ]
+  };
+
+  const reconciledTurns = app.getSoloConversationTurns(corruptedSoloJob);
+  assert.equal(reconciledTurns[1].status, 'cancelled', 'stale queued turn must reconcile to cancelled when issue cancelled');
+  assert.match(reconciledTurns[1].error, /超时终止/, 'reconciled turn must inherit root timeout error');
+  assert.equal(app.isSoloTurnRunning(corruptedSoloJob), false, 'reconciled job must NOT be treated as still running');
+
+  app.renderSquadTask(corruptedSoloJob);
+  assert.equal(getEl('ma-solo-send-btn').disabled, false, 'send button must NOT be stuck disabled on reconciled job');
+  const corruptedHtml = getEl('ma-solo-chat-thread').innerHTML;
+  assert.doesNotMatch(corruptedHtml, /正在等待宿主机执行器实时日志回传/, 'cancelled/failed turn without Run must NOT show waiting for host trace');
+  assert.match(corruptedHtml, /solo_runtime_unavailable|宿主机客户端离线/, 'trace drawer must surface scheduling problems');
+  assert.match(corruptedHtml, /超时终止/, 'trace drawer and card must surface failure reason');
+
+  // 9. Live Console renders scheduling/lifecycle diagnostics when activeRun is absent (!activeRun)
+  app.multiAgentJob = corruptedSoloJob;
+  app.multiAgentDetailID = 'iss-2';
+  app.multiAgentInspectorTab = 'terminal';
+  app.renderMultiAgentDetail(true);
+  const detailChildren = getEl('ma-detail').children;
+  assert.ok(detailChildren.length > 0, 'terminal tab without Run must render diagnostic terminal block');
+  const diagText = JSON.stringify(detailChildren[0]);
+  assert.match(diagText, /平台调度与生命周期诊断/, 'no-run terminal block must show diagnostic header');
+  assert.match(diagText, /宿主机客户端离线/, 'no-run terminal block must include scheduling problems');
+  assert.match(diagText, /job\.timeout/, 'no-run terminal block must include lifecycle events');
 
   console.log('✔ Multi-turn standalone solo UI regression tests passed');
 }

@@ -79,7 +79,7 @@ func ReportProblem(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, severit
 }
 
 func routeCandidates(j *model.DiagnosisJob, i *model.DiagnosisIssue) []string {
-	if j.Kind == "squad" {
+	if j.Kind == "squad" || j.IsSolo() {
 		return []string{i.AgentID}
 	}
 	candidates := []string{}
@@ -212,6 +212,9 @@ func applySchedulingGaps(j *model.DiagnosisJob, f *model.DiagnosisFinding) {
 // MaintainQueues runs even when no remote client polls and builtin slots are
 // busy. A waiting dependency does not spend the downstream issue's queue time.
 func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	if j.IsSolo() {
+		return MaintainSoloQueues(j, now, unavailable)
+	}
 	if j.Kind == "squad" {
 		return MaintainSquadQueues(j, now, unavailable)
 	}

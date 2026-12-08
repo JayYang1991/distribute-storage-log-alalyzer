@@ -3093,6 +3093,11 @@
     getSoloConversationTurns(job) {
       if (!job) return [];
       const runs = Array.isArray(job.runs) ? job.runs : [];
+      const issues = Array.isArray(job.issues) ? job.issues : [];
+      const root = issues[0] || null;
+      const issueByID = new Map();
+      issues.forEach(i => { if (i && i.id) issueByID.set(i.id, i); });
+      const termStatusMap = { done: "done", failed: "failed", blocked: "failed", cancelled: "cancelled" };
       const findRunForTurn = (issueID, runID) => {
         if (runID) {
           const exact = runs.find(r => r.id === runID);
@@ -3103,37 +3108,62 @@
         return matched.length > 0 ? matched[matched.length - 1] : null;
       };
       if (Array.isArray(job.solo_turns) && job.solo_turns.length > 0) {
-        return job.solo_turns.map((turn, idx) => ({
-          turn: turn.turn || idx + 1,
-          session_gen: turn.session_gen || 0,
-          issue_id: turn.issue_id || "",
-          run_id: turn.run_id || "",
-          author: turn.author || job.owner || "user",
-          prompt: turn.prompt || "",
-          summary: turn.summary || "",
-          report: turn.report || "",
-          status: turn.status || "done",
-          error: turn.error || "",
-          session_reset: Boolean(turn.session_reset),
-          created_at: turn.created_at || "",
-          completed_at: turn.completed_at || "",
-          run: findRunForTurn(turn.issue_id, turn.run_id),
-        }));
+        return job.solo_turns.map((turn, idx) => {
+          const issue = issueByID.get(turn.issue_id) || null;
+          let status = turn.status || "done";
+          let error = turn.error || "";
+          if (status === "queued" || status === "running") {
+            if (issue && termStatusMap[issue.status]) {
+              status = termStatusMap[issue.status];
+              if (!error && (status === "failed" || status === "cancelled")) {
+                error = issue.error || root?.error || ((issue.phase === "job_timeout" || issue.phase === "turn_timeout") ? "本轮任务执行超时已终止" : "本轮任务已被系统终止");
+              }
+            } else if (root && termStatusMap[root.status]) {
+              status = termStatusMap[root.status];
+              if (!error && (status === "failed" || status === "cancelled")) {
+                error = issue?.error || root.error || "任务已终止，请查看调度诊断明细";
+              }
+            }
+          }
+          const summary = turn.summary || issue?.result?.summary || "";
+          const report = turn.report || issue?.result?.report || "";
+          return {
+            turn: turn.turn || idx + 1,
+            session_gen: turn.session_gen || 0,
+            issue_id: turn.issue_id || "",
+            issue_status: issue?.status || "",
+            issue_phase: issue?.phase || "",
+            agent_id: issue?.agent_id || job.direct_agent_id || "",
+            run_id: turn.run_id || "",
+            author: turn.author || job.owner || "user",
+            prompt: turn.prompt || "",
+            summary,
+            report,
+            status,
+            error,
+            session_reset: Boolean(turn.session_reset),
+            created_at: turn.created_at || "",
+            completed_at: turn.completed_at || "",
+            run: findRunForTurn(turn.issue_id, turn.run_id),
+          };
+        });
       }
-      const nonRoot = (job.issues || []).filter(i => i.kind !== "root");
+      const nonRoot = issues.filter(i => i.kind !== "root");
       if (nonRoot.length === 0) {
-        const root = job.issues?.[0];
         if (!root) return [];
         return [{
           turn: 1,
           session_gen: job.solo_session_gen || 0,
           issue_id: root.id || "",
+          issue_status: root.status || "",
+          issue_phase: root.phase || "",
+          agent_id: root.agent_id || job.direct_agent_id || "",
           run_id: "",
           author: job.owner || "user",
           prompt: job.task_description || job.symptom || job.title || "",
           summary: root.result?.summary || "",
           report: root.result?.report || "",
-          status: root.status === "todo" ? "queued" : (root.status === "in_progress" ? "running" : (root.status || "done")),
+          status: root.status === "todo" ? "queued" : (root.status === "in_progress" ? "running" : (termStatusMap[root.status] || root.status || "done")),
           error: root.error || "",
           session_reset: false,
           created_at: job.created_at || "",
@@ -3144,23 +3174,67 @@
       return nonRoot.map((iss, idx) => {
         const stMap = { todo: "queued", in_progress: "running", done: "done", blocked: "failed", failed: "failed", cancelled: "cancelled" };
         const run = findRunForTurn(iss.id, "");
+        const mappedStatus = stMap[iss.status] || iss.status || "done";
+        const mappedErr = iss.error || ((mappedStatus === "failed" || mappedStatus === "cancelled") ? (root?.error || "") : "");
         return {
           turn: iss.solo_turn || idx + 1,
           session_gen: iss.solo_session_gen || 0,
           issue_id: iss.id || "",
+          issue_status: iss.status || "",
+          issue_phase: iss.phase || "",
+          agent_id: iss.agent_id || job.direct_agent_id || "",
           run_id: run?.id || "",
           author: job.owner || "user",
           prompt: iss.question || job.task_description || iss.title || "",
           summary: iss.result?.summary || "",
           report: iss.result?.report || "",
-          status: stMap[iss.status] || iss.status || "done",
-          error: iss.error || "",
+          status: mappedStatus,
+          error: mappedErr,
           session_reset: false,
           created_at: iss.queued_at || iss.started_at || job.created_at || "",
           completed_at: run?.completed_at || "",
           run,
         };
       });
+    },
+
+    buildSoloTurnDiagnosticTrace(job, turn, isLatestTurn = false) {
+      const root = Array.isArray(job?.issues) ? job.issues[0] : null;
+      const rootID = root?.id || "";
+      const problems = Array.isArray(job?.problems) ? job.problems : [];
+      const events = Array.isArray(job?.events) ? job.events : [];
+
+      const matchedProblems = problems.filter(p =>
+        (turn.issue_id && p.issue_id === turn.issue_id) ||
+        (isLatestTurn && (!p.issue_id || (rootID && p.issue_id === rootID)))
+      );
+      const matchedEvents = events.filter(ev => {
+        if (turn.issue_id && ev.issue_id === turn.issue_id) return true;
+        if (isLatestTurn && (!ev.issue_id || (rootID && ev.issue_id === rootID))) {
+          return /^(job\.timeout|job\.failed|solo\.(turn_timeout|queue_timeout|stalled|blocked)|problem\.reported|run\.)/.test(ev.type || "");
+        }
+        return false;
+      });
+
+      const lines = [
+        `[调度状态] Job=${job?.id || "-"} | Issue=${turn.issue_id || "-"} | Turn=#${turn.turn} | Status=${turn.status || "-"} | Phase=${turn.issue_phase || root?.phase || "-"} | Agent=${turn.agent_id || job?.direct_agent_id || "-"}`
+      ];
+      matchedProblems.forEach(p => {
+        const ts = this.formatSoloTime(p.at);
+        lines.push(`[问题告警${ts ? " " + ts : ""}] (${p.severity || "warning"}/${p.code || "-"}) ${p.message || ""}`);
+      });
+      matchedEvents.slice(-20).forEach(ev => {
+        const ts = this.formatSoloTime(ev.at);
+        lines.push(`[调度事件${ts ? " " + ts : ""}] (${ev.type || "-"}) ${ev.detail || ""}`);
+      });
+      if (turn.error) {
+        lines.push(`[失败/中止原因] ${turn.error}`);
+      } else if (isLatestTurn && root?.error && (turn.status === "failed" || turn.status === "cancelled")) {
+        lines.push(`[失败/中止原因] ${root.error}`);
+      }
+      const matchedCount = matchedProblems.length + matchedEvents.length;
+      const hasSignals = Boolean(matchedCount > 0 || turn.error || turn.status === "failed" || turn.status === "cancelled");
+      return { hasSignals, matchedCount, text: lines.join("\n") };
     },
 
     isSoloTurnRunning(job) {
@@ -3213,13 +3287,26 @@
 
         const traceKey = `${prefix}:${job.id}:${turn.turn}:${turn.issue_id}`;
         const isActive = ["queued", "running"].includes(turn.status);
-        const traceOpen = Object.prototype.hasOwnProperty.call(openMap, traceKey) ? Boolean(openMap[traceKey]) : isActive;
+        const traceOpen = Object.prototype.hasOwnProperty.call(openMap, traceKey) ? Boolean(openMap[traceKey]) : (isActive || turn.status === "failed");
         const cleanOutput = typeof this.stripAnsiSequences === "function"
           ? this.stripAnsiSequences(turn.run?.output || "")
           : String(turn.run?.output || "");
-        const tracePreview = cleanOutput.trim()
-          ? this.escapeSoloHtml(cleanOutput)
-          : (isActive ? "正在等待宿主机执行器实时日志回传..." : "本轮无额外终端 trace 输出");
+        const diag = this.buildSoloTurnDiagnosticTrace(job, turn, idx === turns.length - 1);
+        let tracePreview = "";
+        if (cleanOutput.trim()) {
+          tracePreview = this.escapeSoloHtml(cleanOutput);
+          if (diag.hasSignals && (turn.status === "failed" || turn.status === "cancelled")) {
+            tracePreview += "\n\n" + this.escapeSoloHtml(diag.text);
+          }
+        } else if (isActive) {
+          tracePreview = diag.matchedCount > 0
+            ? this.escapeSoloHtml("⏳ 正在等待宿主机执行器认领与实时日志回传...\n\n" + diag.text)
+            : "⏳ 正在等待宿主机执行器认领与实时日志回传（尚未产生终端输出）...";
+        } else if (diag.hasSignals) {
+          tracePreview = this.escapeSoloHtml(diag.text);
+        } else {
+          tracePreview = "本轮无额外终端 trace 输出";
+        }
         parts.push(
           `<details class="ma-solo-trace-details"${traceOpen ? " open" : ""} ontoggle="app.onSoloTraceToggle('${this.escapeSoloHtml(traceKey)}', this.open)">` +
           `<summary>🖥️ 执行过程与终端输出 · ${this.escapeSoloHtml(statusTextMap[turn.status] || turn.status)}</summary>` +
@@ -3271,10 +3358,15 @@
 
       if (metaEl) {
         const sessionLabel = sessionGen > 0 ? `🔗 延续会话上下文 (Gen #${sessionGen + 1})` : "🔗 延续会话上下文";
+        const rootError = job.issues?.[0]?.error || "";
+        const warnBadge = (!running && (rootStatus === "failed" || rootStatus === "blocked"))
+          ? `<span class="ma-solo-status-warn" style="color:#f59e0b;font-size:11px;font-weight:600;" title="${this.escapeSoloHtml(rootError)}">⚠️ ${rootStatus === "blocked" ? "待重发/人工介入" : "上轮已终止 · 可直接追问"}</span>`
+          : "";
         metaEl.innerHTML =
           `<strong>⚡ ${this.escapeSoloHtml(agentName)}</strong>` +
           `<span class="ma-solo-turn-badge">💬 共 ${turns.length} 轮对话</span>` +
           `<span class="ma-solo-session-badge">${sessionLabel}</span>` +
+          warnBadge +
           (job.archive_name || job.archive_id ? `<span>📁 ${this.escapeSoloHtml(job.archive_name || job.archive_id)}</span>` : "");
       }
       if (threadEl) {

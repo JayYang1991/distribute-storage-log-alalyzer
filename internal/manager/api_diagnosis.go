@@ -378,6 +378,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 					}
 				}
 			}
+			if j.IsSolo() {
+				diagnosis.ReconcileSoloState(j)
+			}
 			j.CanManage = canManageSquadTask(u, j)
 			diagnosisJSON(w, 200, j)
 			return
