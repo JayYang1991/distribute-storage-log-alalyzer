@@ -32,7 +32,7 @@ func TestMain(m *testing.M) {
 			os.Exit(runNativeSessionHelper(strings.TrimPrefix(kind, "session-")))
 		}
 		input, _ := io.ReadAll(os.Stdin)
-		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "codeagent-not-found-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && kind != "solo-cmd-multiturn-helper" && !strings.Contains(string(input), "test-role") {
+		if kind != "opencode-quota" && kind != "custom-mapping" && kind != "mode2-helper" && kind != "mode2-flaky-helper" && kind != "codeagent-not-found-helper" && kind != "codeagent-stream-json-not-found-helper" && kind != "collision-helper" && kind != "streaming-helper" && kind != "prompt-file-mapping" && kind != "test-executor-helper" && kind != "root-dangerously-skip-permissions" && kind != "sandbox-env-echo" && kind != "solo-cmd-multiturn-helper" && !strings.Contains(string(input), "test-role") {
 			os.Exit(8)
 		}
 		answer := `{"result":{"summary":"checked","verdict":"insufficient","unknowns":["missing context"],"memory":"checked evidence"}}`
@@ -67,6 +67,19 @@ func TestMain(m *testing.M) {
 			if strings.Contains(argsJoined, "resume") && strings.Contains(argsJoined, "6b404b6d-5693-86ea-e565-831875e13111") {
 				fmt.Fprintf(os.Stderr, "No conversation found with session ID: 6b404b6d-5693-86ea-e565-831875e13111\n")
 				os.Exit(1)
+			}
+			fmt.Println(answer)
+		case "codeagent-stream-json-not-found-helper":
+			argsJoined := strings.Join(os.Args[1:], " ")
+			recordFile := os.Getenv("NOT_FOUND_RECORD_FILE")
+			if recordFile != "" {
+				f, _ := os.OpenFile(recordFile, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+				fmt.Fprintf(f, "ARGS:%s\nSTDIN:%s\n---\n", argsJoined, string(input))
+				f.Close()
+			}
+			if strings.Contains(argsJoined, "resume") && strings.Contains(argsJoined, "6b404b6d-5693-86ea-e565-831875e13111") {
+				fmt.Println(`{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"1084c67c-f5ed-4151-aa14-5c220ab59d9e","errors":["No conversation found with session ID: 6b404b6d-5693-86ea-e565-831875e13111"]}`)
+				os.Exit(0)
 			}
 			fmt.Println(answer)
 		case "mode2-helper":
@@ -530,6 +543,11 @@ func TestCommandStreamJSONResultUnwrap(t *testing.T) {
 		t.Fatalf("expected error from is_error stream result, got found=%v err=%v", found, err)
 	}
 
+	errArrayStream := `{"type":"result","subtype":"error_during_execution","is_error":true,"session_id":"1084c67c-f5ed-4151-aa14-5c220ab59d9e","errors":["No conversation found with session ID: 2c2e8ee6-44b2-bd84-60fe-761e93cc7918"]}`
+	if _, found, err := unwrapCommandStreamResult(errArrayStream); !found || err == nil || !strings.Contains(err.Error(), "No conversation found with session ID: 2c2e8ee6-44b2-bd84-60fe-761e93cc7918") {
+		t.Fatalf("expected errors array preserved from is_error stream result, got found=%v err=%v", found, err)
+	}
+
 	// Empty result field falls back to last assistant text block
 	emptyResultWithAssistant := strings.Join([]string{
 		`{"type":"assistant","message":{"content":[{"type":"text","text":"# 分析报告\n\n配置示例：{\"k\":\"v\"}\n\n执行完毕。"}]}}`,
@@ -889,8 +907,17 @@ func TestContainerSandboxAutoInjection(t *testing.T) {
 }
 
 func TestCommandResumeSessionNotFoundAutoRecovery(t *testing.T) {
+	runCommandSessionNotFoundRecoveryTest(t, "codeagent-not-found-helper")
+}
+
+func TestCommandStreamJSONResumeSessionNotFoundAutoRecovery(t *testing.T) {
+	runCommandSessionNotFoundRecoveryTest(t, "codeagent-stream-json-not-found-helper")
+}
+
+func runCommandSessionNotFoundRecoveryTest(t *testing.T, helperName string) {
+	t.Helper()
 	recordFile := filepath.Join(t.TempDir(), "not_found_calls.log")
-	t.Setenv("TEST_EXECUTOR_HELPER", "codeagent-not-found-helper")
+	t.Setenv("TEST_EXECUTOR_HELPER", helperName)
 	t.Setenv("NOT_FOUND_RECORD_FILE", recordFile)
 
 	exe, err := filepath.EvalSymlinks("/proc/self/exe")

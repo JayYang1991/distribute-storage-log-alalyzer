@@ -101,15 +101,18 @@ func parseClaudeOutput(raw []byte) (string, error) {
 	}
 
 	type claudeResultPayload struct {
-		Type    string `json:"type"`
-		Result  string `json:"result"`
-		IsError bool   `json:"is_error"`
+		Type    string          `json:"type"`
+		Result  string          `json:"result"`
+		IsError bool            `json:"is_error"`
+		Errors  json.RawMessage `json:"errors"`
+		Error   json.RawMessage `json:"error"`
 	}
 
 	var (
 		foundResult bool
 		lastResult  string
 		lastIsError bool
+		lastErrMsg  string
 	)
 
 	for _, rawLine := range bytes.Split(trimmed, []byte{'\n'}) {
@@ -125,6 +128,14 @@ func parseClaudeOutput(raw []byte) (string, error) {
 			foundResult = true
 			lastResult = evt.Result
 			lastIsError = evt.IsError
+			if evt.IsError {
+				lastErrMsg = extractStreamErrorText(nil, evt.Errors, evt.Error)
+				if strings.TrimSpace(evt.Result) != "" {
+					lastErrMsg = strings.TrimSpace(evt.Result)
+				}
+			} else {
+				lastErrMsg = ""
+			}
 		}
 	}
 
@@ -134,10 +145,25 @@ func parseClaudeOutput(raw []byte) (string, error) {
 			foundResult = true
 			lastResult = single.Result
 			lastIsError = single.IsError
+			if single.IsError {
+				lastErrMsg = extractStreamErrorText(nil, single.Errors, single.Error)
+				if strings.TrimSpace(single.Result) != "" {
+					lastErrMsg = strings.TrimSpace(single.Result)
+				}
+			}
 		}
 	}
 
-	if !foundResult || lastIsError || lastResult == "" {
+	if !foundResult {
+		return "", fmt.Errorf("claude produced no final result")
+	}
+	if lastIsError {
+		if lastErrMsg != "" {
+			return "", fmt.Errorf("claude returned error result: %s", truncateUTF8(lastErrMsg, 500))
+		}
+		return "", fmt.Errorf("claude produced no final result")
+	}
+	if lastResult == "" {
 		return "", fmt.Errorf("claude produced no final result")
 	}
 	return lastResult, nil

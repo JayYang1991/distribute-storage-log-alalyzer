@@ -917,6 +917,8 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 		Type    string          `json:"type"`
 		Result  json.RawMessage `json:"result"`
 		IsError bool            `json:"is_error"`
+		Errors  json.RawMessage `json:"errors"`
+		Error   json.RawMessage `json:"error"`
 		Message struct {
 			Content []struct {
 				Type string `json:"type"`
@@ -955,12 +957,7 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 		if evt.IsError {
 			found = true
 			lastIsError = true
-			var errStr string
-			if len(evt.Result) > 0 && json.Unmarshal(evt.Result, &errStr) == nil {
-				lastResult = errStr
-			} else {
-				lastResult = strings.TrimSpace(string(evt.Result))
-			}
+			lastResult = extractStreamErrorText(evt.Result, evt.Errors, evt.Error)
 			return
 		}
 		if len(evt.Result) == 0 {
@@ -1007,6 +1004,47 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 		return lastAssistantText, true, nil
 	}
 	return lastResult, true, nil
+}
+
+// extractStreamErrorText extracts a human-readable error message from a stream
+// result envelope, falling back to "errors" or "error" when "result" is empty.
+func extractStreamErrorText(result, errs, singleErr json.RawMessage) string {
+	if msg := decodeStreamJSONText(result); msg != "" {
+		return msg
+	}
+	if len(errs) > 0 {
+		var list []string
+		if json.Unmarshal(errs, &list) == nil {
+			var parts []string
+			for _, item := range list {
+				if trimmed := strings.TrimSpace(item); trimmed != "" {
+					parts = append(parts, trimmed)
+				}
+			}
+			if len(parts) > 0 {
+				return strings.Join(parts, "; ")
+			}
+		}
+		if raw := strings.TrimSpace(string(errs)); raw != "" && raw != "null" && raw != "[]" {
+			return raw
+		}
+	}
+	return decodeStreamJSONText(singleErr)
+}
+
+func decodeStreamJSONText(raw json.RawMessage) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var s string
+	if json.Unmarshal(raw, &s) == nil {
+		return strings.TrimSpace(s)
+	}
+	trimmed := strings.TrimSpace(string(raw))
+	if trimmed == "" || trimmed == "null" {
+		return ""
+	}
+	return trimmed
 }
 
 func isSupportedWindowsExecutable(ext string) bool {

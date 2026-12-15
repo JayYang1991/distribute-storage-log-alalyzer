@@ -30,8 +30,13 @@ func TestParseClaudeOutputLegacyAndStreamJSON(t *testing.T) {
 	}
 
 	errPayload := []byte(`{"type":"result","result":"failed cleanly","is_error":true}`)
-	if _, err := parseClaudeOutput(errPayload); err == nil {
-		t.Fatal("expected error when is_error=true")
+	if _, err := parseClaudeOutput(errPayload); err == nil || !strings.Contains(err.Error(), "failed cleanly") {
+		t.Fatalf("expected error containing 'failed cleanly' when is_error=true, got %v", err)
+	}
+
+	errArrayPayload := []byte(`{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["No conversation found with session ID: 2c2e8ee6-44b2-bd84-60fe-761e93cc7918"]}`)
+	if _, err := parseClaudeOutput(errArrayPayload); err == nil || !strings.Contains(err.Error(), "No conversation found with session ID: 2c2e8ee6-44b2-bd84-60fe-761e93cc7918") {
+		t.Fatalf("expected error containing session not found message from errors array, got %v", err)
 	}
 }
 
