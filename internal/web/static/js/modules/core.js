@@ -935,17 +935,34 @@ const app = {
     const filterKw = (filterInput ? filterInput.value : "").trim();
     const searchInput = document.getElementById("viewer-search-kw");
 
-    if (lvl === "ALL" && !filterKw && (!filterCheckbox || !filterCheckbox.checked)) {
+    if (lvl === "ALL" && !filterKw) {
+      if (this.viewerFilterAbortCtrl) {
+        this.viewerFilterAbortCtrl.abort();
+      }
       this.viewerIsFilterMode = false;
       if (filterCheckbox) filterCheckbox.checked = false;
       if (filterWrap) filterWrap.style.display = "none";
-      if (searchInput) searchInput.placeholder = "全文件搜索 (Enter 下一个, Shift+Enter 上一个)...";
+      const filterBadge = document.getElementById("viewer-filter-badge");
+      if (filterBadge) filterBadge.style.display = "none";
+      if (searchInput) searchInput.placeholder = "全文件搜索 (支持 && 级联、 | 或匹配, Enter 下一个)...";
+      this.viewerFilterSearchMatches = [];
+      this.viewerFilterSearchMatchIdx = -1;
       if (this.updateViewerFilterBanner) this.updateViewerFilterBanner();
       let jumpLine = 1;
-      if (this.viewerFileSearchHits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < this.viewerFileSearchHits.length) {
-        jumpLine = this.viewerFileSearchHits[this.viewerFileSearchIndex].line_number;
+      const hits = this.viewerFileAllHits || this.viewerFileSearchHits;
+      if (hits && this.viewerFileSearchIndex >= 0 && this.viewerFileSearchIndex < hits.length) {
+        jumpLine = hits[this.viewerFileSearchIndex].line_number;
       }
-      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, searchInput ? searchInput.value.trim() : "");
+      const searchKw = searchInput ? searchInput.value.trim() : "";
+      if (!searchKw) {
+        this.viewerFileSearchHits = [];
+        this.viewerFileAllHits = [];
+        this.viewerFileSearchIndex = -1;
+        this.viewerSearchTotalHits = 0;
+        const counter = document.getElementById("viewer-search-counter");
+        if (counter) counter.innerText = "0 / 0";
+      }
+      this.loadFileContent(this.currentViewingFile.archiveID, this.currentViewingFile.relPath, this.currentViewingFile.size, jumpLine, searchKw);
       return;
     }
 

@@ -932,3 +932,17 @@ func TestJavaScript_ViewerTrueTail(t *testing.T) {
 	}
 	t.Logf("✔ 单文件真实尾部导航回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_ViewerLevelFilterAll 看护单文件查看器点击 ERROR 后切回 ALL 恢复全部日志显示
+func TestJavaScript_ViewerLevelFilterAll(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_viewer_level_filter_all.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 单文件日志级别过滤切回 ALL 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 单文件日志级别过滤切回 ALL 回归测试 100%% 通过:\n%s", string(output))
+}
