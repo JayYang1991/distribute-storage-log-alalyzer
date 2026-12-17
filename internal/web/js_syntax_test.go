@@ -239,6 +239,20 @@ func TestJavaScript_FlameSwitchPerf(t *testing.T) {
 	t.Logf("✔ 火焰图/冰柱模式切换看护测试通过:\n%s", string(output))
 }
 
+// TestJavaScript_FlameDSOMode 看护无符号 DSO 模式火焰图提示条、Top 模块速览、高亮筛选与稳定着色
+func TestJavaScript_FlameDSOMode(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过火焰图 DSO 模式看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_flame_dso_mode.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 火焰图 DSO 模式看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 火焰图 DSO 模式看护测试通过:\n%s", string(output))
+}
+
 func TestJavaScript_SquadDiscussion(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

@@ -6354,6 +6354,157 @@ th.sortable-th.sorted-desc .sort-indicator {
   background: rgba(255, 255, 255, 0.3);
 }
 
+.flame-symbol-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  background: rgba(14, 165, 233, 0.1);
+  color: #bae6fd;
+  font-size: 11.5px;
+  line-height: 1.4;
+}
+
+.flame-top-modules-strip {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: rgba(15, 23, 42, 0.72);
+}
+
+.flame-top-modules-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.flame-top-modules-list {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.flame-mod-chip {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 9px 7px;
+  border-radius: 5px;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  background: rgba(30, 41, 59, 0.85);
+  color: #f1f5f9;
+  font-size: 11px;
+  cursor: pointer;
+  overflow: hidden;
+  max-width: 240px;
+  transition: border-color 0.15s ease, background 0.15s ease, transform 0.1s ease;
+}
+
+.flame-mod-chip:hover {
+  border-color: #38bdf8;
+  background: rgba(30, 58, 138, 0.38);
+  transform: translateY(-1px);
+}
+
+.flame-mod-chip.active {
+  border-color: #f43f5e;
+  background: rgba(225, 29, 72, 0.24);
+  box-shadow: 0 0 0 1px rgba(244, 63, 94, 0.45);
+}
+
+.flame-mod-chip-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.flame-mod-chip-pct {
+  color: #fbbf24;
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.flame-mod-chip-bar {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: #38bdf8;
+}
+
+.flame-cat-badge {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 3px;
+  font-size: 9.5px;
+  font-weight: 700;
+  text-transform: uppercase;
+  flex-shrink: 0;
+}
+
+.flame-cat-badge--so {
+  background: rgba(16, 185, 129, 0.18);
+  color: #34d399;
+}
+
+.flame-cat-badge--binary {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fbbf24;
+}
+
+.flame-cat-badge--kernel {
+  background: rgba(239, 68, 68, 0.18);
+  color: #f87171;
+}
+
+.flame-cat-badge--jit {
+  background: rgba(168, 85, 247, 0.2);
+  color: #c084fc;
+}
+
+.flame-cat-badge--unknown {
+  background: rgba(148, 163, 184, 0.18);
+  color: #94a3b8;
+}
+
+.flame-drawer-tab {
+  background: transparent;
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  color: var(--text-dim);
+  padding: 3px 9px;
+  border-radius: 4px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.flame-drawer-tab.active {
+  background: rgba(56, 189, 248, 0.18);
+  border-color: rgba(56, 189, 248, 0.6);
+  color: #38bdf8;
+}
+
+.flame-sort-btn.active {
+  background: rgba(56, 189, 248, 0.2) !important;
+  border-color: rgba(56, 189, 248, 0.55) !important;
+  color: #38bdf8 !important;
+}
+
 /* ================= 大模型实时交互过程控制台与折叠展示组件 ================= */
 .ai-interaction-live-box {
   display: flex;

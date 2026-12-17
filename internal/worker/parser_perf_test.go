@@ -2,6 +2,7 @@ package worker
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -1137,5 +1138,473 @@ func TestPerf_PreambleAndProbe_EdgeCases(t *testing.T) {
 	}
 	if streamRespMixed.Flamegraph.TotalSamples != 2 {
 		t.Fatalf("expected stream to match 2 cycles samples, got %d", streamRespMixed.Flamegraph.TotalSamples)
+	}
+}
+
+type syntheticPerfAttrSpec struct {
+	EventType  uint32
+	Config     uint64
+	SampleType uint64
+	Name       string
+	ID         uint64
+}
+
+func pad8(b []byte) []byte {
+	rem := len(b) % 8
+	if rem == 0 {
+		return b
+	}
+	return append(b, make([]byte, 8-rem)...)
+}
+
+func makePerfRecord(recType uint32, misc uint16, payload []byte) []byte {
+	aligned := pad8(payload)
+	rec := make([]byte, 8+len(aligned))
+	binary.LittleEndian.PutUint32(rec[0:4], recType)
+	binary.LittleEndian.PutUint16(rec[4:6], misc)
+	binary.LittleEndian.PutUint16(rec[6:8], uint16(len(rec)))
+	copy(rec[8:], aligned)
+	return rec
+}
+
+func makePerfCommRecord(pid, tid uint32, comm string) []byte {
+	p := make([]byte, 8+len(comm)+1)
+	binary.LittleEndian.PutUint32(p[0:4], pid)
+	binary.LittleEndian.PutUint32(p[4:8], tid)
+	copy(p[8:], comm)
+	return makePerfRecord(perfRecordComm, 0, p)
+}
+
+func makePerfForkRecord(pid, ppid, tid, ptid uint32) []byte {
+	p := make([]byte, 24)
+	binary.LittleEndian.PutUint32(p[0:4], pid)
+	binary.LittleEndian.PutUint32(p[4:8], ppid)
+	binary.LittleEndian.PutUint32(p[8:12], tid)
+	binary.LittleEndian.PutUint32(p[12:16], ptid)
+	binary.LittleEndian.PutUint64(p[16:24], 1000)
+	return makePerfRecord(perfRecordFork, 0, p)
+}
+
+func makePerfMmap2Record(pid, tid uint32, misc uint16, addr, length uint64, filename string) []byte {
+	p := make([]byte, 64+len(filename)+1)
+	binary.LittleEndian.PutUint32(p[0:4], pid)
+	binary.LittleEndian.PutUint32(p[4:8], tid)
+	binary.LittleEndian.PutUint64(p[8:16], addr)
+	binary.LittleEndian.PutUint64(p[16:24], length)
+	binary.LittleEndian.PutUint64(p[24:32], 0)
+	binary.LittleEndian.PutUint32(p[56:60], 5) // PROT_READ|PROT_EXEC
+	copy(p[64:], filename)
+	return makePerfRecord(perfRecordMmap2, misc, p)
+}
+
+func makePerfSampleRecord(misc uint16, st uint64, ip uint64, pid, tid uint32, id uint64, callchain []uint64) []byte {
+	var buf []byte
+	appendU64 := func(v uint64) {
+		var b [8]byte
+		binary.LittleEndian.PutUint64(b[:], v)
+		buf = append(buf, b[:]...)
+	}
+	appendU32Pair := func(a, b uint32) {
+		var x [8]byte
+		binary.LittleEndian.PutUint32(x[0:4], a)
+		binary.LittleEndian.PutUint32(x[4:8], b)
+		buf = append(buf, x[:]...)
+	}
+	if st&perfSampleBitIdentifier != 0 {
+		appendU64(id)
+	}
+	if st&perfSampleBitIP != 0 {
+		appendU64(ip)
+	}
+	if st&perfSampleBitTID != 0 {
+		appendU32Pair(pid, tid)
+	}
+	if st&perfSampleBitTime != 0 {
+		appendU64(123456789)
+	}
+	if st&perfSampleBitAddr != 0 {
+		appendU64(0)
+	}
+	if st&perfSampleBitID != 0 {
+		appendU64(id)
+	}
+	if st&perfSampleBitStreamID != 0 {
+		appendU64(id)
+	}
+	if st&perfSampleBitCPU != 0 {
+		appendU32Pair(0, 0)
+	}
+	if st&perfSampleBitPeriod != 0 {
+		appendU64(1000000)
+	}
+	if st&perfSampleBitCallchain != 0 {
+		appendU64(uint64(len(callchain)))
+		for _, c := range callchain {
+			appendU64(c)
+		}
+	}
+	return makePerfRecord(perfRecordSample, misc, buf)
+}
+
+func buildSyntheticPerfData(t *testing.T, attrs []syntheticPerfAttrSpec, records [][]byte) []byte {
+	t.Helper()
+	const attrStructSize = 128
+	const attrEntrySize = attrStructSize + 16
+
+	// 1. 构造 attrs 的 ids 段
+	idsStart := uint64(perfHeaderMinSize)
+	idsPayload := make([]byte, len(attrs)*8)
+	for i, a := range attrs {
+		binary.LittleEndian.PutUint64(idsPayload[i*8:(i+1)*8], a.ID)
+	}
+
+	// 2. 构造 attrs 段
+	attrsStart := idsStart + uint64(len(idsPayload))
+	attrsPayload := make([]byte, len(attrs)*attrEntrySize)
+	for i, a := range attrs {
+		entry := attrsPayload[i*attrEntrySize : (i+1)*attrEntrySize]
+		binary.LittleEndian.PutUint32(entry[0:4], a.EventType)
+		binary.LittleEndian.PutUint32(entry[4:8], attrStructSize)
+		binary.LittleEndian.PutUint64(entry[8:16], a.Config)
+		binary.LittleEndian.PutUint64(entry[24:32], a.SampleType)
+		binary.LittleEndian.PutUint64(entry[40:48], perfAttrFlagSampleIDAll)
+		binary.LittleEndian.PutUint64(entry[attrStructSize:attrStructSize+8], idsStart+uint64(i*8))
+		binary.LittleEndian.PutUint64(entry[attrStructSize+8:attrStructSize+16], 8)
+	}
+
+	// 3. 构造 data 段
+	dataStart := attrsStart + uint64(len(attrsPayload))
+	var dataPayload []byte
+	for _, rec := range records {
+		dataPayload = append(dataPayload, rec...)
+	}
+
+	// 4. 构造 HEADER_EVENT_DESC feature 段
+	featTableStart := dataStart + uint64(len(dataPayload))
+	eventDescStart := featTableStart + 16
+	var eventDesc []byte
+	var tmp8 [8]byte
+	binary.LittleEndian.PutUint32(tmp8[0:4], uint32(len(attrs)))
+	binary.LittleEndian.PutUint32(tmp8[4:8], attrStructSize)
+	eventDesc = append(eventDesc, tmp8[:8]...)
+	for i, a := range attrs {
+		attrBytes := attrsPayload[i*attrEntrySize : i*attrEntrySize+attrStructSize]
+		eventDesc = append(eventDesc, attrBytes...)
+		nameBytes := append([]byte(a.Name), 0)
+		binary.LittleEndian.PutUint32(tmp8[0:4], 1)
+		binary.LittleEndian.PutUint32(tmp8[4:8], uint32(len(nameBytes)))
+		eventDesc = append(eventDesc, tmp8[:8]...)
+		eventDesc = append(eventDesc, nameBytes...)
+		binary.LittleEndian.PutUint64(tmp8[:8], a.ID)
+		eventDesc = append(eventDesc, tmp8[:8]...)
+	}
+
+	featTable := make([]byte, 16)
+	binary.LittleEndian.PutUint64(featTable[0:8], eventDescStart)
+	binary.LittleEndian.PutUint64(featTable[8:16], uint64(len(eventDesc)))
+
+	// 5. 组装头部
+	hdr := make([]byte, perfHeaderMinSize)
+	copy(hdr[0:8], "PERFILE2")
+	binary.LittleEndian.PutUint64(hdr[8:16], perfHeaderMinSize)
+	binary.LittleEndian.PutUint64(hdr[16:24], attrEntrySize)
+	binary.LittleEndian.PutUint64(hdr[24:32], attrsStart)
+	binary.LittleEndian.PutUint64(hdr[32:40], uint64(len(attrsPayload)))
+	binary.LittleEndian.PutUint64(hdr[40:48], dataStart)
+	binary.LittleEndian.PutUint64(hdr[48:56], uint64(len(dataPayload)))
+	binary.LittleEndian.PutUint64(hdr[72:80], uint64(1)<<perfHeaderFeatEventDesc)
+
+	out := make([]byte, 0, int(eventDescStart)+len(eventDesc))
+	out = append(out, hdr...)
+	out = append(out, idsPayload...)
+	out = append(out, attrsPayload...)
+	out = append(out, dataPayload...)
+	out = append(out, featTable...)
+	out = append(out, eventDesc...)
+	return out
+}
+
+func TestPerfParser_BinaryPERFILE2_NoHostSymbolContaminationAndTopModules(t *testing.T) {
+	tmpDir := t.TempDir()
+	// 故意清空 PATH 确保完全不依赖宿主机的 perf 命令
+	origPath := os.Getenv("PATH")
+	os.Setenv("PATH", tmpDir)
+	defer os.Setenv("PATH", origPath)
+
+	sampleType := uint64(perfSampleBitIdentifier | perfSampleBitIP | perfSampleBitTID | perfSampleBitCallchain)
+	attrs := []syntheticPerfAttrSpec{
+		{EventType: 1, Config: 0, SampleType: sampleType, Name: "cpu-clock", ID: 101},
+		{EventType: 0, Config: 1, SampleType: sampleType, Name: "instructions", ID: 202},
+	}
+
+	var recs [][]byte
+	// 模拟手机生产环境进程与内存映射（含同名异路径与 APK 内嵌 SO）
+	recs = append(recs, makePerfCommRecord(2001, 2001, "cameraserver"))
+	recs = append(recs, makePerfMmap2Record(2001, 2001, perfMiscCPUModeUser, 0x7000100000, 0x100000, "/system/bin/cameraserver"))
+	recs = append(recs, makePerfMmap2Record(2001, 2001, perfMiscCPUModeUser, 0x7100000000, 0x200000, "/vendor/lib64/libcamx.so"))
+	recs = append(recs, makePerfMmap2Record(2001, 2001, perfMiscCPUModeUser, 0x7200000000, 0x100000, "/system/lib64/libc.so"))
+	recs = append(recs, makePerfMmap2Record(2001, 2001, perfMiscCPUModeKernel, 0xffffffc010000000, 0x200000, "[kernel.kallsyms]"))
+
+	// 样本 1~3: cameraserver -> libcamx.so (连续两帧同模块应折叠) -> 叶子 libcamx.so
+	for i := 0; i < 3; i++ {
+		recs = append(recs, makePerfSampleRecord(perfMiscCPUModeUser, sampleType, 0x7100050000, 2001, 2001, 101, []uint64{
+			perfContextUser,
+			0x7100050000, // leaf in libcamx.so
+			0x7100020000, // caller also in libcamx.so (连续同模块应折叠)
+			0x7000110000, // root caller in cameraserver
+		}))
+	}
+	// 样本 4: cameraserver -> libcamx.so -> [kernel]
+	recs = append(recs, makePerfSampleRecord(perfMiscCPUModeKernel, sampleType, 0xffffffc010010000, 2001, 2001, 101, []uint64{
+		perfContextKernel,
+		0xffffffc010010000, // leaf in kernel
+		perfContextUser,
+		0x7100040000,
+		0x7000110000,
+	}))
+	// 样本 5: fork 子进程继承父进程 MMAP，调用 base.apk!librender.so
+	recs = append(recs, makePerfForkRecord(2002, 2001, 2002, 2001))
+	recs = append(recs, makePerfCommRecord(2002, 2002, "surfaceflinger"))
+	recs = append(recs, makePerfMmap2Record(2002, 2002, perfMiscCPUModeUser, 0x7300000000, 0x100000, "/data/app/com.demo/base.apk!librender.so"))
+	recs = append(recs, makePerfSampleRecord(perfMiscCPUModeUser, sampleType, 0x7300012340, 2002, 2002, 101, []uint64{
+		perfContextUser,
+		0x7300012340,
+		0x7200020000, // inherited /system/lib64/libc.so from parent
+	}))
+	// 混入的次要事件 instructions (应被主事件隔离过滤)
+	recs = append(recs, makePerfSampleRecord(perfMiscCPUModeUser, sampleType, 0x7200020000, 2002, 2002, 202, []uint64{
+		perfContextUser,
+		0x7200020000,
+	}))
+
+	perfPath := filepath.Join(tmpDir, "mobile_prod_perf.data")
+	if err := os.WriteFile(perfPath, buildSyntheticPerfData(t, attrs, recs), 0644); err != nil {
+		t.Fatalf("write synthetic perf.data failed: %v", err)
+	}
+
+	parser := GetNativeParser("native:perf")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{TargetFilePath: perfPath})
+	if err != nil {
+		t.Fatalf("ParseStream failed on binary PERFILE2 without host perf CLI: %v", err)
+	}
+
+	fg := resp.Flamegraph
+	if fg == nil || fg.TotalSamples != 5 {
+		t.Fatalf("expected 5 cpu-clock samples, got %+v", fg)
+	}
+	if fg.EventName != "cpu-clock" {
+		t.Fatalf("expected event cpu-clock, got %q", fg.EventName)
+	}
+	if fg.SymbolMode != "dso_only" {
+		t.Fatalf("expected SymbolMode dso_only, got %q", fg.SymbolMode)
+	}
+	if fg.SymbolNotice == "" {
+		t.Fatalf("expected non-empty SymbolNotice")
+	}
+	if len(fg.TopModules) < 3 {
+		t.Fatalf("expected at least 3 TopModules, got %+v", fg.TopModules)
+	}
+	// libcamx.so 自身采样 3 (60%)，总采样 4 (80%)，应稳居 Top 1
+	topMod := fg.TopModules[0]
+	if topMod.FullPath != "/vendor/lib64/libcamx.so" || topMod.Module != "libcamx.so" || topMod.Category != "so" {
+		t.Fatalf("unexpected Top 1 module: %+v", topMod)
+	}
+	if topMod.SelfSamples != 3 || topMod.TotalSamples != 4 || topMod.SelfPercent != 60.0 || topMod.TotalPercent != 80.0 {
+		t.Fatalf("unexpected Top 1 module counts: %+v", topMod)
+	}
+	if len(topMod.TopProcesses) == 0 || topMod.TopProcesses[0] != "cameraserver" {
+		t.Fatalf("expected TopProcesses to include cameraserver, got %+v", topMod.TopProcesses)
+	}
+
+	// 验证连续同模块帧折叠：cameraserver -> cameraserver -> libcamx.so (单层) -> [kernel]
+	camProc := findChildByName(fg.Root, "cameraserver")
+	if camProc == nil {
+		t.Fatalf("missing cameraserver process root")
+	}
+	camBin := findChildByName(camProc, "cameraserver")
+	if camBin == nil || camBin.Module != "/system/bin/cameraserver" {
+		t.Fatalf("expected /system/bin/cameraserver frame, got %+v", camProc.Children)
+	}
+	camxNode := findChildByName(camBin, "libcamx.so")
+	if camxNode == nil || camxNode.Self != 3 || camxNode.Value != 4 {
+		t.Fatalf("expected folded libcamx.so node with value=4 self=3, got %+v", camxNode)
+	}
+	if findChildByName(camxNode, "libcamx.so") != nil {
+		t.Fatalf("consecutive unresolved libcamx.so frames must be folded, but found nested duplicate")
+	}
+
+	// 验证 APK 内嵌 SO 名称提取与 fork 继承 MMAP
+	sfProc := findChildByName(fg.Root, "surfaceflinger")
+	if sfProc == nil {
+		t.Fatalf("missing surfaceflinger process root")
+	}
+	libcNode := findChildByName(sfProc, "libc.so")
+	if libcNode == nil {
+		t.Fatalf("expected forked surfaceflinger to resolve parent libc.so mmap, children: %+v", sfProc.Children)
+	}
+	renderNode := findChildByName(libcNode, "base.apk!librender.so")
+	if renderNode == nil || renderNode.Self != 1 {
+		t.Fatalf("expected base.apk!librender.so leaf, got %+v", libcNode.Children)
+	}
+}
+
+func TestPerfParser_BinaryPERFILE2_LeafIPWithoutCallchain(t *testing.T) {
+	tmpDir := t.TempDir()
+	sampleType := uint64(perfSampleBitIP | perfSampleBitTID)
+	attrs := []syntheticPerfAttrSpec{
+		{EventType: 0, Config: 0, SampleType: sampleType, Name: "cycles", ID: 1},
+	}
+	recs := [][]byte{
+		makePerfCommRecord(3001, 3001, "mediaserver"),
+		makePerfMmap2Record(3001, 3001, perfMiscCPUModeUser, 0x6000000000, 0x50000, "/vendor/lib64/libaudiohal.so"),
+		makePerfSampleRecord(perfMiscCPUModeUser, sampleType, 0x6000012340, 3001, 3001, 1, nil),
+		makePerfSampleRecord(perfMiscCPUModeUser, sampleType, 0x6000012380, 3001, 3001, 1, nil),
+	}
+
+	perfPath := filepath.Join(tmpDir, "leaf_only_perf.data")
+	if err := os.WriteFile(perfPath, buildSyntheticPerfData(t, attrs, recs), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	parser := GetNativeParser("native:perf")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{TargetFilePath: perfPath})
+	if err != nil {
+		t.Fatalf("ParseStream leaf-IP only failed: %v", err)
+	}
+	if resp.Flamegraph.TotalSamples != 2 || len(resp.Flamegraph.TopModules) != 1 {
+		t.Fatalf("unexpected leaf-IP result: %+v", resp.Flamegraph)
+	}
+	if resp.Flamegraph.TopModules[0].FullPath != "/vendor/lib64/libaudiohal.so" || resp.Flamegraph.TopModules[0].SelfPercent != 100.0 {
+		t.Fatalf("unexpected top module: %+v", resp.Flamegraph.TopModules[0])
+	}
+}
+
+func TestPerfParser_PerfScript_UnresolvedUnknownAndHexFramesCollapsed(t *testing.T) {
+	// 验证无符号 perf.script：[unknown] / 双段格式 / 裸地址 / (deleted) 均保留归因且连续同模块折叠
+	// 同时验证同一文件内存在 /vendor/lib64/libc.so 与 /system/lib64/libc.so 时不会串模块
+	script := `cameraserver 2001 100.000: cycles:
+        7f1234567890 [unknown] (/vendor/lib64/libcamx.so (deleted))
+        7f1234567000 (/vendor/lib64/libcamx.so (deleted))
+        7f1234001000 0x7f1234001000 (/vendor/lib64/libc.so)
+        7f1200001000 (/system/bin/cameraserver)
+
+surfaceflinger 2002 100.001: cycles:
+        7f8800001000 [unknown] (/system/lib64/libc.so)
+        7f8800002000 [unknown] ([unknown])
+`
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "unresolved.script")
+	if err := os.WriteFile(path, []byte(script), 0644); err != nil {
+		t.Fatal(err)
+	}
+	fi, _ := os.Stat(path)
+
+	seqResp, err := parsePerfStream(context.Background(), strings.NewReader(script))
+	if err != nil {
+		t.Fatalf("parsePerfStream failed: %v", err)
+	}
+	parResp, err := parsePerfFileParallelForced(context.Background(), path, fi.Size(), 2)
+	if err != nil {
+		t.Fatalf("parsePerfFileParallelForced failed: %v", err)
+	}
+
+	assertFlameNodeExactEqual(t, seqResp.Flamegraph.Root, parResp.Flamegraph.Root, "unresolved_root")
+
+	if seqResp.Flamegraph.TotalSamples != 2 {
+		t.Fatalf("expected 2 samples (no [unknown] drops), got %d", seqResp.Flamegraph.TotalSamples)
+	}
+	if seqResp.Flamegraph.SymbolMode != "dso_only" {
+		t.Fatalf("expected SymbolMode dso_only, got %q", seqResp.Flamegraph.SymbolMode)
+	}
+	// 验证 /vendor/lib64/libc.so 与 /system/lib64/libc.so 分开统计
+	seenMods := map[string]model.FlameGraphHotModule{}
+	for _, m := range seqResp.Flamegraph.TopModules {
+		seenMods[m.FullPath] = m
+	}
+	if _, ok := seenMods["/vendor/lib64/libc.so"]; !ok {
+		t.Fatalf("expected /vendor/lib64/libc.so in TopModules, got %+v", seqResp.Flamegraph.TopModules)
+	}
+	if _, ok := seenMods["/system/lib64/libc.so"]; !ok {
+		t.Fatalf("expected /system/lib64/libc.so in TopModules, got %+v", seqResp.Flamegraph.TopModules)
+	}
+	if m, ok := seenMods["/vendor/lib64/libcamx.so"]; !ok || m.SelfSamples != 1 || m.TotalSamples != 1 {
+		t.Fatalf("expected /vendor/lib64/libcamx.so self=1 total=1, got %+v", m)
+	}
+}
+
+func TestPerfParser_BinaryFallbackPerfCLI_StrictIsolationArgs(t *testing.T) {
+	tmpDir := t.TempDir()
+	binDataPath := filepath.Join(tmpDir, "stub_perf.data")
+	// 短桩触发 errPerfBinaryFallback，回退到受沙箱隔离的 perf script
+	if err := os.WriteFile(binDataPath, []byte("PERFILE2\x00\x00\x00\x00\x00\x00\x00\x00"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	argsRecordPath := filepath.Join(tmpDir, "captured_args.txt")
+	mockBinDir := filepath.Join(tmpDir, "bin")
+	if err := os.MkdirAll(mockBinDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	mockPerf := filepath.Join(mockBinDir, "perf")
+	script := fmt.Sprintf(`#!/bin/sh
+printf "ARGS:%%s\nBUILDID:%%s\n" "$*" "$PERF_BUILDID_DIR" > %q
+echo "cameraserver 2001 100.0: cycles:"
+echo "    7f100000 host_wrong_symbol (/vendor/lib64/libcamx.so)"
+exit 0
+`, argsRecordPath)
+	if err := os.WriteFile(mockPerf, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	origPath := os.Getenv("PATH")
+	os.Setenv("PATH", mockBinDir+":"+origPath)
+	defer os.Setenv("PATH", origPath)
+
+	parser := GetNativeParser("native:perf")
+	resp, err := parser.ParseStream(context.Background(), NativeParseContext{TargetFilePath: binDataPath})
+	if err != nil {
+		t.Fatalf("ParseStream fallback failed: %v", err)
+	}
+
+	capturedBytes, err := os.ReadFile(argsRecordPath)
+	if err != nil {
+		t.Fatalf("failed to read captured args: %v", err)
+	}
+	captured := string(capturedBytes)
+	if !strings.Contains(captured, "--symfs") || !strings.Contains(captured, "--kallsyms") || !strings.Contains(captured, "BUILDID:") || strings.Contains(captured, "BUILDID:\n") {
+		t.Fatalf("expected strict isolation args (--symfs, --kallsyms, PERF_BUILDID_DIR), got:\n%s", captured)
+	}
+	if resp.Flamegraph.SymbolMode != "dso_only" {
+		t.Fatalf("expected dso_only mode on fallback binary parse, got %q", resp.Flamegraph.SymbolMode)
+	}
+	// forceDSOFromBinary 应忽略宿主机可能误解析出的符号名，归一化为模块名 libcamx.so
+	if len(resp.Flamegraph.TopModules) == 0 || resp.Flamegraph.TopModules[0].Module != "libcamx.so" {
+		t.Fatalf("expected libcamx.so in TopModules, got %+v", resp.Flamegraph.TopModules)
+	}
+	if len(resp.Flamegraph.TopFunctions) == 0 || resp.Flamegraph.TopFunctions[0].Name != "libcamx.so" {
+		t.Fatalf("expected forced DSO normalization to replace host_wrong_symbol with libcamx.so, got %+v", resp.Flamegraph.TopFunctions)
+	}
+}
+
+func TestQueryPerfHotspots_IncludesTopModulesAndSymbolMode(t *testing.T) {
+	tmpDir := t.TempDir()
+	perfPath := filepath.Join(tmpDir, "app.perf")
+	content := `surfaceflinger 500 1.0: cycles:
+        7f100000 [unknown] (/vendor/lib64/libhwcomposer.so)
+        7f200000 [unknown] (/system/bin/surfaceflinger)
+`
+	if err := os.WriteFile(perfPath, []byte(content), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := QueryPerfHotspots(tmpDir, []string{"app.perf"}, "app.perf", 10, "self", "")
+	if err != nil {
+		t.Fatalf("QueryPerfHotspots failed: %v", err)
+	}
+	if res.SymbolMode != "dso_only" || res.SymbolNotice == "" {
+		t.Fatalf("expected dso_only SymbolMode and SymbolNotice, got mode=%q notice=%q", res.SymbolMode, res.SymbolNotice)
+	}
+	if len(res.TopModules) != 2 || res.TopModules[0].Module != "libhwcomposer.so" {
+		t.Fatalf("expected TopModules led by libhwcomposer.so, got %+v", res.TopModules)
 	}
 }

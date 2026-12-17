@@ -197,14 +197,29 @@ type FlameGraphHotFunc struct {
 	TotalPercent float64 `json:"total_percent"` // 总占比 (%)
 }
 
+// FlameGraphHotModule 按共享库(.so)/二进制/内核模块聚合的性能热点条目
+type FlameGraphHotModule struct {
+	Module       string   `json:"module"`                  // 模块展示名 (如 "libcamx.so", "surfaceflinger", "[kernel]")
+	FullPath     string   `json:"full_path,omitempty"`     // 原始完整路径 (如 "/vendor/lib64/libcamx.so")
+	Category     string   `json:"category,omitempty"`      // 分类: "so" | "binary" | "kernel" | "jit" | "unknown"
+	SelfSamples  int64    `json:"self_samples"`            // 叶子自身采样数 (实际 CPU 落在该模块内)
+	SelfPercent  float64  `json:"self_percent"`            // 自身占比 (%)
+	TotalSamples int64    `json:"total_samples"`           // 包含调用链总采样数 (按样本去重)
+	TotalPercent float64  `json:"total_percent"`           // 包含占比 (%)
+	TopProcesses []string `json:"top_processes,omitempty"` // 主要关联进程 (Top 3)
+}
+
 // ChartFlamegraphData 火焰图全景数据载荷
 type ChartFlamegraphData struct {
-	Root         *FlameGraphNode     `json:"root"`                    // 根节点
-	TotalSamples int64               `json:"total_samples"`           // 总采样样本数
-	MaxDepth     int                 `json:"max_depth"`               // 最大栈深度
-	EventName    string              `json:"event_name,omitempty"`    // 采样事件 (如 "cycles", "cpu-clock")
-	TopFunctions []FlameGraphHotFunc `json:"top_functions,omitempty"` // Top 热点函数排行榜
-	Processes    []string            `json:"processes,omitempty"`     // 涉及的进程/命令列表 (COMM)
+	Root         *FlameGraphNode       `json:"root"`                    // 根节点
+	TotalSamples int64                 `json:"total_samples"`           // 总采样样本数
+	MaxDepth     int                   `json:"max_depth"`               // 最大栈深度
+	EventName    string                `json:"event_name,omitempty"`    // 采样事件 (如 "cycles", "cpu-clock")
+	SymbolMode   string                `json:"symbol_mode,omitempty"`   // "dso_only" | "mixed" | "symbolized"
+	SymbolNotice string                `json:"symbol_notice,omitempty"` // 无符号/跨环境防污染提示文案
+	TopFunctions []FlameGraphHotFunc   `json:"top_functions,omitempty"` // Top 热点函数排行榜
+	TopModules   []FlameGraphHotModule `json:"top_modules,omitempty"`   // Top SO / 二进制 / 内核模块占用排行
+	Processes    []string              `json:"processes,omitempty"`     // 涉及的进程/命令列表 (COMM)
 }
 
 // ChartDataResponse 完整的时序图表响应数据载荷

@@ -6499,7 +6499,7 @@
         <div id="chart-flamegraph-controls" style="display: none; flex-shrink: 0; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: var(--radius-sm); padding: 6px 12px;">
           <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
             <div style="display: flex; align-items: center; gap: 6px;">
-              <input type="text" id="chart-flame-search-input" class="form-control form-control-sm" placeholder="🔍 搜索函数/符号 (如 vfs_read, malloc)..." style="width: 260px;" oninput="app.onFlameSearchInput(event)">
+              <input type="text" id="chart-flame-search-input" class="form-control form-control-sm" placeholder="🔍 搜索 .so / 模块路径 / 函数 / 进程..." style="width: 280px;" oninput="app.onFlameSearchInput(event)">
               <button type="button" class="btn btn-secondary btn-xs" onclick="app.clearFlameSearch()" title="清空搜索">✕</button>
             </div>
             <span id="chart-flame-search-badge" style="font-size: 11px; color: var(--text-dim);"></span>
@@ -6511,10 +6511,30 @@
             <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-toggle-view" onclick="app.toggleFlameViewDirection()" title="切换火焰图(底向上)与冰柱图(顶向下)">
               🔄 切换冰柱/火焰模式
             </button>
-            <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-toggle-hotfuncs" onclick="app.toggleFlameHotFuncsDrawer()" title="展开/收起 Top 性能热点函数排行榜">
+            <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-toggle-hotfuncs" onclick="app.toggleFlameHotFuncsDrawer()" title="展开/收起 Top 模块与热点函数排行榜">
               📊 热点函数排行 ▾
             </button>
           </div>
+        </div>
+
+        <!-- 🛡️ 跨环境无符号安全模式提示条 -->
+        <div id="chart-flame-symbol-banner" class="flame-symbol-banner" style="display: none;"></div>
+
+        <!-- 📦 常驻 Top SO / 二进制占用速览条 -->
+        <div id="chart-flame-top-modules-strip" class="flame-top-modules-strip" style="display: none;">
+          <div class="flame-top-modules-header">
+            <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+              <span style="font-weight: 600; color: #e2e8f0; font-size: 12px;">📦 Top .so / 二进制占用速览</span>
+              <span style="font-size: 11px; color: var(--text-dim);">(点击模块胶囊一键高亮并淡化其余调用栈)</span>
+            </div>
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-xs flame-sort-btn active" id="btn-flame-mod-sort-self" onclick="app.setFlameModuleSort('self')" title="按叶子自身 CPU 占用排序">按自身 Self</button>
+              <button type="button" class="btn btn-secondary btn-xs flame-sort-btn" id="btn-flame-mod-sort-total" onclick="app.setFlameModuleSort('total')" title="按调用链总覆盖采样排序">按总调用 Total</button>
+              <button type="button" class="btn btn-secondary btn-xs" id="btn-flame-clear-mod-filter" style="display: none;" onclick="app.clearFlameModuleFilter()" title="取消当前模块筛选">✕ 取消模块过滤</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.openFlameModulesDrawer()" title="在下方打开完整模块排行表">完整排行 ▾</button>
+            </div>
+          </div>
+          <div id="chart-flame-top-modules-list" class="flame-top-modules-list"></div>
         </div>
 
         <!-- 🔥 火焰图核心画布与交互区 (在 view_mode === 'flamegraph' 时展示) -->
@@ -6526,17 +6546,35 @@
           <div id="chart-flamegraph-tooltip" style="display: none; position: fixed; z-index: 100; background: var(--bg-elevated); border: 1px solid #38bdf8; border-radius: 6px; padding: 8px 12px; font-size: 12px; pointer-events: none; box-shadow: 0 4px 20px rgba(0,0,0,0.6); max-width: 420px; backdrop-filter: blur(8px);"></div>
         </div>
 
-        <!-- 📊 Top 性能热点函数抽屉面板 -->
-        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 220px; overflow-y: auto; overflow-x: auto; background: var(--bg-elevated); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
-            <div style="display: flex; align-items: center; gap: 6px;">
-              <span style="font-size: 13px;">📊</span>
-              <span style="font-weight: 600; color: var(--text-main);">Top 20 性能热点函数排行榜</span>
-              <span style="font-size: 11px; color: var(--text-dim);">(点击函数名可快速在火焰图中高亮定位)</span>
+        <!-- 📊 Top 模块与热点函数排行榜抽屉面板 -->
+        <div id="chart-flame-hotfuncs-drawer" style="display: none; flex-shrink: 0; max-height: 240px; overflow-y: auto; overflow-x: auto; background: var(--bg-elevated); border: 1px solid rgba(56, 189, 248, 0.35); border-radius: var(--radius-sm); padding: 8px 12px; font-size: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; gap: 8px; flex-wrap: wrap;">
+            <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+              <button type="button" class="flame-drawer-tab" id="btn-flame-tab-modules" onclick="app.switchFlameDrawerTab('modules')">📦 SO / 二进制占用排行</button>
+              <button type="button" class="flame-drawer-tab active" id="btn-flame-tab-funcs" onclick="app.switchFlameDrawerTab('functions')">🔥 热点函数排行</button>
+              <span style="font-size: 11px; color: var(--text-dim);">(点击行可在火焰图中快速高亮定位)</span>
             </div>
             <button type="button" class="btn-modal-action" style="font-size: 10px; padding: 1px 6px;" onclick="app.toggleFlameHotFuncsDrawer()">✕</button>
           </div>
-          <div class="table-responsive" style="margin-bottom: 0;">
+          <div id="chart-flame-hotmodules-table-wrap" class="table-responsive" style="margin-bottom: 0; display: none;">
+            <table class="table" style="width: 100%; min-width: 680px; font-size: 11px; margin-bottom: 0;">
+              <thead>
+                <tr style="color: var(--text-dim);">
+                  <th style="width: 36px;">#</th>
+                  <th>模块 / SO / 二进制</th>
+                  <th style="width: 68px;">分类</th>
+                  <th>完整设备路径</th>
+                  <th style="width: 100px;">自身采样 (Self)</th>
+                  <th style="width: 80px;">自身占比</th>
+                  <th style="width: 100px;">总采样 (Total)</th>
+                  <th style="width: 80px;">总占比</th>
+                  <th>主要进程</th>
+                </tr>
+              </thead>
+              <tbody id="chart-flame-hotmodules-tbody"></tbody>
+            </table>
+          </div>
+          <div id="chart-flame-hotfuncs-table-wrap" class="table-responsive" style="margin-bottom: 0;">
             <table class="table" style="width: 100%; min-width: 580px; font-size: 11px; margin-bottom: 0;">
               <thead>
                 <tr style="color: var(--text-dim);">

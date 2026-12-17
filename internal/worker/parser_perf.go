@@ -10,6 +10,7 @@ import (
 	"math"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"regexp"
 	"runtime"
 	"sort"
@@ -61,8 +62,15 @@ func init() {
 
 // frameItem 内部临时表示一个调用帧
 type frameItem struct {
-	name   string
-	module string
+	name       string
+	module     string
+	unresolved bool
+}
+
+type perfParseOptions struct {
+	forceDSOFromBinary bool
+	symbolModeHint     string
+	symbolNoticeHint   string
 }
 
 // rawStack 记录单次采样的调用链路与权重
@@ -82,20 +90,49 @@ func (p *perfNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 	}
 	defer file.Close()
 
-	// 1. 嗅探是否为二进制 perf.data 文件 (魔数 PERFILE2)
+	// 1. 嗅探是否为二进制 perf.data 文件 (魔数 PERFILE2 / 2ELIFREP)
 	header := make([]byte, 8)
 	n, _ := file.ReadAt(header, 0)
-	if n >= 8 && string(header[:8]) == "PERFILE2" {
-		// 检查系统是否安装 perf 工具
+	if n >= 8 && (string(header[:8]) == "PERFILE2" || string(header[:8]) == "2ELIFREP") {
+		// 优先使用纯 Go 跨平台直解引擎：直接解析 perf.data 的 COMM/MMAP/CALLCHAIN，
+		// 彻底不接触宿主机符号表，避免跨环境符号错乱。
+		if binResp, binErr := parsePerfBinaryFile(ctx, pCtx.TargetFilePath); binErr == nil {
+			return binResp, nil
+		} else if !errors.Is(binErr, errPerfBinaryFallback) {
+			return nil, binErr
+		}
+
+		// 回退路径：检查系统是否安装 perf 工具（如压缩段/pipe 模式/测试桩），并严格沙箱隔离宿主机符号
 		perfBin, lookErr := exec.LookPath("perf")
 		if lookErr != nil {
 			return nil, fmt.Errorf("检测到二进制 perf.data 文件。当前宿主环境未安装 Linux perf 命令行工具，无法自动执行 perf script 转储。\n建议在采集端机器执行 'perf script -i perf.data > perf.script' 导出为文本格式后再行展示")
 		}
 
+		isoDir, isoErr := os.MkdirTemp("", "perf-iso-*")
+		if isoErr != nil {
+			return nil, fmt.Errorf("创建 perf 隔离目录失败: %w", isoErr)
+		}
+		defer os.RemoveAll(isoDir)
+
+		emptySymfs := filepath.Join(isoDir, "symfs")
+		emptyBuildID := filepath.Join(isoDir, "buildid")
+		emptyKallsyms := filepath.Join(isoDir, "kallsyms")
+		_ = os.MkdirAll(emptySymfs, 0700)
+		_ = os.MkdirAll(emptyBuildID, 0700)
+		_ = os.WriteFile(emptyKallsyms, nil, 0600)
+
 		ctxChild, cancelChild := context.WithCancel(ctx)
 		defer cancelChild()
 
-		cmd := exec.CommandContext(ctxChild, perfBin, "script", "-i", pCtx.TargetFilePath)
+		cmd := exec.CommandContext(
+			ctxChild,
+			perfBin,
+			"script",
+			"-i", pCtx.TargetFilePath,
+			"--symfs", emptySymfs,
+			"--kallsyms", emptyKallsyms,
+		)
+		cmd.Env = buildIsolatedPerfEnv(os.Environ(), emptyBuildID, isoDir)
 		cmd.WaitDelay = 3 * time.Second
 		stdout, pipeErr := cmd.StdoutPipe()
 		if pipeErr != nil {
@@ -108,7 +145,11 @@ func (p *perfNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCont
 			return nil, fmt.Errorf("启动 perf script 转换失败: %w", startErr)
 		}
 
-		parseResp, parseErr := parsePerfStream(ctxChild, stdout)
+		parseResp, parseErr := parsePerfStreamWithOptions(ctxChild, stdout, perfParseOptions{
+			forceDSOFromBinary: true,
+			symbolModeHint:     "dso_only",
+			symbolNoticeHint:   crossEnvBinaryNotice,
+		})
 		_ = stdout.Close()
 
 		if parseErr != nil {
@@ -297,16 +338,29 @@ func isLikelyCollapsedLine(rawLine string) bool {
 	return false
 }
 
+// moduleAgg 聚合每个共享库/二进制/内核模块的采样与关联进程分布
+type moduleAgg struct {
+	module       string
+	fullPath     string
+	category     string
+	selfSamples  int64
+	totalSamples int64
+	procCounts   map[string]int64
+}
+
 // perfAccumulator 流式聚合火焰图 Trie 树，杜绝堆积全量 rawStack 切片，常数级内存占用
 type perfAccumulator struct {
-	root         *trieNode
-	totalSamples int64
-	maxDepth     int
-	processSet   map[string]bool
-	hotFuncMap   map[string]*model.FlameGraphHotFunc
-	nodeCount    int
-	maxNodes     int
-	symbolIntern map[string]string
+	root                   *trieNode
+	totalSamples           int64
+	maxDepth               int
+	processSet             map[string]bool
+	hotFuncMap             map[string]*model.FlameGraphHotFunc
+	hotModuleMap           map[string]*moduleAgg
+	resolvedFrameSamples   int64
+	unresolvedFrameSamples int64
+	nodeCount              int
+	maxNodes               int
+	symbolIntern           map[string]string
 }
 
 func newPerfAccumulator(maxNodes int) *perfAccumulator {
@@ -320,6 +374,7 @@ func newPerfAccumulator(maxNodes int) *perfAccumulator {
 		},
 		processSet:   make(map[string]bool),
 		hotFuncMap:   make(map[string]*model.FlameGraphHotFunc),
+		hotModuleMap: make(map[string]*moduleAgg),
 		nodeCount:    1,
 		maxNodes:     maxNodes,
 		symbolIntern: make(map[string]string, 4096),
@@ -373,28 +428,32 @@ func (acc *perfAccumulator) AddSample(frames []frameItem, count int64) error {
 	}
 	acc.processSet[frames[0].name] = true
 
+	procName := frames[0].name
+	seenMods := make(map[string]bool, len(frames))
 	curr := acc.root
 	for i, f := range frames {
-		child, exists := curr.childrenMap[f.name]
+		childKey := frameTrieKey(f)
+		child, exists := curr.childrenMap[childKey]
 		if !exists {
 			if acc.nodeCount >= acc.maxNodes {
 				return fmt.Errorf("perf 火焰图节点数超出安全预算上限 (%d nodes)，防止内存溢出", acc.maxNodes)
 			}
-			hf, hfExists := acc.hotFuncMap[f.name]
+			hf, hfExists := acc.hotFuncMap[childKey]
 			if !hfExists {
 				hf = &model.FlameGraphHotFunc{
 					Name:   f.name,
 					Module: f.module,
 				}
-				acc.hotFuncMap[f.name] = hf
+				acc.hotFuncMap[childKey] = hf
 			}
 			child = &trieNode{
 				name:        f.name,
 				module:      f.module,
+				unresolved:  f.unresolved,
 				childrenMap: make(map[string]*trieNode),
 				hotFunc:     hf,
 			}
-			curr.childrenMap[f.name] = child
+			curr.childrenMap[childKey] = child
 			curr.children = append(curr.children, child)
 			acc.nodeCount++
 		}
@@ -414,7 +473,7 @@ func (acc *perfAccumulator) AddSample(frames []frameItem, count int64) error {
 		// 检查当前栈内前序层级是否已经统计过该函数（去重递归调用对 TotalSamples 的重复计算）
 		hasPrev := false
 		for j := 0; j < i; j++ {
-			if frames[j].name == f.name {
+			if frameTrieKey(frames[j]) == childKey {
 				hasPrev = true
 				break
 			}
@@ -434,6 +493,49 @@ func (acc *perfAccumulator) AddSample(frames []frameItem, count int64) error {
 			hf.SelfSamples, err = safeAddInt64(hf.SelfSamples, count)
 			if err != nil {
 				return err
+			}
+		}
+
+		if i > 0 && f.module != "process" {
+			if f.unresolved {
+				acc.unresolvedFrameSamples, err = safeAddInt64(acc.unresolvedFrameSamples, count)
+			} else {
+				acc.resolvedFrameSamples, err = safeAddInt64(acc.resolvedFrameSamples, count)
+			}
+			if err != nil {
+				return err
+			}
+			if f.module != "" {
+				modKey := f.module
+				ma, maExists := acc.hotModuleMap[modKey]
+				if !maExists {
+					ma = &moduleAgg{
+						module:     acc.intern(shortModuleName(f.module)),
+						fullPath:   f.module,
+						category:   classifyPerfModule(f.module),
+						procCounts: make(map[string]int64, 4),
+					}
+					acc.hotModuleMap[modKey] = ma
+				}
+				if !seenMods[modKey] {
+					seenMods[modKey] = true
+					ma.totalSamples, err = safeAddInt64(ma.totalSamples, count)
+					if err != nil {
+						return err
+					}
+					if procName != "" {
+						ma.procCounts[procName], err = safeAddInt64(ma.procCounts[procName], count)
+						if err != nil {
+							return err
+						}
+					}
+				}
+				if i == len(frames)-1 {
+					ma.selfSamples, err = safeAddInt64(ma.selfSamples, count)
+					if err != nil {
+						return err
+					}
+				}
 			}
 		}
 
@@ -548,11 +650,21 @@ func (acc *perfAccumulator) AddCollapsedSampleBytes(stackPart []byte, cnt int64)
 			acc.maxDepth = depth
 		}
 		acc.processSet[pathNames[0]] = true
+		if depth > 1 {
+			acc.resolvedFrameSamples, err = safeAddInt64(acc.resolvedFrameSamples, cnt*int64(depth-1))
+			if err != nil {
+				return err
+			}
+		}
 	}
 	return nil
 }
 
 func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[string]int) (*model.ChartDataResponse, error) {
+	return acc.ToResponseWithMeta(eventName, ignoredEvents, "", "")
+}
+
+func (acc *perfAccumulator) ToResponseWithMeta(eventName string, ignoredEvents map[string]int, symbolModeHint, symbolNoticeHint string) (*model.ChartDataResponse, error) {
 	if acc.totalSamples == 0 {
 		return nil, fmt.Errorf("有效采样数总和为 0")
 	}
@@ -571,12 +683,15 @@ func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[strin
 			SelfPercent: mathRound2(float64(t.self) * 100.0 / float64(totalSamples)),
 		}
 
-		// 按采样总值倒序排列子节点，平局时按名称字典序排列确保绝对确定性
+		// 按采样总值倒序排列子节点，平局时按名称与模块字典序排列确保绝对确定性
 		sort.Slice(t.children, func(i, j int) bool {
 			if t.children[i].value != t.children[j].value {
 				return t.children[i].value > t.children[j].value
 			}
-			return t.children[i].name < t.children[j].name
+			if t.children[i].name != t.children[j].name {
+				return t.children[i].name < t.children[j].name
+			}
+			return t.children[i].module < t.children[j].module
 		})
 
 		for _, ch := range t.children {
@@ -595,7 +710,7 @@ func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[strin
 		hotList = append(hotList, *hf)
 	}
 
-	// 优先按自身耗时(Self Samples)倒序，其次按总耗时(Total Samples)，平局按名称字典序
+	// 优先按自身耗时(Self Samples)倒序，其次按总耗时(Total Samples)，平局按名称与模块字典序
 	sort.Slice(hotList, func(i, j int) bool {
 		if hotList[i].SelfSamples != hotList[j].SelfSamples {
 			return hotList[i].SelfSamples > hotList[j].SelfSamples
@@ -603,10 +718,80 @@ func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[strin
 		if hotList[i].TotalSamples != hotList[j].TotalSamples {
 			return hotList[i].TotalSamples > hotList[j].TotalSamples
 		}
-		return hotList[i].Name < hotList[j].Name
+		if hotList[i].Name != hotList[j].Name {
+			return hotList[i].Name < hotList[j].Name
+		}
+		return hotList[i].Module < hotList[j].Module
 	})
 	if len(hotList) > 20 {
 		hotList = hotList[:20]
+	}
+
+	// 计算按 .so / 二进制 / 内核模块聚合的 Top 30 热点模块排行
+	hotModules := make([]model.FlameGraphHotModule, 0, len(acc.hotModuleMap))
+	for _, ma := range acc.hotModuleMap {
+		type procPair struct {
+			name string
+			cnt  int64
+		}
+		procs := make([]procPair, 0, len(ma.procCounts))
+		for pName, cnt := range ma.procCounts {
+			procs = append(procs, procPair{name: pName, cnt: cnt})
+		}
+		sort.Slice(procs, func(i, j int) bool {
+			if procs[i].cnt != procs[j].cnt {
+				return procs[i].cnt > procs[j].cnt
+			}
+			return procs[i].name < procs[j].name
+		})
+		topProcs := make([]string, 0, 3)
+		for idx := 0; idx < len(procs) && idx < 3; idx++ {
+			topProcs = append(topProcs, procs[idx].name)
+		}
+		hotModules = append(hotModules, model.FlameGraphHotModule{
+			Module:       ma.module,
+			FullPath:     ma.fullPath,
+			Category:     ma.category,
+			SelfSamples:  ma.selfSamples,
+			SelfPercent:  mathRound2(float64(ma.selfSamples) * 100.0 / float64(totalSamples)),
+			TotalSamples: ma.totalSamples,
+			TotalPercent: mathRound2(float64(ma.totalSamples) * 100.0 / float64(totalSamples)),
+			TopProcesses: topProcs,
+		})
+	}
+	sort.Slice(hotModules, func(i, j int) bool {
+		if hotModules[i].SelfSamples != hotModules[j].SelfSamples {
+			return hotModules[i].SelfSamples > hotModules[j].SelfSamples
+		}
+		if hotModules[i].TotalSamples != hotModules[j].TotalSamples {
+			return hotModules[i].TotalSamples > hotModules[j].TotalSamples
+		}
+		return hotModules[i].FullPath < hotModules[j].FullPath
+	})
+	if len(hotModules) > 30 {
+		hotModules = hotModules[:30]
+	}
+
+	// 自动判定符号模式与防错乱提示文案
+	symbolMode := symbolModeHint
+	if symbolMode == "" {
+		switch {
+		case acc.unresolvedFrameSamples > 0 && acc.resolvedFrameSamples == 0:
+			symbolMode = "dso_only"
+		case acc.unresolvedFrameSamples > 0 && acc.resolvedFrameSamples > 0:
+			symbolMode = "mixed"
+		default:
+			symbolMode = "symbolized"
+		}
+	}
+	symbolNotice := symbolNoticeHint
+	if symbolNotice == "" {
+		switch symbolMode {
+		case "dso_only":
+			symbolNotice = "无符号安全模式：未携带调试符号，已按归属 .so / 二进制 / 内核模块聚合火焰图，彻底避免跨环境符号错乱。"
+		case "mixed":
+			symbolNotice = "混合符号模式：已保留局部符号并将无符号/裸地址栈帧自动归一化至所属 .so / 二进制模块。"
+		}
 	}
 
 	// 进程清单排序
@@ -621,6 +806,12 @@ func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[strin
 	}
 
 	desc := fmt.Sprintf("总采样样本: %d | 栈深度: %d | 涉及进程数: %d | 采样事件: %s", totalSamples, acc.maxDepth, len(processes), eventName)
+	if len(hotModules) > 0 {
+		desc += fmt.Sprintf(" | 涉及模块数: %d", len(acc.hotModuleMap))
+	}
+	if symbolMode == "dso_only" {
+		desc += " | 无符号安全模式(按 SO/二进制聚合)"
+	}
 	if len(ignoredEvents) > 0 {
 		var ignList []string
 		for evt, cnt := range ignoredEvents {
@@ -640,7 +831,10 @@ func (acc *perfAccumulator) ToResponse(eventName string, ignoredEvents map[strin
 			TotalSamples: totalSamples,
 			MaxDepth:     acc.maxDepth,
 			EventName:    eventName,
+			SymbolMode:   symbolMode,
+			SymbolNotice: symbolNotice,
 			TopFunctions: hotList,
+			TopModules:   hotModules,
 			Processes:    processes,
 		},
 	}
@@ -977,6 +1171,14 @@ func mergePerfAccumulators(dest, src *perfAccumulator) error {
 	if err != nil {
 		return err
 	}
+	dest.resolvedFrameSamples, err = safeAddInt64(dest.resolvedFrameSamples, src.resolvedFrameSamples)
+	if err != nil {
+		return err
+	}
+	dest.unresolvedFrameSamples, err = safeAddInt64(dest.unresolvedFrameSamples, src.unresolvedFrameSamples)
+	if err != nil {
+		return err
+	}
 	if src.maxDepth > dest.maxDepth {
 		dest.maxDepth = src.maxDepth
 	}
@@ -989,16 +1191,16 @@ func mergePerfAccumulators(dest, src *perfAccumulator) error {
 	}
 
 	// 合并 hotFuncMap
-	for name, srcHF := range src.hotFuncMap {
-		destHF, exists := dest.hotFuncMap[name]
+	for key, srcHF := range src.hotFuncMap {
+		destHF, exists := dest.hotFuncMap[key]
 		if !exists {
-			nameInterned := dest.intern(name)
+			nameInterned := dest.intern(srcHF.Name)
 			modInterned := dest.intern(srcHF.Module)
 			destHF = &model.FlameGraphHotFunc{
 				Name:   nameInterned,
 				Module: modInterned,
 			}
-			dest.hotFuncMap[name] = destHF
+			dest.hotFuncMap[key] = destHF
 		}
 		destHF.SelfSamples, err = safeAddInt64(destHF.SelfSamples, srcHF.SelfSamples)
 		if err != nil {
@@ -1013,27 +1215,57 @@ func mergePerfAccumulators(dest, src *perfAccumulator) error {
 		}
 	}
 
+	// 合并 hotModuleMap
+	for modKey, srcMod := range src.hotModuleMap {
+		destMod, exists := dest.hotModuleMap[modKey]
+		if !exists {
+			destMod = &moduleAgg{
+				module:     dest.intern(srcMod.module),
+				fullPath:   dest.intern(srcMod.fullPath),
+				category:   srcMod.category,
+				procCounts: make(map[string]int64, len(srcMod.procCounts)),
+			}
+			dest.hotModuleMap[modKey] = destMod
+		}
+		destMod.selfSamples, err = safeAddInt64(destMod.selfSamples, srcMod.selfSamples)
+		if err != nil {
+			return err
+		}
+		destMod.totalSamples, err = safeAddInt64(destMod.totalSamples, srcMod.totalSamples)
+		if err != nil {
+			return err
+		}
+		for procName, cnt := range srcMod.procCounts {
+			destMod.procCounts[dest.intern(procName)], err = safeAddInt64(destMod.procCounts[procName], cnt)
+			if err != nil {
+				return err
+			}
+		}
+	}
+
 	// 递归合并 trie
 	return mergeTrieNodes(dest.root, src.root, dest)
 }
 
 func mergeTrieNodes(destNode, srcNode *trieNode, destAcc *perfAccumulator) error {
 	for _, srcChild := range srcNode.children {
-		destChild, exists := destNode.childrenMap[srcChild.name]
+		childKey := trieNodeKey(srcChild)
+		destChild, exists := destNode.childrenMap[childKey]
 		if !exists {
 			if destAcc.nodeCount >= destAcc.maxNodes {
 				return fmt.Errorf("perf 火焰图节点数超出安全预算上限 (%d nodes)，防止内存溢出", destAcc.maxNodes)
 			}
 			nameInterned := destAcc.intern(srcChild.name)
 			modInterned := destAcc.intern(srcChild.module)
-			hf := destAcc.hotFuncMap[nameInterned]
+			hf := destAcc.hotFuncMap[childKey]
 			destChild = &trieNode{
 				name:        nameInterned,
 				module:      modInterned,
+				unresolved:  srcChild.unresolved,
 				childrenMap: make(map[string]*trieNode),
 				hotFunc:     hf,
 			}
-			destNode.childrenMap[nameInterned] = destChild
+			destNode.childrenMap[childKey] = destChild
 			destNode.children = append(destNode.children, destChild)
 			destAcc.nodeCount++
 		}
@@ -1058,6 +1290,10 @@ func mergeTrieNodes(destNode, srcNode *trieNode, destAcc *perfAccumulator) error
 
 // parsePerfStream 核心流式解析逻辑 (直接汇聚至 Trie 树，单流顺序解析)
 func parsePerfStream(ctx context.Context, r io.Reader) (*model.ChartDataResponse, error) {
+	return parsePerfStreamWithOptions(ctx, r, perfParseOptions{})
+}
+
+func parsePerfStreamWithOptions(ctx context.Context, r io.Reader, opts perfParseOptions) (*model.ChartDataResponse, error) {
 	if ctx != nil && ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -1119,7 +1355,7 @@ func parsePerfStream(ctx context.Context, r io.Reader) (*model.ChartDataResponse
 
 	combinedReader := io.MultiReader(bytes.NewReader(firstValidLine), reader)
 	acc := newPerfAccumulator(2000000)
-	ignoredEvents, err := parsePerfChunkReader(ctx, combinedReader, isCollapsed, detectedEvent, acc)
+	ignoredEvents, err := parsePerfChunkReaderWithOptions(ctx, combinedReader, isCollapsed, detectedEvent, acc, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -1128,7 +1364,7 @@ func parsePerfStream(ctx context.Context, r io.Reader) (*model.ChartDataResponse
 		return nil, fmt.Errorf("未在目标日志中解析到任何有效的 perf 调用栈采样数据")
 	}
 
-	return acc.ToResponse(detectedEvent, ignoredEvents)
+	return acc.ToResponseWithMeta(detectedEvent, ignoredEvents, opts.symbolModeHint, opts.symbolNoticeHint)
 }
 
 func isHexAddrBytes(b []byte) bool {
@@ -1177,9 +1413,16 @@ func parsePerfStackLineBytes(line []byte, acc *perfAccumulator) frameItem {
 		if trimmed[tLen-1] == ']' {
 			openChar = '['
 		}
-		spaceParenIdx := bytes.LastIndex(trimmed, []byte{' ', openChar})
+		searchEnd := tLen
+		if openChar == '(' && bytes.HasSuffix(trimmed, []byte(" (deleted))")) {
+			searchEnd = tLen - len(" (deleted))")
+		}
+		spaceParenIdx := bytes.LastIndex(trimmed[:searchEnd], []byte{' ', openChar})
 		if spaceParenIdx > 0 {
 			modBytes := trimmed[spaceParenIdx+2 : tLen-1]
+			if bytes.HasSuffix(modBytes, []byte(" (deleted)")) {
+				modBytes = bytes.TrimSpace(modBytes[:len(modBytes)-len(" (deleted)")])
+			}
 			before := bytes.TrimSpace(trimmed[:spaceParenIdx])
 			spaceIdx := bytes.IndexAny(before, " \t")
 			if spaceIdx > 0 {
@@ -1197,6 +1440,14 @@ func parsePerfStackLineBytes(line []byte, acc *perfAccumulator) frameItem {
 						return frameItem{name: nameStr, module: modStr}
 					}
 				}
+			} else if isHexAddrBytes(before) {
+				// 无符号双段行: "7f8a1234 (/vendor/lib64/libfoo.so)"
+				cleanedMod := cleanSymbolBytes(modBytes)
+				modStr := ""
+				if len(cleanedMod) > 0 {
+					modStr = acc.internBytes(cleanedMod)
+				}
+				return frameItem{name: "[unknown]", module: modStr, unresolved: true}
 			}
 		}
 	}
@@ -1207,7 +1458,7 @@ func parsePerfStackLineBytes(line []byte, acc *perfAccumulator) frameItem {
 		firstTok := trimmed[:spaceIdx]
 		if isHexAddrBytes(firstTok) {
 			symBytes := bytes.TrimSpace(trimmed[spaceIdx+1:])
-			if !bytes.ContainsAny(symBytes, "()[] \t") {
+			if !bytes.ContainsAny(symBytes, "() \t") {
 				cleaned := cleanSymbolBytes(symBytes)
 				if len(cleaned) > 0 {
 					return frameItem{name: acc.internBytes(cleaned)}
@@ -1221,12 +1472,17 @@ func parsePerfStackLineBytes(line []byte, acc *perfAccumulator) frameItem {
 }
 
 func parsePerfChunkReader(ctx context.Context, r io.Reader, isCollapsed bool, primaryEvent string, acc *perfAccumulator) (map[string]int, error) {
+	return parsePerfChunkReaderWithOptions(ctx, r, isCollapsed, primaryEvent, acc, perfParseOptions{})
+}
+
+func parsePerfChunkReaderWithOptions(ctx context.Context, r io.Reader, isCollapsed bool, primaryEvent string, acc *perfAccumulator, opts perfParseOptions) (map[string]int, error) {
 	scanner := bufio.NewScanner(r)
 	buf := make([]byte, 64*1024)
 	scanner.Buffer(buf, 1024*1024) // 严格 1MiB 行上限
 
 	var currentComm string
 	var currentFrames []frameItem
+	var normalizedLeafFirst []frameItem
 	var reversedFrames []frameItem
 	var currentEvent string
 	ignoredEvents := make(map[string]int)
@@ -1245,20 +1501,26 @@ func parsePerfChunkReader(ctx context.Context, r io.Reader, isCollapsed bool, pr
 			return nil
 		}
 
-		n := len(currentFrames)
-		reversedFrames = reversedFrames[:0]
 		commName := currentComm
 		if commName == "" {
 			commName = "all"
 		}
-		reversedFrames = append(reversedFrames, frameItem{name: acc.intern(commName), module: "process"})
-		for i := n - 1; i >= 0; i-- {
-			f := currentFrames[i]
-			if f.name == "" || f.name == "[unknown]" || f.name == "[unknown] ([unknown])" {
+		procFrame := frameItem{name: acc.intern(commName), module: "process"}
+
+		normalizedLeafFirst = normalizedLeafFirst[:0]
+		for _, rawF := range currentFrames {
+			nf := normalizePerfFrame(rawF, opts.forceDSOFromBinary)
+			if nf.name == "" {
 				continue
 			}
-			reversedFrames = append(reversedFrames, f)
+			if nf.module != "" {
+				nf.module = acc.intern(nf.module)
+			}
+			nf.name = acc.intern(nf.name)
+			normalizedLeafFirst = append(normalizedLeafFirst, nf)
 		}
+
+		reversedFrames = foldNormalizedPerfFramesInto(reversedFrames[:0], procFrame, normalizedLeafFirst)
 
 		if len(reversedFrames) > 1 {
 			if err := acc.AddSample(reversedFrames, 1); err != nil {
@@ -1430,9 +1692,14 @@ func parsePerfStackLine(line string) frameItem {
 	trimmed := strings.TrimSpace(line)
 	tLen := len(trimmed)
 	if tLen > 3 && trimmed[tLen-1] == ')' {
-		spaceParenIdx := strings.LastIndex(trimmed, " (")
+		searchEnd := tLen
+		if strings.HasSuffix(trimmed, " (deleted))") {
+			searchEnd = tLen - len(" (deleted))")
+		}
+		spaceParenIdx := strings.LastIndex(trimmed[:searchEnd], " (")
 		if spaceParenIdx > 0 {
 			mod := strings.TrimSpace(trimmed[spaceParenIdx+2 : tLen-1])
+			mod = strings.TrimSpace(strings.TrimSuffix(mod, "(deleted)"))
 			before := strings.TrimSpace(trimmed[:spaceParenIdx])
 			spaceIdx := strings.IndexAny(before, " \t")
 			if spaceIdx > 0 {
@@ -1443,6 +1710,8 @@ func parsePerfStackLine(line string) frameItem {
 						return frameItem{name: sym, module: mod}
 					}
 				}
+			} else if isHexAddr(before) {
+				return frameItem{name: "[unknown]", module: mod, unresolved: true}
 			}
 		}
 	}
@@ -1504,12 +1773,136 @@ func isHexAddr(s string) bool {
 type trieNode struct {
 	name        string
 	module      string
+	unresolved  bool
 	value       int64
 	self        int64
 	childrenMap map[string]*trieNode
 	children    []*trieNode
 	hotFunc     *model.FlameGraphHotFunc
 	lastChild   *trieNode
+}
+
+func buildIsolatedPerfEnv(baseEnv []string, buildIDDir, homeDir string) []string {
+	env := make([]string, 0, len(baseEnv)+2)
+	for _, kv := range baseEnv {
+		if strings.HasPrefix(kv, "PERF_BUILDID_DIR=") || strings.HasPrefix(kv, "HOME=") {
+			continue
+		}
+		env = append(env, kv)
+	}
+	env = append(env, "PERF_BUILDID_DIR="+buildIDDir, "HOME="+homeDir)
+	return env
+}
+
+func isUnresolvedSymbolName(name string) bool {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return true
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == "[unknown]" || lower == "unknown" || strings.HasPrefix(lower, "[unknown]") {
+		return true
+	}
+	return isHexAddr(trimmed)
+}
+
+func shortModuleName(rawMod string) string {
+	mod := strings.TrimSpace(rawMod)
+	mod = strings.TrimSpace(strings.TrimSuffix(mod, "(deleted)"))
+	if mod == "" || strings.EqualFold(mod, "[unknown]") || strings.EqualFold(mod, "unknown") {
+		return "[unknown]"
+	}
+	lower := strings.ToLower(mod)
+	if strings.Contains(lower, "kernel.kallsyms") || lower == "[kernel]" || lower == "vmlinux" || strings.HasSuffix(lower, "/vmlinux") {
+		return "[kernel]"
+	}
+	if mod == "//anon" || strings.HasPrefix(lower, "//anon") {
+		return "[anon]"
+	}
+	if strings.HasPrefix(mod, "[") && strings.HasSuffix(mod, "]") {
+		return mod
+	}
+	if idx := strings.LastIndexByte(mod, '/'); idx >= 0 && idx+1 < len(mod) {
+		return mod[idx+1:]
+	}
+	return mod
+}
+
+func classifyPerfModule(rawMod string) string {
+	mod := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(rawMod), "(deleted)"))
+	lower := strings.ToLower(mod)
+	if lower == "" || lower == "[unknown]" || lower == "unknown" {
+		return "unknown"
+	}
+	if strings.Contains(lower, "kernel") || strings.Contains(lower, "vmlinux") || strings.HasSuffix(lower, ".ko") || strings.HasPrefix(lower, "[kernel") {
+		return "kernel"
+	}
+	if strings.Contains(lower, "anon") || strings.Contains(lower, "jit") || strings.Contains(lower, "dalvik") ||
+		strings.HasSuffix(lower, ".oat") || strings.HasSuffix(lower, ".odex") ||
+		strings.HasSuffix(lower, ".vdex") || strings.HasSuffix(lower, ".dex") ||
+		strings.HasSuffix(lower, ".art") {
+		return "jit"
+	}
+	if strings.HasSuffix(lower, ".so") || strings.Contains(lower, ".so.") || strings.Contains(lower, ".so!") {
+		return "so"
+	}
+	return "binary"
+}
+
+func normalizePerfFrame(f frameItem, forceDSO bool) frameItem {
+	if f.module == "process" {
+		return f
+	}
+	mod := strings.TrimSpace(strings.TrimSuffix(strings.TrimSpace(f.module), "(deleted)"))
+	if mod != "" {
+		f.module = mod
+	}
+	if (forceDSO && f.module != "") || isUnresolvedSymbolName(f.name) {
+		f.unresolved = true
+		if f.module != "" && !strings.EqualFold(f.module, "[unknown]") && !strings.EqualFold(f.module, "unknown") {
+			f.name = shortModuleName(f.module)
+		} else {
+			f.name = "[unknown]"
+			f.module = "[unknown]"
+		}
+	}
+	return f
+}
+
+func foldNormalizedPerfFrames(procFrame frameItem, leafFirst []frameItem, acc *perfAccumulator) []frameItem {
+	return foldNormalizedPerfFramesInto(make([]frameItem, 0, len(leafFirst)+1), procFrame, leafFirst)
+}
+
+func foldNormalizedPerfFramesInto(dst []frameItem, procFrame frameItem, leafFirst []frameItem) []frameItem {
+	dst = append(dst, procFrame)
+	for i := len(leafFirst) - 1; i >= 0; i-- {
+		f := leafFirst[i]
+		if f.name == "" {
+			continue
+		}
+		if len(dst) > 1 {
+			prev := dst[len(dst)-1]
+			if prev.unresolved && f.unresolved && prev.module == f.module && prev.module != "process" {
+				continue
+			}
+		}
+		dst = append(dst, f)
+	}
+	return dst
+}
+
+func frameTrieKey(f frameItem) string {
+	if f.unresolved && f.module != "" {
+		return f.name + "\x00" + f.module
+	}
+	return f.name
+}
+
+func trieNodeKey(n *trieNode) string {
+	if n.unresolved && n.module != "" {
+		return n.name + "\x00" + n.module
+	}
+	return n.name
 }
 
 // buildFlameGraphResponse 将栈列表聚合为火焰图树与热点函数排行榜 (保留对外公共兼容层)

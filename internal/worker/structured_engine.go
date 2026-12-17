@@ -974,16 +974,19 @@ func TraceRequestAggregator(baseDir string, allowedFiles []string, traceID strin
 
 // PerfHotspotResult represents profiling hotspot results from perf logs.
 type PerfHotspotResult struct {
-	File            string                    `json:"file"`
-	TotalSamples    int64                     `json:"total_samples"`
-	MaxDepth        int                       `json:"max_depth"`
-	EventName       string                    `json:"event_name"`
-	Processes       []string                  `json:"processes"`
-	TopFunctions    []model.FlameGraphHotFunc `json:"top_functions"`
-	CallStacks      []string                  `json:"call_stacks,omitempty"`
-	EvidenceID      string                    `json:"evidence_id,omitempty"`
-	FlamegraphReady bool                      `json:"flamegraph_ready"`
-	CoverageNotice  string                    `json:"coverage_notice"`
+	File            string                      `json:"file"`
+	TotalSamples    int64                       `json:"total_samples"`
+	MaxDepth        int                         `json:"max_depth"`
+	EventName       string                      `json:"event_name"`
+	SymbolMode      string                      `json:"symbol_mode,omitempty"`
+	SymbolNotice    string                      `json:"symbol_notice,omitempty"`
+	Processes       []string                    `json:"processes"`
+	TopFunctions    []model.FlameGraphHotFunc   `json:"top_functions"`
+	TopModules      []model.FlameGraphHotModule `json:"top_modules,omitempty"`
+	CallStacks      []string                    `json:"call_stacks,omitempty"`
+	EvidenceID      string                      `json:"evidence_id,omitempty"`
+	FlamegraphReady bool                        `json:"flamegraph_ready"`
+	CoverageNotice  string                      `json:"coverage_notice"`
 }
 
 // QueryPerfHotspots parses perf files and returns top-K hotspot functions.
@@ -1025,7 +1028,8 @@ func QueryPerfHotspots(baseDir string, allowedFiles []string, relFile string, to
 		return nil, errors.New("no flamegraph data parsed from perf file")
 	}
 
-	topList := resp.Flamegraph.TopFunctions
+	topList := append([]model.FlameGraphHotFunc(nil), resp.Flamegraph.TopFunctions...)
+	topMods := append([]model.FlameGraphHotModule(nil), resp.Flamegraph.TopModules...)
 	if sortBy == "total" {
 		sort.Slice(topList, func(i, j int) bool {
 			if topList[i].TotalSamples != topList[j].TotalSamples {
@@ -1033,12 +1037,24 @@ func QueryPerfHotspots(baseDir string, allowedFiles []string, relFile string, to
 			}
 			return topList[i].SelfSamples > topList[j].SelfSamples
 		})
+		sort.Slice(topMods, func(i, j int) bool {
+			if topMods[i].TotalSamples != topMods[j].TotalSamples {
+				return topMods[i].TotalSamples > topMods[j].TotalSamples
+			}
+			return topMods[i].SelfSamples > topMods[j].SelfSamples
+		})
 	} else {
 		sort.Slice(topList, func(i, j int) bool {
 			if topList[i].SelfSamples != topList[j].SelfSamples {
 				return topList[i].SelfSamples > topList[j].SelfSamples
 			}
 			return topList[i].TotalSamples > topList[j].TotalSamples
+		})
+		sort.Slice(topMods, func(i, j int) bool {
+			if topMods[i].SelfSamples != topMods[j].SelfSamples {
+				return topMods[i].SelfSamples > topMods[j].SelfSamples
+			}
+			return topMods[i].TotalSamples > topMods[j].TotalSamples
 		})
 	}
 
@@ -1051,14 +1067,20 @@ func QueryPerfHotspots(baseDir string, allowedFiles []string, relFile string, to
 	if len(topList) > topK {
 		topList = topList[:topK]
 	}
+	if len(topMods) > topK {
+		topMods = topMods[:topK]
+	}
 
 	return &PerfHotspotResult{
 		File:            relFile,
 		TotalSamples:    resp.Flamegraph.TotalSamples,
 		MaxDepth:        resp.Flamegraph.MaxDepth,
 		EventName:       resp.Flamegraph.EventName,
+		SymbolMode:      resp.Flamegraph.SymbolMode,
+		SymbolNotice:    resp.Flamegraph.SymbolNotice,
 		Processes:       resp.Flamegraph.Processes,
 		TopFunctions:    topList,
+		TopModules:      topMods,
 		FlamegraphReady: true,
 		CoverageNotice:  fmt.Sprintf("Scanned %d samples; returned top %d hotspot functions sorted by %s.", resp.Flamegraph.TotalSamples, len(topList), sortBy),
 	}, nil

@@ -2938,6 +2938,10 @@ print(json.dumps(result))
         if (modalTitle) modalTitle.innerText = "📈 时序性能图表";
         if (flameControls) flameControls.style.display = "none";
         if (flameWrapper) flameWrapper.style.display = "none";
+        const flameBanner = document.getElementById("chart-flame-symbol-banner");
+        if (flameBanner) flameBanner.style.display = "none";
+        const flameModStrip = document.getElementById("chart-flame-top-modules-strip");
+        if (flameModStrip) flameModStrip.style.display = "none";
         const flameDrawer = document.getElementById("chart-flame-hotfuncs-drawer");
         if (flameDrawer) flameDrawer.style.display = "none";
         if (canvasWrapper) canvasWrapper.style.display = "block";
@@ -7779,25 +7783,44 @@ print(json.dumps(result))
     }
 
     this._flameColorCache = {};
+    const hasModules = Array.isArray(flameData.top_modules) && flameData.top_modules.length > 0;
+    const preferModulesTab = hasModules && flameData.symbol_mode !== "symbolized";
 
     this.activeFlamegraph = {
       data: flameData,
       currentRoot: flameData.root,
       isIcicle: false,
       searchKw: "",
+      selectedModule: "",
+      moduleSortBy: "self",
+      drawerTab: preferModulesTab ? "modules" : "functions",
     };
 
     // 重置切换按钮文字与搜索框
     const btn = document.getElementById("btn-flame-toggle-view");
     if (btn) btn.innerText = "❄️ 切换冰柱模式";
 
+    const hotBtn = document.getElementById("btn-flame-toggle-hotfuncs");
+    const drawer = document.getElementById("chart-flame-hotfuncs-drawer");
+    const drawerShown = drawer && drawer.style.display !== "none";
+    if (hotBtn) {
+      if (preferModulesTab) {
+        hotBtn.innerText = drawerShown ? "📦 收起模块排行 ▴" : "📦 模块占用排行 ▾";
+      } else {
+        hotBtn.innerText = drawerShown ? "📊 收起热点函数 ▴" : "📊 热点函数排行 ▾";
+      }
+    }
+
     const searchInp = document.getElementById("chart-flame-search-input");
     if (searchInp) searchInp.value = "";
     const searchBadge = document.getElementById("chart-flame-search-badge");
     if (searchBadge) searchBadge.innerText = "";
 
+    this.renderFlameSymbolBanner(flameData);
+    this.renderFlameTopModules(flameData);
     this.drawFlameGraph();
     this.renderFlameHotFuncsTable(flameData.top_functions || []);
+    this.switchFlameDrawerTab(this.activeFlamegraph.drawerTab);
   },
 
   setupFlameEvents(viewport) {
@@ -7900,11 +7923,17 @@ print(json.dumps(result))
         el.style.width = `${Math.max(item.widthPct, 0.08)}%`;
         el.style.backgroundColor = this.getFlameColor(item.node.name, item.node.module);
         el.innerText = item.node.name;
-        el.title = `${item.node.name} (${item.node.value.toLocaleString()} 样本, ${item.node.percent}%)`;
+        const modLabel = item.node.module && item.node.module !== "process" ? ` [${item.node.module}]` : "";
+        el.title = `${item.node.name}${modLabel} (${item.node.value.toLocaleString()} 样本, 总计 ${item.node.percent}% / 自身 ${item.node.self_percent || 0}%)`;
         el._flameNode = item.node;
 
-        if (searchKw && item.node.name.toLowerCase().includes(searchKw)) {
-          el.classList.add("highlight");
+        const hasFilter = Boolean(searchKw || state.selectedModule);
+        if (hasFilter) {
+          if (this.doesFlameNodeMatchFilter(item.node, searchKw, state.selectedModule)) {
+            el.classList.add("highlight");
+          } else {
+            el.classList.add("dimmed");
+          }
         }
 
         rowEl.appendChild(el);
@@ -7930,49 +7959,92 @@ print(json.dumps(result))
 
   getFlameColor(name, module) {
     if (!this._flameColorCache) this._flameColorCache = {};
-    const key = `${name}:${module || ""}`;
+    const modRaw = module || "";
+    const mod = modRaw.toLowerCase();
+    const isProcess = mod === "process";
+    const key = isProcess ? `proc:${name}` : (mod ? `mod:${mod}` : `sym:${name}`);
     if (this._flameColorCache[key]) {
       return this._flameColorCache[key];
     }
-    let hash = 0;
-    for (let i = 0; i < name.length; i++) {
-      hash = name.charCodeAt(i) + ((hash << 5) - hash);
-    }
-    const mod = (module || "").toLowerCase();
+
+    const hashStr = (str) => {
+      let hash = 0;
+      for (let i = 0; i < str.length; i++) {
+        hash = str.charCodeAt(i) + ((hash << 5) - hash);
+      }
+      return hash;
+    };
+
+    const hSeed = isProcess ? hashStr(name) : hashStr(mod || name);
     let h, s, l;
-    if (mod.includes("kernel") || mod.includes("vmlinux") || name.startsWith("sys_") || name.startsWith("do_")) {
-      // 内核态：深红至鲜橙色 (Hue: 8 ~ 28)
-      h = Math.abs(hash % 20) + 8;
-      s = 80 + (Math.abs(hash) % 15);
-      l = 44 + (Math.abs(hash >> 2) % 12);
-    } else if (mod.includes("libc") || mod.includes("libpthread")) {
-      // 标准库：琥珀至金黄色 (Hue: 35 ~ 50)
-      h = Math.abs(hash % 16) + 35;
-      s = 85 + (Math.abs(hash) % 12);
-      l = 48 + (Math.abs(hash >> 2) % 10);
+    if (isProcess) {
+      // 进程根节点：稳重靛蓝/石板蓝
+      h = 212 + Math.abs(hSeed % 16);
+      s = 58 + (Math.abs(hSeed) % 14);
+      l = 40 + (Math.abs(hSeed >> 2) % 10);
+    } else if (mod === "[unknown]" || mod === "unknown" || (name === "[unknown]" && !mod)) {
+      // 未映射匿名区域：中性低饱和灰
+      h = 215;
+      s = 14;
+      l = 36;
+    } else if (mod.includes("kernel") || mod.includes("vmlinux") || mod.endsWith(".ko") || name.startsWith("sys_") || name.startsWith("do_")) {
+      // 内核态 / .ko 驱动：深红至鲜橙色 (Hue: 6 ~ 24)
+      h = Math.abs(hSeed % 18) + 6;
+      s = 78 + (Math.abs(hSeed) % 14);
+      l = 42 + (Math.abs(hSeed >> 2) % 10);
+    } else if (mod.includes("anon") || mod.includes("jit") || mod.includes("dalvik") || mod.endsWith(".oat") || mod.endsWith(".odex") || mod.endsWith(".vdex") || mod.endsWith(".dex") || mod.endsWith(".art")) {
+      // ART / JIT / 匿名可执行页：紫色系 (Hue: 266 ~ 292)
+      h = 266 + Math.abs(hSeed % 26);
+      s = 68 + (Math.abs(hSeed) % 16);
+      l = 44 + (Math.abs(hSeed >> 2) % 10);
+    } else if (mod.includes("libc") || mod.includes("libm.") || mod.includes("libpthread") || mod.includes("ld-linux") || mod.includes("/system/lib") || mod.includes("/apex/")) {
+      // 系统基础动态库：青蓝/钢蓝 (Hue: 188 ~ 210)
+      h = 188 + Math.abs(hSeed % 22);
+      s = 68 + (Math.abs(hSeed) % 14);
+      l = 40 + (Math.abs(hSeed >> 2) % 10);
+    } else if (mod) {
+      // 业务/厂商 .so 与可执行二进制：按模块名稳定着色，高区分度琥珀/翠绿/青绿/珊瑚区间
+      const palette = [32, 46, 142, 160, 174, 24, 96, 128, 338, 18];
+      const baseH = palette[Math.abs(hSeed) % palette.length];
+      h = (baseH + Math.abs((hSeed >> 3) % 9)) % 360;
+      s = 72 + (Math.abs(hSeed) % 16);
+      l = 40 + (Math.abs(hSeed >> 2) % 10);
     } else {
-      // 用户态业务应用：暖橙红与珊瑚色 (Hue: 15 ~ 40)
-      h = Math.abs(hash % 26) + 15;
-      s = 78 + (Math.abs(hash) % 18);
-      l = 46 + (Math.abs(hash >> 2) % 12);
+      // 无模块折叠栈：暖珊瑚橙
+      h = Math.abs(hSeed % 26) + 15;
+      s = 78 + (Math.abs(hSeed) % 18);
+      l = 46 + (Math.abs(hSeed >> 2) % 12);
     }
     const color = `hsl(${h}, ${s}%, ${l}%)`;
     this._flameColorCache[key] = color;
     return color;
   },
 
+  getFlameModuleCategory(mod) {
+    const m = (mod || "").toLowerCase();
+    if (!m || m === "[unknown]" || m === "unknown") return { key: "unknown", label: "UNKNOWN" };
+    if (m.includes("kernel") || m.includes("vmlinux") || m.endsWith(".ko") || m.startsWith("[kernel")) return { key: "kernel", label: "KERNEL" };
+    if (m.includes("anon") || m.includes("jit") || m.includes("dalvik") || m.endsWith(".oat") || m.endsWith(".odex") || m.endsWith(".vdex") || m.endsWith(".dex") || m.endsWith(".art")) return { key: "jit", label: "JIT/ART" };
+    if (m.endsWith(".so") || m.includes(".so.") || m.includes(".so!")) return { key: "so", label: "SO" };
+    return { key: "binary", label: "BIN" };
+  },
+
   showFlameTooltip(e, node) {
     const tip = document.getElementById("chart-flamegraph-tooltip");
     if (!tip) return;
+    const state = this.activeFlamegraph;
+    const rootVal = state && state.currentRoot && state.currentRoot !== state.data?.root ? (state.currentRoot.value || 1) : 0;
+    const subPct = rootVal > 0 ? ((node.value / rootVal) * 100).toFixed(2) : null;
+    const modCat = node.module && node.module !== "process" ? this.getFlameModuleCategory(node.module) : null;
     tip.style.display = "block";
     tip.innerHTML = `
       <div style="font-weight: 700; color: #38bdf8; font-size: 13px; margin-bottom: 4px; font-family: monospace; word-break: break-all;">${this.escape(node.name)}</div>
-      ${node.module ? `<div style="color: #94a3b8; font-size: 11px; margin-bottom: 6px;">📦 模块/库: <span style="color: #f1f5f9;">${this.escape(node.module)}</span></div>` : ""}
+      ${node.module ? `<div style="color: #94a3b8; font-size: 11px; margin-bottom: 6px; word-break: break-all;">📦 ${node.module === "process" ? "进程根节点" : `模块/路径${modCat ? ` [${modCat.label}]` : ""}`}: <span style="color: #f1f5f9; font-family: monospace;">${this.escape(node.module)}</span></div>` : ""}
       <div style="display: flex; flex-direction: column; gap: 3px; font-size: 11px;">
-        <div>总调用采样 (Total): <strong style="color: #f8fafc;">${node.value.toLocaleString()}</strong> <span style="color: #38bdf8;">(${node.percent}%)</span></div>
+        <div>总调用采样 (Total): <strong style="color: #f8fafc;">${node.value.toLocaleString()}</strong> <span style="color: #38bdf8;">(${node.percent}%)</span>${subPct !== null ? ` <span style="color: #94a3b8;">· 当前视图 ${subPct}%</span>` : ""}</div>
         <div>自身耗时采样 (Self): <strong style="color: #f8fafc;">${node.self.toLocaleString()}</strong> <span style="color: #f59e0b;">(${node.self_percent}%)</span></div>
       </div>
-      <div style="color: #64748b; margin-top: 6px; font-size: 10px; border-top: 1px dashed rgba(255,255,255,0.12); padding-top: 4px;">💡 点击此函数块可下钻放大此调用栈，点击“重置缩放”还原</div>
+      <div style="color: #64748b; margin-top: 6px; font-size: 10px; border-top: 1px dashed rgba(255,255,255,0.12); padding-top: 4px;">💡 点击此块可下钻放大调用栈，点击“重置缩放”还原</div>
     `;
     this.moveFlameTooltip(e);
   },
@@ -8041,48 +8113,77 @@ print(json.dumps(result))
     }
   },
 
+  doesFlameNodeMatchFilter(node, kw, selectedModule) {
+    if (!node) return false;
+    const modMatched = !selectedModule || node.module === selectedModule || node.name === selectedModule;
+    if (!modMatched) return false;
+    if (!kw) return true;
+    const nameHit = node.name && node.name.toLowerCase().includes(kw);
+    const modHit = node.module && node.module.toLowerCase().includes(kw);
+    return Boolean(nameHit || modHit);
+  },
+
   updateFlameHighlights() {
     const state = this.activeFlamegraph;
     if (!state) return;
-    const kw = state.searchKw;
+    const kw = state.searchKw || "";
+    const selectedModule = state.selectedModule || "";
+    const hasFilter = Boolean(kw || selectedModule);
     const viewport = document.getElementById("chart-flamegraph-viewport");
     if (!viewport) return;
     const blocks = viewport.querySelectorAll(".flame-block");
     blocks.forEach((el) => {
       const node = el._flameNode;
-      if (node && kw && node.name.toLowerCase().includes(kw)) {
+      if (!hasFilter) {
+        el.classList.remove("highlight");
+        el.classList.remove("dimmed");
+      } else if (this.doesFlameNodeMatchFilter(node, kw, selectedModule)) {
         el.classList.add("highlight");
+        el.classList.remove("dimmed");
       } else {
         el.classList.remove("highlight");
+        el.classList.add("dimmed");
       }
     });
+  },
+
+  updateFlameFilterBadge() {
+    const state = this.activeFlamegraph;
+    const badge = document.getElementById("chart-flame-search-badge");
+    if (!badge || !state || !state.data) return;
+    const kw = state.searchKw || "";
+    const selectedModule = state.selectedModule || "";
+    if (!kw && !selectedModule) {
+      badge.innerText = "";
+      return;
+    }
+    let matchedCount = 0;
+    let matchedSamples = 0;
+    const countMatch = (n) => {
+      if (this.doesFlameNodeMatchFilter(n, kw, selectedModule)) {
+        matchedCount++;
+        matchedSamples += n.self || 0;
+      }
+      if (n.children) n.children.forEach(countMatch);
+    };
+    countMatch(state.data.root);
+    const total = state.data.total_samples || 1;
+    const pct = ((matchedSamples / total) * 100).toFixed(2);
+    if (selectedModule) {
+      const modEntry = (state.data.top_modules || []).find((m) => (m.full_path || m.module) === selectedModule);
+      if (modEntry && !kw) {
+        badge.innerText = `已聚焦模块 ${modEntry.module}: 自身 ${modEntry.self_percent}% · 调用链覆盖 ${modEntry.total_percent}%`;
+        return;
+      }
+    }
+    badge.innerText = `命中 ${matchedCount} 节点，累计自身采样: ${matchedSamples.toLocaleString()} (${pct}%)`;
   },
 
   onFlameSearchInput(e) {
     if (!this.activeFlamegraph) return;
     const kw = (e.target.value || "").trim().toLowerCase();
     this.activeFlamegraph.searchKw = kw;
-
-    const badge = document.getElementById("chart-flame-search-badge");
-    if (!kw) {
-      if (badge) badge.innerText = "";
-    } else {
-      let matchedCount = 0;
-      let matchedSamples = 0;
-      const countMatch = (n) => {
-        if (n.name.toLowerCase().includes(kw)) {
-          matchedCount++;
-          matchedSamples += n.self;
-        }
-        if (n.children) n.children.forEach(countMatch);
-      };
-      countMatch(this.activeFlamegraph.data.root);
-      const total = this.activeFlamegraph.data.total_samples || 1;
-      const pct = ((matchedSamples / total) * 100).toFixed(2);
-      if (badge) {
-        badge.innerText = `命中 ${matchedCount} 节点，累计自身采样: ${matchedSamples.toLocaleString()} (${pct}%)`;
-      }
-    }
+    this.updateFlameFilterBadge();
     this.updateFlameHighlights();
   },
 
@@ -8092,9 +8193,194 @@ print(json.dumps(result))
     if (this.activeFlamegraph) {
       this.activeFlamegraph.searchKw = "";
     }
-    const badge = document.getElementById("chart-flame-search-badge");
-    if (badge) badge.innerText = "";
+    this.updateFlameFilterBadge();
     this.updateFlameHighlights();
+  },
+
+  renderFlameSymbolBanner(flameData) {
+    const banner = document.getElementById("chart-flame-symbol-banner");
+    if (!banner) return;
+    const mode = flameData?.symbol_mode || "";
+    const notice = flameData?.symbol_notice || "";
+    if (mode !== "dso_only" && mode !== "mixed" && !notice) {
+      banner.style.display = "none";
+      banner.innerHTML = "";
+      return;
+    }
+    const modeTag = mode === "dso_only" ? "🛡️ 无符号安全模式 (按 SO/二进制聚合)" : (mode === "mixed" ? "🧩 混合符号模式" : "🛡️ 符号隔离模式");
+    banner.style.display = "flex";
+    banner.innerHTML = `
+      <span><strong style="color: #38bdf8;">${this.escape(modeTag)}</strong> · ${this.escape(notice || "已屏蔽解析端宿主机符号，按目标设备动态库/二进制归属展示。")}</span>
+      <span style="color: #94a3b8; font-size: 11px;">涉及模块 ${(flameData.top_modules || []).length} 个 · 进程 ${(flameData.processes || []).length} 个</span>
+    `;
+  },
+
+  getSortedFlameModules() {
+    const state = this.activeFlamegraph;
+    const list = (state && state.data && Array.isArray(state.data.top_modules)) ? state.data.top_modules.slice() : [];
+    const sortBy = state ? state.moduleSortBy : "self";
+    list.sort((a, b) => {
+      if (sortBy === "total") {
+        if ((b.total_samples || 0) !== (a.total_samples || 0)) return (b.total_samples || 0) - (a.total_samples || 0);
+        return (b.self_samples || 0) - (a.self_samples || 0);
+      }
+      if ((b.self_samples || 0) !== (a.self_samples || 0)) return (b.self_samples || 0) - (a.self_samples || 0);
+      return (b.total_samples || 0) - (a.total_samples || 0);
+    });
+    return list;
+  },
+
+  setFlameModuleSort(sortBy) {
+    if (!this.activeFlamegraph) return;
+    this.activeFlamegraph.moduleSortBy = sortBy === "total" ? "total" : "self";
+    const selfBtn = document.getElementById("btn-flame-mod-sort-self");
+    const totalBtn = document.getElementById("btn-flame-mod-sort-total");
+    if (selfBtn) {
+      if (this.activeFlamegraph.moduleSortBy === "self") selfBtn.classList.add("active");
+      else selfBtn.classList.remove("active");
+    }
+    if (totalBtn) {
+      if (this.activeFlamegraph.moduleSortBy === "total") totalBtn.classList.add("active");
+      else totalBtn.classList.remove("active");
+    }
+    this.renderFlameTopModules(this.activeFlamegraph.data);
+  },
+
+  toggleFlameModuleFilter(moduleFullPath) {
+    const state = this.activeFlamegraph;
+    if (!state || !moduleFullPath) return;
+    state.selectedModule = state.selectedModule === moduleFullPath ? "" : moduleFullPath;
+    this.renderFlameTopModules(state.data);
+    this.updateFlameFilterBadge();
+    this.updateFlameHighlights();
+  },
+
+  clearFlameModuleFilter() {
+    const state = this.activeFlamegraph;
+    if (!state) return;
+    state.selectedModule = "";
+    this.renderFlameTopModules(state.data);
+    this.updateFlameFilterBadge();
+    this.updateFlameHighlights();
+  },
+
+  renderFlameTopModules(flameData) {
+    const strip = document.getElementById("chart-flame-top-modules-strip");
+    const listEl = document.getElementById("chart-flame-top-modules-list");
+    const clearBtn = document.getElementById("btn-flame-clear-mod-filter");
+    const modList = this.getSortedFlameModules();
+
+    if (!strip || !listEl) return;
+    if (!flameData || modList.length === 0) {
+      strip.style.display = "none";
+      listEl.innerHTML = "";
+      this.renderFlameHotModulesTable([]);
+      return;
+    }
+
+    strip.style.display = "flex";
+    listEl.innerHTML = "";
+    const selected = this.activeFlamegraph ? this.activeFlamegraph.selectedModule : "";
+    const sortBy = this.activeFlamegraph ? this.activeFlamegraph.moduleSortBy : "self";
+    if (clearBtn) clearBtn.style.display = selected ? "inline-flex" : "none";
+
+    const topChips = modList.slice(0, 8);
+    topChips.forEach((mod) => {
+      const targetKey = mod.full_path || mod.module;
+      const pct = sortBy === "total" ? (mod.total_percent || 0) : (mod.self_percent || 0);
+      const samples = sortBy === "total" ? (mod.total_samples || 0) : (mod.self_samples || 0);
+      const cat = mod.category || this.getFlameModuleCategory(targetKey).key;
+      const catLabel = this.getFlameModuleCategory(targetKey).label;
+      const chip = document.createElement("button");
+      chip.type = "button";
+      chip.className = "flame-mod-chip";
+      if (selected && selected === targetKey) {
+        chip.classList.add("active");
+      }
+      chip.setAttribute("data-module-path", targetKey);
+      chip.title = `${targetKey} | 自身 ${mod.self_samples.toLocaleString()} (${mod.self_percent}%) · 总调用 ${mod.total_samples.toLocaleString()} (${mod.total_percent}%)`;
+      chip.innerHTML = `
+        <span class="flame-cat-badge flame-cat-badge--${this.escape(cat)}">${this.escape(catLabel)}</span>
+        <span class="flame-mod-chip-name">${this.escape(mod.module)}</span>
+        <span class="flame-mod-chip-pct">${pct}%</span>
+        <span style="color: #94a3b8; font-size: 10px;">(${samples.toLocaleString()})</span>
+        <span class="flame-mod-chip-bar" style="width: ${Math.min(100, Math.max(4, pct))}%;"></span>
+      `;
+      chip.addEventListener("click", () => {
+        this.toggleFlameModuleFilter(targetKey);
+      });
+      listEl.appendChild(chip);
+    });
+
+    this.renderFlameHotModulesTable(modList);
+  },
+
+  renderFlameHotModulesTable(modList) {
+    const tbody = document.getElementById("chart-flame-hotmodules-tbody");
+    if (!tbody) return;
+    tbody.innerHTML = "";
+
+    if (!modList || modList.length === 0) {
+      tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; color: var(--text-dim); padding: 12px;">无模块占用统计数据</td></tr>`;
+      return;
+    }
+
+    const selected = this.activeFlamegraph ? this.activeFlamegraph.selectedModule : "";
+    modList.forEach((mod, idx) => {
+      const targetKey = mod.full_path || mod.module;
+      const cat = mod.category || this.getFlameModuleCategory(targetKey).key;
+      const catLabel = this.getFlameModuleCategory(targetKey).label;
+      const tr = document.createElement("tr");
+      tr.style.cursor = "pointer";
+      if (selected && selected === targetKey) {
+        tr.style.background = "rgba(225, 29, 72, 0.16)";
+      }
+      tr.title = `点击在火焰图中高亮模块 [${targetKey}]`;
+      tr.innerHTML = `
+        <td style="color: var(--text-dim); font-weight: 500;">${idx + 1}</td>
+        <td style="font-family: monospace; color: #38bdf8; font-weight: 600;">${this.escape(mod.module)}</td>
+        <td><span class="flame-cat-badge flame-cat-badge--${this.escape(cat)}">${this.escape(catLabel)}</span></td>
+        <td style="font-family: monospace; color: #94a3b8; word-break: break-all;">${this.escape(targetKey)}</td>
+        <td><strong>${(mod.self_samples || 0).toLocaleString()}</strong></td>
+        <td><span style="color: #f59e0b; font-weight: 600;">${mod.self_percent || 0}%</span></td>
+        <td>${(mod.total_samples || 0).toLocaleString()}</td>
+        <td style="color: var(--text-dim);">${mod.total_percent || 0}%</td>
+        <td style="color: #cbd5e1;">${this.escape((mod.top_processes || []).join("、") || "-")}</td>
+      `;
+      tr.addEventListener("click", () => {
+        this.toggleFlameModuleFilter(targetKey);
+      });
+      tbody.appendChild(tr);
+    });
+  },
+
+  switchFlameDrawerTab(tab) {
+    const targetTab = tab === "modules" ? "modules" : "functions";
+    if (this.activeFlamegraph) {
+      this.activeFlamegraph.drawerTab = targetTab;
+    }
+    const modBtn = document.getElementById("btn-flame-tab-modules");
+    const funcBtn = document.getElementById("btn-flame-tab-funcs");
+    const modWrap = document.getElementById("chart-flame-hotmodules-table-wrap");
+    const funcWrap = document.getElementById("chart-flame-hotfuncs-table-wrap");
+    if (modBtn) {
+      if (targetTab === "modules") modBtn.classList.add("active");
+      else modBtn.classList.remove("active");
+    }
+    if (funcBtn) {
+      if (targetTab === "functions") funcBtn.classList.add("active");
+      else funcBtn.classList.remove("active");
+    }
+    if (modWrap) modWrap.style.display = targetTab === "modules" ? "block" : "none";
+    if (funcWrap) funcWrap.style.display = targetTab === "functions" ? "block" : "none";
+  },
+
+  openFlameModulesDrawer() {
+    const drawer = document.getElementById("chart-flame-hotfuncs-drawer");
+    const btn = document.getElementById("btn-flame-toggle-hotfuncs");
+    if (drawer) drawer.style.display = "block";
+    this.switchFlameDrawerTab("modules");
+    if (btn) btn.innerText = "📦 收起模块排行 ▴";
   },
 
   toggleFlameHotFuncsDrawer() {
@@ -8103,8 +8389,13 @@ print(json.dumps(result))
     if (!drawer) return;
     const isShown = drawer.style.display !== "none";
     drawer.style.display = isShown ? "none" : "block";
+    const preferModules = this.activeFlamegraph && this.activeFlamegraph.drawerTab === "modules";
     if (btn) {
-      btn.innerText = isShown ? "📊 热点函数排行 ▾" : "📊 收起热点函数 ▴";
+      if (preferModules) {
+        btn.innerText = isShown ? "📦 模块占用排行 ▾" : "📦 收起模块排行 ▴";
+      } else {
+        btn.innerText = isShown ? "📊 热点函数排行 ▾" : "📊 收起热点函数 ▴";
+      }
     }
   },
 
