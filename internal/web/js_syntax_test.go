@@ -267,6 +267,20 @@ func TestJavaScript_FileTreeLargePerf(t *testing.T) {
 	t.Logf("✔ 大目录树搜索性能看护测试通过:\n%s", string(output))
 }
 
+// TestJavaScript_SearchFileGroupedView 看护全包检索两级文件分组预览、命中文件导航与单文件内独立翻页
+func TestJavaScript_SearchFileGroupedView(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过全包检索文件分组视图看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_file_grouped_view.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 全包检索文件分组视图看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 全包检索文件分组视图看护测试通过:\n%s", string(output))
+}
+
 func TestJavaScript_SquadDiscussion(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

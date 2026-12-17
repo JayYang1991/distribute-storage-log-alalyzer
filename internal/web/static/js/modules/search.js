@@ -16,7 +16,7 @@
     });
   },
 
-  // 检索全局状态（支撑无限滚动流式加载与触底自动翻页）
+  // 检索全局状态（支撑两级文件分组预览、文件内独立翻页与触底自动加载下一批文件）
   searchState: {
     archiveID: "",
     keyword: "",
@@ -33,6 +33,19 @@
     renderedCount: 0,
     isLoadingMore: false,
     hasMore: false,
+    groupedMode: false,
+    fileSort: "severity",
+    filePage: 1,
+    filePageSize: 20,
+    perFilePreview: 10,
+    totalFiles: 0,
+    loadedFilesCount: 0,
+    fileSummaries: [],
+    allFileSummaries: [],
+    fileGroupsMap: new Map(),
+    focusedFilePath: "",
+    filesNavFilter: "",
+    filesNavShowAll: false,
   },
   _searchScrollTicking: false,
   _lastExpandedContextLines: 2,
@@ -63,6 +76,19 @@
       renderedCount: 0,
       isLoadingMore: false,
       hasMore: false,
+      groupedMode: false,
+      fileSort: "severity",
+      filePage: 1,
+      filePageSize: 20,
+      perFilePreview: 10,
+      totalFiles: 0,
+      loadedFilesCount: 0,
+      fileSummaries: [],
+      allFileSummaries: [],
+      fileGroupsMap: new Map(),
+      focusedFilePath: "",
+      filesNavFilter: "",
+      filesNavShowAll: false,
     };
     this.activeFormSnapshot = null;
 
@@ -79,6 +105,16 @@
     if (emptyState) emptyState.style.display = "flex";
     const resCard = document.getElementById("search-results-card");
     if (resCard) resCard.style.display = "none";
+    const groupToolbar = document.getElementById("search-group-toolbar");
+    if (groupToolbar) groupToolbar.style.display = "none";
+    const filesNav = document.getElementById("search-files-nav");
+    if (filesNav) filesNav.style.display = "none";
+    const filesNavList = document.getElementById("search-files-nav-list");
+    if (filesNavList) filesNavList.innerHTML = "";
+    const filesNavFilter = document.getElementById("search-files-nav-filter");
+    if (filesNavFilter) filesNavFilter.value = "";
+    const focusBanner = document.getElementById("search-file-focus-banner");
+    if (focusBanner) focusBanner.style.display = "none";
     const toggleHistBtn = document.getElementById("btn-toggle-search-histogram");
     if (toggleHistBtn) toggleHistBtn.style.display = "none";
     const floatNav = document.getElementById("search-floating-nav");
@@ -151,7 +187,29 @@
 
     const resCard = document.getElementById("search-results-card");
     if (triggerSearch && resCard && resCard.style.display !== "none" && this.searchState && this.searchState.archiveID) {
-      this.doSearch(1, false);
+      if (this.searchState.focusedFilePath) {
+        this.doSearch(1, false, {
+          archive_id: this.searchState.archiveID,
+          keyword: this.searchState.keyword,
+          terms: this.searchState.terms,
+          operator: this.searchState.operator,
+          file_path: this.searchState.filePath,
+          file_paths: [this.searchState.focusedFilePath],
+          exact_file_paths: true,
+          start_time: this.searchState.startTime,
+          end_time: this.searchState.endTime,
+          level: this.searchState.level,
+          is_regex: this.searchState.isRegex,
+          case_sensitive: this.searchState.caseSensitive,
+          whole_word: this.searchState.wholeWord,
+          compact_mode: compact,
+          context_lines: compact ? 0 : this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 2),
+          _keepFocus: true,
+          _skipSyncInputs: true,
+        });
+      } else {
+        this.doSearch(1, false);
+      }
     }
   },
 
@@ -189,6 +247,9 @@
     let wholeWord = false;
     let compactMode = true;
     let contextLines = 0;
+    let exactFilePaths = false;
+    let focusedFilePath = (this.searchState && this.searchState.focusedFilePath) || "";
+    let fileSort = (document.getElementById("search-file-sort")?.value) || (this.searchState && this.searchState.fileSort) || "severity";
 
     if (append) {
       // 触底流式翻页：严格沿用已提交的当前查询上下文
@@ -198,6 +259,7 @@
       operator = this.searchState.operator || "OR";
       filePath = this.searchState.filePath || "";
       filePaths = Array.isArray(this.searchState.filePaths) ? this.searchState.filePaths : [];
+      exactFilePaths = !!this.searchState.exactFilePaths;
       startTime = this.searchState.startTime || "";
       endTime = this.searchState.endTime || "";
       level = this.searchState.level || "ALL";
@@ -206,12 +268,14 @@
       wholeWord = !!this.searchState.wholeWord;
       compactMode = typeof this.searchState.compactMode === "boolean" ? this.searchState.compactMode : true;
       contextLines = compactMode ? 0 : this._resolveContextLines(this.searchState.contextLines, 0);
+      fileSort = this.searchState.fileSort || fileSort;
     } else if (overrides) {
       // Agent 或程序化调起：优先使用 overrides，允许空值彻底清空
       archiveID = overrides.archive_id || (this.currentViewingArchiveID) || (sel ? sel.value : "");
       terms = Array.isArray(overrides.terms) ? overrides.terms : [];
       operator = overrides.operator || "OR";
       filePaths = Array.isArray(overrides.file_paths) ? overrides.file_paths : [];
+      exactFilePaths = !!overrides.exact_file_paths;
       startTime = overrides.start_time || "";
       endTime = overrides.end_time || "";
       keyword = (overrides.keyword !== undefined) ? overrides.keyword : "";
@@ -223,25 +287,31 @@
       contextLines = this._resolveContextLines(overrides.context_lines, 0);
       compactMode = (overrides.compact_mode !== undefined) ? !!overrides.compact_mode : (contextLines === 0);
       if (compactMode) contextLines = 0;
+      if (overrides.file_sort) fileSort = overrides.file_sort;
+      if (!overrides._keepFocus) {
+        focusedFilePath = overrides.focused_file_path || "";
+      }
 
       // 同步回显到 UI 控件
-      if (kwElem) {
-        if (overrides.keyword !== undefined) {
-          kwElem.value = overrides.keyword;
-        } else if (terms.length > 0) {
-          kwElem.value = terms.join(operator === "AND" ? " AND " : " OR ");
-        } else {
-          kwElem.value = "";
+      if (!overrides._skipSyncInputs) {
+        if (kwElem) {
+          if (overrides.keyword !== undefined) {
+            kwElem.value = overrides.keyword;
+          } else if (terms.length > 0) {
+            kwElem.value = terms.join(operator === "AND" ? " AND " : " OR ");
+          } else {
+            kwElem.value = "";
+          }
         }
-      }
-      if (levelElem && overrides.level !== undefined) levelElem.value = overrides.level;
-      if (fileElem) {
-        if (overrides.file_path !== undefined) {
-          fileElem.value = overrides.file_path;
-        } else if (filePaths.length > 0) {
-          fileElem.value = filePaths.join(", ");
-        } else {
-          fileElem.value = "";
+        if (levelElem && overrides.level !== undefined) levelElem.value = overrides.level;
+        if (fileElem) {
+          if (overrides.file_path !== undefined) {
+            fileElem.value = overrides.file_path;
+          } else if (filePaths.length > 0 && !overrides._keepFocus) {
+            fileElem.value = filePaths.join(", ");
+          } else if (!overrides._keepFocus) {
+            fileElem.value = "";
+          }
         }
       }
       if (regexElem && overrides.is_regex !== undefined) regexElem.checked = isRegex;
@@ -255,6 +325,7 @@
         }
       }
     } else {
+      focusedFilePath = "";
       // 用户手动点击检索或按回车
       const curArchiveID = (this.currentViewingArchiveID) || (sel ? sel.value : "");
       const curKw = kwElem ? kwElem.value.trim() : "";
@@ -332,6 +403,10 @@
         btn.disabled = true;
         btn.innerText = "检索中...";
       }
+      const prevAllSummaries = (overrides && overrides._keepFocus && this.searchState && Array.isArray(this.searchState.allFileSummaries))
+        ? this.searchState.allFileSummaries
+        : [];
+      const prevNavFilter = (overrides && overrides._keepFocus && this.searchState) ? (this.searchState.filesNavFilter || "") : "";
       this.searchState = {
         archiveID,
         keyword,
@@ -339,6 +414,7 @@
         operator,
         filePath,
         filePaths,
+        exactFilePaths,
         startTime,
         endTime,
         level,
@@ -353,6 +429,19 @@
         renderedCount: 0,
         isLoadingMore: false,
         hasMore: false,
+        groupedMode: false,
+        fileSort,
+        filePage: 1,
+        filePageSize: 20,
+        perFilePreview: focusedFilePath ? 50 : 10,
+        totalFiles: 0,
+        loadedFilesCount: 0,
+        fileSummaries: [],
+        allFileSummaries: prevAllSummaries,
+        fileGroupsMap: new Map(),
+        focusedFilePath,
+        filesNavFilter: prevNavFilter,
+        filesNavShowAll: false,
       };
       // 更新表单快照（记录此时 UI 控件的呈现值，用于判定下一次用户是否做了修改）
       this.activeFormSnapshot = {
@@ -379,6 +468,8 @@
     }
 
     try {
+      const perFilePreview = this.searchState.perFilePreview || (focusedFilePath ? 50 : 10);
+      const filePageSize = this.searchState.filePageSize || 20;
       const payload = {
         archive_id: archiveID,
         keyword,
@@ -387,6 +478,7 @@
         level,
         file_path: filePath,
         file_paths: (filePaths && filePaths.length > 0) ? filePaths : undefined,
+        exact_file_paths: exactFilePaths || undefined,
         start_time: startTime || undefined,
         end_time: endTime || undefined,
         is_regex: isRegex,
@@ -395,6 +487,11 @@
         context_lines: contextLines,
         page,
         page_size: 50,
+        group_by_file: true,
+        per_file_preview: perFilePreview,
+        file_page: page,
+        file_page_size: filePageSize,
+        file_sort: fileSort,
       };
       const res = await this.api("/api/search", "POST", payload);
 
@@ -414,11 +511,43 @@
       const costBadge = document.getElementById("search-cost-badge");
       if (costBadge) costBadge.innerText = `耗时 ${data.cost_ms} ms`;
 
-      this.searchState.totalHits = data.total_hits || 0;
-      this.searchState.currentPage = page;
-      const hits = data.hits || [];
-      this.searchState.renderedCount = append ? (this.searchState.renderedCount + hits.length) : hits.length;
-      this.searchState.hasMore = this.searchState.renderedCount < this.searchState.totalHits;
+      const isGroupedResp = Array.isArray(data.file_groups);
+      this.searchState.groupedMode = isGroupedResp;
+      const groupToolbar = document.getElementById("search-group-toolbar");
+      const filesNav = document.getElementById("search-files-nav");
+      const sortSel = document.getElementById("search-file-sort");
+
+      if (isGroupedResp) {
+        const groups = data.file_groups || [];
+        this.searchState.totalHits = data.total_hits || 0;
+        this.searchState.totalFiles = data.total_files || (Array.isArray(data.file_summaries) ? data.file_summaries.length : groups.length);
+        this.searchState.filePage = data.file_page || page;
+        this.searchState.filePageSize = data.file_page_size || filePageSize;
+        this.searchState.currentPage = this.searchState.filePage;
+        this.searchState.fileSort = data.file_sort || fileSort;
+        if (sortSel) sortSel.value = this.searchState.fileSort;
+
+        this.searchState.loadedFilesCount = append ? (this.searchState.loadedFilesCount + groups.length) : groups.length;
+        const pageHitCount = groups.reduce((acc, g) => acc + ((g.hits && g.hits.length) || 0), 0);
+        this.searchState.renderedCount = append ? (this.searchState.renderedCount + pageHitCount) : pageHitCount;
+        this.searchState.hasMore = this.searchState.loadedFilesCount < this.searchState.totalFiles;
+
+        if (Array.isArray(data.file_summaries)) {
+          this.searchState.fileSummaries = data.file_summaries;
+          if (!this.searchState.focusedFilePath) {
+            this.searchState.allFileSummaries = data.file_summaries;
+          }
+        }
+        if (groupToolbar) groupToolbar.style.display = this.searchState.totalFiles > 0 ? "flex" : "none";
+      } else {
+        if (groupToolbar) groupToolbar.style.display = "none";
+        if (filesNav) filesNav.style.display = "none";
+        this.searchState.totalHits = data.total_hits || 0;
+        this.searchState.currentPage = page;
+        const hits = data.hits || [];
+        this.searchState.renderedCount = append ? (this.searchState.renderedCount + hits.length) : hits.length;
+        this.searchState.hasMore = this.searchState.renderedCount < this.searchState.totalHits;
+      }
 
       const titleBadge = document.getElementById("search-result-title");
       if (titleBadge) {
@@ -432,7 +561,10 @@
             ? ` [已聚焦: ${startTime} ~ ${endTime}]`
             : ` [已聚焦: ${startTime || endTime}]`;
         }
-        if (this.searchState.totalHits > 50) {
+        if (isGroupedResp) {
+          const truncTip = data.truncated ? "（已达全局采集上限，可聚焦单文件查看完整命中）" : "";
+          titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalFiles.toLocaleString()} 个文件命中 ${this.searchState.totalHits.toLocaleString()} 处，已展示 ${this.searchState.loadedFilesCount.toLocaleString()} 个文件${excludedTip})${truncTip}${timeTip}`;
+        } else if (this.searchState.totalHits > 50) {
           titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配，已呈现 ${this.searchState.renderedCount.toLocaleString()} 条${excludedTip})${timeTip}`;
         } else {
           titleBadge.innerText = `全包检索结果 (共 ${this.searchState.totalHits.toLocaleString()} 处匹配${excludedTip})${timeTip}`;
@@ -445,13 +577,22 @@
 
       if (!append) {
         this.renderSearchHistogram(data.histogram, data.extracted_traces);
-        this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, false);
-      } else {
-        this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, true);
       }
 
-      this.updateSearchSentinel();
-      this.renderSearchPagination(this.searchState.totalHits, page, 50);
+      if (isGroupedResp) {
+        if (!append) {
+          this.renderSearchFilesNav();
+        }
+        this.renderSearchFileGroups(data.file_groups || [], keyword, isRegex, caseSensitive, wholeWord, append);
+        this.updateSearchSentinel();
+        this.renderSearchPagination(this.searchState.totalFiles, this.searchState.filePage, this.searchState.filePageSize, true);
+      } else {
+        const hits = data.hits || [];
+        this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, append);
+        this.updateSearchSentinel();
+        this.renderSearchPagination(this.searchState.totalHits, page, 50, false);
+      }
+
       this.updateSearchFloatingNav();
       return true;
     } catch (e) {
@@ -479,9 +620,25 @@
     }
     sentinel.style.display = "block";
     if (this.searchState.hasMore) {
+      if (this.searchState.groupedMode) {
+        const remainingFiles = Math.max(0, (this.searchState.totalFiles || 0) - (this.searchState.loadedFilesCount || 0));
+        const nextFilePage = (this.searchState.filePage || 1) + 1;
+        sentinel.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-dim); cursor: pointer;" onclick="app.loadNextSearchPage()">
+            <span>🔽 向下滚动自动加载下一批文件，或点击立即加载第 ${nextFilePage} 批文件（还剩 ${remainingFiles.toLocaleString()} 个命中文件）</span>
+          </div>
+        `;
+      } else {
+        sentinel.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-dim); cursor: pointer;" onclick="app.loadNextSearchPage()">
+            <span>🔽 向下滚动自动翻页，或点击直接加载下一批 (第 ${this.searchState.currentPage + 1} 页)</span>
+          </div>
+        `;
+      }
+    } else if (this.searchState.groupedMode) {
       sentinel.innerHTML = `
-        <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-dim); cursor: pointer;" onclick="app.loadNextSearchPage()">
-          <span>🔽 向下滚动自动翻页，或点击直接加载下一批 (第 ${this.searchState.currentPage + 1} 页)</span>
+        <div style="color: var(--text-muted); font-size: 11.5px; padding: 4px 0;">
+          ✔ 已展示全部 ${(this.searchState.totalFiles || 0).toLocaleString()} 个命中文件（共 ${this.searchState.totalHits.toLocaleString()} 处匹配；长文件可在卡片内单独展开更多）
         </div>
       `;
     } else {
@@ -544,7 +701,9 @@
 
   loadNextSearchPage() {
     if (!this.searchState || !this.searchState.hasMore || this.searchState.isLoadingMore) return;
-    const nextPage = this.searchState.currentPage + 1;
+    const nextPage = this.searchState.groupedMode
+      ? ((this.searchState.filePage || 1) + 1)
+      : ((this.searchState.currentPage || 1) + 1);
     this.doSearch(nextPage, true);
   },
 
@@ -834,6 +993,7 @@
       operator: (this.searchState && this.searchState.operator) ? this.searchState.operator : "OR",
       file_path: curFilePath,
       file_paths: (this.searchState && Array.isArray(this.searchState.filePaths)) ? this.searchState.filePaths : [],
+      exact_file_paths: !!(this.searchState && this.searchState.exactFilePaths),
       start_time: startTime,
       end_time: endTime || startTime,
       level: curLevel,
@@ -841,6 +1001,8 @@
       case_sensitive: curCaseSensitive,
       whole_word: curWholeWord,
       context_lines: curContextLines,
+      _keepFocus: !!(this.searchState && this.searchState.focusedFilePath),
+      _skipSyncInputs: !!(this.searchState && this.searchState.focusedFilePath),
     };
 
     const timeLabel = (endTime && endTime !== startTime) ? `${startTime} ~ ${endTime}` : startTime;
@@ -874,6 +1036,7 @@
       operator: (this.searchState && this.searchState.operator) ? this.searchState.operator : "OR",
       file_path: curFilePath,
       file_paths: (this.searchState && Array.isArray(this.searchState.filePaths)) ? this.searchState.filePaths : [],
+      exact_file_paths: !!(this.searchState && this.searchState.exactFilePaths),
       start_time: "",
       end_time: "",
       level: curLevel,
@@ -881,6 +1044,8 @@
       case_sensitive: curCaseSensitive,
       whole_word: curWholeWord,
       context_lines: curContextLines,
+      _keepFocus: !!(this.searchState && this.searchState.focusedFilePath),
+      _skipSyncInputs: !!(this.searchState && this.searchState.focusedFilePath),
     };
     this.toastInfo("已清除时段聚焦，恢复全时段检索");
     this.doSearch(1, false, overrides);
@@ -902,6 +1067,507 @@
     return [raw];
   },
 
+  _buildSearchHighlightReg(keyword, isRegex = false, caseSensitive = false, wholeWord = false) {
+    const highlightTerms = keyword ? this._extractSearchHighlightTerms(keyword, isRegex) : [];
+    if (highlightTerms.length === 0) return null;
+    let pattern = isRegex
+      ? keyword
+      : highlightTerms.map(t => this.escapeRegex(t)).join("|");
+    if (!pattern) return null;
+    if (!isRegex && highlightTerms.length > 1) {
+      pattern = `(?:${pattern})`;
+    }
+    if (wholeWord) {
+      pattern = `\\b(?:${pattern})\\b`;
+    }
+    try {
+      return new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
+    } catch (_) {
+      return null;
+    }
+  },
+
+  _renderSingleHitRowHtml(h, highlightReg, defaultArchID, keyword) {
+    const traceMatch = (h.content || "").match(/(?:trace_?id|request_?id|req_?id)[=:]\s*([a-zA-Z0-9_-]+)/i);
+    const traceID = traceMatch ? traceMatch[1] : "";
+
+    let highlighted = this.escape(h.content);
+    if (highlightReg) {
+      highlightReg.lastIndex = 0;
+      highlighted = highlighted.replace(highlightReg, '<span class="highlight">$1</span>');
+    }
+
+    const searchArchID = h.archive_id || defaultArchID;
+    const lvl = (h.level || "INFO").toUpperCase();
+    const levelClass = (lvl === "ERROR" || lvl === "FATAL" || lvl === "CRITICAL")
+      ? "level-danger"
+      : (lvl === "WARN" || lvl === "WARNING" ? "level-warning" : "level-info");
+    const levelShort = lvl === "FATAL" || lvl === "CRITICAL" ? "F" : lvl === "ERROR" ? "E" : (lvl === "WARN" || lvl === "WARNING" ? "W" : "I");
+    const hasContext = (Array.isArray(h.context_before) && h.context_before.length > 0) ||
+      (Array.isArray(h.context_after) && h.context_after.length > 0);
+    const jumpAttrs = `data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" data-line="${h.line_number || 1}" data-kw="${this.escape(keyword || "")}" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10), this.dataset.kw)"`;
+
+    if (!hasContext) {
+      return `
+        <div class="search-hit-row compact ${levelClass}">
+          <span class="hit-lineno-link" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}>:${h.line_number || 1}</span>
+          <span class="hit-level-dot ${levelClass}" title="${this.escape(lvl)}">${levelShort}</span>
+          ${h.timestamp ? `<span class="hit-compact-time">${this.escape(h.timestamp)}</span>` : ""}
+          <span class="hit-compact-text" title="点击定位原文" ${searchArchID ? jumpAttrs : ""}>${highlighted}</span>
+          <div class="hit-row-actions">
+            ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="event.stopPropagation(); app.drillDownTrace(this.dataset.trace)">🔗 ${this.escape(traceID)}</button>` : ""}
+            ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位</button>` : ""}
+          </div>
+        </div>
+      `;
+    }
+
+    let ctxHtml = "";
+    if (h.context_before && h.context_before.length > 0) {
+      ctxHtml += `<div class="hit-context">${h.context_before.map(l => this.escape(l)).join("<br>")}</div>`;
+    }
+    ctxHtml += `<div class="hit-line-content">${highlighted}</div>`;
+    if (h.context_after && h.context_after.length > 0) {
+      ctxHtml += `<div class="hit-context">${h.context_after.map(l => this.escape(l)).join("<br>")}</div>`;
+    }
+
+    return `
+      <div class="search-hit-row with-context ${levelClass}">
+        <div class="hit-header">
+          <span class="hit-lineno-link" style="text-align: left; min-width: auto;" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}><code>第 ${h.line_number || 1} 行</code></span>
+          <div style="display: flex; align-items: center; gap: 6px;">
+            ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="app.drillDownTrace(this.dataset.trace)">🔗 Trace: ${this.escape(traceID)}</button>` : ""}
+            ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位查看</button>` : ""}
+            <span class="badge ${levelClass === "level-danger" ? "badge-danger" : levelClass === "level-warning" ? "badge-warning" : "badge-muted"}">${this.escape(lvl)}</span>
+            <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">${this.escape(h.timestamp || "")}</span>
+          </div>
+        </div>
+        ${ctxHtml}
+      </div>
+    `;
+  },
+
+  _renderEmptySearchHitsState(container) {
+    container.innerHTML = `
+      <div style="text-align: center; color: var(--text-dim); padding: 28px 16px;">
+        <div style="margin-bottom: 12px;">未匹配到符合条件的日志行，可尝试放宽条件或使用高频排障预设：</div>
+        <div class="search-empty-presets">${this.renderSearchQuickPresetsHtml()}</div>
+      </div>
+    `;
+  },
+
+  _buildSearchGroupFooterHtml(filePath, loadedCount, totalHits, truncated, searchArchID, isLoading = false) {
+    const remaining = Math.max(0, totalHits - loadedCount);
+    if (remaining <= 0 && !truncated) return "";
+
+    const nextBatch = Math.min(50, remaining);
+    const loadBtn = remaining > 0
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-path="${this.escape(filePath)}" onclick="app.loadMoreInSearchFile(this.dataset.path)" ${isLoading ? "disabled" : ""}>${isLoading ? "⏳ 正在加载..." : `🔽 加载本文件更多 (+${nextBatch} 条，剩余 ${remaining.toLocaleString()} 条)`}</button>`
+      : `<span style="color: #fbbf24;">⚠️ 全包模式已采集前 ${totalHits.toLocaleString()} 条，点击“只看此文件”可检索全部命中</span>`;
+    const focusShortcut = (this.searchState && !this.searchState.focusedFilePath && this.searchState.totalFiles > 1)
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-path="${this.escape(filePath)}" onclick="app.focusSearchFile(this.dataset.path)" title="仅聚焦此文件，支持无限翻页">🎯 只看此文件</button>`
+      : "";
+    const openViewerShortcut = searchArchID
+      ? `<button type="button" class="btn btn-secondary btn-xs" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(filePath)}" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, 1, '')" title="在查看器中打开完整文件">📄 打开原文</button>`
+      : "";
+
+    return `
+      <div class="search-file-group-footer">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">${loadBtn}</div>
+        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">${focusShortcut}${openViewerShortcut}</div>
+      </div>
+    `;
+  },
+
+  _levelBadgeClass(level) {
+    const lvl = String(level || "").toUpperCase();
+    if (lvl === "ERROR" || lvl === "FATAL" || lvl === "CRITICAL") return "level-danger";
+    if (lvl === "WARN" || lvl === "WARNING") return "level-warning";
+    return "level-info";
+  },
+
+  renderSearchFilesNav() {
+    const navEl = document.getElementById("search-files-nav");
+    const listEl = document.getElementById("search-files-nav-list");
+    const titleEl = document.getElementById("search-files-nav-title");
+    const focusBanner = document.getElementById("search-file-focus-banner");
+    const filterInp = document.getElementById("search-files-nav-filter");
+    if (!navEl || !listEl) return;
+
+    const state = this.searchState || {};
+    const summaries = (state.allFileSummaries && state.allFileSummaries.length > 0)
+      ? state.allFileSummaries
+      : (state.fileSummaries || []);
+
+    if (!state.groupedMode || summaries.length === 0) {
+      navEl.style.display = "none";
+      listEl.innerHTML = "";
+      if (focusBanner) focusBanner.style.display = "none";
+      return;
+    }
+
+    navEl.style.display = "flex";
+    if (titleEl) {
+      titleEl.innerText = `📁 命中文件导航 (${summaries.length.toLocaleString()})`;
+    }
+
+    if (focusBanner) {
+      if (state.focusedFilePath) {
+        focusBanner.style.display = "flex";
+        focusBanner.innerHTML = `
+          <span>🎯 当前仅聚焦查看：<code style="color: #f8fafc;">${this.escape(state.focusedFilePath)}</code></span>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.clearSearchFileFocus()">✕ 返回全部 ${summaries.length.toLocaleString()} 个命中文件</button>
+        `;
+      } else {
+        focusBanner.style.display = "none";
+        focusBanner.innerHTML = "";
+      }
+    }
+
+    if (filterInp && filterInp.value !== (state.filesNavFilter || "")) {
+      filterInp.value = state.filesNavFilter || "";
+    }
+
+    const kw = (state.filesNavFilter || "").trim().toLowerCase();
+    const filtered = kw
+      ? summaries.filter(s => (s.file_path || "").toLowerCase().includes(kw))
+      : summaries;
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<span style="font-size: 11px; color: var(--text-dim); padding: 4px 0;">未找到包含 "${this.escape(kw)}" 的命中文件</span>`;
+      return;
+    }
+
+    const maxChips = state.filesNavShowAll ? filtered.length : 60;
+    const shown = filtered.slice(0, maxChips);
+    const chipsHtml = shown.map(s => {
+      const fp = s.file_path || "(未知文件)";
+      const shortName = fp.split("/").pop() || fp;
+      const lvlClass = this._levelBadgeClass(s.max_level);
+      const isFocused = state.focusedFilePath && state.focusedFilePath === fp;
+      const countTxt = `${(s.total_hits || 0).toLocaleString()}${s.truncated ? "+" : ""}`;
+      return `
+        <button type="button" class="search-file-chip${isFocused ? " active" : ""}" data-path="${this.escape(fp)}" title="${this.escape(fp)} (${countTxt} 条匹配 · ${this.escape(s.max_level || "INFO")})" onclick="app.jumpOrFocusSearchFile(this.dataset.path)">
+          <span class="search-file-chip-dot ${lvlClass}"></span>
+          <span class="search-file-chip-name">${this.escape(shortName)}</span>
+          <span class="search-file-chip-count">${countTxt}</span>
+        </button>
+      `;
+    }).join("");
+
+    const moreBtn = (!state.filesNavShowAll && filtered.length > maxChips)
+      ? `<button type="button" class="btn btn-secondary btn-xs" onclick="app.showAllSearchNavFiles()">展开全部 ${filtered.length.toLocaleString()} 个文件</button>`
+      : "";
+
+    listEl.innerHTML = chipsHtml + moreBtn;
+  },
+
+  showAllSearchNavFiles() {
+    if (!this.searchState) return;
+    this.searchState.filesNavShowAll = true;
+    this.renderSearchFilesNav();
+  },
+
+  filterSearchFilesNav(kw) {
+    if (!this.searchState) return;
+    this.searchState.filesNavFilter = String(kw || "");
+    this.renderSearchFilesNav();
+  },
+
+  jumpOrFocusSearchFile(filePath) {
+    if (!filePath) return;
+    const container = document.getElementById("search-hits-container");
+    if (container && typeof container.querySelectorAll === "function") {
+      const groups = Array.from(container.querySelectorAll(".search-file-group"));
+      const targetGroup = groups.find(g => g.getAttribute?.("data-file-path") === filePath);
+      if (targetGroup) {
+        targetGroup.classList?.remove?.("collapsed");
+        targetGroup.classList?.add?.("search-group-flash");
+        if (typeof targetGroup.scrollIntoView === "function") {
+          targetGroup.scrollIntoView({ behavior: "smooth", block: "start" });
+        }
+        setTimeout(() => targetGroup.classList?.remove?.("search-group-flash"), 1200);
+        return;
+      }
+    }
+    this.focusSearchFile(filePath);
+  },
+
+  focusSearchFile(filePath) {
+    if (!filePath || !this.searchState) return;
+    const state = this.searchState;
+    state.focusedFilePath = filePath;
+    this.doSearch(1, false, {
+      archive_id: state.archiveID,
+      keyword: state.keyword,
+      terms: state.terms,
+      operator: state.operator,
+      file_path: "",
+      file_paths: [filePath],
+      exact_file_paths: true,
+      start_time: state.startTime,
+      end_time: state.endTime,
+      level: state.level,
+      is_regex: state.isRegex,
+      case_sensitive: state.caseSensitive,
+      whole_word: state.wholeWord,
+      compact_mode: state.compactMode,
+      context_lines: state.contextLines,
+      file_sort: state.fileSort,
+      focused_file_path: filePath,
+      _keepFocus: true,
+      _skipSyncInputs: true,
+    });
+  },
+
+  clearSearchFileFocus() {
+    if (!this.searchState) return;
+    const state = this.searchState;
+    state.focusedFilePath = "";
+    this.doSearch(1, false, {
+      archive_id: state.archiveID,
+      keyword: state.keyword,
+      terms: state.terms,
+      operator: state.operator,
+      file_path: state.filePath,
+      file_paths: [],
+      exact_file_paths: false,
+      start_time: state.startTime,
+      end_time: state.endTime,
+      level: state.level,
+      is_regex: state.isRegex,
+      case_sensitive: state.caseSensitive,
+      whole_word: state.wholeWord,
+      compact_mode: state.compactMode,
+      context_lines: state.contextLines,
+      file_sort: state.fileSort,
+      _keepFocus: false,
+      _skipSyncInputs: true,
+    });
+  },
+
+  setAllSearchGroupsCollapsed(collapsed) {
+    const container = document.getElementById("search-hits-container");
+    if (!container || typeof container.querySelectorAll !== "function") return;
+    container.querySelectorAll(".search-file-group").forEach(g => {
+      if (collapsed) {
+        g.classList?.add?.("collapsed");
+      } else {
+        g.classList?.remove?.("collapsed");
+      }
+    });
+  },
+
+  onSearchFileSortChange(sortMode) {
+    if (!this.searchState || !this.searchState.archiveID) return;
+    const state = this.searchState;
+    const mode = sortMode || "severity";
+    state.fileSort = mode;
+    if (state.focusedFilePath) {
+      this.focusSearchFile(state.focusedFilePath);
+      return;
+    }
+    this.doSearch(1, false, {
+      archive_id: state.archiveID,
+      keyword: state.keyword,
+      terms: state.terms,
+      operator: state.operator,
+      file_path: state.filePath,
+      file_paths: state.filePaths,
+      exact_file_paths: state.exactFilePaths,
+      start_time: state.startTime,
+      end_time: state.endTime,
+      level: state.level,
+      is_regex: state.isRegex,
+      case_sensitive: state.caseSensitive,
+      whole_word: state.wholeWord,
+      compact_mode: state.compactMode,
+      context_lines: state.contextLines,
+      file_sort: mode,
+      _keepFocus: false,
+      _skipSyncInputs: true,
+    });
+  },
+
+  renderSearchFileGroups(fileGroups, keyword, isRegex = false, caseSensitive = false, wholeWord = false, append = false) {
+    const container = document.getElementById("search-hits-container");
+    if (!container) return;
+
+    if (!append) {
+      container.innerHTML = "";
+      if (this.searchState && this.searchState.fileGroupsMap) {
+        this.searchState.fileGroupsMap.clear();
+      }
+    }
+
+    if (!fileGroups || fileGroups.length === 0) {
+      if (!append) {
+        this._renderEmptySearchHitsState(container);
+      }
+      return;
+    }
+
+    const highlightReg = this._buildSearchHighlightReg(keyword, isRegex, caseSensitive, wholeWord);
+    const defaultArchID = (this.searchState && this.searchState.archiveID) || this.currentViewingArchiveID || document.getElementById("search-archive-select")?.value || "";
+    const frag = document.createDocumentFragment();
+
+    fileGroups.forEach(group => {
+      const fp = group.file_path || "(未知文件)";
+      const groupHits = Array.isArray(group.hits) ? group.hits : [];
+      const totalHits = Number(group.total_hits || groupHits.length);
+      const loadedCount = groupHits.length;
+      const truncated = !!group.truncated;
+      const searchArchID = (groupHits[0] && groupHits[0].archive_id) || defaultArchID;
+
+      if (this.searchState && this.searchState.fileGroupsMap) {
+        this.searchState.fileGroupsMap.set(fp, {
+          totalHits,
+          loadedCount,
+          truncated,
+          loading: false,
+          archID: searchArchID,
+        });
+      }
+
+      const rowsHtml = groupHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, defaultArchID, keyword)).join("");
+      const footerHtml = this._buildSearchGroupFooterHtml(fp, loadedCount, totalHits, truncated, searchArchID, false);
+      const lvlBadge = group.max_level
+        ? `<span class="search-file-level-badge ${this._levelBadgeClass(group.max_level)}">${this.escape(group.max_level)}</span>`
+        : "";
+      const countLabel = loadedCount < totalHits
+        ? `已展示 ${loadedCount.toLocaleString()} / ${totalHits.toLocaleString()}${truncated ? "+" : ""} 条`
+        : `${totalHits.toLocaleString()}${truncated ? "+" : ""} 条`;
+      const focusBtn = (this.searchState && !this.searchState.focusedFilePath && this.searchState.totalFiles > 1)
+        ? `<button type="button" class="btn btn-secondary btn-xs" title="仅查看此文件的全部匹配" data-path="${this.escape(fp)}" onclick="event.stopPropagation(); app.focusSearchFile(this.dataset.path)">🎯 只看此文件</button>`
+        : "";
+      const dlBtn = searchArchID
+        ? `<button type="button" class="btn btn-secondary btn-xs" title="下载此日志文件" data-arch="${this.escape(searchArchID)}" data-path="${this.escape(fp)}" onclick="event.stopPropagation(); app.downloadFile(this.dataset.arch, this.dataset.path)">📥 下载</button>`
+        : "";
+
+      const groupDiv = document.createElement("div");
+      groupDiv.className = "search-file-group";
+      groupDiv.setAttribute?.("data-file-path", fp);
+      groupDiv.innerHTML = `
+        <div class="search-file-group-header" onclick="this.parentElement.classList.toggle('collapsed')">
+          <div class="search-file-group-title">
+            <span class="search-file-group-chevron">▾</span>
+            <span>📄</span>
+            <span class="search-file-group-path" title="${this.escape(fp)}">${this.escape(fp)}</span>
+            ${lvlBadge}
+            <span class="search-file-group-count" data-count="${loadedCount}" data-total="${totalHits}">${countLabel}</span>
+          </div>
+          <div class="search-file-group-actions">${focusBtn}${dlBtn}</div>
+        </div>
+        <div class="search-file-group-body">
+          <div class="search-file-group-rows">${rowsHtml}</div>
+          ${footerHtml}
+        </div>
+      `;
+      frag.appendChild(groupDiv);
+    });
+
+    container.appendChild(frag);
+  },
+
+  async loadMoreInSearchFile(filePath) {
+    if (!filePath || !this.searchState || !this.searchState.fileGroupsMap) return;
+    const entry = this.searchState.fileGroupsMap.get(filePath);
+    if (!entry || entry.loading) return;
+
+    const container = document.getElementById("search-hits-container");
+    let groupEl = null;
+    if (container && typeof container.querySelectorAll === "function") {
+      groupEl = Array.from(container.querySelectorAll(".search-file-group")).find(
+        g => g.getAttribute?.("data-file-path") === filePath
+      ) || null;
+    }
+
+    entry.loading = true;
+    const updateFooter = (html) => {
+      if (!groupEl) return;
+      const bodyEl = groupEl.querySelector?.(".search-file-group-body");
+      if (!bodyEl) return;
+      const existingFooter = bodyEl.querySelector?.(".search-file-group-footer");
+      if (existingFooter) {
+        if (html) {
+          existingFooter.outerHTML = html;
+        } else {
+          existingFooter.remove?.();
+        }
+      } else if (html) {
+        bodyEl.insertAdjacentHTML?.("beforeend", html);
+      }
+    };
+    updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, true));
+
+    const state = this.searchState;
+    try {
+      const payload = {
+        archive_id: state.archiveID,
+        keyword: state.keyword || "",
+        terms: (state.terms && state.terms.length > 0) ? state.terms : undefined,
+        operator: (state.terms && state.terms.length > 0) ? state.operator : undefined,
+        level: state.level || "ALL",
+        file_path: "",
+        file_paths: [filePath],
+        exact_file_paths: true,
+        start_time: state.startTime || undefined,
+        end_time: state.endTime || undefined,
+        is_regex: !!state.isRegex,
+        case_sensitive: !!state.caseSensitive,
+        whole_word: !!state.wholeWord,
+        context_lines: state.contextLines || 0,
+        page: 1,
+        page_size: 50,
+        offset: entry.loadedCount,
+        group_by_file: false,
+      };
+      const res = await this.api("/api/search", "POST", payload);
+      if (!res.ok) {
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const hits = data.hits || [];
+      const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
+      const rowsHtml = hits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+
+      if (groupEl) {
+        const rowsEl = groupEl.querySelector?.(".search-file-group-rows") || groupEl.querySelector?.(".search-file-group-body");
+        if (rowsEl && rowsHtml) {
+          rowsEl.insertAdjacentHTML?.("beforeend", rowsHtml);
+        }
+      }
+
+      entry.loadedCount += hits.length;
+      if (data.total_hits && data.total_hits > entry.totalHits) {
+        entry.totalHits = data.total_hits;
+        entry.truncated = false;
+      }
+      if (hits.length === 0) {
+        entry.totalHits = entry.loadedCount;
+        entry.truncated = false;
+      }
+
+      if (groupEl) {
+        const countEl = groupEl.querySelector?.(".search-file-group-count");
+        if (countEl) {
+          countEl.setAttribute?.("data-count", String(entry.loadedCount));
+          countEl.innerText = entry.loadedCount < entry.totalHits
+            ? `已展示 ${entry.loadedCount.toLocaleString()} / ${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`
+            : `${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`;
+        }
+      }
+      updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
+    } catch (e) {
+      if (typeof this.toastError === "function") {
+        this.toastError("加载文件更多匹配失败: " + e.message);
+      }
+      updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
+    } finally {
+      entry.loading = false;
+    }
+  },
+
   renderSearchHits(hits, keyword, isRegex = false, caseSensitive = false, wholeWord = false, append = false) {
     const container = document.getElementById("search-hits-container");
     if (!container) return;
@@ -912,35 +1578,12 @@
 
     if (!hits || hits.length === 0) {
       if (!append) {
-        container.innerHTML = `
-          <div style="text-align: center; color: var(--text-dim); padding: 28px 16px;">
-            <div style="margin-bottom: 12px;">未匹配到符合条件的日志行，可尝试放宽条件或使用高频排障预设：</div>
-            <div class="search-empty-presets">${this.renderSearchQuickPresetsHtml()}</div>
-          </div>
-        `;
+        this._renderEmptySearchHitsState(container);
       }
       return;
     }
 
-    const highlightTerms = keyword ? this._extractSearchHighlightTerms(keyword, isRegex) : [];
-    let highlightReg = null;
-    if (highlightTerms.length > 0) {
-      let pattern = isRegex
-        ? keyword
-        : highlightTerms.map(t => this.escapeRegex(t)).join("|");
-      if (pattern) {
-        if (!isRegex && highlightTerms.length > 1) {
-          pattern = `(?:${pattern})`;
-        }
-        if (wholeWord) {
-          pattern = `\\b(?:${pattern})\\b`;
-        }
-        try {
-          highlightReg = new RegExp(`(${pattern})`, caseSensitive ? "g" : "gi");
-        } catch (e) {}
-      }
-    }
-
+    const highlightReg = this._buildSearchHighlightReg(keyword, isRegex, caseSensitive, wholeWord);
     const defaultArchID = (this.searchState && this.searchState.archiveID) || this.currentViewingArchiveID || document.getElementById("search-archive-select")?.value || "";
     const existingGroups = new Map();
     if (append && typeof container.querySelectorAll === "function") {
@@ -957,68 +1600,9 @@
       groupedHits.get(fp).push(h);
     });
 
-    const renderHitRowHtml = (h) => {
-      const traceMatch = (h.content || "").match(/(?:trace_?id|request_?id|req_?id)[=:]\s*([a-zA-Z0-9_-]+)/i);
-      const traceID = traceMatch ? traceMatch[1] : "";
-
-      let highlighted = this.escape(h.content);
-      if (highlightReg) {
-        highlighted = highlighted.replace(highlightReg, '<span class="highlight">$1</span>');
-      }
-
-      const searchArchID = h.archive_id || defaultArchID;
-      const lvl = (h.level || "INFO").toUpperCase();
-      const levelClass = (lvl === "ERROR" || lvl === "FATAL" || lvl === "CRITICAL")
-        ? "level-danger"
-        : (lvl === "WARN" || lvl === "WARNING" ? "level-warning" : "level-info");
-      const levelShort = lvl === "FATAL" || lvl === "CRITICAL" ? "F" : lvl === "ERROR" ? "E" : (lvl === "WARN" || lvl === "WARNING" ? "W" : "I");
-      const hasContext = (Array.isArray(h.context_before) && h.context_before.length > 0) ||
-        (Array.isArray(h.context_after) && h.context_after.length > 0);
-      const jumpAttrs = `data-arch="${this.escape(searchArchID)}" data-path="${this.escape(h.file_path)}" data-line="${h.line_number || 1}" data-kw="${this.escape(keyword || '')}" onclick="app.openViewerAndJump(this.dataset.arch, this.dataset.path, parseInt(this.dataset.line, 10), this.dataset.kw)"`;
-
-      if (!hasContext) {
-        return `
-          <div class="search-hit-row compact ${levelClass}">
-            <span class="hit-lineno-link" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}>:${h.line_number || 1}</span>
-            <span class="hit-level-dot ${levelClass}" title="${this.escape(lvl)}">${levelShort}</span>
-            ${h.timestamp ? `<span class="hit-compact-time">${this.escape(h.timestamp)}</span>` : ""}
-            <span class="hit-compact-text" title="点击定位原文" ${searchArchID ? jumpAttrs : ""}>${highlighted}</span>
-            <div class="hit-row-actions">
-              ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="event.stopPropagation(); app.drillDownTrace(this.dataset.trace)">🔗 ${this.escape(traceID)}</button>` : ""}
-              ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位</button>` : ""}
-            </div>
-          </div>
-        `;
-      }
-
-      let ctxHtml = "";
-      if (h.context_before && h.context_before.length > 0) {
-        ctxHtml += `<div class="hit-context">${h.context_before.map(l => this.escape(l)).join("<br>")}</div>`;
-      }
-      ctxHtml += `<div class="hit-line-content">${highlighted}</div>`;
-      if (h.context_after && h.context_after.length > 0) {
-        ctxHtml += `<div class="hit-context">${h.context_after.map(l => this.escape(l)).join("<br>")}</div>`;
-      }
-
-      return `
-        <div class="search-hit-row with-context ${levelClass}">
-          <div class="hit-header">
-            <span class="hit-lineno-link" style="text-align: left; min-width: auto;" title="点击在查看器中定位第 ${h.line_number || 1} 行" ${searchArchID ? jumpAttrs : ""}><code>第 ${h.line_number || 1} 行</code></span>
-            <div style="display: flex; align-items: center; gap: 6px;">
-              ${traceID ? `<button class="btn btn-xs" style="background: rgba(56, 189, 248, 0.15); color: #38bdf8; border: 1px solid #38bdf8;" title="点击穿透下钻此 TraceID 调用链" data-trace="${this.escape(traceID)}" onclick="app.drillDownTrace(this.dataset.trace)">🔗 Trace: ${this.escape(traceID)}</button>` : ""}
-              ${searchArchID ? `<button class="btn btn-primary btn-xs" title="在解包查看器中定位此行并阅读上下文" ${jumpAttrs}>👁️ 定位查看</button>` : ""}
-              <span class="badge ${levelClass === "level-danger" ? "badge-danger" : levelClass === "level-warning" ? "badge-warning" : "badge-muted"}">${this.escape(lvl)}</span>
-              <span style="color: var(--text-dim); font-size: 11px; margin-left: 4px;">${this.escape(h.timestamp || "")}</span>
-            </div>
-          </div>
-          ${ctxHtml}
-        </div>
-      `;
-    };
-
     const frag = document.createDocumentFragment();
     groupedHits.forEach((fileHits, filePath) => {
-      const rowsHtml = fileHits.map(renderHitRowHtml).join("");
+      const rowsHtml = fileHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, defaultArchID, keyword)).join("");
       const existingGroup = existingGroups.get(filePath);
       if (existingGroup) {
         const bodyEl = existingGroup.querySelector?.(".search-file-group-body");
@@ -1057,25 +1641,32 @@
     container.appendChild(frag);
   },
 
-  renderSearchPagination(totalHits, currentPage, pageSize = 50) {
+  renderSearchPagination(totalItems, currentPage, pageSize = 50, isGrouped = false) {
     const container = document.getElementById("search-pagination");
     if (!container) return;
-    const totalPages = Math.ceil(totalHits / pageSize);
+    const totalPages = Math.ceil(totalItems / pageSize);
     if (totalPages <= 1) {
       container.innerHTML = "";
       return;
     }
 
+    const summaryText = isGrouped
+      ? `(已呈现 ${this.searchState ? this.searchState.loadedFilesCount.toLocaleString() : 0} / ${totalItems.toLocaleString()} 个命中文件)`
+      : `(已呈现 ${this.searchState ? this.searchState.renderedCount.toLocaleString() : 0} / ${totalItems.toLocaleString()} 条)`;
+    const nextBtnLabel = isGrouped
+      ? `加载下一批文件 (第 ${currentPage + 1} 页) ▶`
+      : `加载下一批 (第 ${currentPage + 1} 页) ▶`;
+
     container.innerHTML = `
       <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; font-size: 12px; color: var(--text-dim); padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span>当前已加载至第 <b>${currentPage}</b> / ${totalPages} 页</span>
-          <span style="color: var(--text-muted); font-size: 11px;">(已呈现 ${this.searchState ? this.searchState.renderedCount.toLocaleString() : 0} / ${totalHits.toLocaleString()} 条)</span>
+          <span style="color: var(--text-muted); font-size: 11px;">${summaryText}</span>
         </div>
         <div style="display: flex; align-items: center; gap: 8px;">
           <button class="btn btn-secondary btn-xs" onclick="(document.getElementById('search-results-region') || document.getElementById('viewer-search-view'))?.scrollTo({top: 0, behavior: 'smooth'})" title="平滑滚动回到顶部">⬆ 回到顶部</button>
           ${currentPage < totalPages ? `
-            <button class="btn btn-primary btn-xs" onclick="app.loadNextSearchPage()">加载下一批 (第 ${currentPage + 1} 页) ▶</button>
+            <button class="btn btn-primary btn-xs" onclick="app.loadNextSearchPage()">${nextBtnLabel}</button>
           ` : `
             <span class="badge badge-success" style="font-size: 11px;">已加载到底</span>
           `}

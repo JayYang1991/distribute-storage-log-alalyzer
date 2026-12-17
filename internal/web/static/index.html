@@ -3558,7 +3558,16 @@
                   <div id="search-results-card" class="search-results-flat" style="display: none;">
                     <div class="search-results-summary-bar">
                       <span class="card-title" id="search-result-title" style="font-size: 12.5px; font-weight: 600;">检索结果</span>
-                      <div style="display: flex; align-items: center; gap: 8px; flex-shrink: 0;">
+                      <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; flex-shrink: 0;">
+                        <div id="search-group-toolbar" class="search-group-toolbar" style="display: none; align-items: center; gap: 6px; flex-wrap: wrap;">
+                          <select id="search-file-sort" class="form-control form-control-sm" style="height: 24px; padding: 1px 6px; font-size: 11px; width: auto;" onchange="app.onSearchFileSortChange(this.value)" title="调整命中文件的排列顺序">
+                            <option value="severity" selected>严重度优先</option>
+                            <option value="hits">命中数降序</option>
+                            <option value="path">文件路径序</option>
+                          </select>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-search-expand-all" onclick="app.setAllSearchGroupsCollapsed(false)" title="全部展开已加载的文件分组">全部展开</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-search-collapse-all" onclick="app.setAllSearchGroupsCollapsed(true)" title="全部折叠已加载的文件分组">全部折叠</button>
+                        </div>
                         <span id="search-cost-badge" class="badge badge-info">耗时 0 ms</span>
                         <button type="button" class="btn btn-secondary btn-xs" id="btn-toggle-search-histogram" style="display: none; padding: 2px 8px; font-size: 11px;" onclick="app.toggleSearchHistogram()">📈 隐藏时序图 ▴</button>
                       </div>
@@ -3587,6 +3596,19 @@
                         <span style="color: var(--text-muted); font-weight: 500;">🔗 TraceID (点击下钻):</span>
                         <div id="search-trace-list" style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 4px;"></div>
                       </div>
+                    </div>
+
+                    <!-- 📁 命中文件快速导航栏（解决单文件刷屏后找不到其他命中文件） -->
+                    <div id="search-files-nav" class="search-files-nav" style="display: none;">
+                      <div id="search-file-focus-banner" class="search-file-focus-banner" style="display: none;"></div>
+                      <div class="search-files-nav-header">
+                        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                          <span id="search-files-nav-title" style="font-size: 12px; font-weight: 600; color: var(--text-main);">📁 命中文件导航</span>
+                          <span style="font-size: 11px; color: var(--text-dim);">(点击文件名立即定位或聚焦查看)</span>
+                        </div>
+                        <input type="text" id="search-files-nav-filter" class="form-control form-control-sm" placeholder="🔍 过滤命中文件名..." style="width: 190px; height: 24px; padding: 2px 8px; font-size: 11px;" oninput="app.filterSearchFilesNav(this.value)">
+                      </div>
+                      <div id="search-files-nav-list" class="search-files-nav-list"></div>
                     </div>
 
                     <div id="search-hits-container"></div>

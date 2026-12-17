@@ -607,8 +607,14 @@ type SearchQuery struct {
 	EndTime        string   `json:"end_time"`
 	Page           int      `json:"page"`
 	PageSize       int      `json:"page_size"`
-	Limit          int      `json:"limit,omitempty"` // 兼容限制字段 (等同于 PageSize 或 maxResults)
-	ContextLines   int      `json:"context_lines"`   // 上下文前后行数，如 2
+	Offset         int      `json:"offset,omitempty"`           // 精确起始偏移（用于单文件展开更多时避免跳行/重复）
+	Limit          int      `json:"limit,omitempty"`            // 兼容限制字段 (等同于 PageSize 或 maxResults)
+	ContextLines   int      `json:"context_lines"`              // 上下文前后行数，如 2
+	GroupByFile    bool     `json:"group_by_file,omitempty"`    // 是否按命中文件分页返回文件分组预览
+	PerFilePreview int      `json:"per_file_preview,omitempty"` // 每个文件首屏预览命中数（默认 10）
+	FilePage       int      `json:"file_page,omitempty"`        // 文件分页页码（默认 1）
+	FilePageSize   int      `json:"file_page_size,omitempty"`   // 每页返回的命中文件数（默认 20）
+	FileSort       string   `json:"file_sort,omitempty"`        // 文件排序: "severity" | "hits" | "path"
 }
 
 func splitTrimNonEmpty(s, sep string) []string {
@@ -680,6 +686,17 @@ type SearchFileSummary struct {
 	FilePath  string `json:"file_path"`
 	TotalHits int64  `json:"total_hits"`
 	MaxLevel  string `json:"max_level,omitempty"`
+	Truncated bool   `json:"truncated,omitempty"`
+}
+
+// SearchFileGroup 按文件分组的检索结果载荷（支持首屏每文件预览 + 文件内独立翻页）
+type SearchFileGroup struct {
+	FilePath  string      `json:"file_path"`
+	TotalHits int64       `json:"total_hits"`
+	MaxLevel  string      `json:"max_level,omitempty"`
+	Truncated bool        `json:"truncated,omitempty"`
+	Hits      []SearchHit `json:"hits"`
+	HasMore   bool        `json:"has_more,omitempty"`
 }
 
 // TimeHistogramBucket 单个时序分桶中的日志频次统计
@@ -868,7 +885,12 @@ type SearchResponse struct {
 	Page                int                         `json:"page"`
 	PageSize            int                         `json:"page_size"`
 	Hits                []SearchHit                 `json:"hits"`
+	FileGroups          []SearchFileGroup           `json:"file_groups,omitempty"`
 	FileSummaries       []SearchFileSummary         `json:"file_summaries,omitempty"`
+	TotalFiles          int                         `json:"total_files,omitempty"`
+	FilePage            int                         `json:"file_page,omitempty"`
+	FilePageSize        int                         `json:"file_page_size,omitempty"`
+	FileSort            string                      `json:"file_sort,omitempty"`
 	Histogram           []TimeHistogramBucket       `json:"histogram,omitempty"`              // 检索命中事件的时序分布直方图
 	ExtractedTraces     []string                    `json:"extracted_traces,omitempty"`       // 从检索结果中提取到的 TraceID / RequestID
 	Facets              map[string]map[string]int64 `json:"facets,omitempty"`                 // 多维分面统计 (如 level, file)

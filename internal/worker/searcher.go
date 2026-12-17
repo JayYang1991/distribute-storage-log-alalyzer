@@ -38,6 +38,7 @@ type searchTask struct {
 const (
 	maxCollectedHits           = 5000
 	maxPerFileHits             = 1000
+	archiveWidePerFileHitCap   = 10000            // 全包检索时单文件公平上限，防止单个刷屏文件饿死其他文件
 	largeFileParallelThreshold = 32 * 1024 * 1024 // 32MB 以上文件开启多核分块并行检索
 	defaultChunkSize           = 32 * 1024 * 1024 // 32MB 每个分块
 )
@@ -78,6 +79,7 @@ type searchCacheKey struct {
 type searchCacheItem struct {
 	truncated           bool
 	allHits             []model.SearchHit
+	hitsByFile          map[string][]model.SearchHit
 	fileSummaries       []model.SearchFileSummary
 	histogram           []model.TimeHistogramBucket
 	extractedTraces     []string
@@ -126,6 +128,7 @@ func setCachedHits(key searchCacheKey, hits []model.SearchHit, summaries []model
 	item := &searchCacheItem{
 		truncated:           truncated,
 		allHits:             hits,
+		hitsByFile:          buildHitsByFile(hits),
 		fileSummaries:       summaries,
 		histogram:           hist,
 		extractedTraces:     traces,
@@ -208,23 +211,23 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		contextLines:   q.ContextLines,
 	}
 	if cachedItem, ok := getCachedHits(cacheKey); ok {
-		resp.Truncated = cachedItem.truncated
-		resp.TotalHits = int64(len(cachedItem.allHits))
-		resp.ExcludedNoTimeCount = cachedItem.excludedNoTimeCount
-		resp.FileSummaries = cachedItem.fileSummaries
-		resp.Histogram = cachedItem.histogram
-		resp.ExtractedTraces = cachedItem.extractedTraces
-		resp.Facets = cachedItem.facets
-		offset := (resp.Page - 1) * resp.PageSize
-		if offset < len(cachedItem.allHits) {
-			end := offset + resp.PageSize
-			if end > len(cachedItem.allHits) {
-				end = len(cachedItem.allHits)
-			}
-			resp.Hits = cachedItem.allHits[offset:end]
-		}
+		populateSearchResponseFromCache(resp, q, cachedItem)
 		resp.CostMS = time.Since(start).Milliseconds()
 		return resp, nil
+	}
+
+	// 若单文件精确翻页未直接命中缓存，尝试复用已缓存的全包父结果（未触发单文件截断时 0ms 切片返回）
+	if !q.GroupByFile && q.FilePath == "" && len(q.FilePaths) == 1 && q.ExactFilePaths {
+		parentKey := cacheKey
+		parentKey.filePath = ""
+		parentKey.filePathsStr = ""
+		parentKey.exactFilePaths = false
+		if parentItem, ok := getCachedHits(parentKey); ok {
+			if populateSingleFileFromParentCache(resp, q, q.FilePaths[0], parentItem) {
+				resp.CostMS = time.Since(start).Milliseconds()
+				return resp, nil
+			}
+		}
 	}
 
 	matcher, err := newLineMatcher(q)
@@ -302,6 +305,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	}
 
 	const defaultMaxSearchHitCap = 50000
+	isArchiveWide := strings.TrimSpace(q.FilePath) == "" && len(q.FilePaths) == 0
 	var (
 		mu             sync.Mutex
 		allMatchedHits []model.SearchHit
@@ -319,7 +323,10 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				if searchCtx.Err() != nil {
 					return
 				}
-				allocHits := 0 // 0 代表单文件无硬编码截断，由外层 defaultMaxSearchHitCap 统一熔断保护
+				allocHits := 0 // 单文件/限定路径检索无单文件截断；全包检索启用公平配额防单文件饿死其他文件
+				if isArchiveWide {
+					allocHits = archiveWidePerFileHitCap
+				}
 				var hits []model.SearchHit
 				fi, statErr := os.Stat(t.fullPath)
 				if statErr == nil && fi.Size() >= largeFileParallelThreshold {
@@ -328,12 +335,21 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 					hits = searchInSingleFileWithMatcher(searchCtx, t.fullPath, t.relPath, matcher, targetLevel, q.ContextLines, allocHits)
 				}
 
+				fileTruncated := false
+				if allocHits > 0 && len(hits) >= allocHits {
+					fileTruncated = true
+					if len(hits) > allocHits {
+						hits = hits[:allocHits]
+					}
+				}
+
 				if len(hits) > 0 {
 					mu.Lock()
 					fileSummaryMap[t.relPath] = &model.SearchFileSummary{
 						FilePath:  t.relPath,
 						TotalHits: int64(len(hits)),
 						MaxLevel:  findMaxLevel(hits),
+						Truncated: fileTruncated,
 					}
 					if len(allMatchedHits) < defaultMaxSearchHitCap {
 						remaining := defaultMaxSearchHitCap - len(allMatchedHits)
@@ -395,26 +411,241 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 	}
 	setCachedHits(cacheKey, allMatchedHits, fileSummaries, hist, traces, facets, matcher.ExcludedNoTimeCount, isTruncated, cacheTTL)
 
-	resp.TotalHits = int64(len(allMatchedHits))
-	resp.ExcludedNoTimeCount = matcher.ExcludedNoTimeCount
-	resp.FileSummaries = fileSummaries
-	resp.Histogram = hist
-	resp.ExtractedTraces = traces
-	resp.Facets = facets
 	resp.Truncated = isTruncated
-
-	// 进行分页切片
-	offset := (resp.Page - 1) * resp.PageSize
-	if offset < len(allMatchedHits) {
-		end := offset + resp.PageSize
-		if end > len(allMatchedHits) {
-			end = len(allMatchedHits)
-		}
-		resp.Hits = allMatchedHits[offset:end]
+	cachedItem := &searchCacheItem{
+		truncated:           isTruncated,
+		allHits:             allMatchedHits,
+		hitsByFile:          buildHitsByFile(allMatchedHits),
+		fileSummaries:       fileSummaries,
+		histogram:           hist,
+		extractedTraces:     traces,
+		facets:              facets,
+		excludedNoTimeCount: matcher.ExcludedNoTimeCount,
 	}
+	populateSearchResponseFromCache(resp, q, cachedItem)
 
 	resp.CostMS = time.Since(start).Milliseconds()
 	return resp, nil
+}
+
+func buildHitsByFile(sortedHits []model.SearchHit) map[string][]model.SearchHit {
+	if len(sortedHits) == 0 {
+		return nil
+	}
+	byFile := make(map[string][]model.SearchHit)
+	startIdx := 0
+	currFile := sortedHits[0].FilePath
+	for i := 1; i <= len(sortedHits); i++ {
+		if i == len(sortedHits) || sortedHits[i].FilePath != currFile {
+			byFile[currFile] = sortedHits[startIdx:i]
+			if i < len(sortedHits) {
+				startIdx = i
+				currFile = sortedHits[i].FilePath
+			}
+		}
+	}
+	return byFile
+}
+
+func searchLevelPriority(level string) int {
+	switch strings.ToUpper(strings.TrimSpace(level)) {
+	case "FATAL", "CRITICAL":
+		return 5
+	case "ERROR":
+		return 4
+	case "WARN", "WARNING":
+		return 3
+	case "INFO":
+		return 2
+	case "DEBUG":
+		return 1
+	default:
+		return 0
+	}
+}
+
+func normalizeFileSortMode(sortMode string) string {
+	switch strings.ToLower(strings.TrimSpace(sortMode)) {
+	case "hits":
+		return "hits"
+	case "path":
+		return "path"
+	default:
+		return "severity"
+	}
+}
+
+func sortSearchFileSummaries(summaries []model.SearchFileSummary, sortMode string) []model.SearchFileSummary {
+	out := make([]model.SearchFileSummary, len(summaries))
+	copy(out, summaries)
+	mode := normalizeFileSortMode(sortMode)
+	sort.Slice(out, func(i, j int) bool {
+		switch mode {
+		case "path":
+			return out[i].FilePath < out[j].FilePath
+		case "hits":
+			if out[i].TotalHits != out[j].TotalHits {
+				return out[i].TotalHits > out[j].TotalHits
+			}
+			return out[i].FilePath < out[j].FilePath
+		default: // severity
+			pi := searchLevelPriority(out[i].MaxLevel)
+			pj := searchLevelPriority(out[j].MaxLevel)
+			if pi != pj {
+				return pi > pj
+			}
+			if out[i].TotalHits != out[j].TotalHits {
+				return out[i].TotalHits > out[j].TotalHits
+			}
+			return out[i].FilePath < out[j].FilePath
+		}
+	})
+	return out
+}
+
+func populateSearchResponseFromCache(resp *model.SearchResponse, q *model.SearchQuery, item *searchCacheItem) {
+	resp.Truncated = item.truncated
+	resp.TotalHits = int64(len(item.allHits))
+	resp.ExcludedNoTimeCount = item.excludedNoTimeCount
+	resp.Histogram = item.histogram
+	resp.ExtractedTraces = item.extractedTraces
+	resp.Facets = item.facets
+
+	if !q.GroupByFile {
+		resp.FileSummaries = item.fileSummaries
+		offset := (resp.Page - 1) * resp.PageSize
+		if q.Offset > 0 {
+			offset = q.Offset
+		}
+		if offset < len(item.allHits) {
+			end := offset + resp.PageSize
+			if end > len(item.allHits) {
+				end = len(item.allHits)
+			}
+			resp.Hits = item.allHits[offset:end]
+		}
+		return
+	}
+
+	sortMode := normalizeFileSortMode(q.FileSort)
+	sortedSummaries := sortSearchFileSummaries(item.fileSummaries, sortMode)
+	resp.FileSummaries = sortedSummaries
+	resp.TotalFiles = len(sortedSummaries)
+	resp.FileSort = sortMode
+
+	filePage := q.FilePage
+	if filePage <= 0 {
+		filePage = resp.Page
+	}
+	if filePage <= 0 {
+		filePage = 1
+	}
+	filePageSize := q.FilePageSize
+	if filePageSize <= 0 {
+		filePageSize = 20
+	}
+	if filePageSize > 100 {
+		filePageSize = 100
+	}
+	perFilePreview := q.PerFilePreview
+	if perFilePreview <= 0 {
+		perFilePreview = 10
+	}
+	if perFilePreview > 100 {
+		perFilePreview = 100
+	}
+	if len(sortedSummaries) == 1 && perFilePreview < 50 {
+		perFilePreview = 50
+	}
+
+	resp.FilePage = filePage
+	resp.FilePageSize = filePageSize
+
+	startFile := (filePage - 1) * filePageSize
+	if startFile >= len(sortedSummaries) {
+		resp.FileGroups = make([]model.SearchFileGroup, 0)
+		return
+	}
+	endFile := startFile + filePageSize
+	if endFile > len(sortedSummaries) {
+		endFile = len(sortedSummaries)
+	}
+
+	groups := make([]model.SearchFileGroup, 0, endFile-startFile)
+	previewHits := make([]model.SearchHit, 0)
+	for _, sum := range sortedSummaries[startFile:endFile] {
+		fileHits := item.hitsByFile[sum.FilePath]
+		previewEnd := perFilePreview
+		if previewEnd > len(fileHits) {
+			previewEnd = len(fileHits)
+		}
+		var sliceHits []model.SearchHit
+		if previewEnd > 0 {
+			sliceHits = make([]model.SearchHit, previewEnd)
+			copy(sliceHits, fileHits[:previewEnd])
+			previewHits = append(previewHits, sliceHits...)
+		} else {
+			sliceHits = make([]model.SearchHit, 0)
+		}
+		groups = append(groups, model.SearchFileGroup{
+			FilePath:  sum.FilePath,
+			TotalHits: sum.TotalHits,
+			MaxLevel:  sum.MaxLevel,
+			Truncated: sum.Truncated,
+			Hits:      sliceHits,
+			HasMore:   previewEnd < len(fileHits) || sum.Truncated,
+		})
+	}
+	resp.FileGroups = groups
+	resp.Hits = previewHits
+}
+
+func populateSingleFileFromParentCache(resp *model.SearchResponse, q *model.SearchQuery, targetFile string, parent *searchCacheItem) bool {
+	if parent == nil {
+		return false
+	}
+	var matchedSummary *model.SearchFileSummary
+	for i := range parent.fileSummaries {
+		s := &parent.fileSummaries[i]
+		if s.FilePath == targetFile || filepath.ToSlash(s.FilePath) == targetFile {
+			matchedSummary = s
+			break
+		}
+	}
+	if matchedSummary == nil {
+		if parent.truncated {
+			return false
+		}
+		resp.TotalHits = 0
+		resp.ExcludedNoTimeCount = parent.excludedNoTimeCount
+		resp.FileSummaries = make([]model.SearchFileSummary, 0)
+		return true
+	}
+	if matchedSummary.Truncated {
+		return false
+	}
+
+	fileHits := parent.hitsByFile[matchedSummary.FilePath]
+	resp.TotalHits = int64(len(fileHits))
+	resp.ExcludedNoTimeCount = parent.excludedNoTimeCount
+	resp.FileSummaries = []model.SearchFileSummary{*matchedSummary}
+	hist, traces, facets := buildSearchHistogramAndFacets(fileHits)
+	resp.Histogram = hist
+	resp.ExtractedTraces = traces
+	resp.Facets = facets
+
+	offset := (resp.Page - 1) * resp.PageSize
+	if q.Offset > 0 {
+		offset = q.Offset
+	}
+	if offset < len(fileHits) {
+		end := offset + resp.PageSize
+		if end > len(fileHits) {
+			end = len(fileHits)
+		}
+		resp.Hits = fileHits[offset:end]
+	}
+	return true
 }
 
 // ParseLogTimeToTime 解析日志常见时间戳格式为 time.Time (统一代理至 indexer.ParseLogTimeToTime)

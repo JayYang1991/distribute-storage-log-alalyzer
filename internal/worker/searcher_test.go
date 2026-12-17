@@ -1168,3 +1168,159 @@ func pushToRing(ring *[]string, line string, maxCap int) {
 		(*ring)[maxCap-1] = line
 	}
 }
+
+func TestSearchLogs_GroupByFile_PreviewAndPerFileOffsetPagination(t *testing.T) {
+	tempDir := t.TempDir()
+
+	writeFileLines := func(name, level string, count int) {
+		p := filepath.Join(tempDir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatalf("create %s: %v", name, err)
+		}
+		w := bufio.NewWriterSize(f, 64*1024)
+		for i := 1; i <= count; i++ {
+			fmt.Fprintf(w, "[2026-12-17 10:00:%02d.000] [%s] target_err_kw line=%d\n", i%60, level, i)
+		}
+		w.Flush()
+		f.Close()
+	}
+
+	writeFileLines("a_noisy.log", "WARN", 3200)
+	writeFileLines("b_critical.log", "ERROR", 15)
+	writeFileLines("c_info.log", "INFO", 25)
+
+	// 1. 首屏按文件分组 + 严重度排序：虽然 a_noisy.log 有 3200 条，仍能立即看见 b_critical.log 和 a_noisy.log 各自 10 条预览
+	resp1, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_grouped_preview",
+		Keyword:        "target_err_kw",
+		GroupByFile:    true,
+		PerFilePreview: 10,
+		FilePage:       1,
+		FilePageSize:   2,
+		FileSort:       "severity",
+	})
+	if err != nil {
+		t.Fatalf("SearchLogsContext page 1 failed: %v", err)
+	}
+	if resp1.TotalFiles != 3 || len(resp1.FileSummaries) != 3 {
+		t.Fatalf("expected 3 total files and summaries, got total=%d summaries=%d", resp1.TotalFiles, len(resp1.FileSummaries))
+	}
+	if resp1.TotalHits != 3240 {
+		t.Fatalf("expected 3240 total hits, got %d", resp1.TotalHits)
+	}
+	if len(resp1.FileGroups) != 2 {
+		t.Fatalf("expected 2 file groups on page 1, got %d", len(resp1.FileGroups))
+	}
+	if resp1.FileGroups[0].FilePath != "b_critical.log" || len(resp1.FileGroups[0].Hits) != 10 || !resp1.FileGroups[0].HasMore {
+		t.Fatalf("expected b_critical.log (ERROR) first with 10 preview hits, got %+v", resp1.FileGroups[0])
+	}
+	if resp1.FileGroups[1].FilePath != "a_noisy.log" || len(resp1.FileGroups[1].Hits) != 10 || resp1.FileGroups[1].TotalHits != 3200 || !resp1.FileGroups[1].HasMore {
+		t.Fatalf("expected a_noisy.log second with 10 preview hits out of 3200, got %+v", resp1.FileGroups[1])
+	}
+
+	// 2. 加载第 2 批文件：直接返回 c_info.log
+	resp2, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_grouped_preview",
+		Keyword:        "target_err_kw",
+		GroupByFile:    true,
+		PerFilePreview: 10,
+		FilePage:       2,
+		FilePageSize:   2,
+		FileSort:       "severity",
+	})
+	if err != nil {
+		t.Fatalf("SearchLogsContext page 2 failed: %v", err)
+	}
+	if len(resp2.FileGroups) != 1 || resp2.FileGroups[0].FilePath != "c_info.log" || len(resp2.FileGroups[0].Hits) != 10 {
+		t.Fatalf("expected c_info.log on file page 2, got %+v", resp2.FileGroups)
+	}
+
+	// 3. 单文件内使用 Offset=10 精确续拉第 11~60 条（复用父缓存，不跳行不重复）
+	moreResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_grouped_preview",
+		Keyword:        "target_err_kw",
+		FilePaths:      []string{"a_noisy.log"},
+		ExactFilePaths: true,
+		Offset:         10,
+		Page:           1,
+		PageSize:       50,
+	})
+	if err != nil {
+		t.Fatalf("single-file offset pagination failed: %v", err)
+	}
+	if moreResp.TotalHits != 3200 || len(moreResp.Hits) != 50 {
+		t.Fatalf("expected 50 hits out of 3200, got total=%d len=%d", moreResp.TotalHits, len(moreResp.Hits))
+	}
+	if moreResp.Hits[0].LineNumber != 11 || moreResp.Hits[49].LineNumber != 60 {
+		t.Fatalf("expected exact lines 11..60, got %d..%d", moreResp.Hits[0].LineNumber, moreResp.Hits[49].LineNumber)
+	}
+}
+
+func TestSearchLogs_ArchiveWidePerFileQuotaPreventsStarvation(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. 刷屏文件命中 12,000 条 (> archiveWidePerFileHitCap=10000)
+	noisyPath := filepath.Join(tempDir, "01_flood.log")
+	fNoisy, err := os.Create(noisyPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wn := bufio.NewWriterSize(fNoisy, 64*1024)
+	for i := 1; i <= 12000; i++ {
+		fmt.Fprintf(wn, "[2026-12-17 11:00:00.000] [WARN] flood_kw seq=%d\n", i)
+	}
+	wn.Flush()
+	fNoisy.Close()
+
+	// 2. 关键报错文件命中 5 条 ERROR
+	critPath := filepath.Join(tempDir, "99_root_cause.log")
+	fCrit, err := os.Create(critPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wc := bufio.NewWriterSize(fCrit, 4096)
+	for i := 1; i <= 5; i++ {
+		fmt.Fprintf(wc, "[2026-12-17 11:00:01.000] [ERROR] flood_kw panic=%d\n", i)
+	}
+	wc.Flush()
+	fCrit.Close()
+
+	// 全包检索：刷屏文件必须受公平上限约束且不饿死 99_root_cause.log
+	wideResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:    "arc_quota",
+		Keyword:      "flood_kw",
+		GroupByFile:  true,
+		FilePage:     1,
+		FilePageSize: 10,
+		FileSort:     "severity",
+	})
+	if err != nil {
+		t.Fatalf("archive-wide search failed: %v", err)
+	}
+	if wideResp.TotalFiles != 2 || len(wideResp.FileGroups) != 2 {
+		t.Fatalf("expected both files in response without starvation, got totalFiles=%d groups=%+v", wideResp.TotalFiles, wideResp.FileGroups)
+	}
+	if wideResp.FileGroups[0].FilePath != "99_root_cause.log" || wideResp.FileGroups[0].TotalHits != 5 {
+		t.Fatalf("expected 99_root_cause.log prioritized first, got %+v", wideResp.FileGroups[0])
+	}
+	if wideResp.FileGroups[1].FilePath != "01_flood.log" || !wideResp.FileGroups[1].Truncated || wideResp.FileGroups[1].TotalHits != archiveWidePerFileHitCap {
+		t.Fatalf("expected 01_flood.log capped at %d with Truncated=true, got %+v", archiveWidePerFileHitCap, wideResp.FileGroups[1])
+	}
+
+	// 单文件精确深挖：必须跳过全包截断缓存并读取全部 12,000 条
+	deepResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_quota",
+		Keyword:        "flood_kw",
+		FilePaths:      []string{"01_flood.log"},
+		ExactFilePaths: true,
+		Page:           1,
+		PageSize:       50,
+	})
+	if err != nil {
+		t.Fatalf("single-file deep search failed: %v", err)
+	}
+	if deepResp.TotalHits != 12000 {
+		t.Fatalf("expected full 12000 hits in single-file search, got %d", deepResp.TotalHits)
+	}
+}
