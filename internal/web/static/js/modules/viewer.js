@@ -12,7 +12,16 @@
     this.viewerMatches = [];
     this.viewerMatchIndex = -1;
     this.expandedDirs = new Set();
+    this._filterCollapsedDirs = new Set();
     this.fileTreeRoot = null;
+    this._fileTreeSourceFiles = null;
+    this._fileTreeVirtualState = null;
+    this._treeMatchStamp = 0;
+    this._fileTreeComposition = false;
+    if (this._fileTreeFilterTimer) {
+      clearTimeout(this._fileTreeFilterTimer);
+      this._fileTreeFilterTimer = null;
+    }
     this.currentTreeFilter = "";
     if (typeof this.resetArchiveSearchState === "function") {
       this.resetArchiveSearchState(archiveID);
@@ -92,6 +101,13 @@
 
     const filterInput = document.getElementById("browser-tree-filter");
     if (filterInput) filterInput.value = "";
+    const filterClearBtn = document.getElementById("browser-tree-filter-clear");
+    if (filterClearBtn) filterClearBtn.style.display = "none";
+    const filterStatusEl = document.getElementById("browser-tree-filter-status");
+    if (filterStatusEl) {
+      filterStatusEl.style.display = "none";
+      filterStatusEl.innerText = "";
+    }
 
     try {
       const res = await this.api(`/api/archives/${archiveID}/files`);
@@ -189,59 +205,201 @@
     }
   },
 
-  // 构建目录层级树结构
+  getFileTreeCollator() {
+    if (!this._fileTreeCollator && typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
+      this._fileTreeCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+    }
+    return this._fileTreeCollator || null;
+  },
+
+  getCompiledChartScriptMatchers() {
+    const scripts = Array.isArray(this.chartScripts) ? this.chartScripts : [];
+    let fp = `${scripts.length}:`;
+    for (let i = 0; i < scripts.length; i++) {
+      const s = scripts[i];
+      if (s && s.enabled && s.file_pattern) {
+        fp += `${s.id || i}=${s.file_pattern};`;
+      }
+    }
+    if (this._compiledChartMatchers && this._compiledChartMatchersFingerprint === fp) {
+      return {
+        matchers: this._compiledChartMatchers,
+        version: this._compiledChartMatchersVersion || 0,
+      };
+    }
+    const matchers = [];
+    for (let i = 0; i < scripts.length; i++) {
+      const s = scripts[i];
+      if (!s || !s.enabled || !s.file_pattern) continue;
+      try {
+        const re = new RegExp(s.file_pattern);
+        const isFlame = Boolean(
+          s.interpreter === "native:perf" ||
+          (s.id && s.id.includes("perf")) ||
+          (s.name && (s.name.includes("perf") || s.name.includes("火焰图")))
+        );
+        matchers.push({ re, isFlame });
+      } catch (_) {
+        // 忽略非法正则规则
+      }
+    }
+    this._compiledChartMatchers = matchers;
+    this._compiledChartMatchersFingerprint = fp;
+    this._compiledChartMatchersVersion = (this._compiledChartMatchersVersion || 0) + 1;
+    return {
+      matchers,
+      version: this._compiledChartMatchersVersion,
+    };
+  },
+
+  getFileTreeIcon(node) {
+    if (!node || node.isDirectory) return "📁";
+    const { matchers, version } = this.getCompiledChartScriptMatchers();
+    if (node._cachedIcon && node._cachedIconVersion === version) {
+      return node._cachedIcon;
+    }
+    let icon = "📄";
+    for (let i = 0; i < matchers.length; i++) {
+      const m = matchers[i];
+      if (m.re.test(node.path) || m.re.test(node.name)) {
+        icon = m.isFlame ? "🔥" : "📈";
+        node._cachedIcon = icon;
+        node._cachedIconVersion = version;
+        return icon;
+      }
+    }
+    const ext = node.ext || "";
+    if (ext === "conf" || ext === "cfg" || ext === "ini" || ext === "yaml" || ext === "yml" || ext === "json" || ext === "toml" || ext === "xml") {
+      icon = "⚙️";
+    } else if (ext === "csv") {
+      icon = "📊";
+    } else if (ext === "log" || ext === "txt" || ext === "out" || ext === "err") {
+      icon = "📝";
+    } else if (ext === "tar" || ext === "gz" || ext === "zip" || ext === "bz2" || ext === "xz") {
+      icon = "📦";
+    }
+    node._cachedIcon = icon;
+    node._cachedIconVersion = version;
+    return icon;
+  },
+
+  // 构建目录层级树结构（预计算小写索引、排序子列表与扁平叶节点数组，避免 2w+ 文件搜索重复排序与拷贝）
   buildFileTree(files) {
     const root = {
       name: "",
+      nameLower: "",
       path: "",
+      pathLower: "",
       isDirectory: true,
+      parent: null,
       children: {},
+      sortedChildren: [],
       file: null,
       totalFiles: 0,
+      _matchStamp: 0,
+      _childMatchStamp: 0,
+      _matchedFiles: 0,
+      _leafNodes: [],
+      _dirNodes: [],
     };
 
-    (files || []).forEach(f => {
-      if (this.isInternalIndexFile(f.relative_path)) return;
+    const leafNodes = [];
+    const dirNodes = [];
+    const list = files || [];
+
+    for (let fi = 0; fi < list.length; fi++) {
+      const f = list[fi];
+      if (!f || this.isInternalIndexFile(f.relative_path)) continue;
       const cleanPath = (f.relative_path || "").replace(/^[./\\]+/, "");
-      if (!cleanPath) return;
+      if (!cleanPath) continue;
 
       const parts = cleanPath.split("/").filter(Boolean);
       let curr = root;
       let accPath = "";
 
-      parts.forEach((part, idx) => {
+      for (let idx = 0; idx < parts.length; idx++) {
+        const part = parts[idx];
         accPath = accPath ? `${accPath}/${part}` : part;
         const isLast = idx === parts.length - 1;
+        const isDir = isLast ? !!f.is_directory : true;
 
-        if (!curr.children[part]) {
-          curr.children[part] = {
+        let child = curr.children[part];
+        if (!child) {
+          const dotIdx = part.lastIndexOf(".");
+          const ext = (!isDir && dotIdx > 0 && dotIdx + 1 < part.length) ? part.slice(dotIdx + 1).toLowerCase() : "";
+          const fObj = isLast && !f.is_directory ? f : null;
+          const sizeStr = fObj && fObj.size > 0
+            ? (fObj.size > 1024 * 1024 ? `${(fObj.size / (1024 * 1024)).toFixed(1)} MB` : `${(fObj.size / 1024).toFixed(1)} KB`)
+            : "";
+          child = {
             name: part,
+            nameLower: part.toLowerCase(),
             path: accPath,
-            isDirectory: isLast ? !!f.is_directory : true,
+            pathLower: accPath.toLowerCase(),
+            isDirectory: isDir,
+            parent: curr,
             children: {},
-            file: isLast && !f.is_directory ? f : null,
+            sortedChildren: [],
+            file: fObj,
+            ext: ext,
+            sizeStr: sizeStr,
             totalFiles: 0,
+            _matchStamp: 0,
+            _childMatchStamp: 0,
+            _matchedFiles: 0,
+            _cachedIcon: "",
+            _cachedIconVersion: -1,
           };
-        } else if (isLast) {
-          if (!f.is_directory) {
-            curr.children[part].file = f;
-            curr.children[part].isDirectory = false;
+          curr.children[part] = child;
+          if (isDir) {
+            dirNodes.push(child);
+          } else {
+            leafNodes.push(child);
           }
+        } else if (isLast && !f.is_directory) {
+          child.file = f;
+          if (child.isDirectory) {
+            child.isDirectory = false;
+            const dotIdx = part.lastIndexOf(".");
+            child.ext = (dotIdx > 0 && dotIdx + 1 < part.length) ? part.slice(dotIdx + 1).toLowerCase() : "";
+            leafNodes.push(child);
+          }
+          child.sizeStr = f.size > 0
+            ? (f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`)
+            : "";
         }
-        curr = curr.children[part];
-      });
-    });
+        curr = child;
+      }
+    }
 
-    function calcTotalFiles(node) {
+    const collator = this.getFileTreeCollator();
+    const sortNodes = (a, b) => {
+      if (a.isDirectory !== b.isDirectory) {
+        return a.isDirectory ? -1 : 1;
+      }
+      if (collator) return collator.compare(a.name, b.name);
+      return a.name.localeCompare(b.name);
+    };
+
+    function calcAndSort(node) {
       if (!node.isDirectory) return 1;
+      const childrenArr = Object.values(node.children);
       let sum = 0;
-      Object.values(node.children).forEach(child => {
-        sum += calcTotalFiles(child);
-      });
+      for (let i = 0; i < childrenArr.length; i++) {
+        sum += calcAndSort(childrenArr[i]);
+      }
+      childrenArr.sort(sortNodes);
+      node.sortedChildren = childrenArr;
       node.totalFiles = sum;
       return sum;
     }
-    calcTotalFiles(root);
+    calcAndSort(root);
+
+    root._leafNodes = leafNodes.filter(n => !n.isDirectory);
+    root._dirNodes = dirNodes;
+    this._fileTreeSourceFiles = files;
+    this._treeMatchStamp = 0;
+    this._filterCollapsedDirs = new Set();
 
     return root;
   },
@@ -254,20 +412,37 @@
     for (let i = 0; i < parts.length - 1; i++) {
       acc = acc ? `${acc}/${parts[i]}` : parts[i];
       this.expandedDirs.add(acc);
+      if (this._filterCollapsedDirs) {
+        this._filterCollapsedDirs.delete(acc);
+      }
     }
   },
 
   // 全部展开目录树
   expandAllTreeDirs(doRender = true) {
+    if (this.currentTreeFilter) {
+      if (this._filterCollapsedDirs) this._filterCollapsedDirs.clear();
+      if (doRender) {
+        this.renderFileTree(this.currentViewingArchiveID, this.browserFiles, this.currentTreeFilter);
+      }
+      return;
+    }
     if (!this.expandedDirs) this.expandedDirs = new Set();
     if (!this.fileTreeRoot) return;
-    const addDirs = (node) => {
-      if (node.isDirectory && node.path) {
-        this.expandedDirs.add(node.path);
+    const dirs = this.fileTreeRoot._dirNodes || [];
+    if (dirs.length > 0) {
+      for (let i = 0; i < dirs.length; i++) {
+        if (dirs[i].path) this.expandedDirs.add(dirs[i].path);
       }
-      Object.values(node.children || {}).forEach(addDirs);
-    };
-    addDirs(this.fileTreeRoot);
+    } else {
+      const addDirs = (node) => {
+        if (node.isDirectory && node.path) {
+          this.expandedDirs.add(node.path);
+        }
+        Object.values(node.children || {}).forEach(addDirs);
+      };
+      addDirs(this.fileTreeRoot);
+    }
     if (doRender) {
       this.renderFileTree(this.currentViewingArchiveID, this.browserFiles, this.currentTreeFilter);
     }
@@ -275,6 +450,18 @@
 
   // 全部折叠目录树
   collapseAllTreeDirs() {
+    if (this.currentTreeFilter) {
+      if (!this._filterCollapsedDirs) this._filterCollapsedDirs = new Set();
+      const dirs = this.fileTreeRoot?._dirNodes || [];
+      for (let i = 0; i < dirs.length; i++) {
+        if (dirs[i].path) this._filterCollapsedDirs.add(dirs[i].path);
+      }
+      if (this.currentViewingFile && this.currentViewingFile.relPath) {
+        this.ensureParentDirsExpanded(this.currentViewingFile.relPath);
+      }
+      this.renderFileTree(this.currentViewingArchiveID, this.browserFiles, this.currentTreeFilter);
+      return;
+    }
     if (!this.expandedDirs) this.expandedDirs = new Set();
     this.expandedDirs.clear();
     if (this.currentViewingFile && this.currentViewingFile.relPath) {
@@ -283,8 +470,18 @@
     this.renderFileTree(this.currentViewingArchiveID, this.browserFiles, this.currentTreeFilter);
   },
 
-  // 点击切换单个目录展开/折叠
+  // 点击切换单个目录展开/折叠（搜索过滤态折叠状态与常规浏览完全隔离）
   toggleDir(archiveID, dirPath) {
+    if (this.currentTreeFilter) {
+      if (!this._filterCollapsedDirs) this._filterCollapsedDirs = new Set();
+      if (this._filterCollapsedDirs.has(dirPath)) {
+        this._filterCollapsedDirs.delete(dirPath);
+      } else {
+        this._filterCollapsedDirs.add(dirPath);
+      }
+      this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
+      return;
+    }
     if (!this.expandedDirs) this.expandedDirs = new Set();
     if (this.expandedDirs.has(dirPath)) {
       this.expandedDirs.delete(dirPath);
@@ -294,16 +491,68 @@
     this.renderFileTree(archiveID, this.browserFiles, this.currentTreeFilter);
   },
 
-  // 过滤目录树（支持文件名和目录名匹配，匹配项父路径自动展开）
+  onFileTreeCompositionStart() {
+    this._fileTreeComposition = true;
+  },
+
+  onFileTreeCompositionEnd(query) {
+    this._fileTreeComposition = false;
+    this.filterFileTree(query);
+  },
+
+  // 过滤目录树（防抖 + IME 保护，避免 2w+ 文件每次按键阻塞主线程）
   filterFileTree(query) {
+    const raw = query || "";
+    const clearBtn = document.getElementById("browser-tree-filter-clear");
+    if (clearBtn) clearBtn.style.display = raw.trim() ? "inline-flex" : "none";
+    if (this._fileTreeComposition) return;
+
+    if (this._fileTreeFilterTimer) {
+      clearTimeout(this._fileTreeFilterTimer);
+      this._fileTreeFilterTimer = null;
+    }
+
+    const totalCount = Array.isArray(this.browserFiles) ? this.browserFiles.length : 0;
+    if (totalCount > 500) {
+      this._fileTreeFilterTimer = setTimeout(() => {
+        this._fileTreeFilterTimer = null;
+        this.filterFileTreeNow(raw);
+      }, 120);
+    } else {
+      this.filterFileTreeNow(raw);
+    }
+  },
+
+  filterFileTreeNow(query) {
+    if (this._fileTreeFilterTimer) {
+      clearTimeout(this._fileTreeFilterTimer);
+      this._fileTreeFilterTimer = null;
+    }
     this.currentTreeFilter = (query || "").trim();
+    if (this._filterCollapsedDirs) {
+      this._filterCollapsedDirs.clear();
+    } else {
+      this._filterCollapsedDirs = new Set();
+    }
+    const clearBtn = document.getElementById("browser-tree-filter-clear");
+    if (clearBtn) clearBtn.style.display = this.currentTreeFilter ? "inline-flex" : "none";
+    const container = document.getElementById("file-tree-container");
+    if (container) container.scrollTop = 0;
     this.renderFileTree(this.currentViewingArchiveID, this.browserFiles, this.currentTreeFilter);
   },
 
-  // 针对搜索关键字剪枝树结构
+  clearFileTreeFilter() {
+    const inp = document.getElementById("browser-tree-filter");
+    if (inp) inp.value = "";
+    this.filterFileTreeNow("");
+  },
+
+  // 针对搜索关键字剪枝树结构（保留兼容 API，不再污染 this.expandedDirs）
   pruneTree(node, query) {
     const q = (query || "").toLowerCase();
-    const nameMatches = node.name.toLowerCase().includes(q) || (node.path && node.path.toLowerCase().includes(q));
+    const nameLower = node.nameLower || (node.name || "").toLowerCase();
+    const pathLower = node.pathLower || (node.path || "").toLowerCase();
+    const nameMatches = nameLower.includes(q) || pathLower.includes(q);
 
     if (!node.isDirectory) {
       return nameMatches ? node : null;
@@ -321,9 +570,6 @@
     });
 
     if (nameMatches || hasMatchingChild) {
-      if (node.path) {
-        this.expandedDirs.add(node.path);
-      }
       return {
         ...node,
         children: prunedChildren
@@ -332,16 +578,34 @@
     return null;
   },
 
+  buildFileTreeHighlightRegex(query) {
+    const q = (query || "").trim();
+    if (!q) return null;
+    const tokens = q.split(/\s+/).filter(Boolean);
+    if (tokens.length === 0) return null;
+    const unique = Array.from(new Set(tokens)).sort((a, b) => b.length - a.length);
+    try {
+      return new RegExp(unique.map(t => this.escapeRegex(t)).join("|"), "gi");
+    } catch (_) {
+      return null;
+    }
+  },
+
   // 关键字高亮渲染辅助函数 (先精确按正则分段，再独立转义，杜绝破坏 HTML 实体与 XSS 注入)
-  highlightMatch(rawText, query) {
+  highlightMatch(rawText, query, precompiledRegex = null) {
     if (!rawText) return "";
-    if (!query || !query.trim()) return this.escape(rawText);
-    const q = query.trim();
-    const reg = new RegExp(this.escapeRegex(q), "gi");
+    if (!precompiledRegex && (!query || !query.trim())) return this.escape(rawText);
+    const reg = precompiledRegex || this.buildFileTreeHighlightRegex(query);
+    if (!reg) return this.escape(rawText);
+    reg.lastIndex = 0;
     let result = "";
     let lastIndex = 0;
     let match;
     while ((match = reg.exec(rawText)) !== null) {
+      if (match[0].length === 0) {
+        reg.lastIndex++;
+        continue;
+      }
       result += this.escape(rawText.substring(lastIndex, match.index));
       result += `<mark class="v-match">${this.escape(match[0])}</mark>`;
       lastIndex = reg.lastIndex;
@@ -350,141 +614,328 @@
     return result;
   },
 
-  // 渲染层级目录树
+  // O(N) 零克隆过滤 + 扁平化可见行（支持空格多关键字 AND 匹配）
+  computeVisibleTreeRows(root, filterQuery) {
+    const rows = [];
+    if (!root) return { rows, matchedFileCount: 0, totalFileCount: 0 };
+
+    const q = (filterQuery || "").trim().toLowerCase();
+    const totalFileCount = root.totalFiles || 0;
+
+    if (!q) {
+      const expanded = this.expandedDirs || new Set();
+      const collectNormal = (dirNode, depth) => {
+        const list = dirNode.sortedChildren || [];
+        for (let i = 0; i < list.length; i++) {
+          const child = list[i];
+          if (child.isDirectory) {
+            const isExp = expanded.has(child.path);
+            rows.push({ node: child, depth, isExpanded: isExp, badgeCount: child.totalFiles });
+            if (isExp) {
+              collectNormal(child, depth + 1);
+            }
+          } else {
+            rows.push({ node: child, depth, isExpanded: false, badgeCount: 0 });
+          }
+        }
+      };
+      collectNormal(root, 0);
+      return { rows, matchedFileCount: totalFileCount, totalFileCount };
+    }
+
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const singleToken = tokens.length === 1 ? tokens[0] : "";
+    const matchNode = (node) => {
+      const p = node.pathLower || "";
+      if (singleToken) return p.indexOf(singleToken) !== -1;
+      for (let i = 0; i < tokens.length; i++) {
+        if (p.indexOf(tokens[i]) === -1) return false;
+      }
+      return true;
+    };
+
+    const stamp = (this._treeMatchStamp = (this._treeMatchStamp || 0) + 1);
+    let matchedFileCount = 0;
+
+    const leaves = root._leafNodes || [];
+    for (let i = 0; i < leaves.length; i++) {
+      const leaf = leaves[i];
+      if (!matchNode(leaf)) continue;
+      leaf._matchStamp = stamp;
+      matchedFileCount++;
+      let p = leaf.parent;
+      while (p) {
+        if (p._childMatchStamp !== stamp) {
+          p._childMatchStamp = stamp;
+          p._matchedFiles = 0;
+        }
+        p._matchedFiles++;
+        p = p.parent;
+      }
+    }
+
+    const dirs = root._dirNodes || [];
+    for (let i = 0; i < dirs.length; i++) {
+      const dir = dirs[i];
+      if (dir._matchStamp === stamp || dir._childMatchStamp === stamp) continue;
+      if (matchNode(dir)) {
+        dir._matchStamp = stamp;
+        let p = dir.parent;
+        while (p) {
+          if (p._childMatchStamp === stamp) break;
+          p._childMatchStamp = stamp;
+          p._matchedFiles = 0;
+          p = p.parent;
+        }
+      }
+    }
+
+    if (root._childMatchStamp !== stamp && root._matchStamp !== stamp) {
+      return { rows, matchedFileCount: 0, totalFileCount };
+    }
+
+    const filterCollapsed = this._filterCollapsedDirs || new Set();
+    const collectFiltered = (dirNode, depth) => {
+      const list = dirNode.sortedChildren || [];
+      for (let i = 0; i < list.length; i++) {
+        const child = list[i];
+        if (child.isDirectory) {
+          const hasChildMatch = child._childMatchStamp === stamp;
+          const selfMatch = child._matchStamp === stamp;
+          if (!hasChildMatch && !selfMatch) continue;
+          const isExp = hasChildMatch && !filterCollapsed.has(child.path);
+          const badge = hasChildMatch ? child._matchedFiles : 0;
+          rows.push({ node: child, depth, isExpanded: isExp, badgeCount: badge });
+          if (isExp) {
+            collectFiltered(child, depth + 1);
+          }
+        } else if (child._matchStamp === stamp) {
+          rows.push({ node: child, depth, isExpanded: false, badgeCount: 0 });
+        }
+      }
+    };
+    collectFiltered(root, 0);
+
+    return { rows, matchedFileCount, totalFileCount };
+  },
+
+  bindFileTreeEvents(container) {
+    if (!container || container._virtualTreeBound) return;
+    container._virtualTreeBound = true;
+
+    container.addEventListener("scroll", () => {
+      if (this._fileTreeScrollRaf) return;
+      if (typeof requestAnimationFrame === "function") {
+        this._fileTreeScrollRaf = requestAnimationFrame(() => {
+          this._fileTreeScrollRaf = 0;
+          this.renderFileTreeVirtualWindow(false);
+        });
+      } else {
+        this.renderFileTreeVirtualWindow(false);
+      }
+    });
+
+    container.addEventListener("click", (e) => {
+      const state = this._fileTreeVirtualState;
+      if (!state || !state.rows) return;
+
+      const dlBtn = e.target && e.target.closest ? e.target.closest(".btn-tree-download") : null;
+      if (dlBtn) {
+        e.stopPropagation();
+        const rowEl = dlBtn.closest(".file-tree-item");
+        const rowIdx = rowEl ? parseInt(rowEl.getAttribute("data-row-idx") || "-1", 10) : -1;
+        const row = rowIdx >= 0 ? state.rows[rowIdx] : null;
+        if (row && row.node) {
+          this.downloadFile(state.archiveID, row.node.path);
+        }
+        return;
+      }
+
+      const itemEl = e.target && e.target.closest ? e.target.closest(".file-tree-item") : null;
+      if (!itemEl) return;
+      const rowIdx = parseInt(itemEl.getAttribute("data-row-idx") || "-1", 10);
+      const row = rowIdx >= 0 ? state.rows[rowIdx] : null;
+      if (!row || !row.node) return;
+
+      if (row.node.isDirectory) {
+        e.stopPropagation();
+        this.toggleDir(state.archiveID, row.node.path);
+        return;
+      }
+
+      const viewport = container.querySelector(".file-tree-virtual-viewport");
+      if (viewport) {
+        viewport.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
+      }
+      itemEl.classList.add("active");
+      const f = row.node.file;
+      this.loadFileContent(state.archiveID, row.node.path, f ? f.size : 0);
+    });
+  },
+
+  renderFileTreeVirtualWindow(force = false) {
+    const state = this._fileTreeVirtualState;
+    const container = document.getElementById("file-tree-container");
+    if (!state || !container) return;
+
+    const rows = state.rows || [];
+    const ROW_HEIGHT = 28;
+    const OVERSCAN = 12;
+    const viewH = container.clientHeight > 0 ? container.clientHeight : 600;
+    const scrollTop = Math.max(0, container.scrollTop || 0);
+    const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN);
+    const visibleCount = Math.ceil(viewH / ROW_HEIGHT) + OVERSCAN * 2;
+    const endIdx = Math.min(rows.length, startIdx + visibleCount);
+
+    if (!force && startIdx === state.lastStart && endIdx === state.lastEnd) {
+      return;
+    }
+    state.lastStart = startIdx;
+    state.lastEnd = endIdx;
+
+    const viewport = container.querySelector(".file-tree-virtual-viewport");
+    if (!viewport) return;
+
+    viewport.style.transform = `translateY(${startIdx * ROW_HEIGHT}px)`;
+
+    const activeRelPath = this.currentViewingFile ? this.currentViewingFile.relPath : "";
+    const filterQuery = state.filterQuery || "";
+    const hlRegex = state.highlightRegex || null;
+    let html = "";
+
+    for (let i = startIdx; i < endIdx; i++) {
+      const row = rows[i];
+      const node = row.node;
+      const padLeft = 8 + row.depth * 14;
+      if (node.isDirectory) {
+        const isExpanded = row.isExpanded;
+        const arrow = `<span class="tree-arrow">▶</span>`;
+        const icon = `<span class="tree-icon">${isExpanded ? "📂" : "📁"}</span>`;
+        const nameHtml = this.highlightMatch(node.name, filterQuery, hlRegex);
+        const countBadge = `<span class="tree-badge">${row.badgeCount}</span>`;
+        html += `<div class="file-tree-item file-tree-folder ${isExpanded ? "expanded" : ""}" data-row-idx="${i}" data-path="${this.escape(node.path)}" style="padding-left: ${padLeft}px;">${arrow}${icon}<span class="file-tree-name" title="${this.escape(node.path)}">${nameHtml}</span>${countBadge}</div>`;
+      } else {
+        const isActive = activeRelPath && activeRelPath === node.path;
+        const spacer = `<span class="tree-spacer"></span>`;
+        const icon = this.getFileTreeIcon(node);
+        const nameHtml = this.highlightMatch(node.name, filterQuery, hlRegex);
+        const sizeStr = node.sizeStr || "";
+        const sizeBadge = sizeStr ? `<span class="tree-size" style="font-size: 10px; color: var(--text-dim); margin-right: 2px;">${sizeStr}</span>` : "";
+        const downloadBtn = node.file ? `<button type="button" class="btn-tree-download" title="下载此文件 (${sizeStr})">📥</button>` : "";
+        html += `<div class="file-tree-item file-tree-file${isActive ? " active" : ""}" data-row-idx="${i}" data-path="${this.escape(node.path)}" style="padding-left: ${padLeft}px;">${spacer}<span class="tree-icon">${icon}</span><span class="file-tree-name" title="${this.escape(node.path)}">${nameHtml}</span>${sizeBadge}${downloadBtn}</div>`;
+      }
+    }
+
+    viewport.innerHTML = html;
+  },
+
+  scrollFileTreeToPath(relPath) {
+    const container = document.getElementById("file-tree-container");
+    const state = this._fileTreeVirtualState;
+    if (!container || !state || !state.rows) return;
+
+    const ROW_HEIGHT = 28;
+    const rows = state.rows;
+    let targetIdx = -1;
+    for (let i = 0; i < rows.length; i++) {
+      if (!rows[i].node.isDirectory && rows[i].node.path === relPath) {
+        targetIdx = i;
+        break;
+      }
+    }
+
+    if (targetIdx >= 0) {
+      const viewH = container.clientHeight > 0 ? container.clientHeight : 600;
+      const top = targetIdx * ROW_HEIGHT;
+      const bottom = top + ROW_HEIGHT;
+      const curTop = container.scrollTop || 0;
+      if (top < curTop || bottom > curTop + viewH) {
+        container.scrollTop = Math.max(0, top - Math.floor(viewH / 2) + Math.floor(ROW_HEIGHT / 2));
+        this.renderFileTreeVirtualWindow(true);
+      }
+    }
+
+    const viewport = container.querySelector?.(".file-tree-virtual-viewport");
+    if (viewport) {
+      viewport.querySelectorAll?.(".file-tree-file").forEach(el => {
+        if (el.getAttribute("data-path") === relPath) {
+          el.classList.add("active");
+        } else {
+          el.classList.remove("active");
+        }
+      });
+    }
+  },
+
+  // 渲染层级目录树（固定行高虚拟滚动，支持 2w+ 文件秒级过滤与零卡顿浏览）
   renderFileTree(archiveID, files, filterQuery = "") {
     const container = document.getElementById("file-tree-container");
     if (!container) return;
-    container.innerHTML = "";
+
+    const statusEl = document.getElementById("browser-tree-filter-status");
+    const trimmedFilter = (filterQuery || "").trim();
 
     if (!files || files.length === 0) {
+      this._fileTreeVirtualState = null;
+      if (statusEl) {
+        statusEl.style.display = "none";
+        statusEl.innerText = "";
+      }
       container.innerHTML = `<div style="padding: 16px; color: var(--text-dim); text-align: center; font-size: 12px;">无文件列表</div>`;
       return;
     }
 
-    if (!this.fileTreeRoot) {
+    if (!this.fileTreeRoot || this._fileTreeSourceFiles !== files) {
       this.fileTreeRoot = this.buildFileTree(files);
     }
 
-    let displayRoot = this.fileTreeRoot;
-    if (filterQuery) {
-      displayRoot = this.pruneTree(this.fileTreeRoot, filterQuery);
-      if (!displayRoot || Object.keys(displayRoot.children).length === 0) {
-        container.innerHTML = `<div style="padding: 16px; color: var(--text-dim); text-align: center; font-size: 12px;">无匹配文件或目录</div>`;
-        return;
+    const { rows, matchedFileCount, totalFileCount } = this.computeVisibleTreeRows(this.fileTreeRoot, trimmedFilter);
+
+    if (statusEl) {
+      if (trimmedFilter) {
+        statusEl.style.display = "flex";
+        statusEl.innerText = matchedFileCount > 0
+          ? `已匹配 ${matchedFileCount.toLocaleString()} / ${totalFileCount.toLocaleString()} 个文件（当前展示 ${rows.length.toLocaleString()} 项）`
+          : `未找到包含 "${trimmedFilter}" 的文件或目录`;
+      } else {
+        statusEl.style.display = "none";
+        statusEl.innerText = "";
       }
     }
 
-    const sortedChildren = Object.values(displayRoot.children).sort((a, b) => {
-      if (a.isDirectory !== b.isDirectory) {
-        return a.isDirectory ? -1 : 1;
-      }
-      return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-    });
-
-    sortedChildren.forEach(child => {
-      const el = this.renderTreeNode(archiveID, child, 0, filterQuery);
-      if (el) container.appendChild(el);
-    });
-  },
-
-  // 递归渲染目录或文件树节点
-  renderTreeNode(archiveID, node, depth, filterQuery) {
-    if (node.isDirectory) {
-      const isExpanded = this.expandedDirs.has(node.path);
-      const folderWrapper = document.createElement("div");
-      folderWrapper.className = "file-tree-group";
-
-      const row = document.createElement("div");
-      row.className = `file-tree-item file-tree-folder ${isExpanded ? 'expanded' : ''}`;
-      row.style.paddingLeft = `${8 + depth * 14}px`;
-
-      const arrow = `<span class="tree-arrow">${isExpanded ? '▼' : '▶'}</span>`;
-      const icon = `<span class="tree-icon">${isExpanded ? '📂' : '📁'}</span>`;
-      const nameHtml = this.highlightMatch(node.name, filterQuery);
-      const countBadge = `<span class="tree-badge">${node.totalFiles}</span>`;
-
-      row.innerHTML = `${arrow}${icon}<span class="file-tree-name" title="${this.escape(node.path)}">${nameHtml}</span>${countBadge}`;
-
-      row.addEventListener("click", (e) => {
-        e.stopPropagation();
-        this.toggleDir(archiveID, node.path);
-      });
-
-      folderWrapper.appendChild(row);
-
-      if (isExpanded) {
-        const childrenContainer = document.createElement("div");
-        childrenContainer.className = "file-tree-children";
-
-        const sortedChildren = Object.values(node.children).sort((a, b) => {
-          if (a.isDirectory !== b.isDirectory) {
-            return a.isDirectory ? -1 : 1;
-          }
-          return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
-        });
-
-        sortedChildren.forEach(child => {
-          const childEl = this.renderTreeNode(archiveID, child, depth + 1, filterQuery);
-          if (childEl) {
-            childrenContainer.appendChild(childEl);
-          }
-        });
-        folderWrapper.appendChild(childrenContainer);
-      }
-
-      return folderWrapper;
-    } else {
-      const fileRow = document.createElement("div");
-      fileRow.className = "file-tree-item file-tree-file";
-      fileRow.style.paddingLeft = `${8 + depth * 14}px`;
-      if (this.currentViewingFile && this.currentViewingFile.relPath === node.path) {
-        fileRow.classList.add("active");
-      }
-      fileRow.dataset.path = node.path;
-
-      const spacer = `<span class="tree-spacer"></span>`;
-      const ext = node.name.split('.').pop().toLowerCase();
-      let icon = "📄";
-
-      // 检查当前文件是否匹配时序图表解析规则
-      const matchedChartScript = this.chartScripts && this.chartScripts.find(s => {
-        if (!s.enabled || !s.file_pattern) return false;
-        try {
-          const re = new RegExp(s.file_pattern);
-          return re.test(node.path) || re.test(node.name);
-        } catch (_) { return false; }
-      });
-
-      if (matchedChartScript) {
-        const isFlame = (matchedChartScript.interpreter === "native:perf" || matchedChartScript.id.includes("perf") || (matchedChartScript.name && (matchedChartScript.name.includes("perf") || matchedChartScript.name.includes("火焰图"))));
-        icon = isFlame ? "🔥" : "📈";
-      } else if (["conf", "cfg", "ini", "yaml", "yml", "json", "toml", "xml"].includes(ext)) {
-        icon = "⚙️";
-      } else if (ext === "csv") {
-        icon = "📊";
-      } else if (["log", "txt", "out", "err"].includes(ext)) {
-        icon = "📝";
-      } else if (["tar", "gz", "zip", "bz2", "xz"].includes(ext)) {
-        icon = "📦";
-      }
-
-      const nameHtml = this.highlightMatch(node.name, filterQuery);
-      const f = node.file;
-      const sizeStr = f && f.size > 0 ? (f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`) : '';
-      const sizeBadge = sizeStr ? `<span class="tree-size" style="font-size: 10px; color: var(--text-dim); margin-right: 2px;">${sizeStr}</span>` : '';
-
-      const downloadBtn = f ? `<button class="btn-tree-download" title="下载此文件 (${sizeStr})" onclick="event.stopPropagation(); app.downloadFile('${archiveID}', '${this.escape(node.path)}')">📥</button>` : '';
-
-      fileRow.innerHTML = `${spacer}<span class="tree-icon">${icon}</span><span class="file-tree-name" title="${this.escape(node.path)}">${nameHtml}</span>${sizeBadge}${downloadBtn}`;
-
-      fileRow.addEventListener("click", () => {
-        document.querySelectorAll(".file-tree-file").forEach(el => el.classList.remove("active"));
-        fileRow.classList.add("active");
-        this.loadFileContent(archiveID, node.path, f ? f.size : 0);
-      });
-
-      return fileRow;
+    if (rows.length === 0) {
+      this._fileTreeVirtualState = null;
+      container.innerHTML = `<div style="padding: 16px; color: var(--text-dim); text-align: center; font-size: 12px;">${trimmedFilter ? "无匹配文件或目录" : "无文件列表"}</div>`;
+      return;
     }
+
+    const ROW_HEIGHT = 28;
+    const totalHeight = rows.length * ROW_HEIGHT;
+
+    let spacer = container.querySelector(".file-tree-virtual-spacer");
+    let viewport = container.querySelector(".file-tree-virtual-viewport");
+    if (!spacer || !viewport) {
+      container.innerHTML = "";
+      spacer = document.createElement("div");
+      spacer.className = "file-tree-virtual-spacer";
+      viewport = document.createElement("div");
+      viewport.className = "file-tree-virtual-viewport";
+      spacer.appendChild(viewport);
+      container.appendChild(spacer);
+    }
+    spacer.style.height = `${totalHeight}px`;
+
+    this._fileTreeVirtualState = {
+      archiveID,
+      filterQuery: trimmedFilter,
+      highlightRegex: this.buildFileTreeHighlightRegex(trimmedFilter),
+      rows,
+      lastStart: -1,
+      lastEnd: -1,
+    };
+
+    this.bindFileTreeEvents(container);
+    this.renderFileTreeVirtualWindow(true);
   },
 
   // ================= 极速流式日志查看器 (无限下拉触底加载 + DOM滑动窗口防爆内存) =================
@@ -733,15 +1184,10 @@
         }
       }
 
-      // 更新左侧目录树中的高亮选中状态与视口定位
-      document.querySelectorAll(".file-tree-file").forEach(el => {
-        if (el.dataset.path === relPath) {
-          el.classList.add("active");
-          el.scrollIntoView({ block: "nearest", behavior: "smooth" });
-        } else {
-          el.classList.remove("active");
-        }
-      });
+      // 更新左侧目录树中的高亮选中状态与视口定位（虚拟滚动 O(1) 视口内同步）
+      if (typeof this.scrollFileTreeToPath === "function") {
+        this.scrollFileTreeToPath(relPath);
+      }
 
       // 如果指定了目标行，平滑滚动定位并在弹窗过渡完成后再次校准
       if (targetLine > 0) {
@@ -3181,7 +3627,10 @@
     if (singleFileAiBtn) singleFileAiBtn.style.display = "none";
 
     // 取消左侧文件树选中高亮，符合全包检索心智
-    document.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
+    const treeContainer = document.getElementById("file-tree-container");
+    if (treeContainer && typeof treeContainer.querySelectorAll === "function") {
+      treeContainer.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
+    }
 
     if (pathEl) pathEl.innerText = "🔍 全包关键词与时序事件智能检索";
     if (metaEl) metaEl.innerText = "跨文件毫秒级检索，包含时序直方图与 TraceID 链路下钻";
@@ -3305,7 +3754,10 @@
     if (statusBadge) statusBadge.style.display = "none";
 
     // 取消左侧目录树激活高亮
-    document.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
+    const treeContainer = document.getElementById("file-tree-container");
+    if (treeContainer && typeof treeContainer.querySelectorAll === "function") {
+      treeContainer.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
+    }
   },
 
   // 切换日志查看器左侧文件目录树的收起与展开

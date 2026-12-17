@@ -253,6 +253,20 @@ func TestJavaScript_FlameDSOMode(t *testing.T) {
 	t.Logf("✔ 火焰图 DSO 模式看护测试通过:\n%s", string(output))
 }
 
+// TestJavaScript_FileTreeLargePerf 看护 3w+ 文件目录树虚拟滚动、O(N) 零克隆搜索、防抖与诊断文件下拉限流
+func TestJavaScript_FileTreeLargePerf(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过大目录树搜索性能看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_file_tree_large_perf.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 大目录树搜索性能看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 大目录树搜索性能看护测试通过:\n%s", string(output))
+}
+
 func TestJavaScript_SquadDiscussion(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

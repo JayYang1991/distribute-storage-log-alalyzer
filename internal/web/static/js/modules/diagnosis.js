@@ -1574,7 +1574,12 @@
       if (!res.ok) throw new Error(await res.text());
       const files = await res.json();
 
-      const logFiles = (Array.isArray(files) ? files : []).filter(f => !f.is_directory);
+      const logFiles = (Array.isArray(files) ? files : [])
+        .filter(f => !f.is_directory)
+        .map(f => ({
+          ...f,
+          _pathLower: (f.relative_path || "").toLowerCase(),
+        }));
       this.diffTimerangeFiles = logFiles;
 
       if (logFiles.length === 0) {
@@ -1600,15 +1605,50 @@
     const selFile = document.getElementById("diff-timerange-file");
     if (!selFile) return;
 
+    const MAX_SELECT_OPTIONS = 200;
+    const list = Array.isArray(fileList) ? fileList : [];
+    const displayList = list.slice(0, MAX_SELECT_OPTIONS);
     let opts = '<option value="">-- 请选择日志文件 --</option>';
-    fileList.forEach(f => {
+    for (let i = 0; i < displayList.length; i++) {
+      const f = displayList[i];
       const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
       opts += `<option value="${this.escape(f.relative_path)}" title="${this.escape(f.relative_path)} (${sizeStr})">📄 ${this.escape(f.relative_path)} (${sizeStr})</option>`;
-    });
+    }
+    if (list.length > MAX_SELECT_OPTIONS) {
+      opts += `<option value="" disabled>… 还有 ${(list.length - MAX_SELECT_OPTIONS).toLocaleString()} 个文件，请在上方搜索框输入关键字缩小范围</option>`;
+    }
     selFile.innerHTML = opts;
   },
 
   filterDiffTimerangeFiles(keyword) {
+    const raw = keyword || "";
+    const kw = raw.trim();
+    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
+    if (clearBtn) clearBtn.style.display = kw ? "inline-block" : "none";
+
+    if (this._diffFileFilterTimer) {
+      clearTimeout(this._diffFileFilterTimer);
+      this._diffFileFilterTimer = null;
+    }
+
+    const allFiles = Array.isArray(this.diffTimerangeFiles) ? this.diffTimerangeFiles : [];
+    if (allFiles.length === 0) return;
+
+    if (allFiles.length > 500) {
+      this._diffFileFilterTimer = setTimeout(() => {
+        this._diffFileFilterTimer = null;
+        this.filterDiffTimerangeFilesNow(raw);
+      }, 150);
+    } else {
+      this.filterDiffTimerangeFilesNow(raw);
+    }
+  },
+
+  filterDiffTimerangeFilesNow(keyword) {
+    if (this._diffFileFilterTimer) {
+      clearTimeout(this._diffFileFilterTimer);
+      this._diffFileFilterTimer = null;
+    }
     const kw = (keyword || "").trim().toLowerCase();
     const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
     const countBadge = document.getElementById("diff-timerange-file-count");
@@ -1620,23 +1660,37 @@
     const allFiles = Array.isArray(this.diffTimerangeFiles) ? this.diffTimerangeFiles : [];
     if (allFiles.length === 0) return;
 
-    const filtered = kw 
-      ? allFiles.filter(f => f.relative_path && f.relative_path.toLowerCase().includes(kw))
-      : allFiles;
+    let filtered;
+    if (!kw) {
+      filtered = allFiles;
+    } else {
+      filtered = [];
+      for (let i = 0; i < allFiles.length; i++) {
+        const f = allFiles[i];
+        const pathLower = f._pathLower !== undefined ? f._pathLower : (f.relative_path || "").toLowerCase();
+        if (pathLower.indexOf(kw) !== -1) {
+          filtered.push(f);
+        }
+      }
+    }
 
     if (countBadge) {
       countBadge.innerText = kw ? `匹配 ${filtered.length} / ${allFiles.length} 个文件` : `共 ${allFiles.length} 个文件`;
     }
 
+    const prevSelectedVal = selFile ? selFile.value : "";
     this.renderDiffTimerangeFiles(filtered);
 
-    // 若有匹配项，自动选中第 1 个并触发时间跨度探测
     if (filtered.length > 0 && selFile) {
       selFile.selectedIndex = 1;
-      this.onDiffTimerangeFileChange();
+      if ((!kw || filtered.length <= 200) && selFile.value !== prevSelectedVal) {
+        this.onDiffTimerangeFileChange();
+      }
     } else if (selFile) {
       selFile.selectedIndex = 0;
-      this.onDiffTimerangeFileChange();
+      if (prevSelectedVal) {
+        this.onDiffTimerangeFileChange();
+      }
     }
 
     if (searchResBox) {
@@ -1655,7 +1709,8 @@
       displayList.forEach(f => {
         const sizeStr = f.size > 1024 * 1024 ? `${(f.size / (1024 * 1024)).toFixed(1)} MB` : `${(f.size / 1024).toFixed(1)} KB`;
         const linesStr = f.line_count > 0 ? `${f.line_count.toLocaleString()} 行` : "";
-        const idx = f.relative_path.toLowerCase().indexOf(kw);
+        const pathLower = f._pathLower !== undefined ? f._pathLower : f.relative_path.toLowerCase();
+        const idx = pathLower.indexOf(kw);
         let highlightedPath = this.escape(f.relative_path);
         if (idx !== -1) {
           const before = f.relative_path.substring(0, idx);
@@ -1720,21 +1775,7 @@
   clearDiffTimerangeFileSearch() {
     const searchInput = document.getElementById("diff-timerange-file-search");
     if (searchInput) searchInput.value = "";
-    const clearBtn = document.getElementById("diff-timerange-file-clear-btn");
-    if (clearBtn) clearBtn.style.display = "none";
-    const searchResBox = document.getElementById("diff-timerange-file-search-results");
-    if (searchResBox) searchResBox.style.display = "none";
-
-    const allFiles = Array.isArray(this.diffTimerangeFiles) ? this.diffTimerangeFiles : [];
-    const countBadge = document.getElementById("diff-timerange-file-count");
-    if (countBadge) countBadge.innerText = `共 ${allFiles.length} 个文件`;
-
-    this.renderDiffTimerangeFiles(allFiles);
-    const selFile = document.getElementById("diff-timerange-file");
-    if (selFile && allFiles.length > 0) {
-      selFile.selectedIndex = 1;
-      this.onDiffTimerangeFileChange();
-    }
+    this.filterDiffTimerangeFilesNow("");
   },
 
   async onDiffTimerangeFileChange() {

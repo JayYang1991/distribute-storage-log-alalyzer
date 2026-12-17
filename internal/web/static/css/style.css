@@ -2960,9 +2960,60 @@ tr:hover td {
   background: var(--bg-surface);
   overflow-y: auto;
   padding: 6px 0;
+  position: relative;
+}
+
+.file-tree-virtual-spacer {
+  position: relative;
+  width: 100%;
+  min-height: 100%;
+}
+
+.file-tree-virtual-viewport {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  will-change: transform;
+}
+
+.file-tree-filter-status {
+  padding: 4px 10px;
+  font-size: 11px;
+  color: #94a3b8;
+  background: rgba(15, 23, 42, 0.7);
+  border-bottom: 1px solid var(--border-color);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-shrink: 0;
+}
+
+.file-tree-filter-clear {
+  position: absolute;
+  right: 4px;
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  font-size: 11px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 3px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.file-tree-filter-clear:hover {
+  color: #f8fafc;
+  background: rgba(148, 163, 184, 0.2);
 }
 
 .file-tree-item {
+  height: 28px;
+  box-sizing: border-box;
+  line-height: 18px;
   padding: 5px 8px;
   font-size: 12px;
   cursor: pointer;

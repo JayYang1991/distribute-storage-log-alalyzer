@@ -3210,10 +3210,14 @@
               <button class="btn btn-secondary btn-xs" id="btn-toggle-tree-collapse" onclick="app.toggleFileTreeCollapse()" title="收起左侧文件目录树，获得全屏日志查看空间" style="padding: 2px 6px; font-size: 11px;">◀ 收起</button>
             </div>
             <div style="padding: 8px 10px; border-bottom: 1px solid var(--border-color); display: flex; gap: 6px; align-items: center; background: var(--bg-subtle);">
-              <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录..." oninput="app.filterFileTree(this.value)" style="flex: 1; min-width: 0;">
+              <div style="position: relative; flex: 1; min-width: 0; display: flex; align-items: center;">
+                <input type="text" class="form-control form-control-sm" id="browser-tree-filter" placeholder="🔍 快速过滤文件或目录（支持空格多词）..." oninput="app.filterFileTree(this.value)" oncompositionstart="app.onFileTreeCompositionStart()" oncompositionend="app.onFileTreeCompositionEnd(this.value)" style="flex: 1; min-width: 0; padding-right: 22px;">
+                <button type="button" id="browser-tree-filter-clear" class="file-tree-filter-clear" style="display: none;" onclick="app.clearFileTreeFilter()" title="清空过滤">✕</button>
+              </div>
               <button class="btn btn-secondary btn-sm" onclick="app.expandAllTreeDirs()" title="全部展开" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">展开</button>
               <button class="btn btn-secondary btn-sm" onclick="app.collapseAllTreeDirs()" title="全部折叠" style="padding: 3px 8px; font-size: 11px; white-space: nowrap; flex-shrink: 0;">折叠</button>
             </div>
+            <div id="browser-tree-filter-status" class="file-tree-filter-status" style="display: none;"></div>
             <div class="file-tree" id="file-tree-container"></div>
           </div>
           <div class="file-browser-resizer" id="file-browser-resizer" title="拖拽调整左侧目录树宽度"></div>
