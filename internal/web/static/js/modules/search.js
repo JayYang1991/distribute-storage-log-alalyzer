@@ -48,9 +48,11 @@
     filesNavShowAll: false,
   },
   _searchScrollTicking: false,
+  _searchEpoch: 0,
   _lastExpandedContextLines: 2,
 
   resetArchiveSearchState(archiveID = "") {
+    this._searchEpoch = (this._searchEpoch || 0) + 1;
     const compact = this.isSearchCompactMode();
     const ctxElem = document.getElementById("search-context-lines");
     const contextLines = compact ? 0 : this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 0);
@@ -399,6 +401,7 @@
     const sentinel = document.getElementById("search-scroll-sentinel");
 
     if (!append) {
+      this._searchEpoch = (this._searchEpoch || 0) + 1;
       if (btn) {
         btn.disabled = true;
         btn.innerText = "检索中...";
@@ -1474,16 +1477,19 @@
     const entry = this.searchState.fileGroupsMap.get(filePath);
     if (!entry || entry.loading) return;
 
-    const container = document.getElementById("search-hits-container");
-    let groupEl = null;
-    if (container && typeof container.querySelectorAll === "function") {
-      groupEl = Array.from(container.querySelectorAll(".search-file-group")).find(
+    const epoch = this._searchEpoch || 0;
+    const findGroupEl = () => {
+      const c = document.getElementById("search-hits-container");
+      if (!c || typeof c.querySelectorAll !== "function") return null;
+      return Array.from(c.querySelectorAll(".search-file-group")).find(
         g => g.getAttribute?.("data-file-path") === filePath
       ) || null;
-    }
+    };
 
     entry.loading = true;
     const updateFooter = (html) => {
+      if ((this._searchEpoch || 0) !== epoch) return;
+      const groupEl = findGroupEl();
       if (!groupEl) return;
       const bodyEl = groupEl.querySelector?.(".search-file-group-body");
       if (!bodyEl) return;
@@ -1501,6 +1507,13 @@
     updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, true));
 
     const state = this.searchState;
+    const ctrl = (typeof AbortController === "function") ? new AbortController() : null;
+    let timedOut = false;
+    const timeoutId = ctrl ? setTimeout(() => {
+      timedOut = true;
+      ctrl.abort();
+    }, 25000) : null;
+
     try {
       const payload = {
         archive_id: state.archiveID,
@@ -1522,15 +1535,20 @@
         offset: entry.loadedCount,
         group_by_file: false,
       };
-      const res = await this.api("/api/search", "POST", payload);
+      const res = ctrl
+        ? await this.api("/api/search", "POST", payload, { signal: ctrl.signal })
+        : await this.api("/api/search", "POST", payload);
+      if ((this._searchEpoch || 0) !== epoch) return;
       if (!res.ok) {
         throw new Error(await res.text());
       }
       const data = await res.json();
+      if ((this._searchEpoch || 0) !== epoch) return;
       const hits = data.hits || [];
       const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
       const rowsHtml = hits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
 
+      const groupEl = findGroupEl();
       if (groupEl) {
         const rowsEl = groupEl.querySelector?.(".search-file-group-rows") || groupEl.querySelector?.(".search-file-group-body");
         if (rowsEl && rowsHtml) {
@@ -1539,9 +1557,16 @@
       }
 
       entry.loadedCount += hits.length;
-      if (data.total_hits && data.total_hits > entry.totalHits) {
-        entry.totalHits = data.total_hits;
-        entry.truncated = false;
+      if (typeof data.total_hits === "number") {
+        if (!data.truncated) {
+          entry.truncated = false;
+          entry.totalHits = data.total_hits >= entry.loadedCount ? data.total_hits : entry.loadedCount;
+        } else {
+          entry.truncated = true;
+          if (data.total_hits > entry.totalHits) {
+            entry.totalHits = data.total_hits;
+          }
+        }
       }
       if (hits.length === 0) {
         entry.totalHits = entry.loadedCount;
@@ -1559,11 +1584,16 @@
       }
       updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
     } catch (e) {
+      if ((this._searchEpoch || 0) !== epoch) return;
       if (typeof this.toastError === "function") {
-        this.toastError("加载文件更多匹配失败: " + e.message);
+        const errMsg = timedOut
+          ? "加载文件更多匹配超时，请点击重试或使用「只看此文件」"
+          : `加载文件更多匹配失败: ${(e && e.message) ? e.message : String(e)}`;
+        this.toastError(errMsg);
       }
       updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
     } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
       entry.loading = false;
     }
   },

@@ -1324,3 +1324,124 @@ func TestSearchLogs_ArchiveWidePerFileQuotaPreventsStarvation(t *testing.T) {
 		t.Fatalf("expected full 12000 hits in single-file search, got %d", deepResp.TotalHits)
 	}
 }
+
+func TestSearchLogs_LoadMoreReusesTruncatedParentCacheAndDirectExactLookup(t *testing.T) {
+	tempDir := t.TempDir()
+
+	// 1. 创建刷屏文件 (> archiveWidePerFileHitCap)、常规文件、根路径点文件及外部符号链接
+	floodPath := filepath.Join(tempDir, "flood.log")
+	fFlood, err := os.Create(floodPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wf := bufio.NewWriterSize(fFlood, 64*1024)
+	for i := 1; i <= 12000; i++ {
+		fmt.Fprintf(wf, "[2026-12-17 12:00:00.000] [ERROR] needle_loadmore line=%d\n", i)
+	}
+	wf.Flush()
+	fFlood.Close()
+
+	if err := os.WriteFile(filepath.Join(tempDir, ".env"), []byte("ERROR=needle_loadmore\nWARN=needle_loadmore\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	outsideFile := filepath.Join(t.TempDir(), "secret.log")
+	if err := os.WriteFile(outsideFile, []byte("2026-12-17 12:00:00 [ERROR] needle_loadmore secret\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	symlinkErr := os.Symlink(outsideFile, filepath.Join(tempDir, "link.log"))
+
+	// 2. 先执行全包分组检索，触发 flood.log 在父缓存中被公平截断到 archiveWidePerFileHitCap (10000)
+	parentResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_loadmore_cache",
+		Keyword:        "needle_loadmore",
+		GroupByFile:    true,
+		PerFilePreview: 10,
+		FilePage:       1,
+		FilePageSize:   10,
+		FileSort:       "hits",
+	})
+	if err != nil {
+		t.Fatalf("parent grouped search failed: %v", err)
+	}
+	if len(parentResp.FileGroups) == 0 || !parentResp.FileGroups[0].Truncated {
+		t.Fatalf("expected truncated parent group for flood.log, got %+v", parentResp.FileGroups)
+	}
+
+	// 3. 在父缓存窗口内调用单文件“加载本文件更多”(Offset=10)：必须直接复用截断父缓存（返回第 11..60 行且保留 Truncated=true）
+	moreResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_loadmore_cache",
+		Keyword:        "needle_loadmore",
+		FilePaths:      []string{"flood.log"},
+		ExactFilePaths: true,
+		Offset:         10,
+		Page:           1,
+		PageSize:       50,
+	})
+	if err != nil {
+		t.Fatalf("incremental loadMore failed: %v", err)
+	}
+	if !moreResp.Truncated || moreResp.TotalHits != archiveWidePerFileHitCap || len(moreResp.Hits) != 50 {
+		t.Fatalf("expected 50 cached hits out of %d with Truncated=true, got total=%d len=%d truncated=%v",
+			archiveWidePerFileHitCap, moreResp.TotalHits, len(moreResp.Hits), moreResp.Truncated)
+	}
+	if moreResp.Hits[0].LineNumber != 11 || moreResp.Hits[49].LineNumber != 60 {
+		t.Fatalf("expected exact cached lines 11..60, got %d..%d", moreResp.Hits[0].LineNumber, moreResp.Hits[49].LineNumber)
+	}
+
+	// 4. 明确单文件全量深挖 (Offset=0)：必须绕过截断父缓存并走 O(1) 精确文件直达返回全部 12,000 条
+	deepResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_loadmore_cache",
+		Keyword:        "needle_loadmore",
+		FilePaths:      []string{"flood.log"},
+		ExactFilePaths: true,
+		Offset:         0,
+		Page:           1,
+		PageSize:       50,
+	})
+	if err != nil {
+		t.Fatalf("deep exact search failed: %v", err)
+	}
+	if deepResp.TotalHits != 12000 || deepResp.Truncated {
+		t.Fatalf("expected uncapped 12000 hits in deep search, got total=%d truncated=%v", deepResp.TotalHits, deepResp.Truncated)
+	}
+
+	// 5. 精确直达根路径点文件 (.env)，且拒绝越界路径与符号链接
+	dotResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_loadmore_cache",
+		Keyword:        "needle_loadmore",
+		FilePaths:      []string{".env"},
+		ExactFilePaths: true,
+		Page:           1,
+		PageSize:       10,
+	})
+	if err != nil || dotResp.TotalHits != 2 {
+		t.Fatalf("expected exact lookup on .env to return 2 hits, got %+v err=%v", dotResp, err)
+	}
+
+	travResp, err := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+		ArchiveID:      "arc_loadmore_cache",
+		Keyword:        "needle_loadmore",
+		FilePaths:      []string{"../secret.log"},
+		ExactFilePaths: true,
+		Page:           1,
+		PageSize:       10,
+	})
+	if err != nil || travResp.TotalHits != 0 {
+		t.Fatalf("expected path traversal in ExactFilePaths to return 0 hits, got %+v err=%v", travResp, err)
+	}
+
+	if symlinkErr == nil {
+		symResp, symSearchErr := SearchLogsContext(context.Background(), tempDir, &model.SearchQuery{
+			ArchiveID:      "arc_loadmore_cache",
+			Keyword:        "needle_loadmore",
+			FilePaths:      []string{"link.log"},
+			ExactFilePaths: true,
+			Page:           1,
+			PageSize:       10,
+		})
+		if symSearchErr != nil || symResp.TotalHits != 0 {
+			t.Fatalf("expected symlink in ExactFilePaths to be skipped (0 hits), got %+v err=%v", symResp, symSearchErr)
+		}
+	}
+}

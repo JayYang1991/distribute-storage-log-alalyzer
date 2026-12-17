@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -430,25 +431,45 @@ func (s *Server) handleArchiveFileContent(w http.ResponseWriter, r *http.Request
 		return
 	}
 
-	// 若日志存放在远程业务节点，代理从该节点获取
+	// 若日志存放在远程业务节点，代理从该节点获取（带明确超时与错误透传，不再静默回退本地）
 	if archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary" {
 		targetURL := fmt.Sprintf("http://%s:%d/api/worker/storage/file-content?path=%s&extract_path=%s&start_line=%s&limit=%s",
 			archive.StorageNodeIP, archive.StorageNodePort, url.QueryEscape(relPath), url.QueryEscape(archive.ExtractPath),
-			r.URL.Query().Get("start_line"), r.URL.Query().Get("limit"))
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodGet, targetURL, nil)
-		if err == nil {
-			req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
-			resp, err := s.httpClient.Do(req)
-			if err == nil {
-				if resp.StatusCode == http.StatusOK {
-					defer resp.Body.Close()
-					w.Header().Set("Content-Type", "application/json")
-					_, _ = io.Copy(w, resp.Body)
-					return
-				}
-				resp.Body.Close()
-			}
+			url.QueryEscape(r.URL.Query().Get("start_line")), url.QueryEscape(r.URL.Query().Get("limit")))
+		proxyCtx, cancel := context.WithTimeout(r.Context(), 60*time.Second)
+		defer cancel()
+
+		req, err := http.NewRequestWithContext(proxyCtx, http.MethodGet, targetURL, nil)
+		if err != nil {
+			http.Error(w, fmt.Sprintf("构造存储节点请求失败: %v", err), http.StatusInternalServerError)
+			return
 		}
+		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
+		resp, err := s.httpClient.Do(req)
+		if err != nil {
+			if r.Context().Err() != nil {
+				return
+			}
+			status := http.StatusBadGateway
+			if errors.Is(err, context.DeadlineExceeded) {
+				status = http.StatusGatewayTimeout
+			}
+			http.Error(w, fmt.Sprintf("读取存储节点文件失败: %v", err), status)
+			return
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+			msg := strings.TrimSpace(string(errBody))
+			if msg == "" {
+				msg = fmt.Sprintf("存储节点返回错误 (HTTP %d)", resp.StatusCode)
+			}
+			http.Error(w, msg, resp.StatusCode)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.Copy(w, resp.Body)
+		return
 	}
 
 	fullPath := filepath.Join(archive.ExtractPath, relPath)

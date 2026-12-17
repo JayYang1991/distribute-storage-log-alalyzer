@@ -59,6 +59,30 @@ func getIndexLRUCache() *lru.Cache[string, *SparseLineIndex] {
 	return indexLRUCache
 }
 
+// GetExistingLineIndex 仅查询内存 LRU 与已落盘的 .lidx 索引，绝不触发全文件同步扫描
+func GetExistingLineIndex(filePath string) (*SparseLineIndex, bool) {
+	fi, err := os.Stat(filePath)
+	if err != nil || fi.Size() < minFileSizeBytesForIndex {
+		return nil, false
+	}
+
+	cache := getIndexLRUCache()
+	if cache != nil {
+		if idx, ok := cache.Get(filePath); ok && idx != nil && idx.FileSize == fi.Size() && idx.ModTimeNano == fi.ModTime().UnixNano() {
+			return idx, true
+		}
+	}
+
+	idxPath := filePath + ".lidx"
+	if idx, err := loadLineIndexFromDisk(idxPath, fi.Size(), fi.ModTime().UnixNano()); err == nil && idx != nil {
+		if cache != nil {
+			cache.Add(filePath, idx)
+		}
+		return idx, true
+	}
+	return nil, false
+}
+
 // GetOrBuildLineIndex 获取或构建指定文件的稀疏行号索引 (支持多文件并发构建，带 LRU 容量上限)
 func GetOrBuildLineIndex(filePath string) (*SparseLineIndex, error) {
 	fi, err := os.Stat(filePath)
@@ -319,7 +343,13 @@ func ReadFileLinesWithIndexAndStart(filePath string, startLine, limit int) (line
 
 	// 仅在纯 UTF-8 且无状态流解码场景下使用稀疏字节索引跳转，避免破坏 GBK / UTF-16 字节边界
 	if enc == "utf-8" || enc == "utf-8-bom" {
-		idx, _ := GetOrBuildLineIndex(filePath)
+		// startLine <= 1（从文件头打开）时只读已有索引，避免同步全盘扫描阻塞首屏读取
+		var idx *SparseLineIndex
+		if startLine <= 1 {
+			idx, _ = GetExistingLineIndex(filePath)
+		} else {
+			idx, _ = GetOrBuildLineIndex(filePath)
+		}
 		if idx != nil {
 			totalLines = idx.TotalLines
 			if startLine > 1 && len(idx.Offsets) > 0 {

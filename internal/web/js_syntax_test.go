@@ -988,3 +988,17 @@ func TestJavaScript_ViewerLevelFilterAll(t *testing.T) {
 	}
 	t.Logf("✔ 单文件日志级别过滤切回 ALL 回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SearchAndViewerLoadingRecovery 看护全包检索单文件展开更多与单文件查看器异常恢复/并发防串行
+func TestJavaScript_SearchAndViewerLoadingRecovery(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_and_viewer_loading_recovery.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 检索加载更多与文件查看器加载恢复回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 检索加载更多与文件查看器加载恢复回归测试 100%% 通过:\n%s", string(output))
+}

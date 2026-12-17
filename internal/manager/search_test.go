@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -333,5 +336,64 @@ func TestSingleFileLargeSearchAndLastLineLoop(t *testing.T) {
 	}
 	if lastHit.LineNumber != 3000 {
 		t.Errorf("全文件最后一个匹配行号预期为 3000，实际为: %d", lastHit.LineNumber)
+	}
+}
+
+func TestHandleArchiveFileContent_RemoteWorkerErrorsPropagated(t *testing.T) {
+	tmpDir := t.TempDir()
+	cfg := config.DefaultConfig()
+	cfg.DataDir = tmpDir
+	st, err := store.NewStore(cfg)
+	if err != nil {
+		t.Fatalf("创建测试 Store 失败: %v", err)
+	}
+	defer st.Close()
+
+	srv := NewServer(cfg, st, nil)
+	testToken := "remote_content_err_token"
+	adminUser := &model.User{ID: "usr_admin", Username: "admin", Role: model.RoleAdmin, Status: "active"}
+	_ = st.SaveUser(adminUser)
+	srv.sessions.Store(testToken, adminUser.Username)
+
+	mockWorker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "worker disk io error", http.StatusInternalServerError)
+	}))
+	defer mockWorker.Close()
+
+	host, portStr, err := net.SplitHostPort(mockWorker.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, _ := strconv.Atoi(portStr)
+
+	// 即使本地磁盘存在同名路径，远程归档失败时也不得静默回退读取本地文件，而必须透传存储节点错误
+	localDir := filepath.Join(tmpDir, "shadow_extract")
+	_ = os.MkdirAll(localDir, 0755)
+	_ = os.WriteFile(filepath.Join(localDir, "app.log"), []byte("should not leak local file\n"), 0644)
+
+	archive := &model.LogArchive{
+		ID:              "arc-remote-err-01",
+		Filename:        "remote.tar.gz",
+		Username:        adminUser.Username,
+		UserID:          adminUser.ID,
+		Format:          "tar.gz",
+		Status:          "ready",
+		ExtractPath:     localDir,
+		StorageNodeID:   "worker_remote_1",
+		StorageNodeIP:   host,
+		StorageNodePort: port,
+		UploadTime:      time.Now(),
+	}
+	_ = st.SaveArchive(archive)
+
+	req := httptest.NewRequest(http.MethodGet, "/api/archives/arc-remote-err-01/file-content?path=app.log&start_line=1&limit=10&token="+testToken, nil)
+	w := httptest.NewRecorder()
+	srv.handleArchiveItem(w, req)
+
+	if w.Code != http.StatusInternalServerError {
+		t.Fatalf("预期透传远程 Worker 500 错误，实际 status=%d body=%s", w.Code, w.Body.String())
+	}
+	if !strings.Contains(w.Body.String(), "worker disk io error") {
+		t.Fatalf("预期返回体包含远程错误信息 'worker disk io error'，实际 body=%s", w.Body.String())
 	}
 }

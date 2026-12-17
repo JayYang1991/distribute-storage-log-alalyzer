@@ -310,7 +310,7 @@
     for (let fi = 0; fi < list.length; fi++) {
       const f = list[fi];
       if (!f || this.isInternalIndexFile(f.relative_path)) continue;
-      const cleanPath = (f.relative_path || "").replace(/^[./\\]+/, "");
+      const cleanPath = (f.relative_path || "").replace(/^(?:\.[\/\\]+|[\/\\]+)+/, "");
       if (!cleanPath) continue;
 
       const parts = cleanPath.split("/").filter(Boolean);
@@ -746,7 +746,8 @@
         const rowIdx = rowEl ? parseInt(rowEl.getAttribute("data-row-idx") || "-1", 10) : -1;
         const row = rowIdx >= 0 ? state.rows[rowIdx] : null;
         if (row && row.node) {
-          this.downloadFile(state.archiveID, row.node.path);
+          const targetPath = (row.node.file && row.node.file.relative_path) ? row.node.file.relative_path : row.node.path;
+          this.downloadFile(state.archiveID, targetPath);
         }
         return;
       }
@@ -769,7 +770,8 @@
       }
       itemEl.classList.add("active");
       const f = row.node.file;
-      this.loadFileContent(state.archiveID, row.node.path, f ? f.size : 0);
+      const targetPath = (f && f.relative_path) ? f.relative_path : row.node.path;
+      this.loadFileContent(state.archiveID, targetPath, f ? f.size : 0);
     });
   },
 
@@ -943,6 +945,15 @@
   // 加载具体文件内容 (支持跳转至指定行及高亮搜索词)
   async loadFileContent(archiveID, relPath, size = 0, targetLine = 0, highlightKeyword = "", startLine = 1, limit = 500, targetSubMatch = "") {
     this.isArchiveSearchTabActive = false;
+    if (this._viewerLoadAbortCtrl) {
+      try {
+        this._viewerLoadAbortCtrl.abort();
+      } catch (_) {}
+      this._viewerLoadAbortCtrl = null;
+    }
+    this._viewerLoadEpoch = (this._viewerLoadEpoch || 0) + 1;
+    const loadEpoch = this._viewerLoadEpoch;
+
     // 兼容重载：若第 6 个参数传入的是 string 类型的 targetSubMatch (如 loadFileContent(id, path, size, line, kw, core))
     if (typeof startLine === "string") {
       targetSubMatch = startLine;
@@ -1044,7 +1055,9 @@
     } else if (size > 0 && !this.openedTabs[existingTabIndex].size) {
       this.openedTabs[existingTabIndex].size = size;
     }
-    this.renderViewerTabs();
+    if (typeof this.renderViewerTabs === "function") {
+      this.renderViewerTabs();
+    }
 
     // 初始化流式与滑动窗口状态 (带 rAF 节流与固定行高加速，放宽上限保障原生流畅度)
     this.viewerStream = {
@@ -1064,6 +1077,7 @@
     this.currentFileLines = [];
 
     const viewer = document.getElementById("viewer-content");
+    if (!viewer) return;
     viewer.innerHTML = `
       <div id="v-top-sentinel" class="v-sentinel v-sentinel-top" style="display: none;"></div>
       <div id="v-top-spacer" style="height: 0px; width: 100%; flex-shrink: 0;"></div>
@@ -1074,51 +1088,80 @@
     `;
     viewer.scrollTop = 0;
 
-    const floatNav = document.getElementById("viewer-floating-nav");
-    if (floatNav) floatNav.style.display = "inline-flex";
-    const splitBtn = document.getElementById("btn-viewer-split");
-    if (splitBtn) splitBtn.style.display = "inline-flex";
-
-    document.getElementById("viewer-filepath").innerText = relPath;
-    document.getElementById("viewer-meta").innerText = size > 0 ? `大小: ${(size / 1024).toFixed(1)} KB` : "";
-
     const statusBadge = document.getElementById("viewer-scroll-status");
-    if (statusBadge) {
-      statusBadge.style.display = "inline-flex";
-      statusBadge.className = "badge badge-info";
-      statusBadge.innerText = "流式载入中...";
+    const ctrl = (typeof AbortController === "function") ? new AbortController() : null;
+    if (ctrl) {
+      this._viewerLoadAbortCtrl = ctrl;
     }
+    let timedOut = false;
+    const timeoutId = ctrl ? setTimeout(() => {
+      timedOut = true;
+      try {
+        ctrl.abort();
+      } catch (_) {}
+    }, 30000) : null;
 
-    const dlBtn = document.getElementById("btn-download-current-file");
-    if (dlBtn) {
-      const fileName = relPath.split("/").pop() || "log.txt";
-      dlBtn.style.display = "inline-flex";
-      dlBtn.innerHTML = `📥 下载此文件 (${this.escape(fileName)})`;
-    }
-
-    const shareCurrentFileBtn = document.getElementById("btn-share-current-file");
-    if (shareCurrentFileBtn) {
-      shareCurrentFileBtn.style.display = "inline-flex";
-    }
-
-    const singleFileAiBtn = document.getElementById("btn-single-file-ai");
-    if (singleFileAiBtn) {
-      singleFileAiBtn.style.display = "inline-flex";
-    }
-
-    // 嗅探当前文件是否匹配自定义时序图表解析规则 (仅首次打开该文件且未指定行号/关键字/尾部跳转时自动展示图表)
-    const shouldAutoOpenChart = (targetLine === 0 && !highlightKeyword && !targetSubMatch && !isTailRequest && isDifferentFile);
-    this.checkFileChartRule(archiveID, relPath, shouldAutoOpenChart);
+    const renderLoadError = (errMsg) => {
+      this._lastFailedViewerLoad = { archiveID, relPath, size, targetLine, highlightKeyword, startLine, limit, targetSubMatch };
+      const sentinel = document.getElementById("v-bottom-sentinel");
+      if (sentinel) {
+        sentinel.innerHTML = `<div style="display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; color: var(--danger);"><span>${this.escape(errMsg)}</span><button type="button" class="btn btn-secondary btn-xs" onclick="app.retryLastFileLoad()">🔄 重试读取</button></div>`;
+      }
+      if (statusBadge) statusBadge.style.display = "none";
+    };
 
     try {
-      const res = await this.api(`/api/archives/${archiveID}/file-content?path=${encodeURIComponent(relPath)}&start_line=${startLine}&limit=${limit}`);
+      const floatNav = document.getElementById("viewer-floating-nav");
+      if (floatNav) floatNav.style.display = "inline-flex";
+      const splitBtn = document.getElementById("btn-viewer-split");
+      if (splitBtn) splitBtn.style.display = "inline-flex";
+
+      const filepathEl = document.getElementById("viewer-filepath");
+      if (filepathEl) filepathEl.innerText = relPath;
+      const metaInitEl = document.getElementById("viewer-meta");
+      if (metaInitEl) metaInitEl.innerText = size > 0 ? `大小: ${(size / 1024).toFixed(1)} KB` : "";
+
+      if (statusBadge) {
+        statusBadge.style.display = "inline-flex";
+        statusBadge.className = "badge badge-info";
+        statusBadge.innerText = "流式载入中...";
+      }
+
+      const dlBtn = document.getElementById("btn-download-current-file");
+      if (dlBtn) {
+        const fileName = relPath.split("/").pop() || "log.txt";
+        dlBtn.style.display = "inline-flex";
+        dlBtn.innerHTML = `📥 下载此文件 (${this.escape(fileName)})`;
+      }
+
+      const shareCurrentFileBtn = document.getElementById("btn-share-current-file");
+      if (shareCurrentFileBtn) {
+        shareCurrentFileBtn.style.display = "inline-flex";
+      }
+
+      const singleFileAiBtn = document.getElementById("btn-single-file-ai");
+      if (singleFileAiBtn) {
+        singleFileAiBtn.style.display = "inline-flex";
+      }
+
+      // 嗅探当前文件是否匹配自定义时序图表解析规则 (仅首次打开该文件且未指定行号/关键字/尾部跳转时自动展示图表)
+      const shouldAutoOpenChart = (targetLine === 0 && !highlightKeyword && !targetSubMatch && !isTailRequest && isDifferentFile);
+      if (typeof this.checkFileChartRule === "function") {
+        this.checkFileChartRule(archiveID, relPath, shouldAutoOpenChart);
+      }
+
+      const contentURL = `/api/archives/${archiveID}/file-content?path=${encodeURIComponent(relPath)}&start_line=${startLine}&limit=${limit}`;
+      const res = ctrl
+        ? await this.api(contentURL, "GET", null, { signal: ctrl.signal })
+        : await this.api(contentURL);
+      if (loadEpoch !== this._viewerLoadEpoch) return;
       if (!res.ok) {
-        const sentinel = document.getElementById("v-bottom-sentinel");
-        if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">读取文件失败: ${await res.text()}</span>`;
-        if (statusBadge) statusBadge.style.display = "none";
+        renderLoadError(`读取文件失败: ${await res.text()}`);
         return;
       }
       const data = await res.json();
+      if (loadEpoch !== this._viewerLoadEpoch) return;
+
       const lines = data.lines || [];
       if (typeof data.start_line === "number" && data.start_line > 0) {
         this.viewerStream.baseStartLine = data.start_line;
@@ -1232,10 +1275,32 @@
         }
       }
     } catch (e) {
-      const sentinel = document.getElementById("v-bottom-sentinel");
-      if (sentinel) sentinel.innerHTML = `<span style="color: var(--danger);">读取异常: ${this.escape(e.message)}</span>`;
-      if (statusBadge) statusBadge.style.display = "none";
+      if (loadEpoch !== this._viewerLoadEpoch) return;
+      const errMsg = timedOut
+        ? "读取文件超时（> 30s），请检查存储节点状态或点击重试"
+        : `读取异常: ${(e && e.message) ? e.message : String(e)}`;
+      renderLoadError(errMsg);
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
+      if (ctrl && this._viewerLoadAbortCtrl === ctrl) {
+        this._viewerLoadAbortCtrl = null;
+      }
     }
+  },
+
+  retryLastFileLoad() {
+    const args = this._lastFailedViewerLoad;
+    if (!args || !args.archiveID || !args.relPath) return null;
+    return this.loadFileContent(
+      args.archiveID,
+      args.relPath,
+      args.size || 0,
+      args.targetLine || 0,
+      args.highlightKeyword || "",
+      args.startLine || 1,
+      args.limit !== undefined ? args.limit : 500,
+      args.targetSubMatch || ""
+    );
   },
 
   // 智能高精度日志级别识别器 (优先检测行首结构化标准标签 [INFO]/[WARN]/[ERR]，杜绝因消息体含 failed 导致误着色)
@@ -3592,6 +3657,13 @@
   // 切换至内嵌「🔍 全包检索与分析」标签页
   switchToArchiveSearchTab() {
     this.isArchiveSearchTabActive = true;
+    this._viewerLoadEpoch = (this._viewerLoadEpoch || 0) + 1;
+    if (this._viewerLoadAbortCtrl) {
+      try {
+        this._viewerLoadAbortCtrl.abort();
+      } catch (_) {}
+      this._viewerLoadAbortCtrl = null;
+    }
     const txtViewer = document.getElementById("viewer-content");
     const csvWrapper = document.getElementById("csv-viewer-wrapper");
     const txtSearch = document.getElementById("viewer-search-bar");
@@ -3716,6 +3788,13 @@
   // 清空主查看器内容（所有标签关闭时调用）
   clearViewerContent() {
     this.currentViewingFile = null;
+    this._viewerLoadEpoch = (this._viewerLoadEpoch || 0) + 1;
+    if (this._viewerLoadAbortCtrl) {
+      try {
+        this._viewerLoadAbortCtrl.abort();
+      } catch (_) {}
+      this._viewerLoadAbortCtrl = null;
+    }
     this.viewerMatches = [];
     this.viewerMatchIndex = -1;
 

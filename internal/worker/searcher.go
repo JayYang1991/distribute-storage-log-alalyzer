@@ -216,16 +216,27 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 		return resp, nil
 	}
 
-	// 若单文件精确翻页未直接命中缓存，尝试复用已缓存的全包父结果（未触发单文件截断时 0ms 切片返回）
-	if !q.GroupByFile && q.FilePath == "" && len(q.FilePaths) == 1 && q.ExactFilePaths {
-		parentKey := cacheKey
-		parentKey.filePath = ""
-		parentKey.filePathsStr = ""
-		parentKey.exactFilePaths = false
-		if parentItem, ok := getCachedHits(parentKey); ok {
-			if populateSingleFileFromParentCache(resp, q, q.FilePaths[0], parentItem) {
-				resp.CostMS = time.Since(start).Milliseconds()
-				return resp, nil
+	// 若单文件精确翻页未直接命中缓存，尝试复用已缓存的全包或过滤父结果
+	if !q.GroupByFile && len(q.FilePaths) == 1 && q.ExactFilePaths {
+		var parentCandidates []searchCacheKey
+		if q.FilePath != "" {
+			pk := cacheKey
+			pk.filePathsStr = ""
+			pk.exactFilePaths = false
+			parentCandidates = append(parentCandidates, pk)
+		}
+		pkAll := cacheKey
+		pkAll.filePath = ""
+		pkAll.filePathsStr = ""
+		pkAll.exactFilePaths = false
+		parentCandidates = append(parentCandidates, pkAll)
+
+		for _, parentKey := range parentCandidates {
+			if parentItem, ok := getCachedHits(parentKey); ok {
+				if populateSingleFileFromParentCache(resp, q, q.FilePaths[0], parentItem) {
+					resp.CostMS = time.Since(start).Milliseconds()
+					return resp, nil
+				}
 			}
 		}
 	}
@@ -241,9 +252,58 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 
 	taskChan := make(chan searchTask, 256)
 
-	// 生产者协程边遍历边投递，遭遇上下文取消或全局熔断时立即终止遍历
+	// 生产者协程：精确文件路径走 O(1) 直达解析（避免 2w+ 文件目录遍历），否则边遍历边投递
 	go func() {
 		defer close(taskChan)
+		if q.ExactFilePaths && len(q.FilePaths) > 0 {
+			seenExact := make(map[string]struct{}, len(q.FilePaths))
+			for _, rawFP := range q.FilePaths {
+				if searchCtx.Err() != nil {
+					return
+				}
+				cleanFP := filepath.ToSlash(strings.TrimSpace(rawFP))
+				if cleanFP == "" || cleanFP == "." || strings.HasPrefix(cleanFP, "/") || strings.Contains(cleanFP, "\\") {
+					continue
+				}
+				hasDotDot := false
+				for _, seg := range strings.Split(cleanFP, "/") {
+					if seg == ".." || seg == "" {
+						hasDotDot = true
+						break
+					}
+				}
+				if hasDotDot || model.IsInternalIndexFile(cleanFP) {
+					continue
+				}
+				fullPath := filepath.Join(extractDir, filepath.FromSlash(cleanFP))
+				if !model.IsSafeSubpath(extractDir, fullPath) {
+					continue
+				}
+				// 校验路径每一级均非符号链接且目标为常规可读文件，与 WalkDir 安全语义严格一致
+				if !isSafeNonSymlinkRegularFile(extractDir, cleanFP) {
+					continue
+				}
+				rel, relErr := filepath.Rel(extractDir, fullPath)
+				if relErr != nil {
+					continue
+				}
+				relSlash := filepath.ToSlash(rel)
+				if relSlash != cleanFP {
+					continue
+				}
+				if _, dup := seenExact[rel]; dup {
+					continue
+				}
+				seenExact[rel] = struct{}{}
+				select {
+				case taskChan <- searchTask{fullPath: fullPath, relPath: rel}:
+				case <-searchCtx.Done():
+					return
+				}
+			}
+			return
+		}
+
 		_ = filepath.WalkDir(extractDir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil {
 				return nil
@@ -266,13 +326,6 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 			if len(q.FilePaths) > 0 {
 				matchedFile := false
 				for _, fp := range q.FilePaths {
-					if q.ExactFilePaths {
-						if filepath.ToSlash(rel) == fp {
-							matchedFile = true
-							break
-						}
-						continue
-					}
 					if fp != "" && (strings.EqualFold(rel, fp) || strings.Contains(strings.ToLower(rel), strings.ToLower(fp))) {
 						matchedFile = true
 						break
@@ -323,42 +376,47 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				if searchCtx.Err() != nil {
 					return
 				}
-				allocHits := 0 // 单文件/限定路径检索无单文件截断；全包检索启用公平配额防单文件饿死其他文件
+				perFileCap := defaultMaxSearchHitCap // 非全包模式上限等于全局上限；全包模式启用公平配额防单文件饿死其他文件
 				if isArchiveWide {
-					allocHits = archiveWidePerFileHitCap
+					perFileCap = archiveWidePerFileHitCap
 				}
+				scanLimit := perFileCap + 1 // 多探测 1 条以精确区分“恰好等于上限”与“真实截断”
+
 				var hits []model.SearchHit
 				fi, statErr := os.Stat(t.fullPath)
 				if statErr == nil && fi.Size() >= largeFileParallelThreshold {
-					hits, _ = searchInSingleFileParallelWithMatcher(searchCtx, t.fullPath, t.relPath, fi.Size(), matcher, targetLevel, q.ContextLines, allocHits)
+					hits, _ = searchInSingleFileParallelWithMatcher(searchCtx, t.fullPath, t.relPath, fi.Size(), matcher, targetLevel, q.ContextLines, scanLimit)
 				} else {
-					hits = searchInSingleFileWithMatcher(searchCtx, t.fullPath, t.relPath, matcher, targetLevel, q.ContextLines, allocHits)
+					hits = searchInSingleFileWithMatcher(searchCtx, t.fullPath, t.relPath, matcher, targetLevel, q.ContextLines, scanLimit)
 				}
 
 				fileTruncated := false
-				if allocHits > 0 && len(hits) >= allocHits {
+				if len(hits) > perFileCap {
 					fileTruncated = true
-					if len(hits) > allocHits {
-						hits = hits[:allocHits]
-					}
+					hits = hits[:perFileCap]
 				}
 
 				if len(hits) > 0 {
 					mu.Lock()
-					fileSummaryMap[t.relPath] = &model.SearchFileSummary{
-						FilePath:  t.relPath,
-						TotalHits: int64(len(hits)),
-						MaxLevel:  findMaxLevel(hits),
-						Truncated: fileTruncated,
-					}
 					if len(allMatchedHits) < defaultMaxSearchHitCap {
 						remaining := defaultMaxSearchHitCap - len(allMatchedHits)
+						keptHits := hits
+						keptTruncated := fileTruncated
 						if len(hits) > remaining {
-							allMatchedHits = append(allMatchedHits, hits[:remaining]...)
+							keptHits = hits[:remaining]
+							keptTruncated = true
 							isTruncated = true
 							cancelSearch() // 触发防 DoS 阈值截断，快速释放并发工作协程
-						} else {
-							allMatchedHits = append(allMatchedHits, hits...)
+						}
+						if !isArchiveWide && keptTruncated {
+							isTruncated = true
+						}
+						allMatchedHits = append(allMatchedHits, keptHits...)
+						fileSummaryMap[t.relPath] = &model.SearchFileSummary{
+							FilePath:  t.relPath,
+							TotalHits: int64(len(keptHits)),
+							MaxLevel:  findMaxLevel(keptHits),
+							Truncated: keptTruncated,
 						}
 					} else {
 						isTruncated = true
@@ -405,7 +463,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 
 	// 写入短期缓存 (全包检索缓存 5 分钟，单文件专属搜索缓存 10 分钟，支持用户连续下拉翻页极速响应)
 	cacheTTL := 5 * time.Minute
-	isSingleFileSearch := (q.FilePath != "" && len(q.FilePaths) <= 1)
+	isSingleFileSearch := (q.FilePath != "" && len(q.FilePaths) <= 1) || (q.ExactFilePaths && len(q.FilePaths) == 1)
 	if isSingleFileSearch {
 		cacheTTL = 10 * time.Minute
 	}
@@ -604,10 +662,11 @@ func populateSingleFileFromParentCache(resp *model.SearchResponse, q *model.Sear
 	if parent == nil {
 		return false
 	}
+	targetSlash := filepath.ToSlash(targetFile)
 	var matchedSummary *model.SearchFileSummary
 	for i := range parent.fileSummaries {
 		s := &parent.fileSummaries[i]
-		if s.FilePath == targetFile || filepath.ToSlash(s.FilePath) == targetFile {
+		if s.FilePath == targetFile || filepath.ToSlash(s.FilePath) == targetSlash {
 			matchedSummary = s
 			break
 		}
@@ -621,29 +680,66 @@ func populateSingleFileFromParentCache(resp *model.SearchResponse, q *model.Sear
 		resp.FileSummaries = make([]model.SearchFileSummary, 0)
 		return true
 	}
-	if matchedSummary.Truncated {
-		return false
-	}
 
 	fileHits := parent.hitsByFile[matchedSummary.FilePath]
-	resp.TotalHits = int64(len(fileHits))
-	resp.ExcludedNoTimeCount = parent.excludedNoTimeCount
-	resp.FileSummaries = []model.SearchFileSummary{*matchedSummary}
-	hist, traces, facets := buildSearchHistogramAndFacets(fileHits)
-	resp.Histogram = hist
-	resp.ExtractedTraces = traces
-	resp.Facets = facets
-
 	offset := (resp.Page - 1) * resp.PageSize
 	if q.Offset > 0 {
 		offset = q.Offset
 	}
+	if offset < 0 {
+		offset = 0
+	}
+	needEnd := offset + resp.PageSize
+
+	// 当父缓存对该文件触发过公平配额截断时：
+	// - 若为明确的全量单文件深挖 (q.Offset <= 0，如点击“只看此文件”或从第 1 页完整检索) 或翻页超出已缓存窗口，回源读取全量；
+	// - 若为分组预览“加载本文件更多”增量翻页 (q.Offset > 0) 且所需窗口仍在已缓存的 10,000 条内，0ms 直接切片返回并保留截断标记。
+	if matchedSummary.Truncated && (q.Offset <= 0 || needEnd > len(fileHits)) {
+		return false
+	}
+
+	resp.Truncated = matchedSummary.Truncated
+	resp.TotalHits = int64(len(fileHits))
+	resp.ExcludedNoTimeCount = parent.excludedNoTimeCount
+	resp.FileSummaries = []model.SearchFileSummary{*matchedSummary}
+
+	// 增量展开 (offset > 0) 只需日志行与总数，跳过全量直方图与分面重算
+	if q.Offset <= 0 {
+		hist, traces, facets := buildSearchHistogramAndFacets(fileHits)
+		resp.Histogram = hist
+		resp.ExtractedTraces = traces
+		resp.Facets = facets
+	}
+
 	if offset < len(fileHits) {
-		end := offset + resp.PageSize
+		end := needEnd
 		if end > len(fileHits) {
 			end = len(fileHits)
 		}
 		resp.Hits = fileHits[offset:end]
+	}
+	return true
+}
+
+func isSafeNonSymlinkRegularFile(extractDir, relSlash string) bool {
+	curr := extractDir
+	parts := strings.Split(relSlash, "/")
+	for i, seg := range parts {
+		curr = filepath.Join(curr, seg)
+		info, err := os.Lstat(curr)
+		if err != nil {
+			return false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return false
+		}
+		if i < len(parts)-1 {
+			if !info.IsDir() {
+				return false
+			}
+		} else if info.IsDir() {
+			return false
+		}
 	}
 	return true
 }
@@ -920,10 +1016,10 @@ func calculateFileChunks(fullPath string, fileSize int64, numChunks int) ([]file
 }
 
 func searchChunkWithMatcher(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int) chunkResult {
-	return searchChunkWithMatcherWithRef(ctx, fullPath, relPath, chunk, matcher, levelFilter, contextLines, time.Time{})
+	return searchChunkWithMatcherWithRef(ctx, fullPath, relPath, chunk, matcher, levelFilter, contextLines, time.Time{}, 0)
 }
 
-func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int, fileModTime time.Time) chunkResult {
+func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string, chunk fileChunk, matcher *lineMatcher, levelFilter string, contextLines int, fileModTime time.Time, maxHits int) chunkResult {
 	res := chunkResult{index: chunk.index}
 
 	f, err := os.Open(fullPath)
@@ -945,6 +1041,7 @@ func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string
 	var pending []*pendingSearchHit
 
 	checkCounter := 0
+	hitLimitReached := false
 	for scanner.Scan() {
 		checkCounter++
 		if checkCounter%1024 == 0 {
@@ -970,6 +1067,10 @@ func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string
 				}
 			}
 			pending = activePending
+			if maxHits > 0 && len(res.hits) >= maxHits {
+				hitLimitReached = true
+				break
+			}
 		}
 
 		var lineLevel string
@@ -1009,6 +1110,10 @@ func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string
 
 		if contextLines == 0 {
 			res.hits = append(res.hits, newHit)
+			if maxHits > 0 && len(res.hits) >= maxHits {
+				hitLimitReached = true
+				break
+			}
 		} else {
 			pending = append(pending, &pendingSearchHit{
 				hit:       newHit,
@@ -1024,8 +1129,13 @@ func searchChunkWithMatcherWithRef(ctx context.Context, fullPath, relPath string
 		log.Printf("[Search] 分块 [%d-%d] 扫描中断/错误: %v", chunk.startOff, chunk.endOff, sErr)
 	}
 
-	for _, p := range pending {
-		res.hits = append(res.hits, p.hit)
+	if !hitLimitReached {
+		for _, p := range pending {
+			res.hits = append(res.hits, p.hit)
+			if maxHits > 0 && len(res.hits) >= maxHits {
+				break
+			}
+		}
 	}
 
 	res.totalLines = lineNum
@@ -1134,7 +1244,7 @@ func searchInSingleFileParallelWithMatcher(ctx context.Context, fullPath, relPat
 					errOnce.Do(func() { firstErr = ctx.Err() })
 					return
 				}
-				res := searchChunkWithMatcherWithRef(ctx, fullPath, relPath, item.c, matcher, levelFilter, contextLines, fileModTime)
+				res := searchChunkWithMatcherWithRef(ctx, fullPath, relPath, item.c, matcher, levelFilter, contextLines, fileModTime, maxHits)
 				if res.err != nil && res.err != context.Canceled {
 					errOnce.Do(func() { firstErr = res.err })
 				}

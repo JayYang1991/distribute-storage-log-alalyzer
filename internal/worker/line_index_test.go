@@ -181,3 +181,49 @@ func TestReadFileLinesWithIndex_EncodingSupport(t *testing.T) {
 		t.Errorf("UTF-16 内容未正确解析: %s", linesUtf16[0])
 	}
 }
+
+func TestReadFileLinesWithIndexAndStart_StartLine1SkipsSynchronousIndexBuild(t *testing.T) {
+	tempDir := t.TempDir()
+	filePath := filepath.Join(tempDir, "large_initial_read.log")
+	f, err := os.Create(filePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const totalLines = 60000
+	payload := "2026-12-17 12:00:00 [INFO] large file initial read without blocking on sparse index build\n"
+	for i := 1; i <= totalLines; i++ {
+		_, _ = fmt.Fprintf(f, "%06d: %s", i, payload)
+	}
+	_ = f.Close()
+
+	// 1. startLine=1 从头打开 >4MB 大文件：不得同步扫描全文件生成 .lidx 阻塞首屏读取
+	lines, hasMore, actualStart, _, err := ReadFileLinesWithIndexAndStart(filePath, 1, 50)
+	if err != nil {
+		t.Fatalf("ReadFileLinesWithIndexAndStart(start=1) 失败: %v", err)
+	}
+	if len(lines) != 50 || !hasMore || actualStart != 1 {
+		t.Fatalf("预期返回 50 行且 hasMore=true, actualStart=1，实际 len=%d hasMore=%v actualStart=%d", len(lines), hasMore, actualStart)
+	}
+	if !strings.HasPrefix(lines[0], "000001:") {
+		t.Fatalf("首行内容不匹配: %s", lines[0])
+	}
+	if _, statErr := os.Stat(filePath + ".lidx"); !os.IsNotExist(statErr) {
+		t.Fatalf("startLine=1 不应同步生成 .lidx 索引文件，但检测到 statErr=%v", statErr)
+	}
+
+	// 2. startLine > 1 跳转读取：按需构建 .lidx 并利用索引秒级跳转
+	jumpLines, jumpHasMore, jumpActualStart, jumpTotalLines, err := ReadFileLinesWithIndexAndStart(filePath, 5001, 5)
+	if err != nil {
+		t.Fatalf("ReadFileLinesWithIndexAndStart(start=5001) 失败: %v", err)
+	}
+	if len(jumpLines) != 5 || !jumpHasMore || jumpActualStart != 5001 || jumpTotalLines != totalLines {
+		t.Fatalf("跳转读取返回值异常: len=%d hasMore=%v actualStart=%d totalLines=%d", len(jumpLines), jumpHasMore, jumpActualStart, jumpTotalLines)
+	}
+	if !strings.HasPrefix(jumpLines[0], "005001:") {
+		t.Fatalf("跳转首行内容不匹配: %s", jumpLines[0])
+	}
+	if _, statErr := os.Stat(filePath + ".lidx"); statErr != nil {
+		t.Fatalf("startLine=5001 后预期已生成 .lidx 索引文件，实际错误: %v", statErr)
+	}
+}
