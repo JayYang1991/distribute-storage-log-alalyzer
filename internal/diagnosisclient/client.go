@@ -1155,7 +1155,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}()
 
 	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
-	skillRoot, skillErr := InstallTaskSkillsForExecutor(ws, execKind, t.Skills, func(chunk string) {
+	skillRoot, skillErr := InstallTaskSkillsForConfig(ws, executor, t.Skills, func(chunk string) {
 		echo(chunk)
 	})
 	if skillErr != nil {

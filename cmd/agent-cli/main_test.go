@@ -499,3 +499,64 @@ func TestCLI_StorageCommand_HumanAndJSON(t *testing.T) {
 		t.Fatalf("taskDir was not removed by clean: %v", err)
 	}
 }
+
+func TestCLICommandExecutorExtensionFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "cmd-ext.json")
+	ctx := context.Background()
+	var out bytes.Buffer
+	if err := run(ctx, []string{"init", "--manager-url", "https://example.invalid", "--config", path}, &out); err != nil {
+		t.Fatal(err)
+	}
+	err := run(ctx, []string{
+		"agents", "add",
+		"--config", path,
+		"--id", "custom-claude",
+		"--kind", "command",
+		"--command", "/opt/bin/claude-wrap",
+		"--preset", "claude",
+		"--input-mode", "prompt_stdin",
+		"--output-format", "claude_stream",
+		"--result-field", "data.reply",
+		"--trace-format", "json_lines",
+		"--session-mode", "capture",
+		"--session-id-field", "meta.sid",
+		"--arg", "-p",
+		"--resume-arg", "--resume",
+		"--resume-arg", "{session_id}",
+		"--stateless-arg", "--no-session-persistence",
+		"--cleanup-arg", "delete",
+		"--cleanup-arg", "{session_id}",
+		"--version-arg", "--version",
+		"--skill-dir", ".claude/skills",
+		"--fatal-pattern", "usage limit reached",
+	}, &out)
+	if err != nil {
+		t.Fatalf("agents add with command extension flags failed: %v", err)
+	}
+	cfg, err := agentcli.LoadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got *diagnosisclient.Executor
+	for i := range cfg.Executors {
+		if cfg.Executors[i].ID == "custom-claude" {
+			got = &cfg.Executors[i]
+			break
+		}
+	}
+	if got == nil {
+		t.Fatalf("custom-claude executor not saved: %+v", cfg.Executors)
+	}
+	if got.Preset != "claude" || got.InputMode != "prompt_stdin" || got.OutputFormat != "claude_stream" ||
+		got.ResultField != "data.reply" || got.TraceFormat != "json_lines" ||
+		got.SessionMode != "capture" || got.SessionIDField != "meta.sid" {
+		t.Fatalf("unexpected scalar command extension fields: %+v", got)
+	}
+	if len(got.StatelessArgs) != 1 || got.StatelessArgs[0] != "--no-session-persistence" ||
+		len(got.CleanupArgs) != 2 || got.CleanupArgs[0] != "delete" ||
+		len(got.VersionArgs) != 1 || got.VersionArgs[0] != "--version" ||
+		len(got.SkillDirs) != 1 || got.SkillDirs[0] != ".claude/skills" ||
+		len(got.FatalErrorPatterns) != 1 || got.FatalErrorPatterns[0] != "usage limit reached" {
+		t.Fatalf("unexpected slice command extension fields: %+v", got)
+	}
+}

@@ -192,10 +192,74 @@ func formatExecutorEventLine(kind, line string) (summary string, action string, 
 		if s, a, handled := formatAGYEventLine(trimmed); handled {
 			return s, a, true
 		}
+	case "json_lines":
+		if s, a, handled := formatGenericJSONLineEvent(trimmed); handled {
+			return s, a, true
+		}
 	}
 
 	// Non-JSON or unrecognized structured line: emit safely truncated line so progress logs still surface.
 	return fmt.Sprintf("[TRACE][%s] %s", kind, truncateTraceText(trimmed, maxTraceLineLen)), "", true
+}
+
+func formatGenericJSONLineEvent(line string) (string, string, bool) {
+	if !strings.HasPrefix(line, "{") {
+		return "", "", false
+	}
+	var evt struct {
+		Type    string `json:"type"`
+		Event   string `json:"event"`
+		Tool    string `json:"tool"`
+		Name    string `json:"name"`
+		Action  string `json:"action"`
+		Phase   string `json:"phase"`
+		Status  string `json:"status"`
+		Message string `json:"message"`
+		Text    string `json:"text"`
+	}
+	if json.Unmarshal([]byte(line), &evt) != nil {
+		return "", "", false
+	}
+	tag := strings.TrimSpace(evt.Type)
+	if tag == "" {
+		tag = strings.TrimSpace(evt.Event)
+	}
+	toolName := strings.TrimSpace(evt.Tool)
+	if toolName == "" {
+		toolName = strings.TrimSpace(evt.Name)
+	}
+	action := ""
+	if toolName != "" {
+		action = "tool: " + toolName
+	} else if strings.TrimSpace(evt.Action) != "" {
+		action = strings.TrimSpace(evt.Action)
+	} else if strings.TrimSpace(evt.Phase) != "" {
+		action = strings.TrimSpace(evt.Phase)
+	} else if strings.TrimSpace(evt.Status) != "" {
+		action = strings.TrimSpace(evt.Status)
+	} else if tag != "" {
+		action = "command: " + tag
+	}
+	msg := strings.TrimSpace(evt.Message)
+	if msg == "" {
+		msg = strings.TrimSpace(evt.Text)
+	}
+	var parts []string
+	if tag != "" {
+		parts = append(parts, tag)
+	}
+	if toolName != "" {
+		parts = append(parts, "tool="+toolName)
+	}
+	if msg != "" {
+		parts = append(parts, truncateTraceText(msg, maxTraceSnippetLen))
+	} else if strings.TrimSpace(evt.Status) != "" {
+		parts = append(parts, "status="+strings.TrimSpace(evt.Status))
+	}
+	if len(parts) == 0 {
+		return "", "", false
+	}
+	return fmt.Sprintf("[TRACE][command] %s", strings.Join(parts, " | ")), action, true
 }
 
 func formatClaudeEventLine(line string) (string, string, bool) {

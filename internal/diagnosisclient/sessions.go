@@ -83,15 +83,22 @@ func isStatefulCommandExecutor(e Executor) bool {
 	if e.Kind != "command" {
 		return false
 	}
-	if len(e.ResumeArgs) > 0 {
+	eff := resolveCommandExecutor(e)
+	switch strings.ToLower(strings.TrimSpace(eff.SessionMode)) {
+	case "disabled":
+		return false
+	case "always", "capture":
 		return true
 	}
-	for _, arg := range e.Args {
+	if len(eff.ResumeArgs) > 0 {
+		return true
+	}
+	for _, arg := range eff.Args {
 		if strings.Contains(arg, "{session_id}") || strings.Contains(arg, "{is_resume}") {
 			return true
 		}
 	}
-	for _, val := range e.Env {
+	for _, val := range eff.Env {
 		if strings.Contains(val, "{session_id}") || strings.Contains(val, "{is_resume}") {
 			return true
 		}
@@ -103,8 +110,14 @@ func supportsNativeSessionForTask(t diagnosis.Task, e Executor) bool {
 	if !nativeKind(e.Kind) {
 		return false
 	}
-	if e.Kind == "command" && t.Kind == "solo" {
-		return isStatefulCommandExecutor(e)
+	if e.Kind == "command" {
+		eff := resolveCommandExecutor(e)
+		if strings.EqualFold(strings.TrimSpace(eff.SessionMode), "disabled") {
+			return false
+		}
+		if t.Kind == "solo" {
+			return isStatefulCommandExecutor(e)
+		}
 	}
 	return true
 }
@@ -197,7 +210,9 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if e.Kind == "command" && s.ID == "" {
+	eff := resolveCommandExecutor(e)
+	isCaptureMode := e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
 	if s.Broken {
@@ -205,7 +220,7 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 			s.Retired = append(s.Retired, s.ID)
 		}
 		s.ID, s.Broken, s.RanOnce = "", false, false
-		if e.Kind == "command" {
+		if e.Kind == "command" && !isCaptureMode {
 			s.ID = issueSessionID(t.Issue.ID, s.Retired)
 		}
 	}
@@ -245,7 +260,9 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if e.Kind == "command" && s.ID == "" {
+	eff := resolveCommandExecutor(e)
+	isCaptureMode := e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
 	if s.Broken {
@@ -253,7 +270,7 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 			s.Retired = append(s.Retired, s.ID)
 		}
 		s.ID, s.Broken, s.RanOnce = "", false, false
-		if e.Kind == "command" {
+		if e.Kind == "command" && !isCaptureMode {
 			s.ID = issueSessionID(t.Issue.ID, s.Retired)
 		}
 	}
@@ -305,18 +322,64 @@ func (s *nativeSession) save() error {
 
 func (s *nativeSession) capture(output []byte) error {
 	if s.Kind == "command" {
-		if s.ID == "" {
-			s.ID = issueUUID(s.IssueID)
-		}
-		if start := bytes.IndexByte(output, '{'); start >= 0 {
-			if end := bytes.LastIndexByte(output, '}'); end > start {
+		eff := resolveCommandExecutor(s.e)
+		isCaptureMode := strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+		captured := ""
+		if field := strings.TrimSpace(eff.SessionIDField); field != "" {
+			if val, ok := extractJSONFieldPath(output, field); ok && validSessionID(s.Kind, val) {
+				captured = val
+			}
+		} else {
+			for _, line := range bytes.Split(output, []byte{'\n'}) {
 				var event struct {
-					SessionID string `json:"session_id"`
+					SessionID  string `json:"session_id"`
+					ThreadID   string `json:"thread_id"`
+					OpenCodeID string `json:"sessionID"`
 				}
-				if json.Unmarshal(output[start:end+1], &event) == nil && event.SessionID != "" && validSessionID(s.Kind, event.SessionID) {
-					s.ID = event.SessionID
+				if json.Unmarshal(bytes.TrimSpace(line), &event) != nil {
+					continue
+				}
+				cand := event.SessionID
+				if cand == "" {
+					cand = event.ThreadID
+				}
+				if cand == "" {
+					cand = event.OpenCodeID
+				}
+				if cand != "" && validSessionID(s.Kind, cand) {
+					captured = cand
 				}
 			}
+			if captured == "" {
+				if start := bytes.IndexByte(output, '{'); start >= 0 {
+					if end := bytes.LastIndexByte(output, '}'); end > start {
+						var event struct {
+							SessionID  string `json:"session_id"`
+							ThreadID   string `json:"thread_id"`
+							OpenCodeID string `json:"sessionID"`
+						}
+						if json.Unmarshal(output[start:end+1], &event) == nil {
+							cand := event.SessionID
+							if cand == "" {
+								cand = event.ThreadID
+							}
+							if cand == "" {
+								cand = event.OpenCodeID
+							}
+							if cand != "" && validSessionID(s.Kind, cand) {
+								captured = cand
+							}
+						}
+					}
+				}
+			}
+		}
+		if captured != "" {
+			s.ID = captured
+		} else if isCaptureMode && s.ID == "" {
+			return fmt.Errorf("executor did not return a reusable session ID")
+		} else if s.ID == "" {
+			s.ID = issueUUID(s.IssueID)
 		}
 		s.RanOnce = true
 		return s.save()
@@ -383,7 +446,9 @@ func (s *nativeSession) rotateMissingSession() {
 	if s.ID != "" {
 		s.Retired = append(s.Retired, s.ID)
 	}
-	if s.Kind == "command" {
+	eff := resolveCommandExecutor(s.e)
+	isCaptureMode := s.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+	if s.Kind == "command" && !isCaptureMode {
 		s.ID = issueSessionID(s.IssueID, s.Retired)
 	} else {
 		s.ID = ""
@@ -400,7 +465,9 @@ func (s *nativeSession) rotateCollidingID() {
 	if s.ID != "" {
 		s.Retired = append(s.Retired, s.ID)
 	}
-	if s.Kind == "command" {
+	eff := resolveCommandExecutor(s.e)
+	isCaptureMode := s.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+	if s.Kind == "command" && !isCaptureMode {
 		s.ID = issueSessionID(s.IssueID, s.Retired)
 	} else {
 		s.ID = ""
@@ -432,7 +499,29 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		}
 		switch s.Kind {
 		case "command":
-			// Local files in s.dir are cleaned when directory is purged
+			eff := resolveCommandExecutor(s.e)
+			if len(eff.CleanupArgs) > 0 {
+				command := eff.Command
+				if command == "" {
+					command = s.Kind
+				}
+				if path, err := resolveExecutable(command); err == nil {
+					cleanupArgs := make([]string, len(eff.CleanupArgs))
+					for i, a := range eff.CleanupArgs {
+						cleanupArgs[i] = strings.ReplaceAll(a, "{session_id}", id)
+					}
+					cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					cmd := executorCommand(cleanupCtx, path, cleanupArgs...)
+					cmd.Dir = s.workDir()
+					cmd.Env = executorEnvironment(s.c.Token)
+					var output limitedBuffer
+					output.limit = 4096
+					cmd.Stdout, cmd.Stderr = &output, &output
+					hideExecutor(cmd)
+					_ = runExecutor(cmd)
+					cancel()
+				}
+			}
 		case "opencode":
 			command := s.e.Command
 			if command == "" {

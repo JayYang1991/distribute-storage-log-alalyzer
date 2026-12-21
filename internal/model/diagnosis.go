@@ -781,9 +781,20 @@ type ExecutorModelSnapshot struct {
 // ExecutorConfigSnapshot captures a sanitized, read-only view of an executor's active configuration.
 type ExecutorConfigSnapshot struct {
 	Command            string                 `json:"command,omitempty"`
+	Preset             string                 `json:"preset,omitempty"`
 	InputMode          string                 `json:"input_mode,omitempty"`
+	OutputFormat       string                 `json:"output_format,omitempty"`
+	ResultField        string                 `json:"result_field,omitempty"`
+	TraceFormat        string                 `json:"trace_format,omitempty"`
+	SessionMode        string                 `json:"session_mode,omitempty"`
+	SessionIDField     string                 `json:"session_id_field,omitempty"`
 	Args               []string               `json:"args,omitempty"`
 	ResumeArgs         []string               `json:"resume_args,omitempty"`
+	StatelessArgs      []string               `json:"stateless_args,omitempty"`
+	CleanupArgs        []string               `json:"cleanup_args,omitempty"`
+	VersionArgs        []string               `json:"version_args,omitempty"`
+	SkillDirs          []string               `json:"skill_dirs,omitempty"`
+	FatalErrorPatterns []string               `json:"fatal_error_patterns,omitempty"`
 	Env                []ExecutorEnvEntry     `json:"env,omitempty"`
 	Model              *ExecutorModelSnapshot `json:"model,omitempty"`
 	APIKeyEnv          string                 `json:"api_key_env,omitempty"`
@@ -802,20 +813,31 @@ type ExecutorEnvPatch struct {
 
 // RuntimeExecutorConfigPatch carries partial remote configuration updates for a single executor.
 type RuntimeExecutorConfigPatch struct {
-	Name             *string           `json:"name,omitempty"`
-	Command          *string           `json:"command,omitempty"`
-	InputMode        *string           `json:"input_mode,omitempty"`
-	Args             *[]string         `json:"args,omitempty"`
-	ResumeArgs       *[]string         `json:"resume_args,omitempty"`
-	Env              *ExecutorEnvPatch `json:"env,omitempty"`
-	Model            *string           `json:"model,omitempty"`
-	BaseURL          *string           `json:"base_url,omitempty"`
-	MaxTokens        *int              `json:"max_tokens,omitempty"`
-	APIKey           *string           `json:"api_key,omitempty"`
-	ClearAPIKey      *bool             `json:"clear_api_key,omitempty"`
-	APIKeyEnv        *string           `json:"api_key_env,omitempty"`
-	ForwardOnly      *bool             `json:"forward_only,omitempty"`
-	DisableLiveTrace *bool             `json:"disable_live_trace,omitempty"`
+	Name               *string           `json:"name,omitempty"`
+	Command            *string           `json:"command,omitempty"`
+	Preset             *string           `json:"preset,omitempty"`
+	InputMode          *string           `json:"input_mode,omitempty"`
+	OutputFormat       *string           `json:"output_format,omitempty"`
+	ResultField        *string           `json:"result_field,omitempty"`
+	TraceFormat        *string           `json:"trace_format,omitempty"`
+	SessionMode        *string           `json:"session_mode,omitempty"`
+	SessionIDField     *string           `json:"session_id_field,omitempty"`
+	Args               *[]string         `json:"args,omitempty"`
+	ResumeArgs         *[]string         `json:"resume_args,omitempty"`
+	StatelessArgs      *[]string         `json:"stateless_args,omitempty"`
+	CleanupArgs        *[]string         `json:"cleanup_args,omitempty"`
+	VersionArgs        *[]string         `json:"version_args,omitempty"`
+	SkillDirs          *[]string         `json:"skill_dirs,omitempty"`
+	FatalErrorPatterns *[]string         `json:"fatal_error_patterns,omitempty"`
+	Env                *ExecutorEnvPatch `json:"env,omitempty"`
+	Model              *string           `json:"model,omitempty"`
+	BaseURL            *string           `json:"base_url,omitempty"`
+	MaxTokens          *int              `json:"max_tokens,omitempty"`
+	APIKey             *string           `json:"api_key,omitempty"`
+	ClearAPIKey        *bool             `json:"clear_api_key,omitempty"`
+	APIKeyEnv          *string           `json:"api_key_env,omitempty"`
+	ForwardOnly        *bool             `json:"forward_only,omitempty"`
+	DisableLiveTrace   *bool             `json:"disable_live_trace,omitempty"`
 }
 
 // RuntimeConfigUpdateRequest encapsulates a Manager-queued executor config change for an agent-cli node.

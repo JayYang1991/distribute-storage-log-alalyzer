@@ -50,6 +50,11 @@ Commands:
                                           Test a configured agent executor locally
   agents add --config FILE --id ID --kind api|codex|claude|opencode|agy|command
              [--command PATH] [--arg VALUE ...] [--model MODEL --base-url URL --key-env NAME]
+             [--preset claude|codex|opencode|agy|gemini|cursor] [--input-mode MODE]
+             [--output-format FMT] [--result-field PATH] [--trace-format FMT]
+             [--session-mode MODE] [--session-id-field PATH]
+             [--resume-arg V ...] [--stateless-arg V ...] [--cleanup-arg V ...]
+             [--version-arg V ...] [--skill-dir DIR ...] [--fatal-pattern TEXT ...]
   agents remove --config FILE --id ID      Remove a local executor
   register --config FILE                   Register runtime and executable agent capabilities once
   run --config FILE                        Run continuously in foreground (for systemd)
@@ -141,6 +146,20 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	fs.BoolVar(force, "f", false, "alias for --force")
 	var extra repeatedArgs
 	fs.Var(&extra, "arg", "argument for command protocol (repeatable)")
+	preset := fs.String("preset", "", "command preset: claude|codex|opencode|agy|gemini|cursor")
+	inputMode := fs.String("input-mode", "", "command input mode: stdin|prompt_stdin|stdin_prompt_only|arg|agy_stream")
+	outputFormat := fs.String("output-format", "", "command output format: auto|text|json|claude_stream|codex_jsonl|opencode_json|agy_stream")
+	resultField := fs.String("result-field", "", "dot-separated JSON field path to extract final output")
+	traceFormat := fs.String("trace-format", "", "command live trace format: auto|raw|claude|codex|opencode|agy|json_lines")
+	sessionMode := fs.String("session-mode", "", "command session mode: auto|always|capture|disabled")
+	sessionIDField := fs.String("session-id-field", "", "dot-separated JSON field path to capture session ID")
+	var resumeArgs, statelessArgs, cleanupArgs, versionArgs, skillDirs, fatalPatterns repeatedArgs
+	fs.Var(&resumeArgs, "resume-arg", "argument used when resuming a command session (repeatable)")
+	fs.Var(&statelessArgs, "stateless-arg", "argument used for stateless command runs (repeatable)")
+	fs.Var(&cleanupArgs, "cleanup-arg", "argument used on command session cleanup (repeatable)")
+	fs.Var(&versionArgs, "version-arg", "argument used to probe command version (repeatable)")
+	fs.Var(&skillDirs, "skill-dir", "workspace-relative skill dir for command executor, or 'none' (repeatable)")
+	fs.Var(&fatalPatterns, "fatal-pattern", "case-insensitive stderr substring triggering early abort (repeatable)")
 	if err := fs.Parse(rest); err != nil {
 		if err == flag.ErrHelp {
 			return nil
@@ -291,7 +310,27 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 			if *id == "" || *kind == "" {
 				return fmt.Errorf("--id and --kind required")
 			}
-			e := diagnosisclient.Executor{ID: *id, Name: *name, Kind: *kind, Command: *executable, Args: extra, APIKeyEnv: *keyEnv}
+			e := diagnosisclient.Executor{
+				ID:                 *id,
+				Name:               *name,
+				Kind:               *kind,
+				Preset:             *preset,
+				Command:            *executable,
+				InputMode:          *inputMode,
+				OutputFormat:       *outputFormat,
+				ResultField:        *resultField,
+				TraceFormat:        *traceFormat,
+				SessionMode:        *sessionMode,
+				SessionIDField:     *sessionIDField,
+				Args:               extra,
+				ResumeArgs:         resumeArgs,
+				StatelessArgs:      statelessArgs,
+				CleanupArgs:        cleanupArgs,
+				VersionArgs:        versionArgs,
+				SkillDirs:          skillDirs,
+				FatalErrorPatterns: fatalPatterns,
+				APIKeyEnv:          *keyEnv,
+			}
 			e.Model.Model = *modelName
 			if *kind == "api" {
 				e.Model = model.AIConfig{Enabled: true, Provider: "openai", BaseURL: *baseURL, Model: *modelName, TimeoutSec: 7200}

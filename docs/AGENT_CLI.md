@@ -71,16 +71,101 @@ Manager 在批准后使用 Go `crypto/rand` 生成 **16 字节随机数（128 �
 | `id` / `name` | `id` 是 Manager 绑定所用的执行器 ID，例如 `opencode-storage`；`name` 是展示名称。不要与 Manager 中的专家 ID 或 Runtime ID 混淆。 |
 | `kind` | `opencode`、`codex`、`claude`、`api` 或 `command`。 |
 | `command` | CLI/command 的原生可执行文件路径；内置 CLI 未填时按 kind 从 PATH 查找。服务推荐使用绝对路径；路径内不能附带命令参数。API 不填。 |
-| `input_mode` | 仅 `kind=command` 自定义执行器有效：`stdin`（默认，标准 JSON `{"system","prompt"}` 输入）、`prompt_stdin`（纯文本 Prompt 输入）或 `arg`（参数传递）。 |
-| `args` | 仅 `kind=command` 可使用的参数数组（用于新建会话或默认单轮执行）。支持动态参数映射宏：`{session_id}`（标准 RFC 4122 UUID 格式，如 `b2ad64a6-5120-6a57-af89-dde2ab7bbc51`）、`{prompt}`、`{system}`、`{model}`、`{is_resume}`、`{issue_id}`、`{run_id}`、`{job_id}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
+| `input_mode` | 仅 `kind=command` 自定义执行器有效：`stdin`（默认，标准 JSON `{"system","prompt"}` 输入）、`prompt_stdin`（System+Prompt 纯文本输入）、`stdin_prompt_only`（仅任务 Prompt 文本输入）、`raw_prompt`、`arg`（参数传递）或 `agy_stream`（AGY NDJSON stdin 协议）。 |
+| `args` | 仅 `kind=command` 可使用的参数数组（用于新建会话或默认单轮执行）。支持动态参数映射宏：`{session_id}`（标准 RFC 4122 UUID 或捕获的原生会话 ID）、`{prompt}`、`{system}`、`{combined_prompt}`、`{prompt_file}`、`{system_file}`、`{combined_prompt_file}`、`{workspace_dir}`、`{inputs_dir}`、`{outputs_dir}`、`{skills_dir}`、`{model}`、`{is_resume}`、`{issue_id}`、`{run_id}`、`{job_id}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
 | `resume_args` | 仅 `kind=command` 可选：恢复会话专用参数数组（用于模式 2：显式区分新建与恢复）。同一 Issue 进行第 2 轮及后续多轮交互时生效；恢复时标准输入自动仅传入增量 `prompt`，避免重复消耗 token。未配置时自动回退沿用 `args`。 |
-| `env` | 仅 `kind=command` 支持的自定义环境变量映射字典（如 `{"MY_MODEL": "{model}", "MY_SESSION": "{session_id}"}`），支持动态参数映射宏。 |
+| `preset` | 仅 `kind=command` 可选能力预设：`claude`、`codex`、`opencode`、`agy`、`gemini`、`cursor`。预设仅为**未显式填写**的字段填充默认值，用户显式配置的任何字段优先级更高。 |
+| `output_format` | 仅 `kind=command` 可选输出解析协议：`auto`（默认，保持历史兼容）、`text`、`json`、`claude_stream`、`codex_jsonl`、`opencode_json`、`agy_stream`。 |
+| `result_field` | 仅 `kind=command` 可选：自定义点分 JSON 字段路径（如 `data.final_answer`），从 NDJSON（优先最后一条命中行）或单个 JSON 对象中提取最终文本；设置后优先于 `output_format`。 |
+| `trace_format` | 仅 `kind=command` 可选实时事件流追踪格式：`auto`（默认，按 `output_format` 自动推断；未设置 `output_format` 时不启用追踪以兼容历史行为）、`raw`、`claude`、`codex`、`opencode`、`agy`、`json_lines`。启用后实时更新控制台 `[TRACE]` 与 `CurrentAction`。 |
+| `session_mode` | 仅 `kind=command` 可选会话策略：`auto`（默认，检测到 `resume_args` 或 `{session_id}`/`{is_resume}` 时启用）、`always`（强制启用多轮并预生成 UUID）、`capture`（首轮不预填 UUID，从输出捕获原生会话 ID，失败则报错并支持轮换）、`disabled`（禁用跨轮会话）。 |
+| `session_id_field` | 仅 `kind=command` 可选：会话 ID 提取点分字段路径（如 `meta.session_id`）。未设置时自动扫描 `session_id`、`thread_id`、`sessionID`。 |
+| `stateless_args` | 仅 `kind=command` 可选：无会话（`session == nil`）单次执行专用参数数组（如 Claude `--no-session-persistence`、Codex `--ephemeral`）。 |
+| `cleanup_args` | 仅 `kind=command` 可选：会话销毁时执行的子进程参数数组（如 `["session","delete","{session_id}"]`，10 秒超时）。 |
+| `version_args` | 仅 `kind=command` 可选：`Discover()` 与 `Doctor()` 探测版本号使用的参数数组（如 `["--version"]` 或 `["-V"]`）。 |
+| `skill_dirs` | 仅 `kind=command` 可选：工作区相对技能落盘目录列表（最多 8 项，如 `[".claude/skills"]`）；设为 `["none"]` 时仅通过系统提示词内联注入、不写磁盘。 |
+| `fatal_error_patterns` | 仅 `kind=command` 可选：stderr 致命错误子串列表（大小写不敏感，最多 16 项），命中后立即取消子进程树并报错，避免无意义等待超时。 |
+| `env` | 仅 `kind=command` 支持的自定义环境变量映射字典（如 `{"MY_MODEL": "{model}", "MY_SESSION": "{session_id}"}`），支持上述全部动态参数映射宏。 |
 | `model.model` | CLI 的可选模型名；OpenCode 必须使用 `opencode models` 列出的 `provider/model` 格式。未指定时使用工具本地默认模型。API 类型必填。 |
 | `api_key_env` | 仅 API 执行器用于读取模型密钥的环境变量名。OpenCode 使用它自己的登录资料或提供商环境变量。 |
 | `model.base_url` | API 类型必填，模型服务端点，例如 `https://model.example.internal/v1`；与 Manager 地址不同。 |
 | `model.provider` / `model.enabled` | API 示例使用 `openai` / `true`，适用于 OpenAI 兼容端点。 |
 | `model.api_key` | 可选明文模型密钥，仅在受保护配置内使用；优先使用 `api_key_env`。 |
 | `model.timeout_sec` | API 请求超时秒数；示例 300。CLI 每轮子进程当前固定最多 3 分钟，不由这个字段控制。 |
+
+### `command` 模式与内置 CLI 适配器能力对比
+
+通过上述扩展配置与预设，`kind="command"` 已可覆盖内置适配器的全部核心能力；当 11 个新字段均留空时，仍保持 100% 历史行为向后兼容。
+
+| 能力维度 | `codex` / `claude` / `opencode` / `agy`（内置） | `command`（默认兼容模式） | `command`（扩展配置 / `preset`） |
+| --- | --- | --- | --- |
+| 输入协议 | 固定（prompt stdin / AGY NDJSON） | `stdin` JSON / `prompt_stdin` / `arg` | 新增 `stdin_prompt_only`、`agy_stream` 及 6 个目录/合并文本宏 |
+| 输出解析 | 专用事件流解析器 | 通用 JSON / 有限流解包 | 支持 `text`、`json`、`claude_stream`、`codex_jsonl`、`opencode_json`、`agy_stream` 与点分 `result_field` |
+| 实时追踪（`CurrentAction`） | 自动挂载 `[TRACE]` 事件解析 | 无事件解析 | 支持 `trace_format`（含通用 `json_lines`）或按 `output_format` 自动推断 |
+| 会话生命周期 | 自动捕获原生 ID + 轮换 + 清理 | 预生成 UUID（`resume_args` 或宏触发） | 支持 `session_mode`（`auto`/`always`/`capture`/`disabled`）、`session_id_field`、`cleanup_args` |
+| 无状态参数 | 内置 `--ephemeral` / `--no-session-persistence` | 复用 `args` | 支持 `stateless_args` |
+| 版本探测 | 自动执行 `--version` | 仅检查可执行文件存在 | 支持 `version_args` |
+| 技能目录发现 | 写入各自专属目录（AGY 仅内联） | 写入全部 5 个默认目录 | 支持 `skill_dirs` 自定义相对目录或 `["none"]` 纯内联 |
+| 致命错误快速失败 | 内置（如 OpenCode 额度耗尽检测） | 等待退出或超时 | 支持 `fatal_error_patterns` 实时匹配 stderr 并取消进程树 |
+| 远程配置热更新 | 禁改参数，仅允许模型/名称/环境 | 支持 `args`/`resume_args`（通用 Shell 受 `safe_only` 限制） | 全部 11 个字段接入快照、热更新、CLI 与 Web 抽屉（通用 Shell 全部参数受 `safe_only` 保护） |
+
+#### 常用 `command` 配置示例
+
+```json
+{
+  "executors": [
+    {
+      "id": "claude-custom",
+      "name": "Claude Custom Flags",
+      "kind": "command",
+      "preset": "claude",
+      "command": "/usr/local/bin/claude",
+      "args": ["-p", "--output-format", "stream-json", "--verbose", "--max-turns", "12"]
+    },
+    {
+      "id": "codex-wrapped",
+      "name": "Codex Wrapped",
+      "kind": "command",
+      "preset": "codex",
+      "command": "/opt/wrappers/codex-wrap"
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini CLI",
+      "kind": "command",
+      "preset": "gemini",
+      "command": "gemini",
+      "output_format": "text"
+    },
+    {
+      "id": "cursor-agent",
+      "name": "Cursor Agent",
+      "kind": "command",
+      "preset": "cursor",
+      "command": "cursor-agent",
+      "output_format": "json",
+      "result_field": "result"
+    },
+    {
+      "id": "py-custom-json",
+      "name": "Custom Python Wrapper",
+      "kind": "command",
+      "command": "/usr/bin/python3",
+      "args": ["/opt/agents/diagnose.py", "--ws", "{workspace_dir}", "--prompt-file", "{combined_prompt_file}"],
+      "input_mode": "arg",
+      "output_format": "json",
+      "result_field": "data.final_answer",
+      "trace_format": "json_lines",
+      "session_mode": "capture",
+      "session_id_field": "meta.session_id",
+      "cleanup_args": ["/opt/agents/diagnose.py", "--delete-session", "{session_id}"],
+      "version_args": ["/opt/agents/diagnose.py", "--version"],
+      "skill_dirs": [".custom/skills"],
+      "fatal_error_patterns": ["quota exceeded", "api key revoked"]
+    }
+  ]
+}
+```
 
 ### 隔离网段多客户端消息转发与路由 (Relay / Forwarding)
 

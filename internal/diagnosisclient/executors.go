@@ -29,18 +29,29 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ForwardOnly      bool              `json:"forward_only,omitempty"`
-	DisableLiveTrace bool              `json:"disable_live_trace,omitempty"`
-	ID               string            `json:"id"`
-	Name             string            `json:"name"`
-	Kind             string            `json:"kind"` // api, command, codex, claude, opencode
-	Command          string            `json:"command,omitempty"`
-	InputMode        string            `json:"input_mode,omitempty"` // stdin (default JSON), prompt_stdin (raw text), arg ({prompt} in args)
-	Args             []string          `json:"args,omitempty"`
-	ResumeArgs       []string          `json:"resume_args,omitempty"` // Mode 2: separate args when resuming an existing session
-	Env              map[string]string `json:"env,omitempty"`
-	Model            model.AIConfig    `json:"model,omitempty"`
-	APIKeyEnv        string            `json:"api_key_env,omitempty"`
+	ForwardOnly        bool              `json:"forward_only,omitempty"`
+	DisableLiveTrace   bool              `json:"disable_live_trace,omitempty"`
+	ID                 string            `json:"id"`
+	Name               string            `json:"name"`
+	Kind               string            `json:"kind"` // api, command, codex, claude, opencode, agy
+	Preset             string            `json:"preset,omitempty"`
+	Command            string            `json:"command,omitempty"`
+	InputMode          string            `json:"input_mode,omitempty"`       // stdin (default JSON), prompt_stdin, stdin_prompt_only/raw_prompt, arg, agy_stream
+	OutputFormat       string            `json:"output_format,omitempty"`    // auto, text, json, claude_stream, codex_jsonl, opencode_json, agy_stream
+	ResultField        string            `json:"result_field,omitempty"`     // optional dot-path JSON field for final output
+	TraceFormat        string            `json:"trace_format,omitempty"`     // auto, raw, claude, codex, opencode, agy, json_lines
+	SessionMode        string            `json:"session_mode,omitempty"`     // auto, always, capture, disabled
+	SessionIDField     string            `json:"session_id_field,omitempty"` // optional dot-path JSON field for session ID capture
+	Args               []string          `json:"args,omitempty"`
+	ResumeArgs         []string          `json:"resume_args,omitempty"`    // separate args when resuming an existing session
+	StatelessArgs      []string          `json:"stateless_args,omitempty"` // separate args when running statelessly (session == nil)
+	CleanupArgs        []string          `json:"cleanup_args,omitempty"`   // optional args executed on session cleanup ({session_id})
+	VersionArgs        []string          `json:"version_args,omitempty"`   // optional version probe args for command executors
+	SkillDirs          []string          `json:"skill_dirs,omitempty"`     // custom skill discovery dirs, or ["none"] for prompt-only
+	FatalErrorPatterns []string          `json:"fatal_error_patterns,omitempty"`
+	Env                map[string]string `json:"env,omitempty"`
+	Model              model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv          string            `json:"api_key_env,omitempty"`
 }
 
 // issueUUID converts an issue or arbitrary ID into a deterministic, RFC 4122 compliant standard UUID (8-4-4-4-12).
@@ -92,19 +103,30 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 			}
 			path, err := resolveExecutable(command)
 			cap.Available = err == nil
-			if err == nil && (e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode" || e.Kind == "gemini" || e.Kind == "cursor") {
-				probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-				cmd := executorCommand(probe, path, "--version")
-				cmd.Env = executorEnvironment(c.Token)
-				hideExecutor(cmd)
-				var output limitedBuffer
-				output.limit = 512
-				cmd.Stdout = &output
-				cmd.Stderr = &output
-				if runExecutor(cmd) == nil {
-					cap.Version = strings.TrimSpace(output.String())
+			if err == nil {
+				var probeArgs []string
+				if e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode" || e.Kind == "gemini" || e.Kind == "cursor" {
+					probeArgs = []string{"--version"}
+				} else if e.Kind == "command" {
+					eff := resolveCommandExecutor(e)
+					if len(eff.VersionArgs) > 0 {
+						probeArgs = eff.VersionArgs
+					}
 				}
-				cancel()
+				if len(probeArgs) > 0 {
+					probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+					cmd := executorCommand(probe, path, probeArgs...)
+					cmd.Env = executorEnvironment(c.Token)
+					hideExecutor(cmd)
+					var output limitedBuffer
+					output.limit = 512
+					cmd.Stdout = &output
+					cmd.Stderr = &output
+					if runExecutor(cmd) == nil {
+						cap.Version = strings.TrimSpace(output.String())
+					}
+					cancel()
+				}
 			}
 		}
 		items = append(items, cap)
@@ -475,11 +497,53 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		c.logf("[AgentClient] executing agent %q with session_id %s (is_resume=%s)", execIdentifier, sessID, isResumeStr)
 	}
 
+	eff := resolveCommandExecutor(e)
 	promptFile := filepath.Join(dir, "prompt.txt")
 	systemFile := filepath.Join(dir, "system.txt")
+	combinedPrompt := system + "\n\nTask:\n" + prompt
+	if isResume {
+		combinedPrompt = prompt
+	}
+	combinedPromptFile := filepath.Join(dir, "combined_prompt.txt")
 	readmeFile := filepath.Join(dir, "README.txt")
 	_ = os.WriteFile(promptFile, []byte(prompt), 0600)
 	_ = os.WriteFile(systemFile, []byte(system), 0600)
+	_ = os.WriteFile(combinedPromptFile, []byte(combinedPrompt), 0600)
+
+	workspaceDir := dir
+	inputsDir := ""
+	outputsDir := ""
+	skillsDir := ""
+	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
+		workspaceDir = meta.Workspace.WorkspaceDir
+		if meta.Kind != "solo" || meta.HasTools {
+			inputsDir = meta.Workspace.InputsDir
+		}
+		outputsDir = meta.Workspace.OutputsDir
+		if meta.SkillRoot != "" {
+			skillsDir = filepath.Join(meta.Workspace.WorkspaceDir, filepath.FromSlash(meta.SkillRoot))
+		}
+	}
+	placeholderReplacer := strings.NewReplacer(
+		"{prompt}", prompt,
+		"{prompt_file}", promptFile,
+		"{system}", system,
+		"{system_file}", systemFile,
+		"{combined_prompt}", combinedPrompt,
+		"{combined_prompt_file}", combinedPromptFile,
+		"{workspace_dir}", workspaceDir,
+		"{inputs_dir}", inputsDir,
+		"{outputs_dir}", outputsDir,
+		"{skills_dir}", skillsDir,
+		"{model}", e.Model.Model,
+		"{session_id}", sessID,
+		"{issue_id}", issueID,
+		"{run_id}", runID,
+		"{job_id}", jobID,
+		"{is_resume}", isResumeStr,
+		"{solo_turn}", soloTurnStr,
+		"{solo_session_gen}", soloSessionGenStr,
+	)
 	readmeContent := "NOTICE: This is an isolated agent workspace for execution instance.\n" +
 		"Host native capabilities (Shell, Python, scripts, local file analysis) are available.\n" +
 		"Authorized inputs reside in ../inputs (e.g. ../inputs/<file> or ../inputs/<materialization_id>/<file>) and outputs should be written to ../outputs.\n" +
@@ -517,41 +581,32 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 
 	switch e.Kind {
 	case "command":
-		inputMode := strings.ToLower(strings.TrimSpace(e.InputMode))
-		chosenArgs := e.Args
-		if isResume && len(e.ResumeArgs) > 0 {
-			chosenArgs = e.ResumeArgs
+		inputMode := strings.ToLower(strings.TrimSpace(eff.InputMode))
+		chosenArgs := eff.Args
+		if session == nil && len(eff.StatelessArgs) > 0 {
+			chosenArgs = eff.StatelessArgs
+		} else if isResume && len(eff.ResumeArgs) > 0 {
+			chosenArgs = eff.ResumeArgs
 		}
 		args = append([]string{}, chosenArgs...)
 		hasPromptArg := false
 		for i, arg := range args {
-			if strings.Contains(arg, "{prompt}") || strings.Contains(arg, "{prompt_file}") {
+			if strings.Contains(arg, "{prompt}") || strings.Contains(arg, "{prompt_file}") || strings.Contains(arg, "{combined_prompt}") || strings.Contains(arg, "{combined_prompt_file}") {
 				hasPromptArg = true
 			}
-			r := strings.NewReplacer(
-				"{prompt}", prompt,
-				"{prompt_file}", promptFile,
-				"{system}", system,
-				"{system_file}", systemFile,
-				"{model}", e.Model.Model,
-				"{session_id}", sessID,
-				"{issue_id}", issueID,
-				"{run_id}", runID,
-				"{job_id}", jobID,
-				"{is_resume}", isResumeStr,
-				"{solo_turn}", soloTurnStr,
-				"{solo_session_gen}", soloSessionGenStr,
-			)
-			args[i] = r.Replace(arg)
+			args[i] = placeholderReplacer.Replace(arg)
 		}
 		if inputMode == "prompt_stdin" {
-			if isResume {
-				input = prompt
-			} else {
-				input = system + "\n\nTask:\n" + prompt
-			}
+			input = combinedPrompt
 		} else if inputMode == "stdin_prompt_only" || inputMode == "raw_prompt" {
 			input = prompt
+		} else if inputMode == "agy_stream" {
+			content := "PLATFORM TRANSPORT CONTRACT: Return your answer strictly as plain text containing exactly one platform JSON tool or result envelope. You must NOT invoke any AGY native tools, functions, or subagents (including finish, shell, web, view_file, grep_search, write_to_file, etc.). NEVER make native function calls. Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
+			if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+				content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
+			}
+			payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": content}})
+			input = string(payload) + "\n"
 		} else if inputMode == "arg" || hasPromptArg {
 			input = ""
 		} else {
@@ -640,21 +695,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 	}
 	for k, v := range e.Env {
-		r := strings.NewReplacer(
-			"{prompt}", prompt,
-			"{prompt_file}", promptFile,
-			"{system}", system,
-			"{system_file}", systemFile,
-			"{model}", e.Model.Model,
-			"{session_id}", sessID,
-			"{issue_id}", issueID,
-			"{run_id}", runID,
-			"{job_id}", jobID,
-			"{is_resume}", isResumeStr,
-			"{solo_turn}", soloTurnStr,
-			"{solo_session_gen}", soloSessionGenStr,
-		)
-		cmd.Env = replaceEnvironment(cmd.Env, k, r.Replace(v))
+		cmd.Env = replaceEnvironment(cmd.Env, k, placeholderReplacer.Replace(v))
 	}
 	// In Linux container or when explicitly authorized under root, auto-inject IS_SANDBOX=1 if not already configured
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && (isContainerizedEnvironment() || os.Getenv("AGENT_CLI_ALLOW_ROOT_BYPASS") == "1") {
@@ -763,23 +804,34 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	isProxy, _ := ctx.Value(modelProxyContextKey{}).(bool)
-	outputsDir := ""
 	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
 		outputsDir = meta.Workspace.OutputsDir
 	}
 
 	var tap *executorEventTap
-	if reporter != nil && !e.DisableLiveTrace && (e.Kind == "claude" || e.Kind == "codex" || e.Kind == "opencode" || e.Kind == "agy") {
-		tap = newExecutorEventTap(e.Kind, reporter, onAction, &lastActivity)
+	if reporter != nil && !e.DisableLiveTrace {
+		traceKind := ""
+		if e.Kind == "claude" || e.Kind == "codex" || e.Kind == "opencode" || e.Kind == "agy" {
+			traceKind = e.Kind
+		} else if e.Kind == "command" {
+			traceKind = resolveCommandTraceFormat(eff)
+		}
+		if traceKind != "" {
+			tap = newExecutorEventTap(traceKind, reporter, onAction, &lastActivity)
+		}
 	}
 
 	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter, tap: tap, lastActivity: &lastActivity}
 	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter, lastActivity: &lastActivity}
 	stderrTail := newRingBufferWriter(64 << 10)
 	cmd.Stdout = stdoutWriter
-	cmd.Stderr = io.MultiWriter(stderrWriter, stderrTail)
+	stderrTarget := io.MultiWriter(stderrWriter, stderrTail)
 	if e.Kind == "opencode" {
-		cmd.Stderr = &providerErrorWriter{target: io.MultiWriter(stderrWriter, stderrTail), cancel: stopExecutable}
+		cmd.Stderr = &providerErrorWriter{target: stderrTarget, cancel: stopExecutable}
+	} else if e.Kind == "command" && len(eff.FatalErrorPatterns) > 0 {
+		cmd.Stderr = newPatternCancelWriter(stderrTarget, stopExecutable, eff.FatalErrorPatterns)
+	} else {
+		cmd.Stderr = stderrTarget
 	}
 
 	cmdLine := path
@@ -900,6 +952,10 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if errors.Is(context.Cause(execCtx), errProviderQuota) {
 		return "", errProviderQuota
 	}
+	var fatalPatErr errFatalPatternMatched
+	if errors.As(context.Cause(execCtx), &fatalPatErr) {
+		return "", fatalPatErr
+	}
 	if session != nil && err == nil {
 		if captureErr := session.capture(stdoutWriter.Bytes()); captureErr != nil {
 			return "", captureErr
@@ -935,63 +991,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	case "opencode":
 		return parseOpenCodeOutput(stdoutWriter.String())
 	case "codex":
-		answer := ""
-		for _, line := range strings.Split(stdoutWriter.String(), "\n") {
-			var event struct {
-				Type string `json:"type"`
-				Item struct {
-					Type string `json:"type"`
-					Text string `json:"text"`
-				} `json:"item"`
-			}
-			if json.Unmarshal([]byte(line), &event) == nil && event.Type == "item.completed" && event.Item.Type == "agent_message" {
-				answer = event.Item.Text
-			}
-		}
-		if answer == "" {
-			return "", fmt.Errorf("codex produced no final agent message")
-		}
-		return answer, nil
+		return parseCodexOutput(stdoutWriter.String())
 	case "claude":
 		return parseClaudeOutput(stdoutWriter.Bytes())
 	default:
-		out := strings.TrimSpace(stdoutWriter.String())
-		if unwrapped, found, err := unwrapCommandStreamResult(out); err != nil {
-			return "", err
-		} else if found {
-			out = strings.TrimSpace(unwrapped)
-			if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
-				return out, nil
-			}
-		}
-		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
-			return out, nil
-		}
-		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
-			return out, nil
-		}
-		// If command output contains leading/trailing logs, attempt to extract the inner JSON object
-		if start := strings.Index(out, "{"); start >= 0 {
-			if end := strings.LastIndex(out, "}"); end > start {
-				candidate := out[start : end+1]
-				var check map[string]interface{}
-				if json.Unmarshal([]byte(candidate), &check) == nil {
-					return candidate, nil
-				}
-			}
-		}
-		// Fallback for NDJSON streaming output: return the last valid JSON object line
-		lines := strings.Split(out, "\n")
-		for i := len(lines) - 1; i >= 0; i-- {
-			line := strings.TrimSpace(lines[i])
-			if strings.HasPrefix(line, "{") && strings.HasSuffix(line, "}") {
-				var check map[string]interface{}
-				if json.Unmarshal([]byte(line), &check) == nil {
-					return line, nil
-				}
-			}
-		}
-		return out, nil
+		return parseCommandOutput(ctx, eff, stdoutWriter.Bytes())
 	}
 }
 
@@ -1264,9 +1268,12 @@ func ValidateExecutors(items []Executor) error {
 			if e.Command == "" {
 				return fmt.Errorf("command executor requires a command")
 			}
+			if err := validateCommandExtensions(e); err != nil {
+				return err
+			}
 		case "codex", "claude", "opencode", "agy":
-			if len(e.Args) > 0 || len(e.ResumeArgs) > 0 {
-				return fmt.Errorf("built-in CLI adapters do not accept custom args")
+			if len(e.Args) > 0 || len(e.ResumeArgs) > 0 || hasCommandOnlyExtensions(e) {
+				return fmt.Errorf("built-in CLI adapters do not accept custom command extension fields")
 			}
 		default:
 			return fmt.Errorf("unknown executor kind %q", e.Kind)
@@ -1357,6 +1364,22 @@ func (c *Client) Doctor(ctx context.Context) DoctorReport {
 				status.Error = err.Error()
 			} else {
 				status.Version = p
+				if e.Kind == "command" {
+					eff := resolveCommandExecutor(e)
+					if len(eff.VersionArgs) > 0 {
+						probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+						vcmd := executorCommand(probe, p, eff.VersionArgs...)
+						vcmd.Env = executorEnvironment(c.Token)
+						hideExecutor(vcmd)
+						var vout limitedBuffer
+						vout.limit = 512
+						vcmd.Stdout, vcmd.Stderr = &vout, &vout
+						if runExecutor(vcmd) == nil && strings.TrimSpace(vout.String()) != "" {
+							status.Version = strings.TrimSpace(vout.String())
+						}
+						cancel()
+					}
+				}
 			}
 		}
 		if status.Available {

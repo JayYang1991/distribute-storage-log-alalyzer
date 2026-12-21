@@ -176,7 +176,25 @@ func writeSkillFilesToDir(dir string, skill model.DiagnosisSkill) error {
 // root(s) needed by executorKind, returning the primary relative skill root (or ""
 // for prompt-only executors). Reuses a content-addressed cache when available and
 // logs preflight warnings for any missing required host binaries.
+// InstallTaskSkillsForConfig resolves custom skill discovery directories for
+// command executors (or ["none"] for prompt-only inline injection) before
+// delegating to the standard content-addressed workspace installer.
+func InstallTaskSkillsForConfig(ws *TaskWorkspace, e Executor, skills []model.DiagnosisSkill, logFn ...func(string)) (string, error) {
+	if e.Kind == "command" {
+		eff := resolveCommandExecutor(e)
+		if len(eff.SkillDirs) > 0 {
+			return installTaskSkillsWithRoots(ws, e.Kind, eff.SkillDirs, skills, logFn...)
+		}
+	}
+	return InstallTaskSkillsForExecutor(ws, e.Kind, skills, logFn...)
+}
+
 func InstallTaskSkillsForExecutor(ws *TaskWorkspace, executorKind string, skills []model.DiagnosisSkill, logFn ...func(string)) (string, error) {
+	roots, _ := skillRootsForExecutor(executorKind)
+	return installTaskSkillsWithRoots(ws, executorKind, roots, skills, logFn...)
+}
+
+func installTaskSkillsWithRoots(ws *TaskWorkspace, executorKind string, roots []string, skills []model.DiagnosisSkill, logFn ...func(string)) (string, error) {
 	emit := func(msg string) {
 		if len(logFn) > 0 && logFn[0] != nil {
 			logFn[0](msg)
@@ -203,7 +221,13 @@ func InstallTaskSkillsForExecutor(ws *TaskWorkspace, executorKind string, skills
 		}
 	}
 
-	roots, primary := skillRootsForExecutor(executorKind)
+	var primary string
+	if len(roots) == 1 && strings.EqualFold(strings.TrimSpace(roots[0]), "none") {
+		roots = nil
+	}
+	if len(roots) > 0 {
+		primary = roots[0]
+	}
 	if len(roots) == 0 {
 		emit(fmt.Sprintf("  • 执行器 (%s) 为提示词直传模式，跳过本地技能目录落盘，通过系统提示词直接注入。\n", executorKind))
 		for _, skill := range skills {

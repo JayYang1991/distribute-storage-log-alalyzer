@@ -63,18 +63,29 @@ func executorConfigHash(e Executor) string {
 		V string `json:"v"`
 	}
 	type canonicalExecutor struct {
-		ID               string         `json:"id"`
-		Name             string         `json:"name"`
-		Kind             string         `json:"kind"`
-		Command          string         `json:"command,omitempty"`
-		InputMode        string         `json:"input_mode,omitempty"`
-		Args             []string       `json:"args,omitempty"`
-		ResumeArgs       []string       `json:"resume_args,omitempty"`
-		Env              []canonicalEnv `json:"env,omitempty"`
-		Model            model.AIConfig `json:"model,omitempty"`
-		APIKeyEnv        string         `json:"api_key_env,omitempty"`
-		ForwardOnly      bool           `json:"forward_only,omitempty"`
-		DisableLiveTrace bool           `json:"disable_live_trace,omitempty"`
+		ID                 string         `json:"id"`
+		Name               string         `json:"name"`
+		Kind               string         `json:"kind"`
+		Preset             string         `json:"preset,omitempty"`
+		Command            string         `json:"command,omitempty"`
+		InputMode          string         `json:"input_mode,omitempty"`
+		OutputFormat       string         `json:"output_format,omitempty"`
+		ResultField        string         `json:"result_field,omitempty"`
+		TraceFormat        string         `json:"trace_format,omitempty"`
+		SessionMode        string         `json:"session_mode,omitempty"`
+		SessionIDField     string         `json:"session_id_field,omitempty"`
+		Args               []string       `json:"args,omitempty"`
+		ResumeArgs         []string       `json:"resume_args,omitempty"`
+		StatelessArgs      []string       `json:"stateless_args,omitempty"`
+		CleanupArgs        []string       `json:"cleanup_args,omitempty"`
+		VersionArgs        []string       `json:"version_args,omitempty"`
+		SkillDirs          []string       `json:"skill_dirs,omitempty"`
+		FatalErrorPatterns []string       `json:"fatal_error_patterns,omitempty"`
+		Env                []canonicalEnv `json:"env,omitempty"`
+		Model              model.AIConfig `json:"model,omitempty"`
+		APIKeyEnv          string         `json:"api_key_env,omitempty"`
+		ForwardOnly        bool           `json:"forward_only,omitempty"`
+		DisableLiveTrace   bool           `json:"disable_live_trace,omitempty"`
 	}
 
 	keys := make([]string, 0, len(e.Env))
@@ -88,18 +99,29 @@ func executorConfigHash(e Executor) string {
 	}
 
 	payload := canonicalExecutor{
-		ID:               e.ID,
-		Name:             e.Name,
-		Kind:             e.Kind,
-		Command:          e.Command,
-		InputMode:        e.InputMode,
-		Args:             e.Args,
-		ResumeArgs:       e.ResumeArgs,
-		Env:              envList,
-		Model:            e.Model,
-		APIKeyEnv:        e.APIKeyEnv,
-		ForwardOnly:      e.ForwardOnly,
-		DisableLiveTrace: e.DisableLiveTrace,
+		ID:                 e.ID,
+		Name:               e.Name,
+		Kind:               e.Kind,
+		Preset:             e.Preset,
+		Command:            e.Command,
+		InputMode:          e.InputMode,
+		OutputFormat:       e.OutputFormat,
+		ResultField:        e.ResultField,
+		TraceFormat:        e.TraceFormat,
+		SessionMode:        e.SessionMode,
+		SessionIDField:     e.SessionIDField,
+		Args:               e.Args,
+		ResumeArgs:         e.ResumeArgs,
+		StatelessArgs:      e.StatelessArgs,
+		CleanupArgs:        e.CleanupArgs,
+		VersionArgs:        e.VersionArgs,
+		SkillDirs:          e.SkillDirs,
+		FatalErrorPatterns: e.FatalErrorPatterns,
+		Env:                envList,
+		Model:              e.Model,
+		APIKeyEnv:          e.APIKeyEnv,
+		ForwardOnly:        e.ForwardOnly,
+		DisableLiveTrace:   e.DisableLiveTrace,
 	}
 	raw, _ := json.Marshal(payload)
 	sum := sha256.Sum256(raw)
@@ -168,12 +190,29 @@ func buildExecutorCommandPreview(e Executor) string {
 		}
 		return cmd + " " + strings.Join(args, " ")
 	default:
+		eff := resolveCommandExecutor(e)
 		preview := cmd
-		if len(e.Args) > 0 {
-			preview += " " + strings.Join(e.Args, " ")
+		if len(eff.Args) > 0 {
+			preview += " " + strings.Join(eff.Args, " ")
 		}
-		if e.InputMode != "" {
-			preview += " [input_mode=" + e.InputMode + "]"
+		var tags []string
+		if e.Preset != "" {
+			tags = append(tags, "preset="+e.Preset)
+		}
+		if eff.InputMode != "" {
+			tags = append(tags, "input_mode="+eff.InputMode)
+		}
+		if eff.OutputFormat != "" {
+			tags = append(tags, "output="+eff.OutputFormat)
+		}
+		if eff.TraceFormat != "" {
+			tags = append(tags, "trace="+eff.TraceFormat)
+		}
+		if eff.SessionMode != "" {
+			tags = append(tags, "session="+eff.SessionMode)
+		}
+		if len(tags) > 0 {
+			preview += " [" + strings.Join(tags, ", ") + "]"
 		}
 		return strings.TrimSpace(preview)
 	}
@@ -183,7 +222,13 @@ func buildExecutorConfigSnapshot(e Executor, policy string) *model.ExecutorConfi
 	normalizedPolicy := normalizeRemoteConfigPolicy(policy)
 	snap := &model.ExecutorConfigSnapshot{
 		Command:            e.Command,
+		Preset:             e.Preset,
 		InputMode:          e.InputMode,
+		OutputFormat:       e.OutputFormat,
+		ResultField:        e.ResultField,
+		TraceFormat:        e.TraceFormat,
+		SessionMode:        e.SessionMode,
+		SessionIDField:     e.SessionIDField,
 		APIKeyEnv:          e.APIKeyEnv,
 		ForwardOnly:        e.ForwardOnly,
 		DisableLiveTrace:   e.DisableLiveTrace,
@@ -196,6 +241,21 @@ func buildExecutorConfigSnapshot(e Executor, policy string) *model.ExecutorConfi
 	}
 	if len(e.ResumeArgs) > 0 {
 		snap.ResumeArgs = append([]string(nil), e.ResumeArgs...)
+	}
+	if len(e.StatelessArgs) > 0 {
+		snap.StatelessArgs = append([]string(nil), e.StatelessArgs...)
+	}
+	if len(e.CleanupArgs) > 0 {
+		snap.CleanupArgs = append([]string(nil), e.CleanupArgs...)
+	}
+	if len(e.VersionArgs) > 0 {
+		snap.VersionArgs = append([]string(nil), e.VersionArgs...)
+	}
+	if len(e.SkillDirs) > 0 {
+		snap.SkillDirs = append([]string(nil), e.SkillDirs...)
+	}
+	if len(e.FatalErrorPatterns) > 0 {
+		snap.FatalErrorPatterns = append([]string(nil), e.FatalErrorPatterns...)
 	}
 	if len(e.Env) > 0 {
 		keys := make([]string, 0, len(e.Env))
@@ -288,6 +348,21 @@ func cloneExecutor(e Executor) Executor {
 	if len(e.ResumeArgs) > 0 {
 		copyExec.ResumeArgs = append([]string(nil), e.ResumeArgs...)
 	}
+	if len(e.StatelessArgs) > 0 {
+		copyExec.StatelessArgs = append([]string(nil), e.StatelessArgs...)
+	}
+	if len(e.CleanupArgs) > 0 {
+		copyExec.CleanupArgs = append([]string(nil), e.CleanupArgs...)
+	}
+	if len(e.VersionArgs) > 0 {
+		copyExec.VersionArgs = append([]string(nil), e.VersionArgs...)
+	}
+	if len(e.SkillDirs) > 0 {
+		copyExec.SkillDirs = append([]string(nil), e.SkillDirs...)
+	}
+	if len(e.FatalErrorPatterns) > 0 {
+		copyExec.FatalErrorPatterns = append([]string(nil), e.FatalErrorPatterns...)
+	}
 	if e.Env != nil {
 		copyExec.Env = make(map[string]string, len(e.Env))
 		for k, v := range e.Env {
@@ -340,7 +415,7 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 		if patch.Command != nil && strings.TrimSpace(*patch.Command) != strings.TrimSpace(target.Command) {
 			return nil, fmt.Errorf("安全策略 safe_only 不允许远程修改 command 可执行文件路径")
 		}
-		if (patch.Args != nil || patch.ResumeArgs != nil) && target.Kind == "command" {
+		if (patch.Args != nil || patch.ResumeArgs != nil || patch.StatelessArgs != nil || patch.CleanupArgs != nil || patch.VersionArgs != nil) && target.Kind == "command" {
 			effectiveCmd := target.Command
 			if effectiveCmd == "" {
 				effectiveCmd = target.Kind
@@ -363,8 +438,13 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 		}
 	}
 
-	if (patch.Args != nil || patch.ResumeArgs != nil) && target.Kind != "command" {
-		return nil, fmt.Errorf("执行器类型 %q 使用固定内置协议参数，不支持自定义 args/resume_args", target.Kind)
+	hasCmdOnlyPatch := patch.Args != nil || patch.ResumeArgs != nil || patch.Preset != nil ||
+		patch.StatelessArgs != nil || patch.CleanupArgs != nil || patch.VersionArgs != nil ||
+		patch.OutputFormat != nil || patch.ResultField != nil || patch.TraceFormat != nil ||
+		patch.SessionMode != nil || patch.SessionIDField != nil || patch.SkillDirs != nil ||
+		patch.FatalErrorPatterns != nil
+	if hasCmdOnlyPatch && target.Kind != "command" {
+		return nil, fmt.Errorf("执行器类型 %q 使用固定内置协议参数，不支持自定义 command 扩展参数", target.Kind)
 	}
 
 	if patch.Name != nil {
@@ -393,6 +473,39 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 			cleaned = append(cleaned, a)
 		}
 		target.ResumeArgs = cleaned
+	}
+	if patch.Preset != nil {
+		target.Preset = strings.TrimSpace(*patch.Preset)
+	}
+	if patch.OutputFormat != nil {
+		target.OutputFormat = strings.TrimSpace(*patch.OutputFormat)
+	}
+	if patch.ResultField != nil {
+		target.ResultField = strings.TrimSpace(*patch.ResultField)
+	}
+	if patch.TraceFormat != nil {
+		target.TraceFormat = strings.TrimSpace(*patch.TraceFormat)
+	}
+	if patch.SessionMode != nil {
+		target.SessionMode = strings.TrimSpace(*patch.SessionMode)
+	}
+	if patch.SessionIDField != nil {
+		target.SessionIDField = strings.TrimSpace(*patch.SessionIDField)
+	}
+	if patch.StatelessArgs != nil {
+		target.StatelessArgs = append([]string(nil), (*patch.StatelessArgs)...)
+	}
+	if patch.CleanupArgs != nil {
+		target.CleanupArgs = append([]string(nil), (*patch.CleanupArgs)...)
+	}
+	if patch.VersionArgs != nil {
+		target.VersionArgs = append([]string(nil), (*patch.VersionArgs)...)
+	}
+	if patch.SkillDirs != nil {
+		target.SkillDirs = append([]string(nil), (*patch.SkillDirs)...)
+	}
+	if patch.FatalErrorPatterns != nil {
+		target.FatalErrorPatterns = append([]string(nil), (*patch.FatalErrorPatterns)...)
 	}
 	if patch.Model != nil {
 		target.Model.Model = strings.TrimSpace(*patch.Model)

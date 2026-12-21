@@ -10168,9 +10168,20 @@
         new_api_key: "",
         clear_api_key: false,
         command: cfg.command || "",
+        preset: cfg.preset || "",
         input_mode: cfg.input_mode || "",
+        output_format: cfg.output_format || "",
+        result_field: cfg.result_field || "",
+        trace_format: cfg.trace_format || "",
+        session_mode: cfg.session_mode || "",
+        session_id_field: cfg.session_id_field || "",
         argsText: Array.isArray(cfg.args) ? cfg.args.join("\n") : "",
         resumeArgsText: Array.isArray(cfg.resume_args) ? cfg.resume_args.join("\n") : "",
+        statelessArgsText: Array.isArray(cfg.stateless_args) ? cfg.stateless_args.join("\n") : "",
+        cleanupArgsText: Array.isArray(cfg.cleanup_args) ? cfg.cleanup_args.join("\n") : "",
+        versionArgsText: Array.isArray(cfg.version_args) ? cfg.version_args.join("\n") : "",
+        skillDirsText: Array.isArray(cfg.skill_dirs) ? cfg.skill_dirs.join("\n") : "",
+        fatalPatternsText: Array.isArray(cfg.fatal_error_patterns) ? cfg.fatal_error_patterns.join("\n") : "",
         policy: policy || cfg.remote_config_policy || "safe_only",
         envRows: envEntries.map(entry => ({
           key: entry.key,
@@ -10256,18 +10267,36 @@
 
       if (agent.kind === "command") {
         const parseLines = raw => String(raw || "").split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-        const origArgs = Array.isArray(cfg.args) ? cfg.args : [];
-        const nextArgs = parseLines(draft.argsText);
-        if (JSON.stringify(origArgs) !== JSON.stringify(nextArgs)) {
-          patch.args = nextArgs;
-          diffLines.push(`args: [${origArgs.join(" ")}] -> [${nextArgs.join(" ")}]`);
-        }
-        const origResume = Array.isArray(cfg.resume_args) ? cfg.resume_args : [];
-        const nextResume = parseLines(draft.resumeArgsText);
-        if (JSON.stringify(origResume) !== JSON.stringify(nextResume)) {
-          patch.resume_args = nextResume;
-          diffLines.push(`resume_args: [${origResume.join(" ")}] -> [${nextResume.join(" ")}]`);
-        }
+        const checkStr = (field, label) => {
+          const next = String(draft[field] || "").trim();
+          const orig = String(cfg[field] || "");
+          if (next !== orig) {
+            patch[field] = next;
+            diffLines.push(`${label}: "${orig || "默认"}" -> "${next || "默认"}"`);
+          }
+        };
+        checkStr("preset", "预设 (preset)");
+        checkStr("output_format", "输出格式 (output_format)");
+        checkStr("result_field", "结果字段路径 (result_field)");
+        checkStr("trace_format", "实时追踪格式 (trace_format)");
+        checkStr("session_mode", "会话模式 (session_mode)");
+        checkStr("session_id_field", "会话 ID 字段 (session_id_field)");
+
+        const checkList = (patchKey, draftKey, label) => {
+          const orig = Array.isArray(cfg[patchKey]) ? cfg[patchKey] : [];
+          const next = parseLines(draft[draftKey]);
+          if (JSON.stringify(orig) !== JSON.stringify(next)) {
+            patch[patchKey] = next;
+            diffLines.push(`${label}: [${orig.join(" ")}] -> [${next.join(" ")}]`);
+          }
+        };
+        checkList("args", "argsText", "args");
+        checkList("resume_args", "resumeArgsText", "resume_args");
+        checkList("stateless_args", "statelessArgsText", "stateless_args");
+        checkList("cleanup_args", "cleanupArgsText", "cleanup_args");
+        checkList("version_args", "versionArgsText", "version_args");
+        checkList("skill_dirs", "skillDirsText", "skill_dirs");
+        checkList("fatal_error_patterns", "fatalPatternsText", "fatal_error_patterns");
       }
 
       const origEnvMap = new Map();
@@ -10608,6 +10637,16 @@
           this._makeDrawerKV("可执行命令 (command)", cfg?.command || agent.kind),
           this._makeDrawerKV("输入模式 (input_mode)", cfg?.input_mode || "默认协议")
         );
+        if (agent.kind === "command") {
+          procGrid.append(
+            this._makeDrawerKV("适配器预设 (preset)", cfg?.preset || "无 (自定义)"),
+            this._makeDrawerKV("输出解析格式 (output_format)", cfg?.output_format || "auto"),
+            this._makeDrawerKV("结果字段路径 (result_field)", cfg?.result_field || "—"),
+            this._makeDrawerKV("实时追踪格式 (trace_format)", cfg?.trace_format || "auto"),
+            this._makeDrawerKV("会话模式 (session_mode)", cfg?.session_mode || "auto"),
+            this._makeDrawerKV("会话 ID 字段 (session_id_field)", cfg?.session_id_field || "—")
+          );
+        }
         procSec.append(procTitle, procGrid);
 
         const appendArgList = (labelText, arr) => {
@@ -10636,6 +10675,13 @@
         };
         appendArgList("启动参数 (args)", cfg?.args);
         appendArgList("会话恢复参数 (resume_args)", cfg?.resume_args);
+        if (agent.kind === "command") {
+          appendArgList("无状态运行参数 (stateless_args)", cfg?.stateless_args);
+          appendArgList("会话清理参数 (cleanup_args)", cfg?.cleanup_args);
+          appendArgList("版本探测参数 (version_args)", cfg?.version_args);
+          appendArgList("技能发现目录 (skill_dirs)", cfg?.skill_dirs);
+          appendArgList("Stderr 熔断关键字 (fatal_error_patterns)", cfg?.fatal_error_patterns);
+        }
         body.append(procSec);
       }
 
@@ -10790,25 +10836,78 @@
           )
         );
         if (agent.kind === "command") {
-          const imWrap = document.createElement("div");
-          imWrap.className = "ma-drawer-field-row";
-          const imLabel = document.createElement("label");
-          imLabel.className = "ma-drawer-kv-label";
-          imLabel.textContent = "输入模式 (input_mode)";
-          const imSelect = document.createElement("select");
-          imSelect.id = "ma-exec-edit-inputmode";
-          imSelect.className = "form-control";
-          ["", "stdin", "prompt_stdin", "arg"].forEach(optVal => {
-            const opt = document.createElement("option");
-            opt.value = optVal;
-            opt.textContent = optVal || "默认 (stdin JSON)";
-            opt.selected = draft.input_mode === optVal;
-            imSelect.append(opt);
-          });
-          imSelect.onchange = () => { draft.input_mode = imSelect.value; };
-          imWrap.append(imLabel, imSelect);
+          const makeSelectField = (labelText, id, currentVal, options, onChange) => {
+            const wrap = document.createElement("div");
+            wrap.className = "ma-drawer-field-row";
+            const lbl = document.createElement("label");
+            lbl.className = "ma-drawer-kv-label";
+            lbl.textContent = labelText;
+            const sel = document.createElement("select");
+            sel.id = id;
+            sel.className = "form-control";
+            options.forEach(([optVal, optLabel]) => {
+              const opt = document.createElement("option");
+              opt.value = optVal;
+              opt.textContent = optLabel;
+              opt.selected = (currentVal || "") === optVal;
+              sel.append(opt);
+            });
+            sel.onchange = () => onChange(sel.value);
+            wrap.append(lbl, sel);
+            return wrap;
+          };
           procSec.append(
-            imWrap,
+            makeSelectField("适配器预设 (preset，可按需覆盖任意字段)", "ma-exec-edit-preset", draft.preset, [
+              ["", "无 (纯自定义)"],
+              ["claude", "claude (Claude Code 协议)"],
+              ["codex", "codex (Codex CLI JSONL 协议)"],
+              ["opencode", "opencode (OpenCode JSON 协议)"],
+              ["agy", "agy (AGY Stream-JSON 协议)"],
+              ["gemini", "gemini (Gemini CLI 技能目录 + JSONL 追踪)"],
+              ["cursor", "cursor (Cursor Agent 技能目录 + JSONL 追踪)"]
+            ], v => { draft.preset = v; }),
+            makeSelectField("输入模式 (input_mode)", "ma-exec-edit-inputmode", draft.input_mode, [
+              ["", "默认 (stdin JSON)"],
+              ["stdin", "stdin (JSON {system,prompt})"],
+              ["prompt_stdin", "prompt_stdin (首轮合并文本，续轮纯提示词)"],
+              ["stdin_prompt_only", "stdin_prompt_only (仅 prompt 文本)"],
+              ["arg", "arg (通过参数占位符传递)"],
+              ["agy_stream", "agy_stream (AGY stream-json 事件封装)"]
+            ], v => { draft.input_mode = v; }),
+            makeSelectField("输出解析格式 (output_format)", "ma-exec-edit-outputformat", draft.output_format, [
+              ["", "自动 (auto)"],
+              ["text", "text (纯文本原样返回)"],
+              ["json", "json (提取 JSON 对象)"],
+              ["claude_stream", "claude_stream (Claude JSON/stream-json)"],
+              ["codex_jsonl", "codex_jsonl (Codex item.completed)"],
+              ["opencode_json", "opencode_json (OpenCode JSON 事件流)"],
+              ["agy_stream", "agy_stream (AGY stream-json)"]
+            ], v => { draft.output_format = v; }),
+            makeInputField("自定义结果字段路径 (result_field，支持点路径)", draft.result_field, {
+              id: "ma-exec-edit-resultfield",
+              placeholder: "例如：data.answer",
+              onChange: v => { draft.result_field = v; }
+            }),
+            makeSelectField("实时过程追踪格式 (trace_format)", "ma-exec-edit-traceformat", draft.trace_format, [
+              ["", "自动 (auto，跟随 output_format)"],
+              ["raw", "raw (不解析事件流)"],
+              ["json_lines", "json_lines (通用 JSON 行事件)"],
+              ["claude", "claude"],
+              ["codex", "codex"],
+              ["opencode", "opencode"],
+              ["agy", "agy"]
+            ], v => { draft.trace_format = v; }),
+            makeSelectField("会话模式 (session_mode)", "ma-exec-edit-sessionmode", draft.session_mode, [
+              ["", "自动 (auto，按占位符检测)"],
+              ["always", "always (强制开启多轮会话)"],
+              ["capture", "capture (由 CLI stdout 返回会话 ID)"],
+              ["disabled", "disabled (强制无状态)"]
+            ], v => { draft.session_mode = v; }),
+            makeInputField("会话 ID 提取字段路径 (session_id_field)", draft.session_id_field, {
+              id: "ma-exec-edit-sessionidfield",
+              placeholder: "例如：session_id / thread_id / sessionID",
+              onChange: v => { draft.session_id_field = v; }
+            }),
             makeInputField("启动参数 (args，每行一个参数)", draft.argsText, {
               id: "ma-exec-edit-args",
               textarea: true,
@@ -10822,6 +10921,41 @@
               rows: 2,
               placeholder: "--resume\n{session_id}",
               onChange: v => { draft.resumeArgsText = v; }
+            }),
+            makeInputField("无状态运行参数 (stateless_args，每行一个参数)", draft.statelessArgsText, {
+              id: "ma-exec-edit-statelessargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--ephemeral",
+              onChange: v => { draft.statelessArgsText = v; }
+            }),
+            makeInputField("会话清理参数 (cleanup_args，每行一个参数)", draft.cleanupArgsText, {
+              id: "ma-exec-edit-cleanupargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "session\ndelete\n{session_id}",
+              onChange: v => { draft.cleanupArgsText = v; }
+            }),
+            makeInputField("版本探测参数 (version_args，每行一个参数)", draft.versionArgsText, {
+              id: "ma-exec-edit-versionargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--version",
+              onChange: v => { draft.versionArgsText = v; }
+            }),
+            makeInputField("技能发现目录 (skill_dirs，相对路径或 none)", draft.skillDirsText, {
+              id: "ma-exec-edit-skilldirs",
+              textarea: true,
+              rows: 2,
+              placeholder: ".myagent/skills",
+              onChange: v => { draft.skillDirsText = v; }
+            }),
+            makeInputField("Stderr 熔断关键字 (fatal_error_patterns，每行一条)", draft.fatalPatternsText, {
+              id: "ma-exec-edit-fatalpatterns",
+              textarea: true,
+              rows: 2,
+              placeholder: "free usage limit reached",
+              onChange: v => { draft.fatalPatternsText = v; }
             })
           );
         } else {
