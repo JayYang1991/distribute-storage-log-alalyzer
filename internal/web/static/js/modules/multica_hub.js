@@ -1,5 +1,5 @@
 // Multica-aligned hub: Autopilots (Cron/Webhook), Inbox notifications,
-// Interactive blocking questions, and Usage & Analytics dashboard.
+// Interactive blocking questions, Usage & Analytics, and Visibility helpers.
 (function () {
   const app = window.app;
   const el = id => document.getElementById(id);
@@ -30,6 +30,18 @@
     return `${hr}h ${min % 60}m`;
   };
 
+  const relativeTime = isoStr => {
+    if (!isoStr) return "";
+    if (typeof app.formatRelativeTime === "function") return app.formatRelativeTime(isoStr);
+    const t = new Date(isoStr).getTime();
+    if (!Number.isFinite(t) || t <= 0) return "";
+    const diff = Math.floor((Date.now() - t) / 1000);
+    if (diff < 60) return "刚刚";
+    if (diff < 3600) return `${Math.floor(diff / 60)} 分钟前`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)} 小时前`;
+    return `${Math.floor(diff / 86400)} 天前`;
+  };
+
   const authHeaders = (jsonBody = false) => {
     const headers = {};
     if (app.token) headers["Authorization"] = `Bearer ${app.token}`;
@@ -57,17 +69,115 @@
     return data;
   };
 
+  const copyTextSafe = async (value, successMsg) => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(value);
+        if (typeof app.showNotification === "function") app.showNotification(successMsg, "success");
+        return;
+      }
+    } catch (_) {}
+    if (typeof prompt === "function") prompt("请复制：", value);
+  };
+
   Object.assign(app, {
     autopilots: [],
     autopilotEditingID: null,
+    autopilotFilter: "all",
     inboxItems: [],
     inboxFilter: "all",
     inboxUnreadCount: 0,
     inboxAttentionCount: 0,
     inboxPreferences: { include_stage_handoffs: false },
     analyticsData: null,
+    analyticsChartMode: "jobs",
+
+    // ================= Visibility Progressive Disclosure =================
+    onVisibilitySelectChange(prefix) {
+      const vis = el(`${prefix}-visibility`)?.value || "workspace";
+      const row = el(`${prefix}-allowed-users-row`);
+      if (row && row.style) row.style.display = vis === "restricted" ? "" : "none";
+      const hint = el(`${prefix}-visibility-hint`);
+      if (hint) {
+        const subject = prefix === "ma-squad" ? "该小队" : "该 Agent";
+        if (vis === "private") {
+          hint.textContent = `仅创建者与管理员可查看和使用${subject}，普通用户不会在列表中看到它。`;
+        } else if (vis === "restricted") {
+          hint.textContent = `仅创建者、管理员及下方指定的用户名可查看并使用${subject}。`;
+        } else {
+          hint.textContent = `所有已登录的非访客用户均可查看并使用${subject}。`;
+        }
+      }
+    },
+
+    // ================= Cron Preview & Template Helpers =================
+    describeCronExpression(expr) {
+      const raw = String(expr || "").trim();
+      if (!raw) return "";
+      const lower = raw.toLowerCase();
+      if (lower === "@hourly") return "每小时整点执行一次";
+      if (lower === "@daily" || lower === "@midnight") return "每天 00:00 执行";
+      if (lower === "@weekly") return "每周日 00:00 执行";
+      const parts = raw.split(/\s+/);
+      if (parts.length !== 5) return "格式提示：需要 5 个字段（分 时 日 月 周）或使用 @hourly/@daily/@weekly";
+      const [m, h, dom, mon, dow] = parts;
+      if (m === "*" && h === "*" && dom === "*" && mon === "*" && dow === "*") return "每分钟执行一次";
+      if (m.startsWith("*/") && h === "*" && dom === "*" && mon === "*" && dow === "*") return `每 ${m.slice(2)} 分钟执行一次`;
+      if (/^\d+$/.test(m) && h === "*" && dom === "*" && mon === "*" && dow === "*") return `每小时第 ${m.padStart(2, "0")} 分执行`;
+      if (/^\d+$/.test(m) && /^\d+$/.test(h) && dom === "*" && mon === "*") {
+        const hhmm = `${h.padStart(2, "0")}:${m.padStart(2, "0")}`;
+        if (dow === "*") return `每天 ${hhmm} 执行`;
+        if (dow === "1-5") return `每个工作日 (周一至周五) ${hhmm} 执行`;
+        if (dow === "0" || dow === "7") return `每周日 ${hhmm} 执行`;
+        return `每周 [${dow}] 的 ${hhmm} 执行`;
+      }
+      return `自定义计划：分=${m} 时=${h} 日=${dom} 月=${mon} 周=${dow}`;
+    },
+
+    updateAutopilotCronPreview() {
+      const preview = el("ap-cron-preview");
+      if (!preview) return;
+      const expr = (el("ap-cron")?.value || "").trim();
+      const tz = (el("ap-timezone")?.value || "UTC").trim() || "UTC";
+      const desc = this.describeCronExpression(expr);
+      if (!desc) {
+        preview.textContent = "";
+        if (preview.style) preview.style.display = "none";
+        return;
+      }
+      preview.textContent = `🗓️ ${desc} (${tz})`;
+      if (preview.style) preview.style.display = "inline-flex";
+    },
+
+    insertAutopilotTitleVar(token) {
+      const input = el("ap-title-template");
+      if (!input) return;
+      input.value = `${input.value || ""}${input.value && !input.value.endsWith(" ") ? " " : ""}${token}`;
+      if (typeof input.focus === "function") input.focus();
+    },
+
+    copyRevealedAutopilotSecret() {
+      const secret = el("ap-secret-value")?.textContent || "";
+      if (secret) copyTextSafe(secret, "已复制 Webhook 密钥");
+    },
+
+    copyRotatedAutopilotSecret() {
+      const secret = el("ap-rotated-secret-value")?.textContent || "";
+      if (secret) copyTextSafe(secret, "已复制新 Webhook 密钥");
+    },
 
     // ================= Autopilots =================
+    setAutopilotFilter(filter) {
+      this.autopilotFilter = filter || "all";
+      const sel = el("ma-autopilots-filter");
+      if (sel) sel.value = this.autopilotFilter;
+      ["all", "enabled", "webhook", "failed"].forEach(k => {
+        const card = el(`ap-kpi-card-${k}`);
+        if (card?.classList?.toggle) card.classList.toggle("active", k === this.autopilotFilter);
+      });
+      this.renderAutopilots();
+    },
+
     async loadAutopilots() {
       const container = el("ma-autopilots-list");
       const emptyEl = el("ma-autopilots-empty");
@@ -78,8 +188,8 @@
         if (badge) badge.textContent = `${this.autopilots.length} 条巡检`;
         this.renderAutopilots();
       } catch (err) {
-        if (emptyEl) emptyEl.style.display = "none";
-        if (container) container.innerHTML = `<div class="ma-empty" style="color: var(--danger-color, #ef4444);">加载自动化巡检失败：${esc(err.message)}</div>`;
+        if (emptyEl && emptyEl.style) emptyEl.style.display = "none";
+        if (container) container.innerHTML = `<div class="mc-empty-state" style="color: var(--danger);">加载自动化巡检失败：${esc(err.message)}</div>`;
       }
     },
 
@@ -87,13 +197,37 @@
       const container = el("ma-autopilots-list");
       const emptyEl = el("ma-autopilots-empty");
       if (!container) return;
-      const list = Array.isArray(this.autopilots) ? this.autopilots : [];
+      const all = Array.isArray(this.autopilots) ? this.autopilots : [];
+
+      const totalCount = all.length;
+      const enabledCount = all.filter(a => a.enabled).length;
+      const webhookCount = all.filter(a => a.webhook_enabled).length;
+      const failedCount = all.filter(a => (Number(a.failure_count) || 0) > 0 || a.last_status === "failed").length;
+      if (el("ap-kpi-total")) el("ap-kpi-total").textContent = String(totalCount);
+      if (el("ap-kpi-enabled")) el("ap-kpi-enabled").textContent = String(enabledCount);
+      if (el("ap-kpi-webhook")) el("ap-kpi-webhook").textContent = String(webhookCount);
+      if (el("ap-kpi-failed")) el("ap-kpi-failed").textContent = String(failedCount);
+
+      const filter = this.autopilotFilter || "all";
+      const q = (el("ma-autopilots-search")?.value || "").trim().toLowerCase();
+      const list = all.filter(ap => {
+        if (filter === "enabled" && !ap.enabled) return false;
+        if (filter === "paused" && ap.enabled) return false;
+        if (filter === "webhook" && !ap.webhook_enabled) return false;
+        if (filter === "failed" && !((Number(ap.failure_count) || 0) > 0 || ap.last_status === "failed")) return false;
+        if (q) {
+          const hay = `${ap.name || ""} ${ap.description || ""} ${ap.squad_id || ""} ${ap.agent_id || ""} ${ap.schedule_cron || ""}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
+        return true;
+      });
+
       if (list.length === 0) {
         container.innerHTML = "";
-        if (emptyEl) emptyEl.style.display = "block";
+        if (emptyEl && emptyEl.style) emptyEl.style.display = "flex";
         return;
       }
-      if (emptyEl) emptyEl.style.display = "none";
+      if (emptyEl && emptyEl.style) emptyEl.style.display = "none";
       const statusLabels = {
         running: "执行中",
         done: "已交付",
@@ -104,49 +238,64 @@
       };
       container.innerHTML = list.map(ap => {
         const targetLabel = ap.target_kind === "solo"
-          ? `独立专家: ${ap.agent_id || "-"}`
-          : `小队: ${ap.squad_id || "-"}`;
+          ? `⚡ 独立专家: ${ap.agent_id || "-"}`
+          : `👥 小队: ${ap.squad_id || "-"}`;
         const triggerBadges = [];
-        if (ap.schedule_cron) triggerBadges.push(`<span class="mc-pill mc-pill-cron">⏰ ${esc(ap.schedule_cron)} (${esc(ap.timezone || "UTC")})</span>`);
-        if (ap.webhook_enabled) triggerBadges.push(`<span class="mc-pill mc-pill-webhook">🔗 Webhook 已启用</span>`);
+        if (ap.schedule_cron) triggerBadges.push(`<span class="mc-pill mc-pill-cron" title="${esc(this.describeCronExpression(ap.schedule_cron))}">⏰ ${esc(ap.schedule_cron)} · ${esc(ap.timezone || "UTC")}</span>`);
+        if (ap.webhook_enabled) triggerBadges.push(`<span class="mc-pill mc-pill-webhook">🔗 Webhook</span>`);
         const nextStr = ap.next_run_at && !ap.next_run_at.startsWith("0001-")
           ? new Date(ap.next_run_at).toLocaleString()
-          : "-";
+          : (ap.enabled ? "事件触发" : "已暂停");
         const lastStatus = ap.last_status ? (statusLabels[ap.last_status] || ap.last_status) : "尚未执行";
+        const cardMod = !ap.enabled ? "is-paused" : (ap.last_status === "failed" ? "has-failures" : "");
+        const lastClass = ap.last_status === "failed" ? "color: var(--danger);" : (ap.last_status === "done" ? "color: var(--success);" : "");
         return `
-          <div class="card mc-autopilot-card ${ap.enabled ? "" : "is-paused"}">
+          <div class="mc-autopilot-card ${cardMod}">
             <div class="mc-autopilot-header">
-              <div style="min-width: 0;">
+              <div style="min-width: 0; flex: 1;">
                 <div class="mc-autopilot-title">
                   <span class="mc-status-dot ${ap.enabled ? "online" : "offline"}"></span>
                   <strong>${esc(ap.name)}</strong>
-                  <span class="badge ${ap.enabled ? "badge-success" : "badge-secondary"}" style="font-size: 11px;">${ap.enabled ? "已启用" : "已暂停"}</span>
+                  <span class="mc-pill ${ap.enabled ? "mc-pill-success" : ""}">${ap.enabled ? "已启用" : "已暂停"}</span>
                 </div>
                 ${ap.description ? `<div class="mc-autopilot-desc">${esc(ap.description)}</div>` : ""}
               </div>
-              <div class="mc-autopilot-actions">
-                <button type="button" class="btn btn-primary btn-xs" onclick="app.triggerAutopilotNow('${esc(ap.id)}')">▶ 立即运行</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleAutopilotEnabled('${esc(ap.id)}', ${ap.enabled ? "false" : "true"})">${ap.enabled ? "⏸ 暂停" : "▶ 启用"}</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="app.openAutopilotRunsModal('${esc(ap.id)}')">📜 历史</button>
-                <button type="button" class="btn btn-secondary btn-xs" onclick="app.openAutopilotModal('${esc(ap.id)}')">编辑</button>
-                <button type="button" class="btn btn-secondary btn-xs" style="color: var(--danger-color, #ef4444);" onclick="app.deleteAutopilot('${esc(ap.id)}')">删除</button>
-              </div>
+              <button type="button" class="btn btn-primary btn-xs" onclick="app.triggerAutopilotNow('${esc(ap.id)}')">▶ 立即运行</button>
             </div>
             <div class="mc-autopilot-meta">
               <span class="mc-pill">${esc(targetLabel)}</span>
               ${triggerBadges.join("")}
-              <span class="mc-meta-text">下次计划: <strong>${esc(nextStr)}</strong></span>
-              <span class="mc-meta-text">累计触发: <strong>${Number(ap.run_count) || 0}</strong> (失败 ${Number(ap.failure_count) || 0})</span>
-              <span class="mc-meta-text">最近状态: <strong>${esc(lastStatus)}</strong></span>
+            </div>
+            <div class="mc-ap-stats">
+              <div class="mc-ap-stat-cell">
+                <div class="mc-ap-stat-label">下次计划</div>
+                <div class="mc-ap-stat-val" title="${esc(nextStr)}">${esc(nextStr)}</div>
+              </div>
+              <div class="mc-ap-stat-cell">
+                <div class="mc-ap-stat-label">累计触发 / 失败</div>
+                <div class="mc-ap-stat-val">${Number(ap.run_count) || 0} / <span style="${(Number(ap.failure_count) || 0) > 0 ? "color: var(--danger);" : ""}">${Number(ap.failure_count) || 0}</span></div>
+              </div>
+              <div class="mc-ap-stat-cell">
+                <div class="mc-ap-stat-label">最近状态</div>
+                <div class="mc-ap-stat-val" style="${lastClass}">${esc(lastStatus)}</div>
+              </div>
             </div>
             ${ap.webhook_enabled ? `
               <div class="mc-webhook-row">
-                <span style="font-size: 11.5px; color: var(--text-muted);">Webhook 路径:</span>
-                <code class="mc-webhook-code">${esc(ap.webhook_path || `/api/diagnosis/autopilot-webhooks/${ap.id}`)}</code>
+                <code class="mc-webhook-code" title="${esc(ap.webhook_path || `/api/diagnosis/autopilot-webhooks/${ap.id}`)}">${esc(ap.webhook_path || `/api/diagnosis/autopilot-webhooks/${ap.id}`)}</code>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyAutopilotWebhookInfo('${esc(ap.id)}')">复制 URL</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyAutopilotCurl('${esc(ap.id)}')">复制 curl</button>
                 <button type="button" class="btn btn-secondary btn-xs" onclick="app.rotateAutopilotSecret('${esc(ap.id)}')">轮换密钥</button>
               </div>
             ` : ""}
+            <div class="mc-autopilot-actions">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleAutopilotEnabled('${esc(ap.id)}', ${ap.enabled ? "false" : "true"})">${ap.enabled ? "⏸ 暂停" : "▶ 启用"}</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.openAutopilotRunsModal('${esc(ap.id)}')">📜 历史</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.openAutopilotModal('${esc(ap.id)}')">✏️ 编辑</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs mc-btn-danger-ghost" onclick="app.deleteAutopilot('${esc(ap.id)}')">删除</button>
+            </div>
           </div>
         `;
       }).join("");
@@ -197,6 +346,7 @@
 
       this.onAutopilotTargetKindChange();
       this.onAutopilotArchiveModeChange();
+      this.updateAutopilotCronPreview();
       if (typeof this.openModal === "function") this.openModal("modal-autopilot-editor");
     },
 
@@ -208,19 +358,20 @@
       const kind = el("ap-target-kind")?.value || "squad";
       const squadRow = el("ap-squad-row");
       const agentRow = el("ap-agent-row");
-      if (squadRow) squadRow.style.display = kind === "squad" ? "" : "none";
-      if (agentRow) agentRow.style.display = kind === "solo" ? "" : "none";
+      if (squadRow && squadRow.style) squadRow.style.display = kind === "squad" ? "" : "none";
+      if (agentRow && agentRow.style) agentRow.style.display = kind === "solo" ? "" : "none";
     },
 
     onAutopilotArchiveModeChange() {
       const mode = el("ap-archive-mode")?.value || "";
       const arcRow = el("ap-archive-id-row");
-      if (arcRow) arcRow.style.display = mode === "fixed" ? "" : "none";
+      if (arcRow && arcRow.style) arcRow.style.display = mode === "fixed" ? "" : "none";
     },
 
     applyAutopilotCronPreset(expr) {
       const input = el("ap-cron");
       if (input) input.value = expr;
+      this.updateAutopilotCronPreview();
     },
 
     async saveAutopilot() {
@@ -329,10 +480,12 @@
       try {
         const res = await apiFetch(`autopilots/${encodeURIComponent(id)}/rotate-secret`, { method: "POST" });
         if (res && res.webhook_secret) {
-          if (typeof prompt === "function") {
+          const code = el("ap-rotated-secret-value");
+          if (code && typeof this.openModal === "function") {
+            code.textContent = res.webhook_secret;
+            this.openModal("modal-autopilot-secret");
+          } else if (typeof prompt === "function") {
             prompt("请立即复制新的 Webhook 密钥（仅显示一次）：", res.webhook_secret);
-          } else if (typeof this.showNotification === "function") {
-            this.showNotification(`新密钥已生成：${res.webhook_secret}`, "warning");
           }
         }
         await this.loadAutopilots();
@@ -341,17 +494,15 @@
       }
     },
 
-    async copyAutopilotWebhookInfo(id) {
+    copyAutopilotWebhookInfo(id) {
       const origin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
-      const fullURL = `${origin}/api/diagnosis/autopilot-webhooks/${id}`;
-      try {
-        if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
-          await navigator.clipboard.writeText(fullURL);
-          if (typeof this.showNotification === "function") this.showNotification("已复制 Webhook URL", "success");
-          return;
-        }
-      } catch (_) {}
-      if (typeof prompt === "function") prompt("Webhook URL：", fullURL);
+      copyTextSafe(`${origin}/api/diagnosis/autopilot-webhooks/${id}`, "已复制 Webhook URL");
+    },
+
+    copyAutopilotCurl(id) {
+      const origin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
+      const cmd = `curl -X POST "${origin}/api/diagnosis/autopilot-webhooks/${id}" -H "X-Autopilot-Secret: <SECRET>" -H "Content-Type: application/json" -d '{"event":"alert"}'`;
+      copyTextSafe(cmd, "已复制 curl 调用模板");
     },
 
     async openAutopilotRunsModal(id) {
@@ -372,13 +523,13 @@
           <tr>
             <td>${esc(r.started_at ? new Date(r.started_at).toLocaleString() : "-")}</td>
             <td><span class="mc-pill">${esc(r.trigger_source || "-")}</span></td>
-            <td><span class="badge ${r.status === "done" ? "badge-success" : (r.status === "failed" ? "badge-danger" : "badge-secondary")}">${esc(r.status)}</span></td>
+            <td><span class="mc-pill ${r.status === "done" ? "mc-pill-success" : (r.status === "failed" ? "mc-pill-danger" : (r.status === "blocked" ? "mc-pill-warning" : ""))}">${esc(r.status)}</span></td>
             <td>${r.job_id ? `<a href="javascript:void(0)" onclick="app.closeModal('modal-autopilot-runs'); app.openSquadWorkbench('${esc(r.job_id)}')">${esc(r.job_id)}</a>` : "-"}</td>
-            <td>${r.duration_ms ? esc(formatDurationShort(r.duration_ms)) : (r.error ? `<span style="color: var(--danger-color, #ef4444);">${esc(r.error)}</span>` : "-")}</td>
+            <td>${r.duration_ms ? esc(formatDurationShort(r.duration_ms)) : (r.error ? `<span style="color: var(--danger);">${esc(r.error)}</span>` : "-")}</td>
           </tr>
         `).join("");
       } catch (err) {
-        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="ma-empty" style="color: var(--danger-color, #ef4444);">加载失败：${esc(err.message)}</td></tr>`;
+        if (tbody) tbody.innerHTML = `<tr><td colspan="5" class="ma-empty" style="color: var(--danger);">加载失败：${esc(err.message)}</td></tr>`;
       }
     },
 
@@ -394,23 +545,31 @@
       const topBadge = el("inbox-top-badge");
       if (topBadge) {
         topBadge.textContent = String(this.inboxUnreadCount);
-        topBadge.style.display = this.inboxUnreadCount > 0 ? "inline-block" : "none";
+        if (topBadge.style) topBadge.style.display = this.inboxUnreadCount > 0 ? "inline-block" : "none";
+      }
+      const pulse = el("inbox-top-pulse");
+      if (pulse && pulse.style) {
+        pulse.style.display = this.inboxAttentionCount > 0 ? "inline-block" : "none";
       }
       const subBadge = el("ma-inbox-unread-badge");
       if (subBadge) {
         subBadge.textContent = this.inboxUnreadCount > 0 ? `${this.inboxUnreadCount} 未读` : "0 未读";
         subBadge.className = this.inboxAttentionCount > 0 ? "badge badge-warning" : "badge";
       }
+      const countUnread = el("ma-inbox-count-unread");
+      if (countUnread) countUnread.textContent = String(this.inboxUnreadCount);
+      const countAtt = el("ma-inbox-count-attention");
+      if (countAtt) countAtt.textContent = String(this.inboxAttentionCount);
     },
 
     async loadInboxSummary() {
       if (!this.token || !this.currentUser || this.currentUser.role === "guest") {
         const ind = el("inbox-top-indicator");
-        if (ind) ind.style.display = "none";
+        if (ind && ind.style) ind.style.display = "none";
         return;
       }
       const ind = el("inbox-top-indicator");
-      if (ind) ind.style.display = "flex";
+      if (ind && ind.style) ind.style.display = "flex";
       try {
         const sum = await apiFetch("inbox/summary", { method: "GET" });
         this.updateInboxBadges(sum?.unread, sum?.attention);
@@ -430,7 +589,7 @@
         this.updateInboxBadges(res?.unread, res?.attention);
         this.renderInbox();
       } catch (err) {
-        if (listEl) listEl.innerHTML = `<div class="ma-empty" style="color: var(--danger-color, #ef4444);">加载收件箱失败：${esc(err.message)}</div>`;
+        if (listEl) listEl.innerHTML = `<div class="mc-empty-state" style="color: var(--danger);">加载收件箱失败：${esc(err.message)}</div>`;
       }
     },
 
@@ -452,40 +611,43 @@
       const items = Array.isArray(this.inboxItems) ? this.inboxItems : [];
       if (items.length === 0) {
         listEl.innerHTML = "";
-        if (emptyEl) emptyEl.style.display = "block";
+        if (emptyEl && emptyEl.style) emptyEl.style.display = "flex";
         return;
       }
-      if (emptyEl) emptyEl.style.display = "none";
-      const kindIcons = {
-        task_done: "✅",
-        autopilot_done: "✅",
-        task_blocked: "❓",
-        task_failed: "🔴",
-        autopilot_failed: "🚨",
-        mention: "💬",
-        stage_handoff: "🔄"
+      if (emptyEl && emptyEl.style) emptyEl.style.display = "none";
+      const kindMeta = {
+        task_done: { icon: "✅", label: "任务交付", cls: "mc-pill-success" },
+        autopilot_done: { icon: "✅", label: "巡检交付", cls: "mc-pill-cron" },
+        task_blocked: { icon: "❓", label: "阻塞待确认", cls: "mc-pill-warning" },
+        task_failed: { icon: "🔴", label: "执行失败", cls: "mc-pill-danger" },
+        autopilot_failed: { icon: "🚨", label: "巡检失败", cls: "mc-pill-danger" },
+        mention: { icon: "💬", label: "@提及", cls: "mc-pill-webhook" },
+        stage_handoff: { icon: "🔄", label: "阶段交接", cls: "" }
       };
       listEl.innerHTML = items.map(it => {
-        const icon = kindIcons[it.kind] || "📬";
-        const ts = it.created_at ? new Date(it.created_at).toLocaleString() : "";
+        const meta = kindMeta[it.kind] || { icon: "📬", label: "通知", cls: "" };
+        const tsRel = relativeTime(it.created_at);
+        const tsAbs = it.created_at ? new Date(it.created_at).toLocaleString() : "";
         const qMountId = `inb-bq-${esc(it.id)}`;
         return `
-          <div class="card mc-inbox-item ${it.read ? "is-read" : "is-unread"} sev-${esc(it.severity || "info")}">
+          <div class="mc-inbox-item ${it.read ? "is-read" : "is-unread"} sev-${esc(it.severity || "info")}">
             <div class="mc-inbox-head">
               <div class="mc-inbox-title">
-                <span class="mc-inbox-icon">${icon}</span>
+                ${!it.read ? `<span class="mc-unread-dot" title="未读"></span>` : ""}
+                <span class="mc-pill ${meta.cls}">${meta.icon} ${meta.label}</span>
                 <strong>${esc(it.title)}</strong>
-                ${!it.read ? `<span class="badge badge-primary" style="font-size: 10px;">未读</span>` : ""}
               </div>
-              <span class="mc-meta-text">${esc(ts)}</span>
+              <span class="mc-meta-text" title="${esc(tsAbs)}">${esc(tsRel || tsAbs)}</span>
             </div>
             ${it.summary ? `<div class="mc-inbox-summary">${esc(it.summary)}</div>` : ""}
             ${Array.isArray(it.blocking_questions) && it.blocking_questions.length > 0 && it.job_id ? `<div id="${qMountId}" class="mc-bq-mount"></div>` : ""}
             <div class="mc-inbox-actions">
-              ${it.job_id ? `<button type="button" class="btn btn-primary btn-xs" onclick="app.openInboxTask('${esc(it.id)}')">打开任务工作台</button>` : ""}
-              <button type="button" class="btn btn-secondary btn-xs" onclick="app.markInboxItemRead('${esc(it.id)}', ${it.read ? "false" : "true"})">${it.read ? "标为未读" : "标为已读"}</button>
-              <button type="button" class="btn btn-secondary btn-xs" onclick="app.archiveInboxItem('${esc(it.id)}', ${it.archived ? "false" : "true"})">${it.archived ? "取消归档" : "归档"}</button>
-              <button type="button" class="btn btn-secondary btn-xs" style="color: var(--danger-color, #ef4444);" onclick="app.deleteInboxItem('${esc(it.id)}')">删除</button>
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                ${it.job_id ? `<button type="button" class="btn btn-primary btn-xs" onclick="app.openInboxTask('${esc(it.id)}')">打开任务工作台</button>` : ""}
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.markInboxItemRead('${esc(it.id)}', ${it.read ? "false" : "true"})">${it.read ? "标为未读" : "标为已读"}</button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.archiveInboxItem('${esc(it.id)}', ${it.archived ? "false" : "true"})">${it.archived ? "取消归档" : "归档"}</button>
+              </div>
+              <button type="button" class="btn btn-secondary btn-xs mc-btn-danger-ghost" onclick="app.deleteInboxItem('${esc(it.id)}')">删除</button>
             </div>
           </div>
         `;
@@ -581,13 +743,20 @@
       const prefix = `bq-${esc(job.id)}-${esc(options.inboxItemId || "wb")}`;
       containerEl.innerHTML = `
         <div class="mc-bq-card" data-job-id="${esc(job.id)}">
-          <div class="mc-bq-header">❓ 智能体请求人工澄清（请选择或补充后一键恢复）</div>
+          <div class="mc-bq-header">
+            <span>❓ 智能体请求人工澄清（共 ${questions.length} 题）</span>
+            <span class="mc-pill mc-pill-warning">提交后自动恢复执行</span>
+          </div>
           ${questions.map((q, idx) => {
             const opts = Array.isArray(q.options) ? q.options : [];
             const inputType = q.multi_select ? "checkbox" : "radio";
+            const modeTag = opts.length === 0 ? "填空" : (q.multi_select ? "多选" : "单选");
             return `
               <div class="mc-bq-item" data-qid="${esc(q.id || `Q${idx + 1}`)}" data-prompt="${esc(q.prompt)}">
-                <div class="mc-bq-prompt">${idx + 1}. ${esc(q.prompt)}</div>
+                <div class="mc-bq-prompt-row">
+                  <div class="mc-bq-prompt">${idx + 1}. ${esc(q.prompt)}</div>
+                  <span class="mc-bq-type-tag">${modeTag}</span>
+                </div>
                 ${opts.length > 0 ? `<div class="mc-bq-options">
                   ${opts.map((opt, oi) => `
                     <label class="mc-bq-option">
@@ -597,7 +766,7 @@
                   `).join("")}
                 </div>` : ""}
                 ${(q.allow_custom || opts.length === 0) ? `
-                  <input type="text" class="form-control form-control-sm mc-bq-custom" data-qid="${esc(q.id || `Q${idx + 1}`)}" placeholder="自定义补充说明（选填）">
+                  <input type="text" class="form-control form-control-sm mc-bq-custom" data-qid="${esc(q.id || `Q${idx + 1}`)}" placeholder="${opts.length > 0 ? "补充说明（选填）" : "请输入你的答复..."}">
                 ` : ""}
               </div>
             `;
@@ -654,6 +823,24 @@
     },
 
     // ================= Usage & Analytics =================
+    setAnalyticsChartMode(mode) {
+      this.analyticsChartMode = mode === "tokens" ? "tokens" : "jobs";
+      const btnJobs = el("ma-analytics-chart-mode-jobs");
+      const btnTokens = el("ma-analytics-chart-mode-tokens");
+      if (btnJobs?.classList?.toggle) btnJobs.classList.toggle("active", this.analyticsChartMode === "jobs");
+      if (btnTokens?.classList?.toggle) btnTokens.classList.toggle("active", this.analyticsChartMode === "tokens");
+      const legend = el("ma-analytics-chart-legend");
+      if (legend) {
+        legend.innerHTML = this.analyticsChartMode === "tokens"
+          ? `<span><i class="mc-legend-dot" style="background: var(--info);"></i>每日 Token 消耗</span>`
+          : `<span><i class="mc-legend-dot" style="background: var(--primary); opacity: 0.4;"></i>总计</span><span><i class="mc-legend-dot" style="background: var(--success);"></i>成功</span><span><i class="mc-legend-dot" style="background: var(--danger);"></i>失败</span>`;
+      }
+      if (this.analyticsData) {
+        const chartEl = el("ma-analytics-trend-chart");
+        if (chartEl) chartEl.innerHTML = this.renderAnalyticsTrendSvg(this.analyticsData.daily_series);
+      }
+    },
+
     async loadUsageAnalytics() {
       const range = el("ma-analytics-range")?.value || "30d";
       const scope = el("ma-analytics-scope")?.value || "all";
@@ -664,51 +851,68 @@
         this.renderUsageAnalytics();
       } catch (err) {
         const container = el("ma-analytics-summary-grid");
-        if (container) container.innerHTML = `<div class="ma-empty" style="color: var(--danger-color, #ef4444);">加载用量统计失败：${esc(err.message)}</div>`;
+        if (container) container.innerHTML = `<div class="mc-empty-state" style="color: var(--danger);">加载用量统计失败：${esc(err.message)}</div>`;
       }
     },
 
     renderAnalyticsTrendSvg(series) {
       const pts = Array.isArray(series) ? series : [];
       if (pts.length === 0) {
-        return `<div class="ma-empty" style="padding: 28px 0;">所选时间范围内暂无任务数据</div>`;
+        return `<div class="mc-empty-state" style="padding: 26px 0;">所选时间范围内暂无任务数据</div>`;
       }
+      const mode = this.analyticsChartMode === "tokens" ? "tokens" : "jobs";
       const width = 760;
-      const height = 180;
-      const padL = 40;
+      const height = 190;
+      const padL = 48;
       const padR = 16;
       const padT = 16;
       const padB = 28;
       const innerW = width - padL - padR;
       const innerH = height - padT - padB;
-      const maxJobs = Math.max(1, ...pts.map(p => Number(p.jobs) || 0));
+      const maxVal = mode === "tokens"
+        ? Math.max(1, ...pts.map(p => Number(p.total_tokens) || 0))
+        : Math.max(1, ...pts.map(p => Number(p.jobs) || 0));
       const barW = Math.max(6, Math.min(36, Math.floor(innerW / pts.length) - 4));
       const step = innerW / pts.length;
+      const midY = padT + Math.round(innerH / 2);
       const bars = pts.map((p, idx) => {
+        const x = padL + idx * step + (step - barW) / 2;
+        const label = String(p.date || "").slice(5);
+        const xLabel = pts.length <= 16 || idx % Math.ceil(pts.length / 10) === 0
+          ? `<text x="${x + barW / 2}" y="${height - 8}" text-anchor="middle" font-size="10" fill="var(--text-muted)">${esc(label)}</text>`
+          : "";
+        if (mode === "tokens") {
+          const tok = Number(p.total_tokens) || 0;
+          const h = Math.round((tok / maxVal) * innerH);
+          const y = padT + innerH - h;
+          return `<g><title>${esc(p.date)}: Tokens ${formatNum(tok)}, 任务 ${Number(p.jobs) || 0}</title><rect x="${x}" y="${y}" width="${barW}" height="${h}" rx="3" fill="var(--info)" opacity="0.85"></rect>${xLabel}</g>`;
+        }
         const total = Number(p.jobs) || 0;
         const done = Number(p.done) || 0;
         const failed = Number(p.failed) || 0;
-        const x = padL + idx * step + (step - barW) / 2;
-        const hTotal = Math.round((total / maxJobs) * innerH);
-        const hDone = Math.round((done / maxJobs) * innerH);
-        const hFail = Math.round((failed / maxJobs) * innerH);
+        const hTotal = Math.round((total / maxVal) * innerH);
+        const hDone = Math.round((done / maxVal) * innerH);
+        const hFail = Math.round((failed / maxVal) * innerH);
         const yTotal = padT + innerH - hTotal;
-        const label = String(p.date || "").slice(5);
         return `
           <g>
             <title>${esc(p.date)}: 总计 ${total}, 成功 ${done}, 失败 ${failed}, Tokens ${formatNum(p.total_tokens)}</title>
-            <rect x="${x}" y="${yTotal}" width="${barW}" height="${hTotal}" rx="3" fill="var(--primary, #6366f1)" opacity="0.28"></rect>
-            ${hDone > 0 ? `<rect x="${x}" y="${padT + innerH - hDone}" width="${barW}" height="${hDone}" rx="2" fill="#10b981"></rect>` : ""}
-            ${hFail > 0 ? `<rect x="${x}" y="${padT + innerH - hDone - hFail}" width="${barW}" height="${hFail}" rx="2" fill="#ef4444"></rect>` : ""}
-            ${pts.length <= 16 || idx % Math.ceil(pts.length / 10) === 0 ? `<text x="${x + barW / 2}" y="${height - 8}" text-anchor="middle" font-size="10" fill="var(--text-muted, #94a3b8)">${esc(label)}</text>` : ""}
+            <rect x="${x}" y="${yTotal}" width="${barW}" height="${hTotal}" rx="3" fill="var(--primary)" opacity="0.32"></rect>
+            ${hDone > 0 ? `<rect x="${x}" y="${padT + innerH - hDone}" width="${barW}" height="${hDone}" rx="2" fill="var(--success)"></rect>` : ""}
+            ${hFail > 0 ? `<rect x="${x}" y="${padT + innerH - hDone - hFail}" width="${barW}" height="${hFail}" rx="2" fill="var(--danger)"></rect>` : ""}
+            ${xLabel}
           </g>
         `;
       }).join("");
+      const fmtAxis = v => mode === "tokens" ? formatNum(v) : String(Math.round(v));
       return `
-        <svg viewBox="0 0 ${width} ${height}" class="mc-analytics-svg" role="img" aria-label="每日任务与交付趋势图">
-          <line x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}" stroke="var(--border-color, #334155)" stroke-width="1"></line>
-          <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="var(--text-muted, #94a3b8)">${maxJobs}</text>
-          <text x="${padL - 6}" y="${padT + innerH}" text-anchor="end" font-size="10" fill="var(--text-muted, #94a3b8)">0</text>
+        <svg viewBox="0 0 ${width} ${height}" class="mc-analytics-svg" role="img" aria-label="每日趋势图">
+          <line x1="${padL}" y1="${padT}" x2="${width - padR}" y2="${padT}" stroke="var(--chart-grid)" stroke-dasharray="3 3"></line>
+          <line x1="${padL}" y1="${midY}" x2="${width - padR}" y2="${midY}" stroke="var(--chart-grid)" stroke-dasharray="3 3"></line>
+          <line x1="${padL}" y1="${padT + innerH}" x2="${width - padR}" y2="${padT + innerH}" stroke="var(--chart-axis)" stroke-width="1"></line>
+          <text x="${padL - 6}" y="${padT + 8}" text-anchor="end" font-size="10" fill="var(--text-muted)">${fmtAxis(maxVal)}</text>
+          <text x="${padL - 6}" y="${midY + 3}" text-anchor="end" font-size="10" fill="var(--text-dim)">${fmtAxis(maxVal / 2)}</text>
+          <text x="${padL - 6}" y="${padT + innerH}" text-anchor="end" font-size="10" fill="var(--text-muted)">0</text>
           ${bars}
         </svg>
       `;
@@ -718,31 +922,67 @@
       const data = this.analyticsData;
       if (!data) return;
       const sum = data.summary || {};
+      const totalJobs = Number(sum.total_jobs) || 0;
+      const manualJobs = Number(sum.manual_jobs) || 0;
+      const apJobs = Number(sum.autopilot_jobs) || 0;
+      const totalTokens = Number(sum.total_tokens) || 0;
+      const promptTokens = Number(sum.prompt_tokens) || 0;
+      const compTokens = Number(sum.completion_tokens) || 0;
+      const promptPct = totalTokens > 0 ? Math.round((promptTokens / totalTokens) * 100) : 0;
+      const successPct = Math.max(0, Math.min(100, Number(sum.success_rate) || 0));
+
       const grid = el("ma-analytics-summary-grid");
       if (grid) {
         grid.innerHTML = `
-          <div class="card card-body mc-kpi">
-            <div class="mc-kpi-label">总任务数</div>
-            <div class="mc-kpi-val">${sum.total_jobs || 0}</div>
-            <div class="mc-kpi-sub">手动 ${sum.manual_jobs || 0} · 巡检 ${sum.autopilot_jobs || 0}</div>
+          <div class="mc-kpi accent-primary">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">总任务数</span><span>📋</span></div>
+            <div class="mc-kpi-val">${totalJobs}</div>
+            <div class="mc-kpi-sub">${sum.total_runs || 0} 次运行 · 阻塞 ${sum.blocked_jobs || 0}</div>
           </div>
-          <div class="card card-body mc-kpi">
-            <div class="mc-kpi-label">终态成功率</div>
-            <div class="mc-kpi-val" style="color: #10b981;">${Number(sum.success_rate || 0).toFixed(1)}%</div>
-            <div class="mc-kpi-sub">交付 ${sum.done_jobs || 0} · 失败 ${sum.failed_jobs || 0} · 阻塞 ${sum.blocked_jobs || 0}</div>
+          <div class="mc-kpi accent-success">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">终态成功率</span><span>✅</span></div>
+            <div class="mc-kpi-val" style="color: var(--success);">${successPct.toFixed(1)}%</div>
+            <div class="mc-mini-bar"><div class="mc-mini-bar-seg" style="width:${successPct}%; background: var(--success);"></div></div>
+            <div class="mc-kpi-sub">交付 ${sum.done_jobs || 0} · 失败 ${sum.failed_jobs || 0}</div>
           </div>
-          <div class="card card-body mc-kpi">
-            <div class="mc-kpi-label">Token 总消耗</div>
-            <div class="mc-kpi-val" style="color: #6366f1;">${formatNum(sum.total_tokens || 0)}</div>
-            <div class="mc-kpi-sub">输入 ${formatNum(sum.prompt_tokens || 0)} · 输出 ${formatNum(sum.completion_tokens || 0)}</div>
+          <div class="mc-kpi accent-info">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">Token 总消耗</span><span>🧠</span></div>
+            <div class="mc-kpi-val" style="color: var(--info);">${formatNum(totalTokens)}</div>
+            <div class="mc-mini-bar" title="输入 ${promptPct}% / 输出 ${100 - promptPct}%">
+              <div class="mc-mini-bar-seg" style="width:${promptPct}%; background: var(--primary);"></div>
+              <div class="mc-mini-bar-seg" style="width:${totalTokens > 0 ? (100 - promptPct) : 0}%; background: var(--info);"></div>
+            </div>
+            <div class="mc-kpi-sub">输入 ${formatNum(promptTokens)} · 输出 ${formatNum(compTokens)}</div>
           </div>
-          <div class="card card-body mc-kpi">
-            <div class="mc-kpi-label">估算成本 (USD)</div>
-            <div class="mc-kpi-val" style="color: #f59e0b;">$${Number(sum.estimated_cost_usd || 0).toFixed(4)}</div>
-            <div class="mc-kpi-sub">${sum.total_runs || 0} 次运行 · 均耗时 ${formatDurationShort(sum.avg_job_duration_ms)}</div>
+          <div class="mc-kpi accent-warning">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">估算成本 (USD)</span><span>💰</span></div>
+            <div class="mc-kpi-val" style="color: var(--warning);">$${Number(sum.estimated_cost_usd || 0).toFixed(4)}</div>
+            <div class="mc-kpi-sub">基于默认单价估算</div>
+          </div>
+          <div class="mc-kpi accent-primary">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">平均 / P95 耗时</span><span>⏱️</span></div>
+            <div class="mc-kpi-val" style="font-size: 18px;">${formatDurationShort(sum.avg_job_duration_ms)}</div>
+            <div class="mc-kpi-sub">P95: ${formatDurationShort(sum.p95_job_duration_ms)} · Run 均 ${formatDurationShort(sum.avg_run_duration_ms)}</div>
           </div>
         `;
       }
+
+      const splitEl = el("ma-analytics-trigger-split");
+      if (splitEl) {
+        const manualPct = totalJobs > 0 ? Math.round((manualJobs / totalJobs) * 100) : 0;
+        const apPct = totalJobs > 0 ? 100 - manualPct : 0;
+        splitEl.innerHTML = `
+          <div class="mc-split-labels">
+            <span>来源分布：<strong>手动发起 ${manualJobs} (${manualPct}%)</strong></span>
+            <span><strong>自动巡检 ${apJobs} (${apPct}%)</strong></span>
+          </div>
+          <div class="mc-mini-bar" style="height: 7px;">
+            <div class="mc-mini-bar-seg" style="width: ${manualPct}%; background: var(--primary);"></div>
+            <div class="mc-mini-bar-seg" style="width: ${apPct}%; background: var(--info);"></div>
+          </div>
+        `;
+      }
+
       const noteEl = el("ma-analytics-pricing-note");
       if (noteEl && data.pricing_note) noteEl.textContent = data.pricing_note;
 
@@ -756,15 +996,25 @@
           tbody.innerHTML = `<tr><td colspan="5" class="ma-empty">暂无数据</td></tr>`;
           return;
         }
-        tbody.innerHTML = rows.map(r => `
-          <tr>
-            <td><strong>${esc(r.label || r.key)}</strong></td>
-            <td>${r.runs || 0} (失败 ${r.failed_runs || 0})</td>
-            <td>${formatNum(r.total_tokens || 0)}</td>
-            <td>${formatDurationShort(r.avg_duration_ms)}</td>
-            <td>$${Number(r.estimated_cost_usd || 0).toFixed(4)}</td>
-          </tr>
-        `).join("");
+        const maxTok = Math.max(1, ...rows.map(r => Number(r.total_tokens) || 0));
+        tbody.innerHTML = rows.map(r => {
+          const tok = Number(r.total_tokens) || 0;
+          const pct = Math.round((tok / maxTok) * 100);
+          return `
+            <tr>
+              <td><strong>${esc(r.label || r.key)}</strong></td>
+              <td>${r.runs || 0}${r.failed_runs ? ` <span style="color: var(--danger);">(${r.failed_runs} 败)</span>` : ""}</td>
+              <td>
+                <div class="mc-share-wrap">
+                  <div class="mc-share-bar"><div class="mc-share-fill" style="width:${pct}%;"></div></div>
+                  <span style="font-size: 11.5px;">${formatNum(tok)}</span>
+                </div>
+              </td>
+              <td>${formatDurationShort(r.avg_duration_ms)}</td>
+              <td>$${Number(r.estimated_cost_usd || 0).toFixed(4)}</td>
+            </tr>
+          `;
+        }).join("");
       };
       renderRows("ma-analytics-by-agent", data.by_agent);
       renderRows("ma-analytics-by-squad", data.by_squad);

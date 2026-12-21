@@ -7303,8 +7303,13 @@
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
         const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
-        const visLabel = agent.visibility === "private" ? " · 🔒 私有" : (agent.visibility === "restricted" ? " · 🔐 受限" : "");
-        row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "") + visLabel));
+        const assignCell = text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : ""));
+        if (agent.visibility === "private" || agent.visibility === "restricted") {
+          const visBadge = text("span", agent.visibility === "private" ? "🔒 私有" : `🔐 受限 (${Array.isArray(agent.allowed_users) ? agent.allowed_users.length : 0}人)`);
+          visBadge.className = `mc-vis-badge ${agent.visibility === "private" ? "is-private" : "is-restricted"}`;
+          assignCell.append(visBadge);
+        }
+        row.append(assignCell);
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
         if (canManageDiag) {
@@ -7349,6 +7354,7 @@
       if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
       if (el("ma-agent-visibility")) el("ma-agent-visibility").value = agent?.visibility || "workspace";
       if (el("ma-agent-allowed-users")) el("ma-agent-allowed-users").value = Array.isArray(agent?.allowed_users) ? agent.allowed_users.join(", ") : "";
+      if (typeof this.onVisibilitySelectChange === "function") this.onVisibilitySelectChange("ma-agent");
 
       // 判定内置模式下的三档模型模式
       const hasSpecificModel = Boolean(agent?.model_ids && agent.model_ids.length > 0 && agent.model_ids[0]);

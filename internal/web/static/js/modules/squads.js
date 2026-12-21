@@ -392,6 +392,18 @@
           ? (isFailed ? "🔄 重试独立任务" : "⚡ 补充指令并继续")
           : (isFailed ? "🔄 重试失败的小队任务" : "用补充说明恢复小队任务");
       }
+      const wbBqMount = el("ma-workbench-blocking-questions");
+      if (wbBqMount && typeof this.renderBlockingQuestionsCard === "function") {
+        const rootIssue = this.multiAgentJob?.issues?.[0];
+        if (isSquad && rootIssue?.status === "blocked") {
+          this.renderBlockingQuestionsCard(wbBqMount, this.multiAgentJob, rootIssue.result || null, {
+            onSubmitted: () => { if (this.multiAgentJob?.id) this.openSquadWorkbench(this.multiAgentJob.id); }
+          });
+        } else {
+          wbBqMount.innerHTML = "";
+          if (wbBqMount.style) wbBqMount.style.display = "none";
+        }
+      }
       const canvasGrid = el("ma-canvas-grid") || (typeof document.querySelector === "function" ? document.querySelector(".ma-canvas-grid") : null);
       if (canvasGrid?.classList?.toggle) {
         canvasGrid.classList.toggle("ma-canvas-master-detail", Boolean(isSquad));
@@ -987,6 +999,13 @@
             badge.textContent = "👥 通用协作";
           }
           header.append(badge);
+          if (squad.visibility === "private" || squad.visibility === "restricted") {
+            const visBadge = document.createElement("span");
+            const allowedCount = Array.isArray(squad.allowed_users) ? squad.allowed_users.length : 0;
+            visBadge.className = `mc-vis-badge ${squad.visibility === "private" ? "is-private" : "is-restricted"}`;
+            visBadge.textContent = squad.visibility === "private" ? "🔒 私有" : `🔐 受限 (${allowedCount}人)`;
+            header.append(visBadge);
+          }
           card.append(header);
 
           const desc = document.createElement("div");
@@ -1325,6 +1344,7 @@
       if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
       if (el("ma-squad-visibility")) el("ma-squad-visibility").value = squad?.visibility || "workspace";
       if (el("ma-squad-allowed-users")) el("ma-squad-allowed-users").value = Array.isArray(squad?.allowed_users) ? squad.allowed_users.join(", ") : "";
+      if (typeof this.onVisibilitySelectChange === "function") this.onVisibilitySelectChange("ma-squad");
       if (el("ma-squad-editor-message")) el("ma-squad-editor-message").textContent = "";
 
       const leader = el("ma-squad-leader");

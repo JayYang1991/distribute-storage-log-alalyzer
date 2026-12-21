@@ -283,6 +283,90 @@ async function run() {
   assert.strictEqual(createdSquad.visibility, "restricted");
   assert.strictEqual(JSON.stringify(createdSquad.allowed_users), JSON.stringify(["alice", "bob"]));
 
+  // 6. Autopilot KPI counts, search/filter, cron preview & template var chips
+  app.autopilots = [
+    { id: "ap-a", name: "Disk Health", enabled: true, target_kind: "squad", squad_id: "sq1", schedule_cron: "0 9 * * 1-5", timezone: "Asia/Shanghai", webhook_enabled: true, run_count: 10, failure_count: 2, last_status: "failed" },
+    { id: "ap-b", name: "Weekly Audit", enabled: false, target_kind: "solo", agent_id: "ag1", schedule_cron: "@weekly", timezone: "UTC", webhook_enabled: false, run_count: 3, failure_count: 0, last_status: "done" }
+  ];
+  app.setAutopilotFilter("all");
+  assert.strictEqual(getEl("ap-kpi-total").textContent, "2");
+  assert.strictEqual(getEl("ap-kpi-enabled").textContent, "1");
+  assert.strictEqual(getEl("ap-kpi-webhook").textContent, "1");
+  assert.strictEqual(getEl("ap-kpi-failed").textContent, "1");
+  app.setAutopilotFilter("failed");
+  assert.ok(getEl("ma-autopilots-list").innerHTML.includes("Disk Health"));
+  assert.ok(!getEl("ma-autopilots-list").innerHTML.includes("Weekly Audit"));
+  app.setAutopilotFilter("all");
+  getEl("ma-autopilots-search").value = "weekly";
+  app.renderAutopilots();
+  assert.ok(getEl("ma-autopilots-list").innerHTML.includes("Weekly Audit"));
+  assert.ok(!getEl("ma-autopilots-list").innerHTML.includes("Disk Health"));
+  getEl("ma-autopilots-search").value = "";
+
+  getEl("ap-cron").value = "0 9 * * 1-5";
+  getEl("ap-timezone").value = "Asia/Shanghai";
+  app.updateAutopilotCronPreview();
+  assert.ok(getEl("ap-cron-preview").textContent.includes("工作日"), "cron preview should describe weekdays");
+  getEl("ap-title-template").value = "[巡检]";
+  app.insertAutopilotTitleVar("{{date}}");
+  assert.strictEqual(getEl("ap-title-template").value, "[巡检] {{date}}");
+
+  // 7. Inbox attention pulse dot & live pill counts
+  app.updateInboxBadges(3, 2);
+  assert.strictEqual(getEl("inbox-top-pulse").style.display, "inline-block");
+  assert.strictEqual(getEl("ma-inbox-count-unread").textContent, "3");
+  assert.strictEqual(getEl("ma-inbox-count-attention").textContent, "2");
+  app.updateInboxBadges(1, 0);
+  assert.strictEqual(getEl("inbox-top-pulse").style.display, "none");
+
+  // 8. Analytics dual chart mode (jobs vs tokens), P95 KPI & share/split bars
+  app.analyticsData = {
+    range: "30d",
+    summary: { total_jobs: 4, manual_jobs: 1, autopilot_jobs: 3, done_jobs: 3, failed_jobs: 1, blocked_jobs: 0, success_rate: 75, total_tokens: 10000, prompt_tokens: 7000, completion_tokens: 3000, estimated_cost_usd: 0.066, total_runs: 5, avg_job_duration_ms: 8000, p95_job_duration_ms: 15000, avg_run_duration_ms: 3000 },
+    daily_series: [{ date: "2026-12-21", jobs: 4, done: 3, failed: 1, total_tokens: 10000 }],
+    by_agent: [{ key: "ag1", label: "Expert 1", runs: 5, failed_runs: 1, total_tokens: 10000, avg_duration_ms: 3000, estimated_cost_usd: 0.066 }],
+    by_squad: [],
+    by_runtime: []
+  };
+  app.renderUsageAnalytics();
+  assert.ok(getEl("ma-analytics-summary-grid").innerHTML.includes("P95: 15s"));
+  assert.ok(getEl("ma-analytics-trigger-split").innerHTML.includes("手动发起 1 (25%)"));
+  assert.ok(getEl("ma-analytics-by-agent").innerHTML.includes("mc-share-bar"));
+  app.setAnalyticsChartMode("tokens");
+  assert.ok(getEl("ma-analytics-trend-chart").innerHTML.includes("Tokens 10.0K"));
+  assert.ok(getEl("ma-analytics-chart-legend").innerHTML.includes("Token 消耗"));
+
+  // 9. Visibility progressive disclosure
+  getEl("ma-agent-visibility").value = "workspace";
+  app.onVisibilitySelectChange("ma-agent");
+  assert.strictEqual(getEl("ma-agent-allowed-users-row").style.display, "none");
+  assert.ok(getEl("ma-agent-visibility-hint").textContent.includes("所有已登录"));
+  getEl("ma-agent-visibility").value = "restricted";
+  app.onVisibilitySelectChange("ma-agent");
+  assert.strictEqual(getEl("ma-agent-allowed-users-row").style.display, "");
+  assert.ok(getEl("ma-agent-visibility-hint").textContent.includes("指定的用户名"));
+  getEl("ma-agent-visibility").value = "private";
+  app.onVisibilitySelectChange("ma-agent");
+  assert.strictEqual(getEl("ma-agent-allowed-users-row").style.display, "none");
+  assert.ok(getEl("ma-agent-visibility-hint").textContent.includes("仅创建者与管理员"));
+
+  // 10. Main workbench blocking questions mount
+  app.multiAgentJob = {
+    id: "job-wb-1",
+    kind: "squad",
+    issues: [{
+      id: "root-1",
+      status: "blocked",
+      result: { blocking_questions: [{ id: "Q1", prompt: "确认节点？", options: ["node-1", "node-2"], allow_custom: true }] }
+    }]
+  };
+  app.setMultiAgentWorkbenchMode(true);
+  assert.strictEqual(getEl("ma-workbench-blocking-questions").style.display, "block");
+  assert.ok(getEl("ma-workbench-blocking-questions").innerHTML.includes("确认节点？"));
+  app.multiAgentJob.issues[0].status = "in_progress";
+  app.setMultiAgentWorkbenchMode(true);
+  assert.strictEqual(getEl("ma-workbench-blocking-questions").style.display, "none");
+
   console.log("PASS: test_multica_hub.js");
 }
 
