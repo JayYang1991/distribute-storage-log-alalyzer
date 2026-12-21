@@ -494,3 +494,14 @@ API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查
 客户端的安装目录可执行文件是稳定启动器，不会覆盖正在运行的 Windows `.exe`。`agent-cli version` 显示该文件的构建版本；升级后的实际工作进程版本以 `agent-cli daemon status --config <配置路径>` 的 `version` 和 Manager 执行环境列表为准。系统服务定义、启动脚本及配置路径保持不变；工作进程和启动器 PID 可在状态中分别查看。不要手动删除正在使用的版本目录或回滚版本。
 
 健康检查覆盖进程启动、注册通信、配置兼容和已注册执行器可用性，不会调用付费模型，也无法自动判断模型回答的业务正确性。网络长时间不可用可能导致新版在观察期内保守回滚。受操作系统应用控制策略拦截的程序会被视为启动失败；应由系统管理员按既有软件发布策略处理，不应关闭或绕过安全策略。升级保留配置格式兼容性，未来涉及不可逆数据迁移的版本须另行设计迁移与回退流程。
+
+## 本地技能扫描与 Skill-as-Code 同步
+
+客户端注册心跳会自动只读扫描本机 `~/.claude/skills`、`~/.agents/skills`、`~/.opencode/skills`、`~/.gemini/skills`、`~/.cursor/skills`（仅上报元数据与内容 `sha256`，不上报正文），管理员可在 Web 界面发起按需拉取或 Re-sync 覆盖更新。命令行也提供以下子命令：
+
+- `agent-cli skill scan [--dir ROOT] [--json]`：扫描本地技能目录并打印 ID、名称、文件数及 SHA-256 摘要。
+- `agent-cli skill list [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：列出 Manager 共享技能库。
+- `agent-cli skill push --dir PATH [--config FILE] [--manager-url URL] [--api-token TOKEN] [--id ID] [--on-conflict skip|overwrite|rename]`：校验本地目录（拒绝符号链接与路径穿越，自动归一化 Windows 分隔符），打包上传至 Manager。
+- `agent-cli skill pull --id ID --out DIR [--config FILE] [--manager-url URL] [--api-token TOKEN]`：从 Manager 导出并安全解压指定共享技能包。
+
+鉴权 Token 支持通过 `--api-token` 参数或 `DIAGNOSIS_API_TOKEN` 环境变量传入。

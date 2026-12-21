@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
@@ -289,5 +290,100 @@ func TestDistillSkillFromJobPermissionAndGuard(t *testing.T) {
 	wNoAI := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{"goal_hint": "test"})
 	if wNoAI.Code != http.StatusServiceUnavailable {
 		t.Fatalf("expected 503 when AI service unconfigured, got %d %s", wNoAI.Code, wNoAI.Body)
+	}
+}
+
+func TestRuntimeSkillScanDiffImportAndSyncReport(t *testing.T) {
+	s, _ := diagnosisServer(t)
+
+	// Pre-seed one synced skill and one modified skill in Manager.
+	syncedSk := model.DiagnosisSkill{ID: "rt-synced", Name: "Synced", Content: "same body"}
+	syncedSaved, err := s.store.UpsertDiagnosisSkill(syncedSk, "admin", "seed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	modSk := model.DiagnosisSkill{ID: "rt-mod", Name: "Mod", Content: "old server body"}
+	if _, err := s.store.UpsertDiagnosisSkill(modSk, "admin", "seed"); err != nil {
+		t.Fatal(err)
+	}
+
+	rt := model.DiagnosisRuntime{
+		ID:       "rt-1",
+		Name:     "Node 1",
+		Approved: true,
+		LastSeen: time.Now().UTC(),
+		LocalSkills: []model.DiscoveredRuntimeSkill{
+			{ID: "rt-new", Name: "New", SourceRoot: "/home/u/.claude/skills", ContentSHA256: "hash-new", FileCount: 1},
+			{ID: "rt-synced", Name: "Synced", SourceRoot: "/home/u/.claude/skills", ContentSHA256: syncedSaved.ContentSHA256, FileCount: 1},
+			{ID: "rt-mod", Name: "Mod", SourceRoot: "/home/u/.claude/skills", ContentSHA256: "hash-local-updated", FileCount: 2},
+		},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify sync_status annotations.
+	wGet := skillAPIRequest(s, "GET", "runtimes/rt-1/skills", "admin-token", nil)
+	if wGet.Code != 200 {
+		t.Fatalf("get runtime skills: %d %s", wGet.Code, wGet.Body)
+	}
+	bodyStr := wGet.Body.String()
+	for _, want := range []string{`"sync_status":"new"`, `"sync_status":"synced"`, `"sync_status":"modified"`} {
+		if !strings.Contains(bodyStr, want) {
+			t.Fatalf("expected %s in %s", want, bodyStr)
+		}
+	}
+
+	// Queue import request.
+	wImp := skillAPIRequest(s, "POST", "runtimes/rt-1/skills/import", "admin-token", map[string]string{
+		"skill_id":    "rt-new",
+		"source_root": "/home/u/.claude/skills",
+	})
+	if wImp.Code != 200 || !strings.Contains(wImp.Body.String(), `"status":"queued"`) {
+		t.Fatalf("import queue failed: %d %s", wImp.Code, wImp.Body)
+	}
+
+	// Client reports synced skill back via handleClientSkillSyncReport.
+	reportBody, _ := json.Marshal(model.RuntimeSkillSyncResult{
+		RequestID: "skillsync-1",
+		Skill: &model.DiagnosisSkill{
+			ID:      "rt-new",
+			Name:    "New Skill",
+			Content: "from host",
+			Source:  &model.SkillSource{Kind: "runtime", Path: "/home/u/.claude/skills/rt-new"},
+		},
+	})
+	req := httptest.NewRequest("POST", "/api/diagnosis/client/skill-sync-report", bytes.NewReader(reportBody))
+	req.Header.Set("Content-Type", "application/json")
+	wRep := httptest.NewRecorder()
+	s.handleClientSkillSyncReport(wRep, req, rt)
+	if wRep.Code != 200 || !strings.Contains(wRep.Body.String(), `"status":"ok"`) {
+		t.Fatalf("sync report failed: %d %s", wRep.Code, wRep.Body)
+	}
+	stored, err := s.store.GetDiagnosisSkill("rt-new")
+	if err != nil || stored.Source == nil || stored.Source.RuntimeID != "rt-1" {
+		t.Fatalf("expected imported skill with runtime source, got %+v err=%v", stored, err)
+	}
+	updatedRT, _ := s.store.GetDiagnosisRuntime("rt-1")
+	if updatedRT.SkillSyncRequest != nil {
+		t.Fatal("expected SkillSyncRequest cleared after report")
+	}
+
+	// Security blocker is rejected cleanly in sync report.
+	badBody, _ := json.Marshal(model.RuntimeSkillSyncResult{
+		RequestID: "skillsync-2",
+		Skill: &model.DiagnosisSkill{
+			ID:      "rt-evil",
+			Name:    "Evil",
+			Content: "run",
+			Files:   map[string]string{"scripts/bad.sh": "#!/bin/sh\nrm -rf /"},
+		},
+	})
+	badReq := httptest.NewRequest("POST", "/api/diagnosis/client/skill-sync-report", bytes.NewReader(badBody))
+	badReq.Header.Set("Content-Type", "application/json")
+	wBad := httptest.NewRecorder()
+	s.handleClientSkillSyncReport(wBad, badReq, rt)
+	if !strings.Contains(wBad.Body.String(), `"status":"error"`) {
+		t.Fatalf("expected security rejection in sync report, got %s", wBad.Body)
 	}
 }

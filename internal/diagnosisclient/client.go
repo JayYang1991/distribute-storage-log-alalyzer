@@ -103,6 +103,7 @@ type Client struct {
 	TelemetryInterval      time.Duration
 	StallWarningAfter      time.Duration
 	RemoteConfigPolicy     string
+	LocalSkillRoots        []string
 	OnState                func(string)
 	Logger                 *log.Logger
 	ConfigPath             string
@@ -127,6 +128,7 @@ type Client struct {
 	storageRefreshRequested atomic.Bool
 	configUpdateRequested   atomic.Bool
 	isUpdatingConfig        atomic.Bool
+	isSyncingSkill          atomic.Bool
 }
 
 type completionValidationError struct{ detail string }
@@ -569,6 +571,9 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 	if c.OnUpgrade != nil {
 		payload["auto_upgrade"] = true
 	}
+	if localSkills := ScanLocalRuntimeSkills(c.LocalSkillRoots...); len(localSkills) > 0 {
+		payload["local_skills"] = localSkills
+	}
 	if c.UpgradeReport != nil {
 		payload["upgrade_report"] = c.UpgradeReport()
 	}
@@ -796,6 +801,14 @@ func (c *Client) Run(ctx context.Context) error {
 							defer c.isUpdatingConfig.Store(false)
 							c.processConfigUpdateRequest(ctx, req)
 						}(rt.ConfigUpdateRequest)
+					}
+				}
+				if rt.SkillSyncRequest != nil && rt.SkillSyncRequest.RequestID != "" {
+					if c.isSyncingSkill.CompareAndSwap(false, true) {
+						go func(req *model.RuntimeSkillSyncRequest) {
+							defer c.isSyncingSkill.Store(false)
+							c.processSkillSyncRequest(ctx, req)
+						}(rt.SkillSyncRequest)
 					}
 				}
 			}

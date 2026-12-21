@@ -64,6 +64,13 @@ Commands:
                                           Complete local scan with cached JSONL results
   read-log-context --input FILE --index-dir DIR --line N [--count 20]
                                           Reuse a physical-line index for bounded context
+  skill scan [--dir ROOT] [--json]        Scan local runtime skill directories (metadata only)
+  skill list [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]
+                                          List shared skills from Manager
+  skill push --dir PATH [--config FILE] [--manager-url URL] [--api-token TOKEN] [--id ID] [--on-conflict skip|overwrite|rename]
+                                          Validate, zip and upload a local skill directory
+  skill pull --id ID --out DIR [--config FILE] [--manager-url URL] [--api-token TOKEN]
+                                          Download and safely extract a shared skill zip
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -94,6 +101,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "analyze-log" {
 		return analyzeLog(ctx, args[1:], rawOut)
+	}
+	if command == "skill" {
+		return runSkillCommand(ctx, args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""

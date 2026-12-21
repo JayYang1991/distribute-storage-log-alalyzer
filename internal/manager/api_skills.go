@@ -1217,3 +1217,144 @@ func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Reques
 	s.RecordAuditLog(r, u, "diagnosis", "distill_skill", j.ID, "从诊断沉淀 Skill", result.Draft.ID, "success", "", 0)
 	process.finish(result, nil)
 }
+
+func (s *Server) handleRuntimeSkillsGet(w http.ResponseWriter, r *http.Request, runtimeID string) {
+	s.diagnosisMu.Lock()
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	s.diagnosisMu.Unlock()
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	existing, _ := s.store.ListDiagnosisSkills()
+	byID := make(map[string]model.DiagnosisSkill, len(existing))
+	for _, sk := range existing {
+		byID[sk.ID] = sk
+	}
+	type annotatedSkill struct {
+		model.DiscoveredRuntimeSkill
+		SyncStatus string `json:"sync_status"` // "new", "synced", "modified"
+	}
+	items := make([]annotatedSkill, 0, len(rt.LocalSkills))
+	for _, ls := range rt.LocalSkills {
+		st := "new"
+		if cur, ok := byID[ls.ID]; ok {
+			if cur.ContentSHA256 == ls.ContentSHA256 {
+				st = "synced"
+			} else {
+				st = "modified"
+			}
+		}
+		items = append(items, annotatedSkill{DiscoveredRuntimeSkill: ls, SyncStatus: st})
+	}
+	diagnosisJSON(w, 200, map[string]interface{}{
+		"runtime_id": rt.ID,
+		"skills":     items,
+		"sync_req":   rt.SkillSyncRequest,
+		"sync_res":   rt.SkillSyncResult,
+	})
+}
+
+func (s *Server) handleRuntimeSkillsImport(w http.ResponseWriter, r *http.Request, runtimeID string, u *model.User) {
+	var body struct {
+		SkillID    string `json:"skill_id"`
+		SourceRoot string `json:"source_root"`
+	}
+	if err := diagnosisDecode(w, r, &body); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	body.SkillID = strings.TrimSpace(body.SkillID)
+	body.SourceRoot = strings.TrimSpace(body.SourceRoot)
+	if !model.IsValidSkillID(body.SkillID) || body.SourceRoot == "" {
+		http.Error(w, "无效的 skill_id 或 source_root", http.StatusBadRequest)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	if !rt.LastSeen.IsZero() && time.Since(rt.LastSeen) > 90*time.Second {
+		http.Error(w, "运行环境离线，无法下发技能同步请求", http.StatusBadRequest)
+		return
+	}
+	req := model.RuntimeSkillSyncRequest{
+		RequestID:  diagnosis.ID("skillsync-"),
+		SkillID:    body.SkillID,
+		SourceRoot: body.SourceRoot,
+		CreatedAt:  time.Now().UTC(),
+	}
+	rt.SkillSyncRequest = &req
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	s.RecordAuditLog(r, u, "diagnosis", "runtime_skill_import", rt.ID, "Runtime 技能同步", body.SkillID, "success", "", 0)
+	diagnosisJSON(w, 200, map[string]interface{}{
+		"status":     "queued",
+		"request_id": req.RequestID,
+		"message":    fmt.Sprintf("已下发技能 %s 同步请求，等待客户端下次心跳回传", body.SkillID),
+	})
+}
+
+func (s *Server) handleClientSkillSyncReport(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	var report model.RuntimeSkillSyncResult
+	if err := diagnosisDecodeLimit(w, r, &report, maxSkillAPIRequestBytes); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	latest, err := s.store.GetDiagnosisRuntime(rt.ID)
+	if err != nil {
+		latest = rt
+	}
+	report.SyncedAt = time.Now().UTC()
+	if report.Error == "" && report.Skill != nil {
+		sk := *report.Skill
+		if err := model.ValidateSingleDiagnosisSkill(sk); err != nil {
+			report.Error = err.Error()
+			report.Skill = nil
+		} else {
+			cfg, _ := s.store.GetDiagnosisConfig()
+			check := diagnosis.CheckSkillSecurityAndSyntax(sk, boundAgentsForSkill(cfg, sk.ID))
+			if !check.Passed {
+				report.Error = "技能未通过静态安全检查"
+				report.Skill = nil
+			} else {
+				src := model.SkillSource{
+					Kind:      "runtime",
+					RuntimeID: latest.ID,
+					SHA256:    model.ComputeSkillSHA256(sk),
+					SyncedAt:  report.SyncedAt,
+				}
+				if sk.Source != nil {
+					src.Path = sk.Source.Path
+				}
+				sk.Source = &src
+				saved, saveErr := s.store.UpsertDiagnosisSkill(sk, "runtime:"+latest.ID, "从 Runtime 同步导入")
+				if saveErr != nil {
+					report.Error = saveErr.Error()
+					report.Skill = nil
+				} else {
+					report.Skill = saved
+				}
+			}
+		}
+	}
+	latest.SkillSyncRequest = nil
+	latest.SkillSyncResult = &report
+	latest.LastSeen = time.Now().UTC()
+	if err := s.store.SaveDiagnosisRuntime(latest); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	if report.Error != "" {
+		diagnosisJSON(w, 200, map[string]interface{}{"status": "error", "error": report.Error})
+		return
+	}
+	diagnosisJSON(w, 200, map[string]interface{}{"status": "ok", "skill": report.Skill})
+}

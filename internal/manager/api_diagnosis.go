@@ -110,9 +110,15 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			permission = model.PermRuntimeManage
 		}
 		storageGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "storage" && r.Method == http.MethodGet
+		skillsGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "skills" && r.Method == http.MethodGet
+		skillsImport := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "skills" && parts[3] == "import" && r.Method == http.MethodPost
 		executorGet := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "executors" && r.Method == http.MethodGet
 		upgradeLogsGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "upgrade-logs" && r.Method == http.MethodGet
-		readOnly := (len(parts) == 1 || storageGet || executorGet || upgradeLogsGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		readOnly := (len(parts) == 1 || storageGet || skillsGet || executorGet || upgradeLogsGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		if skillsImport && u.HasPermission(model.PermDiagnosisManage) {
+			s.handleDiagnosisAdmin(w, r, parts, u)
+			return
+		}
 		upgrade := parts[0] == "runtimes" && len(parts) > 1 && parts[1] == "upgrade"
 		if (!readOnly && !u.HasPermission(permission)) || (upgrade && u.Role != "admin") {
 			http.Error(w, "无此配置的变更权限", http.StatusForbidden)
@@ -558,6 +564,14 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 	}
 	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "storage" && r.Method == http.MethodGet {
 		s.handleRuntimeStorageGet(w, r, parts[1], u)
+		return
+	}
+	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "skills" && r.Method == http.MethodGet {
+		s.handleRuntimeSkillsGet(w, r, parts[1])
+		return
+	}
+	if len(parts) == 4 && parts[0] == "runtimes" && parts[2] == "skills" && parts[3] == "import" && r.Method == http.MethodPost {
+		s.handleRuntimeSkillsImport(w, r, parts[1], u)
 		return
 	}
 	if len(parts) == 3 && parts[0] == "runtimes" && parts[2] == "clean" && r.Method == http.MethodPost {
@@ -1275,6 +1289,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		Agents             []model.DiagnosisCapability    `json:"agents"`
 		HostCapability     *model.HostExecutionCapability `json:"host_capability,omitempty"`
 		Storage            *model.DiagnosisRuntimeStorage `json:"storage,omitempty"`
+		LocalSkills        []model.DiscoveredRuntimeSkill `json:"local_skills,omitempty"`
 	}
 	if parts[0] == "register" && r.Method == http.MethodPost {
 		if e := diagnosisDecode(w, r, &registration); e != nil {
@@ -1321,6 +1336,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			if registration.Storage != nil {
 				rt.Storage = registration.Storage
+			}
+			if len(registration.LocalSkills) <= 128 {
+				rt.LocalSkills = registration.LocalSkills
 			}
 			rt.LastSeen = time.Now().UTC()
 			err = s.store.SaveDiagnosisRuntime(rt)
@@ -1576,6 +1594,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	if parts[0] == "clean-report" && r.Method == http.MethodPost {
 		s.handleCleanReport(w, r, rt)
+		return
+	}
+	if parts[0] == "skill-sync-report" && r.Method == http.MethodPost {
+		s.handleClientSkillSyncReport(w, r, rt)
 		return
 	}
 	if parts[0] == "config-report" && r.Method == http.MethodPost {

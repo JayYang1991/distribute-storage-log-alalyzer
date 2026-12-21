@@ -13,4 +13,6 @@
 
 附属脚本仅生成文本，不会自动执行。模型审核不等同于脚本实际运行验证；助手不得声称未执行的脚本已测试。保存后的人为修改不属于本次模型审核结果。
 
-管理员接口：`GET /api/diagnosis/config/skill-design` 返回两位预置助手；`POST` 接收 `description`、`editing_id`（新建留空）和 `current`（`id/name/description/content/files`）。返回 `draft`、`review`、`rounds` 以及 `stop_reason`（`approved/max_rounds/timeout`）。
+管理员接口：`GET /api/diagnosis/config/skill-design` 返回两位预置助手；`POST` 接收 `description`、`editing_id`（新建留空）和 `current`（`id/name/description/content/files` 及可选元数据）。返回 `draft`、`review`、`rounds` 以及 `stop_reason`（`approved/max_rounds/timeout`）。
+
+创建专家与审核流程同时接入静态安全与语法体检（`CheckSkillSecurityAndSyntax`）：高危安全模式（如反弹 Shell、根目录删除、令牌外传）会作为阻断项打回；脚本语法错误、执行器兼容性冲突与未知 `requires_tools` 会作为提醒展示。此外，已完结的诊断、小队和独立任务可通过 `POST /api/diagnosis/jobs/{id}/distill-skill` 自动脱敏提取关键证据链与因果结论，复用本工作流沉淀新的共享 Skill 草稿。
