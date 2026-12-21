@@ -7303,7 +7303,8 @@
         if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
         if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
         const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
-        row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "")));
+        const visLabel = agent.visibility === "private" ? " · 🔒 私有" : (agent.visibility === "restricted" ? " · 🔐 受限" : "");
+        row.append(text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : "") + visLabel));
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
         if (canManageDiag) {
@@ -7346,6 +7347,8 @@
       if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
       if (el("ma-agent-runtime-group")) el("ma-agent-runtime-group").value = agent?.runtime_group || "";
       if (el("ma-agent-max-concurrent")) el("ma-agent-max-concurrent").value = agent?.max_concurrent_runs || 1;
+      if (el("ma-agent-visibility")) el("ma-agent-visibility").value = agent?.visibility || "workspace";
+      if (el("ma-agent-allowed-users")) el("ma-agent-allowed-users").value = Array.isArray(agent?.allowed_users) ? agent.allowed_users.join(", ") : "";
 
       // 判定内置模式下的三档模型模式
       const hasSpecificModel = Boolean(agent?.model_ids && agent.model_ids.length > 0 && agent.model_ids[0]);
@@ -8382,6 +8385,9 @@
         }
       }
       agent.skill_ids = Array.from(el("ma-agent-skills").selectedOptions).map(option => option.value);
+      agent.visibility = el("ma-agent-visibility")?.value || "workspace";
+      const allowedRaw = el("ma-agent-allowed-users")?.value || "";
+      agent.allowed_users = agent.visibility === "restricted" ? allowedRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
       agent.executor_id = executorId;
       if (agent.executor === "remote") {
         const groupVal = el("ma-agent-runtime-group")?.value?.trim() || "";

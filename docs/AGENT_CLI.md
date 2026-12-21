@@ -504,4 +504,11 @@ API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查
 - `agent-cli skill push --dir PATH [--config FILE] [--manager-url URL] [--api-token TOKEN] [--id ID] [--on-conflict skip|overwrite|rename]`：校验本地目录（拒绝符号链接与路径穿越，自动归一化 Windows 分隔符），打包上传至 Manager。
 - `agent-cli skill pull --id ID --out DIR [--config FILE] [--manager-url URL] [--api-token TOKEN]`：从 Manager 导出并安全解压指定共享技能包。
 
+### 自动化巡检命令 (`autopilot`)
+
+- `agent-cli autopilot list [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：列出当前账号可管理的自动化巡检任务及状态。
+- `agent-cli autopilot get --id ID [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：查看单条自动化巡检的脱敏配置详情。
+- `agent-cli autopilot trigger --id ID [--payload TEXT] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：手动触发一次巡检执行，可选传入上下文载荷文本。
+- `agent-cli autopilot runs --id ID [--limit 20] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：查看指定巡检任务的最近触发历史与关联任务 ID。
+
 鉴权 Token 支持通过 `--api-token` 参数或 `DIAGNOSIS_API_TOKEN` 环境变量传入。

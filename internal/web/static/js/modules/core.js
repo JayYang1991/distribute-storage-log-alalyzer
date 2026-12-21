@@ -1438,8 +1438,10 @@ const app = {
     // 2. 顶部运维状态指示器：普通用户视图下隐藏
     const alarmIndicator = document.getElementById("alarm-top-indicator");
     const haIndicator = document.getElementById("ha-top-indicator");
+    const inboxIndicator = document.getElementById("inbox-top-indicator");
     if (alarmIndicator) alarmIndicator.style.display = isAdmin ? "flex" : "none";
     if (haIndicator) haIndicator.style.display = isAdmin ? "flex" : "none";
+    if (inboxIndicator) inboxIndicator.style.display = (this.currentUser && this.currentUser.role !== "guest") ? "flex" : "none";
 
     // 3. 规则管理页面内的按钮细分权限控制
     const adminRuleActions = document.getElementById("admin-rule-actions");
@@ -1567,6 +1569,7 @@ const app = {
     // 切换到对应 tab 触发加载
     if (tabName === "dashboard") {
       this.loadNodes(); this.loadArchives(); this.fetchAlarmSummary();
+      if (typeof this.loadInboxSummary === "function") this.loadInboxSummary();
     } else if (tabName === "search") {
       this.populateSearchArchiveSelect();
     } else if (tabName === "diff") {
@@ -1627,6 +1630,7 @@ const app = {
         this.loadNoiseRules(),
         this.fetchHAStatus(),
         this.fetchAlarmSummary(),
+        typeof this.loadInboxSummary === "function" ? this.loadInboxSummary() : Promise.resolve(),
         this.loadUsers(),
       ]);
       if (this.activeTab === "alarms") {
@@ -1651,6 +1655,7 @@ const app = {
         this.loadArchives(true),
         this.fetchHAStatus(),
         this.fetchAlarmSummary(),
+        typeof this.loadInboxSummary === "function" ? this.loadInboxSummary() : Promise.resolve(),
       ]);
       if (this.activeTab === "alarms") {
         await this.fetchAlarms();

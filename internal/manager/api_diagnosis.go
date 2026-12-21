@@ -76,6 +76,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleLogAnalysisDownload(w, r)
 		return
 	}
+	if parts[0] == "autopilot-webhooks" {
+		s.handleAutopilotWebhook(w, r, parts[1:])
+		return
+	}
 	u, err := s.authenticateStrictHeader(r)
 	if err != nil {
 		http.Error(w, "需要有效登录凭据", http.StatusUnauthorized)
@@ -102,6 +106,18 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	}
 	if parts[0] == "squad-tasks" {
 		s.handleSquadTasks(w, r, parts, u)
+		return
+	}
+	if parts[0] == "autopilots" {
+		s.handleAutopilots(w, r, parts, u)
+		return
+	}
+	if parts[0] == "inbox" {
+		s.handleInbox(w, r, parts, u)
+		return
+	}
+	if parts[0] == "analytics" {
+		s.handleAnalytics(w, r, u)
 		return
 	}
 	if parts[0] == "config" || parts[0] == "runtimes" {
@@ -433,6 +449,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			diagnosisError(w, err)
 			return
 		}
+		if updated, e := s.store.GetDiagnosis(j.ID); e == nil {
+			s.syncAutopilotRunForJob(updated)
+		}
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -457,6 +476,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		if err != nil {
 			diagnosisError(w, err)
 			return
+		}
+		if updated, e := s.store.GetDiagnosis(j.ID); e == nil && updated.Kind == "squad" {
+			s.notifyMentionsInDiscussion(updated, u.Username, req.IssueID, req.Content)
 		}
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
@@ -606,6 +628,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 				diagnosisError(w, err)
 				return
 			}
+			cfg = diagnosis.FilterDiagnosisConfigForUser(cfg, u)
 			diagnosisJSON(w, 200, cfg)
 			return
 		}
@@ -621,6 +644,16 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		if err := diagnosis.ValidateConfig(cfg); err != nil {
 			diagnosisError(w, err)
 			return
+		}
+		for i := range cfg.Agents {
+			if v, _ := diagnosis.NormalizeVisibility(cfg.Agents[i].Visibility); v != "workspace" && strings.TrimSpace(cfg.Agents[i].Owner) == "" {
+				cfg.Agents[i].Owner = u.Username
+			}
+		}
+		for i := range cfg.Squads {
+			if v, _ := diagnosis.NormalizeVisibility(cfg.Squads[i].Visibility); v != "workspace" && strings.TrimSpace(cfg.Squads[i].Owner) == "" {
+				cfg.Squads[i].Owner = u.Username
+			}
 		}
 		s.diagnosisMu.Lock()
 		defer s.diagnosisMu.Unlock()
@@ -1801,7 +1834,18 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		diagnosisJSON(w, 200, out)
 		return
 	}
+	var prevRootStatus string
+	var completedIssueID string
 	err = s.updateDiagnosisWithProblems(body.JobID, func(j *model.DiagnosisJob) error {
+		if len(j.Issues) > 0 {
+			prevRootStatus = j.Issues[0].Status
+		}
+		for _, run := range j.Runs {
+			if run.ID == body.RunID {
+				completedIssueID = run.IssueID
+				break
+			}
+		}
 		switch parts[0] {
 		case "heartbeat":
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.LogChunk, body.Revision, time.Now())
@@ -1907,6 +1951,11 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	if parts[0] == "complete" || parts[0] == "fail" {
 		if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil {
 			s.recordJobRunSkillsOutcome(updatedJob, body.RunID, parts[0] == "complete")
+			var compIssue *model.DiagnosisIssue
+			if completedIssueID != "" {
+				compIssue = diagnosis.Issue(updatedJob, completedIssueID)
+			}
+			s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, compIssue)
 		}
 	}
 	terminal := false

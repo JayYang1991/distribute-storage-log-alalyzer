@@ -33,6 +33,9 @@ type AgentSquad struct {
 	SkillIDs      []string               `json:"skill_ids,omitempty"`
 	WorkflowType  string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
 	DiagnosticCfg *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
+	Visibility    string                 `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
+	AllowedUsers  []string               `json:"allowed_users,omitempty"`
+	Owner         string                 `json:"owner,omitempty"`
 }
 
 func (s *AgentSquad) EffectiveWorkflowType() string {

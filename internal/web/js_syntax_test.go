@@ -1016,3 +1016,17 @@ func TestJavaScript_SearchAndViewerLoadingRecovery(t *testing.T) {
 	}
 	t.Logf("✔ 检索加载更多与文件查看器加载恢复回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_MulticaHubBehavior 看护 Autopilots、Inbox、阻塞澄清问答、用量分析与可见性配置前端行为
+func TestJavaScript_MulticaHubBehavior(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_multica_hub.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Multica Hub 前端行为回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Multica Hub 前端行为回归测试 100%% 通过:\n%s", string(output))
+}

@@ -1236,28 +1236,44 @@
     },
 
     switchSquadTasksSubview(view = "tasks") {
-      const target = view === "squads" ? "squads" : "tasks";
+      const allowed = ["tasks", "squads", "autopilots", "inbox", "analytics"];
+      const target = allowed.includes(view) ? view : "tasks";
       this.squadTasksSubview = target;
-      const tasksPane = el("ma-squad-subview-tasks");
-      const squadsPane = el("ma-squad-subview-squads");
-      if (tasksPane) tasksPane.style.display = target === "tasks" ? "" : "none";
-      if (squadsPane) squadsPane.style.display = target === "squads" ? "" : "none";
-      const btnTasks = el("btn-squad-subview-tasks");
-      const btnSquads = el("btn-squad-subview-squads");
-      if (btnTasks?.classList?.toggle) {
-        btnTasks.classList.toggle("active", target === "tasks");
-        if (typeof btnTasks.setAttribute === "function") btnTasks.setAttribute("aria-selected", target === "tasks" ? "true" : "false");
-      }
-      if (btnSquads?.classList?.toggle) {
-        btnSquads.classList.toggle("active", target === "squads");
-        if (typeof btnSquads.setAttribute === "function") btnSquads.setAttribute("aria-selected", target === "squads" ? "true" : "false");
-      }
+      const paneMap = {
+        tasks: "ma-squad-subview-tasks",
+        squads: "ma-squad-subview-squads",
+        autopilots: "ma-squad-subview-autopilots",
+        inbox: "ma-squad-subview-inbox",
+        analytics: "ma-squad-subview-analytics"
+      };
+      const btnMap = {
+        tasks: "btn-squad-subview-tasks",
+        squads: "btn-squad-subview-squads",
+        autopilots: "btn-squad-subview-autopilots",
+        inbox: "btn-squad-subview-inbox",
+        analytics: "btn-squad-subview-analytics"
+      };
+      allowed.forEach(key => {
+        const pane = el(paneMap[key]);
+        if (pane) pane.style.display = key === target ? "" : "none";
+        const btn = el(btnMap[key]);
+        if (btn?.classList?.toggle) {
+          btn.classList.toggle("active", key === target);
+          if (typeof btn.setAttribute === "function") btn.setAttribute("aria-selected", key === target ? "true" : "false");
+        }
+      });
       const kpiSquads = el("ma-kpi-card-squads");
       if (kpiSquads?.classList?.toggle) {
         kpiSquads.classList.toggle("active", target === "squads");
       }
       if (target === "squads" && typeof this.renderAgentSquads === "function") {
         this.renderAgentSquads();
+      } else if (target === "autopilots" && typeof this.loadAutopilots === "function") {
+        this.loadAutopilots();
+      } else if (target === "inbox" && typeof this.loadInbox === "function") {
+        this.loadInbox();
+      } else if (target === "analytics" && typeof this.loadUsageAnalytics === "function") {
+        this.loadUsageAnalytics();
       }
     },
 
@@ -1307,6 +1323,8 @@
       if (el("ma-squad-description")) el("ma-squad-description").value = squad?.description || "";
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
+      if (el("ma-squad-visibility")) el("ma-squad-visibility").value = squad?.visibility || "workspace";
+      if (el("ma-squad-allowed-users")) el("ma-squad-allowed-users").value = Array.isArray(squad?.allowed_users) ? squad.allowed_users.join(", ") : "";
       if (el("ma-squad-editor-message")) el("ma-squad-editor-message").textContent = "";
 
       const leader = el("ma-squad-leader");
@@ -1471,7 +1489,10 @@
       if (!ids.includes(leader)) ids.push(leader);
       const squadSkillSelect = el("ma-squad-skills");
       const squadSkillIDs = squadSkillSelect ? Array.from(squadSkillSelect.selectedOptions || []).map(o => o.value) : [];
-      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader, skill_ids: squadSkillIDs };
+      const squadVisibility = el("ma-squad-visibility")?.value || "workspace";
+      const squadAllowedRaw = el("ma-squad-allowed-users")?.value || "";
+      const squadAllowedUsers = squadAllowedRaw.split(",").map(s => s.trim()).filter(Boolean);
+      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader, skill_ids: squadSkillIDs, visibility: squadVisibility, allowed_users: squadVisibility === "restricted" ? squadAllowedUsers : [] };
       cfg.squads ||= []; const index = cfg.squads.findIndex(item => item.id === squad.id);
       if (index >= 0) cfg.squads[index] = squad; else cfg.squads.push(squad);
       this.squadEditingID = squad.id;
@@ -1899,6 +1920,13 @@
         titleLink.textContent = job.title || job.symptom || job.id;
         titleLink.onclick = () => this.openSquadWorkbench(job.id, this.isSoloJob(job) ? "console" : (job.status === "done" ? "report" : "board"));
         tdTitle.append(titleLink);
+        if (job.autopilot_id) {
+          const apBadge = text("span", "⏱️ 巡检");
+          apBadge.className = "mc-pill mc-pill-cron";
+          apBadge.style.marginLeft = "6px";
+          apBadge.title = `由自动化巡检触发 (${job.trigger_source || "autopilot"})`;
+          tdTitle.append(apBadge);
+        }
 
         const metaRow = document.createElement("div");
         metaRow.style.display = "flex";
@@ -2252,6 +2280,17 @@
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       if (el("ma-squad-task-escalate")) el("ma-squad-task-escalate").hidden = !(isSolo && this.canManageSquadTask(job));
       el("ma-squad-resume").hidden = isSolo || !["failed", "blocked"].includes(root.status);
+      const bqMount = el("ma-squad-blocking-questions");
+      if (bqMount && typeof this.renderBlockingQuestionsCard === "function") {
+        if (root.status === "blocked") {
+          this.renderBlockingQuestionsCard(bqMount, job, root.result || null, {
+            onSubmitted: () => { if (typeof this.loadSquadTasks === "function") this.loadSquadTasks(); }
+          });
+        } else {
+          bqMount.innerHTML = "";
+          if (bqMount.style) bqMount.style.display = "none";
+        }
+      }
 
       const soloChatPanel = el("ma-solo-chat-panel");
       const resultBox = el("ma-squad-task-result-box");

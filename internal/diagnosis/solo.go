@@ -720,6 +720,8 @@ func CompleteSolo(j *model.DiagnosisJob, runID, runtime string, f model.Diagnosi
 	turn := findSoloTurnByIssue(j, i.ID)
 
 	if f.WorkflowAction == "blocked" {
+		f.BlockingQuestions = SanitizeBlockingQuestions(f.BlockingQuestions)
+		i.Result = &f
 		i.Status = "failed"
 		i.Phase = "expert_blocked"
 		i.Error = f.Summary
@@ -734,6 +736,7 @@ func CompleteSolo(j *model.DiagnosisJob, runID, runtime string, f model.Diagnosi
 		j.Issues[0].Status = "blocked"
 		j.Issues[0].Phase = "human_input_required"
 		j.Issues[0].Error = f.Summary
+		j.Issues[0].Result = &f
 		Event(j, i.ID, "solo.blocked", "独立专家判定任务受阻，等待人工补充: "+f.Summary)
 		return nil
 	}

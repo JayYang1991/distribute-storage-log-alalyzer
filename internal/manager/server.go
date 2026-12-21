@@ -312,6 +312,7 @@ func (s *Server) Start(ctx context.Context) error {
 	model.SafeGo("SessionCleanup", func() { s.startSessionCleanup(ctx) })
 
 	model.SafeGo("DiagnosisScheduler", func() { s.startDiagnosisScheduler(ctx) })
+	model.SafeGo("AutopilotScheduler", func() { s.startAutopilotScheduler(ctx) })
 
 	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
 	ln, err := net.Listen("tcp", addr)

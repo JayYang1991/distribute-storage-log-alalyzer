@@ -54,6 +54,12 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		if a.Executor == "remote" && len(a.RuntimeIDs) == 0 && strings.TrimSpace(a.RuntimeGroup) == "" {
 			return errors.New("remote expert requires approved runtime IDs or runtime group")
 		}
+		if _, err := NormalizeVisibility(a.Visibility); err != nil {
+			return fmt.Errorf("expert %s: %w", a.ID, err)
+		}
+		if len(a.AllowedUsers) > 128 {
+			return fmt.Errorf("expert %s allowed_users exceeds 128 entries", a.ID)
+		}
 		agents[a.ID] = true
 	}
 	if err := ValidateSquads(cfg); err != nil {

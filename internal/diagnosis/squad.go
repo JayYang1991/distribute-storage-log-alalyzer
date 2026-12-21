@@ -50,6 +50,12 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 				return fmt.Errorf("小队 %s 的时钟偏差容忍度必须在 0..300 秒之间", s.ID)
 			}
 		}
+		if _, err := NormalizeVisibility(s.Visibility); err != nil {
+			return fmt.Errorf("小队 %s: %w", s.ID, err)
+		}
+		if len(s.AllowedUsers) > 128 {
+			return fmt.Errorf("小队 %s allowed_users 不能超过 128 人", s.ID)
+		}
 	}
 	return nil
 }
@@ -452,7 +458,7 @@ const squadLeaderExecutorInstructions = `【小队工作流定位与执行真实
 依据 task.kind、task.issue、task.squad 以及你的专家角色展开工作。小队的 leader_agent_id 优先接收原始任务，并全权控制分派与阶段流转。小队编排指令仅适用于队长。小队成员身份不额外授予文件系统、网络、凭证或部署权限；仅能使用已配置运行时的权限与工具。
 
 证据与执行真实性：report 必须区分“建议步骤”“文档结构检查”“模拟推演”“实际执行”。编写发布清单仅能验证文档内容，不能据此声称备份已生成、哈希或 checksum 已匹配、回滚已演练、磁盘或服务已检查。没有真实工具回执的环境操作必须明确写“未执行，仅列为建议步骤”，即使任务名称含“模拟”“合成”也不能编造模拟执行结果。队长最终汇总必须删除或纠正成员报告中没有回执支持的执行声明，不能直接照抄。工具回执只证明工具确实返回了该内容，不证明推论正确。
-task.squad.pending_operations 大于零表示存在执行结果不确定的操作，必须请求管理员核验（workflow_action="blocked", blocking_reason="authorization", blocking_resource="具体未决操作"），不得通过重新分派绕过核验。真实阻塞请如实提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource。
+task.squad.pending_operations 大于零表示存在执行结果不确定的操作，必须请求管理员核验（workflow_action="blocked", blocking_reason="authorization", blocking_resource="具体未决操作"），不得通过重新分派绕过核验。真实阻塞请如实提供 blocking_reason（clarification|authorization|missing_input|tool_unavailable|report_read_failed）和 blocking_resource，并可按需附带结构化澄清问题 blocking_questions: [{"id":"Q1","prompt":"问题","options":["选项A","选项B"],"allow_custom":true,"multi_select":false}]。
 
 【小队自动化验收契约 / AUTOMATIC ACCEPTANCE CONTRACT】
 当 task.squad.acceptance 存在且 criteria 验收标准为空时，队长的【首轮执行】必须且仅能依据原始目标、输入与交付要求，制定 1..12 条具体、可观察的验收标准。
@@ -896,14 +902,19 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 			j.Issues[0].Result = &f
 			Event(j, j.Issues[0].ID, "squad.delivered", f.Summary)
 		case "blocked":
+			f.BlockingQuestions = SanitizeBlockingQuestions(f.BlockingQuestions)
+			i.Result = &f
 			j.Issues[0].Status = "blocked"
 			j.Issues[0].Phase = "human_input_required"
 			j.Issues[0].Error = f.Summary
+			j.Issues[0].Result = &f
 			suspendActiveMemberRunsOnRootBlocked(j, id, now)
 			resetPassedAcceptanceForReopenedSquad(j)
 			Event(j, id, "squad.blocked", "队长判定任务受阻，等待人工介入: "+f.Summary)
 		}
 	} else if f.WorkflowAction == "blocked" {
+		f.BlockingQuestions = SanitizeBlockingQuestions(f.BlockingQuestions)
+		i.Result = &f
 		i.Status = "failed"
 		i.Phase = "member_blocked"
 		i.Error = f.Summary

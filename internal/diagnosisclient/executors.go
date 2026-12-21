@@ -237,6 +237,103 @@ func (w *streamWriter) String() string {
 	return w.buf.String()
 }
 
+// ringBufferWriter is a thread-safe fixed-capacity tail ring buffer so crash
+// diagnostics always retain the most recent stderr output even after noisy logs.
+type ringBufferWriter struct {
+	mu   sync.Mutex
+	buf  []byte
+	cap  int
+	pos  int
+	full bool
+}
+
+func newRingBufferWriter(capacity int) *ringBufferWriter {
+	if capacity <= 0 {
+		capacity = 64 << 10
+	}
+	return &ringBufferWriter{cap: capacity}
+}
+
+func (r *ringBufferWriter) Write(p []byte) (int, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	n := len(p)
+	if n == 0 {
+		return 0, nil
+	}
+	if r.buf == nil {
+		r.buf = make([]byte, r.cap)
+	}
+	if n >= r.cap {
+		copy(r.buf, p[n-r.cap:])
+		r.pos = 0
+		r.full = true
+		return n, nil
+	}
+	end := r.pos + n
+	if end <= r.cap {
+		copy(r.buf[r.pos:], p)
+		r.pos = end % r.cap
+		if end == r.cap {
+			r.full = true
+		}
+	} else {
+		first := r.cap - r.pos
+		copy(r.buf[r.pos:], p[:first])
+		copy(r.buf[0:], p[first:])
+		r.pos = n - first
+		r.full = true
+	}
+	return n, nil
+}
+
+func (r *ringBufferWriter) Bytes() []byte {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.buf) == 0 || (!r.full && r.pos == 0) {
+		return nil
+	}
+	if !r.full {
+		out := make([]byte, r.pos)
+		copy(out, r.buf[:r.pos])
+		return out
+	}
+	out := make([]byte, r.cap)
+	copy(out, r.buf[r.pos:])
+	copy(out[r.cap-r.pos:], r.buf[:r.pos])
+	return out
+}
+
+func buildCodexArgs(e Executor, session *nativeSession) []string {
+	args := []string{"exec", "--skip-git-repo-check", "--json"}
+	hasMemoriesFlag := false
+	for _, a := range e.Args {
+		if strings.Contains(a, "features.memories") {
+			hasMemoriesFlag = true
+			break
+		}
+	}
+	// Disable workstation-level Codex persistent memory by default so unrelated
+	// tasks never bleed state across isolated execution runs.
+	if !hasMemoriesFlag {
+		args = append(args, "-c", "features.memories=false")
+	}
+	if session == nil {
+		args = append(args, "--ephemeral")
+	}
+	if e.Model.Model != "" {
+		args = append(args, "--model", e.Model.Model)
+	}
+	if session != nil && session.ID != "" {
+		args = append(args, "resume", session.ID)
+	}
+	if len(e.Args) > 0 {
+		args = append(args, e.Args...)
+	}
+	args = append(args, "-")
+	return args
+}
+
 func executorEnvironment(secrets ...string) []string {
 	env := []string{}
 	for _, entry := range os.Environ() {
@@ -467,20 +564,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			}
 		}
 	case "codex":
-		args = []string{"exec", "--skip-git-repo-check", "--json"}
-		if session == nil {
-			args = append(args, "--ephemeral")
-		}
-		if e.Model.Model != "" {
-			args = append(args, "--model", e.Model.Model)
-		}
-		if session != nil && session.ID != "" {
-			args = append(args, "resume", session.ID)
-		}
-		if len(e.Args) > 0 {
-			args = append(args, e.Args...)
-		}
-		args = append(args, "-")
+		args = buildCodexArgs(e, session)
 		input = system + "\n\nTask:\n" + prompt
 	case "claude":
 		if e.DisableLiveTrace {
@@ -691,10 +775,11 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 
 	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter, tap: tap, lastActivity: &lastActivity}
 	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter, lastActivity: &lastActivity}
+	stderrTail := newRingBufferWriter(64 << 10)
 	cmd.Stdout = stdoutWriter
-	cmd.Stderr = stderrWriter
+	cmd.Stderr = io.MultiWriter(stderrWriter, stderrTail)
 	if e.Kind == "opencode" {
-		cmd.Stderr = &providerErrorWriter{target: stderrWriter, cancel: stopExecutable}
+		cmd.Stderr = &providerErrorWriter{target: io.MultiWriter(stderrWriter, stderrTail), cancel: stopExecutable}
 	}
 
 	cmdLine := path
@@ -831,7 +916,10 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			}
 			return "", fmt.Errorf("agent executable %q was interrupted/cancelled (%v)", command, ctx.Err())
 		}
-		errOutput := strings.TrimSpace(sanitizeTerminalText(stderrWriter.Bytes()))
+		errOutput := strings.TrimSpace(sanitizeTerminalText(stderrTail.Bytes()))
+		if errOutput == "" {
+			errOutput = strings.TrimSpace(sanitizeTerminalText(stderrWriter.Bytes()))
+		}
 		if errOutput == "" {
 			errOutput = strings.TrimSpace(sanitizeTerminalText(stdoutWriter.Bytes()))
 		}

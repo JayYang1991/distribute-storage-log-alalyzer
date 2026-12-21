@@ -145,6 +145,11 @@
           </div>
         </div>
         <div class="top-actions">
+          <div id="inbox-top-indicator" onclick="app.openInboxFromTopBar()" style="cursor: pointer; display: none; align-items: center; gap: 6px; font-size: 13px; margin-right: 8px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);" title="打开 AI 任务收件箱（阻塞确认、交付与 @提及）">
+            <span>📥</span>
+            <span>收件箱</span>
+            <span class="badge badge-danger" id="inbox-top-badge" style="display: none; font-size: 11px; padding: 1px 6px;">0</span>
+          </div>
           <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
             <span>🚨</span>
             <span id="alarm-top-text">告警: 正常</span>
@@ -1761,6 +1766,17 @@
                   <span>👥 小队编排</span>
                   <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
                 </button>
+                <button type="button" id="btn-squad-subview-autopilots" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('autopilots')">
+                  <span>⏱️ 自动化巡检</span>
+                  <span id="ma-autopilot-count-badge" class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 11px;">0 条巡检</span>
+                </button>
+                <button type="button" id="btn-squad-subview-inbox" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('inbox')">
+                  <span>📥 收件箱</span>
+                  <span id="ma-inbox-unread-badge" class="badge" style="font-size: 11px;">0 未读</span>
+                </button>
+                <button type="button" id="btn-squad-subview-analytics" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('analytics')">
+                  <span>📈 用量与分析</span>
+                </button>
               </div>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
@@ -2003,7 +2019,7 @@
               </section>
 
               <div id="ma-squad-task-stages"></div>
-              <div id="ma-squad-resume" hidden><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
+              <div id="ma-squad-resume" hidden><div id="ma-squad-blocking-questions" style="display: none; margin-bottom: 10px;"></div><label class="ma-field">人工补充说明 (选填)<textarea id="ma-squad-resume-guidance" class="form-control" rows="3" maxlength="16000" placeholder="可输入指导建议或修复说明，留空则默认快速重试"></textarea></label><button class="btn btn-primary btn-sm" onclick="app.resumeSquadTask()">交给队长继续处理</button></div>
             </div></div>
             </div>
 
@@ -2022,6 +2038,118 @@
                 </div>
                 <div class="card-body" style="padding: 14px;">
                   <div id="ma-squad-list" class="ma-squad-card-grid"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子视图 C：自动化巡检 (Autopilots: Cron / Webhook) -->
+            <div id="ma-squad-subview-autopilots" style="display: none;">
+              <div class="card" style="margin-bottom: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 class="card-title" style="margin: 0;">⏱️ 自动化巡检与事件触发 (Autopilots)</h4>
+                    <span style="font-size: 11.5px; color: var(--text-muted);">支持 5 字段 Cron 定时调度与 HMAC 签名 Webhook 触发，自动拉起小队或独立专家任务</span>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadAutopilots()">🔄 刷新</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.openAutopilotModal('')">＋ 新建自动化巡检</button>
+                  </div>
+                </div>
+                <div class="card-body" style="padding: 14px;">
+                  <div id="ma-autopilots-list" class="mc-autopilot-list"></div>
+                  <div id="ma-autopilots-empty" class="ma-empty" style="display: none; padding: 32px 20px; text-align: center;">
+                    <div style="font-size: 28px; margin-bottom: 8px;">⏱️</div>
+                    <p style="font-weight: 600; margin-bottom: 4px;">暂未配置自动化巡检任务</p>
+                    <p style="font-size: 12px; color: var(--text-muted);">点击右上角“＋ 新建自动化巡检”配置每日/每小时巡检或告警 Webhook 联动。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子视图 D：收件箱 (Inbox Notifications & Interactive Blocking Questions) -->
+            <div id="ma-squad-subview-inbox" style="display: none;">
+              <div class="card" style="margin-bottom: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+                    <h4 class="card-title" style="margin: 0;">📥 任务与协作收件箱</h4>
+                    <div class="btn-group" role="group" aria-label="收件箱筛选">
+                      <button type="button" class="btn btn-secondary btn-xs active" id="ma-inbox-filter-all" onclick="app.setInboxFilter('all')">全部</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="ma-inbox-filter-unread" onclick="app.setInboxFilter('unread')">未读</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="ma-inbox-filter-attention" onclick="app.setInboxFilter('attention')">待确认/提及/失败</button>
+                      <button type="button" class="btn btn-secondary btn-xs" id="ma-inbox-filter-archived" onclick="app.setInboxFilter('archived')">已归档</button>
+                    </div>
+                  </div>
+                  <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+                    <label style="display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--text-secondary); cursor: pointer;">
+                      <input type="checkbox" id="ma-inbox-pref-handoffs" onchange="app.toggleInboxStageHandoffs(this.checked)">
+                      <span>接收小队阶段交接通知</span>
+                    </label>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="app.markAllInboxRead()">全部标为已读</button>
+                    <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadInbox()">🔄 刷新</button>
+                  </div>
+                </div>
+                <div class="card-body" style="padding: 14px;">
+                  <div id="ma-inbox-list" class="mc-inbox-list"></div>
+                  <div id="ma-inbox-empty" class="ma-empty" style="display: none; padding: 32px 20px; text-align: center;">
+                    <div style="font-size: 28px; margin-bottom: 8px;">📭</div>
+                    <p style="font-weight: 600; margin-bottom: 4px;">当前筛选下暂无通知</p>
+                    <p style="font-size: 12px; color: var(--text-muted);">任务交付、阻塞澄清请求、巡检失败及讨论 @提及 会自动汇总于此。</p>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子视图 E：用量与分析 (Usage & Analytics) -->
+            <div id="ma-squad-subview-analytics" style="display: none;">
+              <div class="card" style="margin-bottom: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;">
+                  <div style="display: flex; align-items: center; gap: 8px;">
+                    <h4 class="card-title" style="margin: 0;">📈 AI 用量与执行效率分析</h4>
+                    <span id="ma-analytics-pricing-note" style="font-size: 11px; color: var(--text-muted);"></span>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <select id="ma-analytics-range" class="form-control form-control-sm" style="width: 110px;" onchange="app.loadUsageAnalytics()">
+                      <option value="1d">近 1 天</option>
+                      <option value="7d">近 7 天</option>
+                      <option value="30d" selected>近 30 天</option>
+                      <option value="90d">近 90 天</option>
+                      <option value="365d">近 1 年</option>
+                    </select>
+                    <select id="ma-analytics-scope" class="form-control form-control-sm" style="width: 120px;" onchange="app.loadUsageAnalytics()">
+                      <option value="all">全部类型</option>
+                      <option value="squad">小队任务</option>
+                      <option value="solo">独立专家</option>
+                      <option value="diagnosis">SRE 诊断</option>
+                    </select>
+                    <select id="ma-analytics-trigger" class="form-control form-control-sm" style="width: 120px;" onchange="app.loadUsageAnalytics()">
+                      <option value="all">全部来源</option>
+                      <option value="manual">手动发起</option>
+                      <option value="autopilot">自动巡检</option>
+                    </select>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadUsageAnalytics()">🔄 刷新</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.exportUsageAnalyticsCSV()">⬇️ 导出 CSV</button>
+                  </div>
+                </div>
+                <div class="card-body" style="padding: 14px;">
+                  <div id="ma-analytics-summary-grid" class="mc-kpi-grid"></div>
+                  <div class="card" style="margin-top: 14px; padding: 12px;">
+                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">每日任务与交付趋势</div>
+                    <div id="ma-analytics-trend-chart"></div>
+                  </div>
+                  <div class="mc-analytics-tables">
+                    <div class="card" style="padding: 12px;">
+                      <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">按 Agent 统计</div>
+                      <div class="table-responsive"><table class="data-table"><thead><tr><th>Agent</th><th>运行 (失败)</th><th>Tokens</th><th>均耗时</th><th>估算成本</th></tr></thead><tbody id="ma-analytics-by-agent"></tbody></table></div>
+                    </div>
+                    <div class="card" style="padding: 12px;">
+                      <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">按小队统计</div>
+                      <div class="table-responsive"><table class="data-table"><thead><tr><th>小队</th><th>运行 (失败)</th><th>Tokens</th><th>均耗时</th><th>估算成本</th></tr></thead><tbody id="ma-analytics-by-squad"></tbody></table></div>
+                    </div>
+                    <div class="card" style="padding: 12px;">
+                      <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">按执行环境统计</div>
+                      <div class="table-responsive"><table class="data-table"><thead><tr><th>Runtime</th><th>运行 (失败)</th><th>Tokens</th><th>均耗时</th><th>估算成本</th></tr></thead><tbody id="ma-analytics-by-runtime"></tbody></table></div>
+                    </div>
+                  </div>
                 </div>
               </div>
             </div>
@@ -8123,6 +8251,18 @@
           <select id="ma-squad-skills" multiple size="3" style="display: none;"></select>
           <span class="ma-hint">绑定到小队的技能将对小队所有成员按执行器兼容性自动下发。</span>
         </label>
+        <div style="display: grid; grid-template-columns: 180px 1fr; gap: 10px; margin-top: 8px;">
+          <label class="ma-field" style="margin: 0;">可见性
+            <select id="ma-squad-visibility" class="form-control">
+              <option value="workspace">全员可用 (workspace)</option>
+              <option value="restricted">指定用户可用 (restricted)</option>
+              <option value="private">仅创建者/管理员 (private)</option>
+            </select>
+          </label>
+          <label class="ma-field" style="margin: 0;">允许访问的用户名（逗号分隔，restricted 生效）
+            <input id="ma-squad-allowed-users" class="form-control" type="text" placeholder="例如：alice, bob">
+          </label>
+        </div>
         <p id="ma-squad-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
@@ -8775,6 +8915,18 @@
             </div>
           </div>
         </details>
+        <div style="display: grid; grid-template-columns: 180px 1fr; gap: 10px; margin-top: 10px;">
+          <label class="ma-field" style="margin: 0;">可见性
+            <select id="ma-agent-visibility" class="form-control">
+              <option value="workspace">全员可用 (workspace)</option>
+              <option value="restricted">指定用户可用 (restricted)</option>
+              <option value="private">仅创建者/管理员 (private)</option>
+            </select>
+          </label>
+          <label class="ma-field" style="margin: 0;">允许访问的用户名（逗号分隔，restricted 生效）
+            <input id="ma-agent-allowed-users" class="form-control" type="text" placeholder="例如：alice, bob">
+          </label>
+        </div>
         <p id="ma-agent-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
@@ -8925,7 +9077,119 @@
   <script src="/js/modules/embedding_tei.js?v=1.1.6"></script>
   <script src="/js/modules/logkb.js?v=1.1.6"></script>
   <script src="/js/modules/multi_agent.js?v=1.1.6"></script>
+  <!-- 模态框: 自动化巡检编辑器 (Autopilot) -->
+  <div class="modal-overlay" id="modal-autopilot-editor" style="z-index: 10014;">
+    <div class="modal-content modal-workbench-md" style="max-width: 720px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="ap-editor-title">新建自动化巡检</h3>
+        <button class="modal-close" onclick="app.closeAutopilotModal()">&times;</button>
+      </div>
+      <div class="modal-body" style="max-height: 75vh; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+        <div style="display: grid; grid-template-columns: 1fr 160px; gap: 10px;">
+          <label class="ma-field" style="margin: 0;">巡检名称 <span style="color: #ef4444;">*</span>
+            <input id="ap-name" class="form-control" type="text" maxlength="120" placeholder="例如：每日存储集群健康巡检">
+          </label>
+          <label class="ma-field" style="margin: 0;">状态
+            <div style="padding-top: 6px;"><label style="display: inline-flex; gap: 6px; align-items: center; cursor: pointer;"><input id="ap-enabled" type="checkbox" checked><span>立即启用</span></label></div>
+          </label>
+        </div>
+        <label class="ma-field" style="margin: 0;">描述（选填）
+          <input id="ap-description" class="form-control" type="text" maxlength="1000" placeholder="简述该巡检的目标与适用场景">
+        </label>
+        <div style="display: grid; grid-template-columns: 160px 1fr; gap: 10px;">
+          <label class="ma-field" style="margin: 0;">执行目标类型
+            <select id="ap-target-kind" class="form-control" onchange="app.onAutopilotTargetKindChange()">
+              <option value="squad">专家小队 (Squad)</option>
+              <option value="solo">独立专家 (Solo)</option>
+            </select>
+          </label>
+          <label class="ma-field" id="ap-squad-row" style="margin: 0;">目标小队
+            <select id="ap-squad-id" class="form-control"></select>
+          </label>
+          <label class="ma-field" id="ap-agent-row" style="margin: 0; display: none;">目标 Agent
+            <select id="ap-agent-id" class="form-control"></select>
+          </label>
+        </div>
+        <div style="display: grid; grid-template-columns: 180px 1fr 120px; gap: 10px;">
+          <label class="ma-field" style="margin: 0;">日志归档模式
+            <select id="ap-archive-mode" class="form-control" onchange="app.onAutopilotArchiveModeChange()">
+              <option value="">不关联归档</option>
+              <option value="latest">自动使用最新就绪归档</option>
+              <option value="fixed">指定固定归档</option>
+            </select>
+          </label>
+          <label class="ma-field" id="ap-archive-id-row" style="margin: 0; display: none;">选择归档
+            <select id="ap-archive-id" class="form-control"></select>
+          </label>
+          <label class="ma-field" style="margin: 0;">并发上限
+            <input id="ap-max-concurrent" class="form-control" type="number" min="1" max="5" value="1">
+          </label>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 140px; gap: 10px;">
+          <label class="ma-field" style="margin: 0;">任务标题模板
+            <input id="ap-title-template" class="form-control" type="text" placeholder="[巡检] {{autopilot}} ({{datetime}})">
+          </label>
+          <label class="ma-field" style="margin: 0;">优先级 (0-3)
+            <input id="ap-priority" class="form-control" type="number" min="0" max="3" value="0">
+          </label>
+        </div>
+        <div style="display: grid; grid-template-columns: 1fr 180px; gap: 10px;">
+          <label class="ma-field" style="margin: 0;">Cron 定时表达式（5 字段或 @hourly/@daily/@weekly）
+            <input id="ap-cron" class="form-control" type="text" placeholder="0 9 * * *">
+            <div style="display: flex; gap: 6px; margin-top: 4px; flex-wrap: wrap;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyAutopilotCronPreset('@hourly')">每小时</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyAutopilotCronPreset('0 9 * * *')">每天 09:00</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyAutopilotCronPreset('0 9 * * 1-5')">工作日 09:00</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.applyAutopilotCronPreset('@weekly')">每周日</button>
+            </div>
+          </label>
+          <label class="ma-field" style="margin: 0;">时区
+            <input id="ap-timezone" class="form-control" type="text" value="Asia/Shanghai">
+          </label>
+        </div>
+        <label style="display: inline-flex; gap: 6px; align-items: center; cursor: pointer;">
+          <input id="ap-webhook-enabled" type="checkbox">
+          <span>启用 Webhook 事件触发（创建后生成一次性签名密钥，支持 X-Autopilot-Secret / Bearer / X-Hub-Signature-256）</span>
+        </label>
+        <label class="ma-field" style="margin: 0;">执行手册 (Runbook) <span style="color: #ef4444;">*</span>
+          <textarea id="ap-runbook" class="form-control" rows="5" maxlength="16000" placeholder="说明本次巡检要检查的指标、异常特征、交付格式与升级条件..."></textarea>
+        </label>
+        <div id="ap-secret-reveal" hidden style="padding: 10px 12px; border-radius: 6px; border: 1px solid #f59e0b; background: rgba(245, 158, 11, 0.1);">
+          <div style="font-size: 12px; font-weight: 600; color: #f59e0b; margin-bottom: 4px;">⚠️ 一次性 Webhook 密钥（关闭窗口后不再显示明文）：</div>
+          <code id="ap-secret-value" style="word-break: break-all; font-size: 12px;"></code>
+        </div>
+        <p id="ap-editor-message" role="status" style="margin: 0; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeAutopilotModal()">关闭</button>
+        <button type="button" class="btn btn-primary btn-sm" onclick="app.saveAutopilot()">保存巡检配置</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 自动化巡检执行历史 -->
+  <div class="modal-overlay" id="modal-autopilot-runs" style="z-index: 10015;">
+    <div class="modal-content modal-workbench-md" style="max-width: 780px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="ap-runs-title">巡检执行历史</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-autopilot-runs')">&times;</button>
+      </div>
+      <div class="modal-body" style="max-height: 70vh; overflow-y: auto;">
+        <div class="table-responsive">
+          <table class="data-table">
+            <thead><tr><th>触发时间</th><th>来源</th><th>状态</th><th>关联任务</th><th>耗时 / 错误</th></tr></thead>
+            <tbody id="ap-runs-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+      <div class="modal-footer">
+        <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeModal('modal-autopilot-runs')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <script src="/js/modules/squads.js?v=1.1.6"></script>
+  <script src="/js/modules/multica_hub.js?v=1.1.6"></script>
   <script src="/js/modules/audit.js?v=1.1.6"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=1.1.6"></script>

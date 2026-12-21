@@ -432,7 +432,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			result.Report = diagnosisReport(&result)
 		}
 		var compErr error
+		var prevRootStatus string
 		err = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
+			if len(j.Issues) > 0 {
+				prevRootStatus = j.Issues[0].Status
+			}
 			if e := diagnosis.Complete(j, task.Run.ID, runtime, result, revision, time.Now()); e != nil {
 				compErr = e
 				return e
@@ -453,7 +457,13 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			}
 			return nil
 		})
-		if err == nil || compErr == nil || correction == 2 {
+		if err == nil {
+			if updatedJob, e := s.store.GetDiagnosis(task.JobID); e == nil {
+				s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, diagnosis.Issue(updatedJob, task.Issue.ID))
+			}
+			break
+		}
+		if compErr == nil || correction == 2 {
 			break
 		}
 		detail := compErr.Error()
@@ -538,7 +548,16 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if len(message) > 1000 {
 			message = message[:1000]
 		}
-		_ = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error { return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now()) })
+		var prevRootStatus string
+		_ = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
+			if len(j.Issues) > 0 {
+				prevRootStatus = j.Issues[0].Status
+			}
+			return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now())
+		})
+		if updatedJob, e := s.store.GetDiagnosis(task.JobID); e == nil {
+			s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, diagnosis.Issue(updatedJob, task.Issue.ID))
+		}
 	}
 }
 

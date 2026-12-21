@@ -71,6 +71,8 @@ Commands:
                                           Validate, zip and upload a local skill directory
   skill pull --id ID --out DIR [--config FILE] [--manager-url URL] [--api-token TOKEN]
                                           Download and safely extract a shared skill zip
+  autopilot list|get|trigger|runs [--id ID] [--payload TEXT] [--limit N] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]
+                                          Inspect or manually trigger scheduled/webhook autopilots
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -104,6 +106,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "skill" {
 		return runSkillCommand(ctx, args[1:], rawOut)
+	}
+	if command == "autopilot" {
+		return runAutopilotCommand(ctx, args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""

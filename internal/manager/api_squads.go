@@ -153,6 +153,8 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					"duration_ms":             durationMs,
 					"owner":                   j.Owner,
 					"can_manage":              canManageSquadTask(u, &j),
+					"autopilot_id":            j.AutopilotID,
+					"trigger_source":          j.TriggerSource,
 				}
 				if acceptanceSummary != nil {
 					item["acceptance_summary"] = acceptanceSummary
@@ -218,6 +220,21 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 			isSoloRequest := strings.TrimSpace(body.Kind) == "solo" || strings.TrimSpace(body.ExecutionMode) == "direct" || (strings.TrimSpace(body.SquadID) == "" && strings.TrimSpace(body.DirectAgentID) != "")
+			if isSoloRequest {
+				for _, ag := range cfg.Agents {
+					if ag.ID == strings.TrimSpace(body.DirectAgentID) && !diagnosis.CanUserUseAgent(u, ag) {
+						http.Error(w, "无权使用所选独立专家 Agent", http.StatusForbidden)
+						return
+					}
+				}
+			} else {
+				for _, sq := range cfg.Squads {
+					if sq.ID == strings.TrimSpace(body.SquadID) && !diagnosis.CanUserUseSquad(u, sq) {
+						http.Error(w, "无权使用所选小队", http.StatusForbidden)
+						return
+					}
+				}
+			}
 			var job *model.DiagnosisJob
 			if isSoloRequest {
 				job, err = diagnosis.NewSoloJob(u.Username, body.Title, body.Description, body.DirectAgentID, body.ArchiveID, cfg)
@@ -362,19 +379,53 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 	if len(parts) == 3 && parts[2] == "resume" && r.Method == http.MethodPost {
 		var body struct {
 			Guidance string `json:"guidance"`
+			Answers  []struct {
+				ID     string   `json:"id"`
+				Prompt string   `json:"prompt"`
+				Values []string `json:"values"`
+			} `json:"answers,omitempty"`
 		}
 		if err := diagnosisDecode(w, r, &body); err != nil {
 			diagnosisError(w, err)
 			return
+		}
+		guidance := strings.TrimSpace(body.Guidance)
+		if len(body.Answers) > 0 {
+			var lines []string
+			if guidance != "" {
+				lines = append(lines, guidance)
+			}
+			lines = append(lines, "【人工澄清回答】")
+			for _, ans := range body.Answers {
+				vals := make([]string, 0, len(ans.Values))
+				for _, v := range ans.Values {
+					if tv := strings.TrimSpace(v); tv != "" {
+						vals = append(vals, tv)
+					}
+				}
+				if len(vals) == 0 {
+					continue
+				}
+				label := strings.TrimSpace(ans.Prompt)
+				if label == "" {
+					label = strings.TrimSpace(ans.ID)
+				}
+				if label != "" {
+					lines = append(lines, fmt.Sprintf("- %s：%s", label, strings.Join(vals, "、")))
+				} else {
+					lines = append(lines, "- "+strings.Join(vals, "、"))
+				}
+			}
+			guidance = strings.Join(lines, "\n")
 		}
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
 				return errors.New("无任务访问权限")
 			}
 			if job.IsSolo() {
-				return diagnosis.ResumeSolo(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
+				return diagnosis.ResumeSolo(job, guidance, time.Now().UTC(), u.Username)
 			}
-			return diagnosis.ResumeSquad(job, strings.TrimSpace(body.Guidance), time.Now().UTC(), u.Username)
+			return diagnosis.ResumeSquad(job, guidance, time.Now().UTC(), u.Username)
 		})
 		if err != nil {
 			diagnosisError(w, err)

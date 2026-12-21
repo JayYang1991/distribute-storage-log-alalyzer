@@ -253,6 +253,9 @@ type DiagnosisAgent struct {
 	RuntimeGroup      string             `json:"runtime_group,omitempty"`
 	MaxConcurrentRuns int                `json:"max_concurrent_runs,omitempty"`
 	ReActPolicy       *ReActEnginePolicy `json:"react_policy,omitempty"`
+	Visibility        string             `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
+	AllowedUsers      []string           `json:"allowed_users,omitempty"`
+	Owner             string             `json:"owner,omitempty"`
 }
 
 type ComponentFileAccess struct {
@@ -333,6 +336,9 @@ type DiagnosisJob struct {
 	Artifacts                  []AnalysisArtifact                `json:"artifacts,omitempty"`
 	SoloTurns                  []SoloTurn                        `json:"solo_turns,omitempty"`
 	SoloSessionGen             int                               `json:"solo_session_gen,omitempty"`
+	AutopilotID                string                            `json:"autopilot_id,omitempty"`
+	AutopilotRunID             string                            `json:"autopilot_run_id,omitempty"`
+	TriggerSource              string                            `json:"trigger_source,omitempty"`
 }
 
 // SoloTurn records one conversational turn of a standalone single-expert task.
@@ -546,6 +552,16 @@ type TimeWindowInference struct {
 	IsSinglePt bool   `json:"is_single_point,omitempty"`
 }
 
+// DiagnosisBlockingQuestion represents an interactive structured question
+// raised by an agent when pausing a task for human clarification.
+type DiagnosisBlockingQuestion struct {
+	ID          string   `json:"id"`
+	Prompt      string   `json:"prompt"`
+	Options     []string `json:"options,omitempty"`
+	AllowCustom bool     `json:"allow_custom,omitempty"`
+	MultiSelect bool     `json:"multi_select,omitempty"`
+}
+
 // Findings distinguish observations from hypotheses; evidence location validation
 // does not assert that an inference is semantically correct.
 type DiagnosisFinding struct {
@@ -553,6 +569,7 @@ type DiagnosisFinding struct {
 	MemoryReferences   []DiagnosisMemoryReference  `json:"memory_references,omitempty"`
 	BlockingReason     string                      `json:"blocking_reason,omitempty"`
 	BlockingResource   string                      `json:"blocking_resource,omitempty"`
+	BlockingQuestions  []DiagnosisBlockingQuestion `json:"blocking_questions,omitempty"`
 	InferredTimeWindow *TimeWindowInference        `json:"inferred_time_window,omitempty"`
 	AcceptanceCriteria []SquadAcceptanceCriterion  `json:"acceptance_criteria,omitempty"`
 	AcceptanceChecks   []SquadAcceptanceCheck      `json:"acceptance_checks,omitempty"`
