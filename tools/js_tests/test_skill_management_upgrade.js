@@ -115,7 +115,7 @@ function createHarness() {
       append(k, v) { this.entries.push([k, v]); }
     },
     AbortController,
-    setTimeout: fn => fn(),
+    setTimeout: (fn, ms) => (ms >= 1000 ? 123 : fn()),
     clearTimeout: () => {},
     console,
     JSON,

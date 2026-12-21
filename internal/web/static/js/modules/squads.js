@@ -1020,6 +1020,17 @@
             tagCloud.append(pill);
           });
           card.append(tagCloud);
+          if (Array.isArray(squad.skill_ids) && squad.skill_ids.length) {
+            const skCloud = document.createElement("div");
+            skCloud.className = "ma-skill-badges";
+            squad.skill_ids.forEach(sid => {
+              const sk = (cfg.skills || []).find(item => item.id === sid);
+              const sp = text("span", `🧩 ${sk?.name || sid}`);
+              sp.className = "ma-skill-badge";
+              skCloud.append(sp);
+            });
+            card.append(skCloud);
+          }
 
           const footer = document.createElement("div");
           footer.className = "ma-squad-card-footer";
@@ -1109,6 +1120,11 @@
       if (endEl) endEl.value = "";
       const adv = el("ma-squad-task-time-advanced");
       if (adv) adv.open = false;
+      if (typeof this.renderExtraSkillChoices === "function") {
+        this.renderExtraSkillChoices("ma-squad-task-extra-skills", "ma-squad-task-extra-skills-checkboxes", "ma-squad-task-extra-skills-count", []);
+      }
+      const skWrap = el("ma-squad-task-skills-wrap");
+      if (skWrap) skWrap.open = false;
       this.inferredSquadTimeWindow = null;
       this.onSquadTaskInput();
       this.openModal("modal-create-squad-task");
@@ -1511,6 +1527,9 @@
         window_end: winEnd,
         enable_logkb_pre_triage: Boolean(el("ma-squad-task-logkb-pretriage")?.checked)
       };
+      const extraSkillSel = el("ma-squad-task-extra-skills");
+      const extraSkillIDs = extraSkillSel ? Array.from(extraSkillSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
+      if (extraSkillIDs.length) body.extra_skill_ids = extraSkillIDs;
       if (!body.squad_id || !body.title) { message.textContent = "请选择小队并填写任务标题。"; return; }
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === body.squad_id);
       if (squad && squad.workflow_type === "diagnostic" && !body.archive_id) {

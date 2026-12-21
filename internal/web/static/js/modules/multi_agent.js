@@ -136,6 +136,8 @@
     multiAgentSkillTelemetry: {},
     multiAgentSkillActiveFile: "SKILL.md",
     multiAgentSkillRawVisible: true,
+    multiAgentRuntimeSyncPollTimer: null,
+    multiAgentRuntimeSyncPollCount: 0,
     multiAgentEditingBindingIndex: -1,
     multiAgentPreviewFilter: "all",
     multiAgentPreviewPage: 1,
@@ -2764,6 +2766,9 @@
             description: symptom,
             priority: Number(el("ma-priority")?.value || 0)
           };
+          const extraSel = el("ma-diag-extra-skills");
+          const extraSkillIDs = extraSel ? Array.from(extraSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
+          if (extraSkillIDs.length) body.extra_skill_ids = extraSkillIDs;
           const key = `squad-${Date.now()}-${Math.random().toString(36).slice(2)}`;
           const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": key } });
           const successMsg = isDiag ? "诊断任务已成功派发至小队，队长正在执行分诊并建立门禁标准" : "任务已成功派发至小队，队长正在规划阶段与验收标准";
@@ -2840,6 +2845,9 @@
           priority: Number(el("ma-priority")?.value || 0),
           force: Boolean(force)
         };
+        const extraSel = el("ma-diag-extra-skills");
+        const extraSkillIDs = extraSel ? Array.from(extraSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
+        if (extraSkillIDs.length) request.extra_skill_ids = extraSkillIDs;
         const signature = JSON.stringify(request);
         if (this.multiAgentCreation?.signature !== signature) this.multiAgentCreation = { signature, key: `diagnosis-${Date.now()}-${Math.random().toString(36).slice(2)}` };
         const job = await this.multiAgentRequest("jobs", "POST", request, { headers: { "Idempotency-Key": this.multiAgentCreation.key } });
@@ -5750,6 +5758,10 @@
       this.activeMultiAgentAdminTab = tab;
       clearTimeout(this.squadTaskTimer);
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
+      if (tab === "skills") {
+        if (this.multiAgentConfig) this.renderMultiAgentSkills();
+        this.refreshSkillTelemetry();
+      }
       ["agents", "skills", "bindings"].forEach(name => {
         const active = name === tab;
         const panel = el("ma-panel-" + name);
@@ -6028,6 +6040,11 @@
           text("td", binding.fallback_agent_id ? agentName(binding.fallback_agent_id) : "无"),
           faCell
         );
+        if (Array.isArray(binding.skill_ids) && binding.skill_ids.length) {
+          const skBadge = text("span", ` · ${binding.skill_ids.length} 个 Skill`);
+          skBadge.className = "ma-skill-badge";
+          faCell.append(skBadge);
+        }
 
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td");
@@ -6050,6 +6067,8 @@
         bindings.append(row);
       });
       this.populateMultiAgentPreviewArchives();
+      if (el("ma-skill-count")) el("ma-skill-count").textContent = String((cfg.skills || []).length);
+      this.renderExtraSkillChoices("ma-diag-extra-skills", "ma-diag-extra-skills-checkboxes", "ma-diag-extra-skills-count", []);
       if (el("ma-kpi-binding-count")) el("ma-kpi-binding-count").textContent = `${cfg.bindings.length} 项`;
       if (el("ma-binding-count-badge")) el("ma-binding-count-badge").textContent = `${cfg.bindings.length} 项分工`;
       if (el("ma-kpi-sre-agent")) {
@@ -6080,19 +6099,100 @@
         .filter(Boolean);
     },
 
+    renderExtraSkillChoices(selectId, containerId, countId, selectedIds) {
+      const cfg = this.multiAgentConfig || { skills: [] };
+      const select = el(selectId);
+      const container = el(containerId);
+      const countEl = countId ? el(countId) : null;
+      if (select) select.replaceChildren();
+      if (container) container.replaceChildren();
+      const selectedSet = new Set(selectedIds || []);
+      const updateCount = () => {
+        if (!countEl) return;
+        const n = select ? Array.from(select.selectedOptions || []).length : selectedSet.size;
+        countEl.textContent = n > 0 ? `(${n})` : "";
+      };
+      (cfg.skills || []).forEach(sk => {
+        const isSelected = selectedSet.has(sk.id);
+        if (select) {
+          const opt = text("option", `${sk.name || sk.id} (${sk.id})`);
+          opt.value = sk.id;
+          opt.selected = isSelected;
+          select.append(opt);
+        }
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `${selectId}-cb-${sk.id}`;
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `${selectId}-cb-${sk.id}`;
+          cb.value = sk.id;
+          cb.checked = isSelected;
+          cb.onchange = () => {
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (select) {
+              const opt = Array.from(select.options || []).find(o => o.value === sk.id);
+              if (opt) opt.selected = cb.checked;
+            }
+            updateCount();
+          };
+          const labelSpan = text("span", sk.name || sk.id);
+          labelSpan.className = "ma-cb-label";
+          const badgeSpan = text("span", sk.id);
+          badgeSpan.className = "ma-cb-badge";
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
+      });
+      updateCount();
+    },
+
     renderMultiAgentSkills() {
       const list = el("ma-skill-list");
       if (!list) return;
       list.replaceChildren();
-      const cfg = this.multiAgentConfig || { skills: [], agents: [] };
+      const cfg = this.multiAgentConfig || { skills: [], agents: [], squads: [], bindings: [] };
       const query = (el("ma-skill-search")?.value || "").trim().toLowerCase();
       const statusFilter = el("ma-skill-status-filter")?.value || "all";
+      const compatFilter = el("ma-skill-compat-filter")?.value || "any";
       const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
       const telMap = this.multiAgentSkillTelemetry || {};
       const allSkills = cfg.skills || [];
+
+      let pubCount = 0;
+      let draftCount = 0;
+      let depCount = 0;
+      let totalInjected = 0;
+      let totalActivated = 0;
+      let coveredCount = 0;
+      allSkills.forEach(sk => {
+        const st = (sk.status || "published").toLowerCase();
+        if (st === "draft") draftCount++;
+        else if (st === "deprecated") depCount++;
+        else pubCount++;
+        const t = telMap[sk.id];
+        if (t) {
+          totalInjected += Number(t.injected_count || 0);
+          totalActivated += Number(t.activated_count || 0);
+        }
+        const boundA = (cfg.agents || []).some(a => (a.skill_ids || []).includes(sk.id));
+        const boundS = (cfg.squads || []).some(sq => (sq.skill_ids || []).includes(sk.id));
+        const boundB = (cfg.bindings || []).some(b => (b.skill_ids || []).includes(sk.id));
+        if (boundA || boundS || boundB) coveredCount++;
+      });
+      if (el("ma-skill-count")) el("ma-skill-count").textContent = String(allSkills.length);
+      if (el("ma-skill-kpi-total")) el("ma-skill-kpi-total").textContent = String(allSkills.length);
+      if (el("ma-skill-kpi-status")) el("ma-skill-kpi-status").textContent = `${pubCount} / ${draftCount} / ${depCount}`;
+      if (el("ma-skill-kpi-telemetry")) el("ma-skill-kpi-telemetry").textContent = `${totalInjected} / ${totalActivated}`;
+      if (el("ma-skill-kpi-coverage")) el("ma-skill-kpi-coverage").textContent = `${coveredCount} / ${allSkills.length} 项`;
+
       const filtered = allSkills.filter(skill => {
         const st = (skill.status || "published").toLowerCase();
         if (statusFilter !== "all" && st !== statusFilter) return false;
+        const cp = (skill.compatibility || "all").toLowerCase();
+        if (compatFilter !== "any" && cp !== compatFilter) return false;
         if (!query) return true;
         const haystack = [
           skill.id, skill.name, skill.description,
@@ -6105,13 +6205,23 @@
         return;
       }
       filtered.forEach(skill => {
-        const card = document.createElement("div"); card.className = "card card-body";
-        card.append(text("h4", `${skill.name} (${skill.id})`), text("p", skill.description || ""));
+        const card = document.createElement("div"); card.className = "card card-body ma-skill-card";
+        const head = document.createElement("div"); head.className = "ma-skill-card-head";
+        const titleEl = text("h4", `${skill.name} (${skill.id})`);
+        titleEl.style.margin = "0";
+        const ver = skill.version || 1;
+        const verBadge = text("span", `v${ver}`); verBadge.className = "ma-skill-badge";
+        head.append(titleEl, verBadge);
+        card.append(head);
+
+        if (skill.description) {
+          const desc = text("p", skill.description);
+          desc.className = "ma-skill-card-desc";
+          card.append(desc);
+        }
 
         const badges = document.createElement("div");
         badges.className = "ma-skill-badges";
-        const ver = skill.version || 1;
-        const verBadge = text("span", `v${ver}`); verBadge.className = "ma-skill-badge"; badges.append(verBadge);
         const st = (skill.status || "published").toLowerCase();
         const stLabels = { published: "已发布", draft: "草稿", deprecated: "已废弃" };
         const stBadge = text("span", stLabels[st] || st);
@@ -6142,7 +6252,16 @@
         card.append(badges);
 
         const members = (cfg.agents || []).filter(agent => (agent.skill_ids || []).includes(skill.id));
-        card.append(text("p", "已分享：" + (members.map(agent => agent.name || agent.id).join("、") || "尚未添加到 Agent")));
+        const squads = (cfg.squads || []).filter(sq => (sq.skill_ids || []).includes(skill.id));
+        const bindings = (cfg.bindings || []).filter(b => (b.skill_ids || []).includes(skill.id));
+        const shareParts = [];
+        if (members.length) shareParts.push(`Agent：${members.map(a => a.name || a.id).join("、")}`);
+        if (squads.length) shareParts.push(`小队：${squads.map(s => s.name || s.id).join("、")}`);
+        if (bindings.length) shareParts.push(`组件：${bindings.map(b => b.component).join("、")}`);
+        const shareLine = text("p", "已分享：" + (shareParts.join(" · ") || "尚未绑定"));
+        shareLine.className = "ma-skill-card-shares";
+        card.append(shareLine);
+
         const actions = document.createElement("div"); actions.className = "ma-actions";
         if (canManageDiag) {
           actions.append(
@@ -6164,6 +6283,8 @@
               this.multiAgentConfigDirty = true;
               cfg.skills = cfg.skills.filter(item => item.id !== skill.id);
               cfg.agents.forEach(agent => { agent.skill_ids = (agent.skill_ids || []).filter(id => id !== skill.id); });
+              (cfg.squads || []).forEach(sq => { sq.skill_ids = (sq.skill_ids || []).filter(id => id !== skill.id); });
+              (cfg.bindings || []).forEach(b => { b.skill_ids = (b.skill_ids || []).filter(id => id !== skill.id); });
               this.closeMultiAgentSkillEditor();
               await this.publishMultiAgentConfig(); this.renderMultiAgentConfig();
             })
@@ -6210,7 +6331,20 @@
       if (el("ma-skill-components")) el("ma-skill-components").value = (skill?.components || []).join(", ");
       if (el("ma-skill-keywords")) el("ma-skill-keywords").value = (skill?.keywords || []).join(", ");
       if (el("ma-skill-requires-bins")) el("ma-skill-requires-bins").value = (skill?.requires_bins || []).join(", ");
+      if (el("ma-skill-requires-tools")) el("ma-skill-requires-tools").value = (skill?.requires_tools || []).join(", ");
       if (el("ma-skill-change-note")) el("ma-skill-change-note").value = "";
+      const advMeta = el("ma-skill-advanced-meta");
+      const advCount = [
+        ...(skill?.tags || []),
+        ...(skill?.components || []),
+        ...(skill?.keywords || []),
+        ...(skill?.requires_bins || []),
+        ...(skill?.requires_tools || []),
+      ].filter(Boolean).length;
+      if (el("ma-skill-advanced-meta-badge")) el("ma-skill-advanced-meta-badge").textContent = advCount ? `已配 ${advCount} 项` : "可选";
+      if (advMeta) advMeta.open = advCount > 0;
+      const rawWrap = el("ma-skill-raw-fields-wrap");
+      if (rawWrap) rawWrap.hidden = true;
       const checkBox = el("ma-skill-check-result");
       if (checkBox) { checkBox.hidden = true; checkBox.replaceChildren(); }
       el("ma-skill-message").textContent = "";
@@ -6255,7 +6389,8 @@
         const item = document.createElement("button");
         item.type = "button";
         item.className = "ma-skill-tree-item" + (name === this.multiAgentSkillActiveFile ? " active" : "");
-        item.textContent = name === "SKILL.md" ? "📄 SKILL.md" : `📎 ${name}`;
+        const icon = name === "SKILL.md" ? "📝" : (name.startsWith("scripts/") ? "⚙️" : (name.startsWith("references/") ? "📖" : "📎"));
+        item.textContent = `${icon} ${name}`;
         item.onclick = () => this.selectSkillWorkbenchFile(name);
         tree.append(item);
       });
@@ -6267,6 +6402,34 @@
         editor.value = files[this.multiAgentSkillActiveFile] ?? "";
         if (delBtn) delBtn.hidden = false;
       }
+      this.updateSkillActiveFileStats(editor.value);
+    },
+
+    updateSkillActiveFileStats(content) {
+      const statsEl = el("ma-skill-active-file-stats");
+      if (!statsEl) return;
+      const str = String(content || "");
+      const lines = str ? str.split(/\r?\n/).length : 0;
+      const bytes = str.length;
+      statsEl.textContent = `${lines} 行 · ${bytes} 字符`;
+    },
+
+    addSkillTemplateFile(kind) {
+      const files = this.parseSkillFilesObject();
+      const base = kind === "script" ? "scripts/analyze.sh" : "references/checklist.md";
+      const extIdx = base.lastIndexOf(".");
+      let candidate = base;
+      let n = 2;
+      while (candidate in files) {
+        candidate = `${base.slice(0, extIdx)}-${n}${base.slice(extIdx)}`;
+        n++;
+      }
+      files[candidate] = kind === "script"
+        ? "#!/bin/sh\n# 输入参数: $1 日志文件路径\nset -eu\n# 在此编写只读分析逻辑\n"
+        : "# 检查清单\n\n- [ ] 核实时间窗口与日志完整性\n- [ ] 验证关键错误码与反证条件\n";
+      if (el("ma-skill-files")) el("ma-skill-files").value = JSON.stringify(files, null, 2);
+      this.multiAgentSkillActiveFile = candidate;
+      this.renderSkillFileWorkbench();
     },
 
     selectSkillWorkbenchFile(name) {
@@ -6277,6 +6440,7 @@
     onSkillWorkbenchEditorInput() {
       const editor = el("ma-skill-active-file-editor");
       if (!editor) return;
+      this.updateSkillActiveFileStats(editor.value);
       if (this.multiAgentSkillActiveFile === "SKILL.md") {
         const contentEl = el("ma-skill-content");
         if (contentEl) contentEl.value = editor.value;
@@ -6345,7 +6509,7 @@
     },
 
     toggleSkillRawJSON() {
-      const wrap = el("ma-skill-raw-files-wrap");
+      const wrap = el("ma-skill-raw-fields-wrap") || el("ma-skill-raw-files-wrap");
       if (!wrap) return;
       wrap.hidden = !wrap.hidden;
     },
@@ -6435,15 +6599,41 @@
           const item = document.createElement("div");
           item.className = "ma-skill-rev-item";
           const head = document.createElement("div");
-          head.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;";
+          head.style.cssText = "display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;";
           head.append(text("strong", `v${rev.version} · ${(rev.content_sha256 || "").slice(0, 12)}`));
+          const btns = document.createElement("div");
+          btns.style.cssText = "display:flex;gap:6px;align-items:center;";
+          const diffBox = document.createElement("div");
+          diffBox.className = "ma-skill-rev-diff";
+          diffBox.hidden = true;
           if (idx > 0) {
-            head.append(button(`回滚至 v${rev.version}`, () => this.rollbackSkillVersion(skillId, rev.version)));
+            const latestRev = revs[0];
+            btns.append(button("🔍 查看差异", () => {
+              diffBox.hidden = !diffBox.hidden;
+              if (!diffBox.hidden && !diffBox.textContent) {
+                const beforeText = rev.skill?.content || "";
+                const afterText = latestRev.skill?.content || "";
+                const linesA = beforeText.split(/\r?\n/);
+                const linesB = afterText.split(/\r?\n/);
+                const out = [`--- v${rev.version}`, `+++ v${latestRev.version} (当前)`];
+                const maxLen = Math.max(linesA.length, linesB.length);
+                for (let li = 0; li < maxLen; li++) {
+                  if (linesA[li] !== linesB[li]) {
+                    if (linesA[li] !== undefined) out.push(`- ${linesA[li]}`);
+                    if (linesB[li] !== undefined) out.push(`+ ${linesB[li]}`);
+                  }
+                }
+                diffBox.textContent = out.length > 2 ? out.join("\n") : "正文内容一致（可能仅元数据或附属文件变化）。";
+              }
+            }));
+            btns.append(button(`回滚至 v${rev.version}`, () => this.rollbackSkillVersion(skillId, rev.version)));
           } else {
-            const cur = text("span", "当前版本"); cur.className = "ma-skill-badge ma-skill-badge-published"; head.append(cur);
+            const cur = text("span", "当前版本"); cur.className = "ma-skill-badge ma-skill-badge-published"; btns.append(cur);
           }
+          head.append(btns);
           item.append(head);
           item.append(text("div", `变更人：${rev.changed_by || "-"} · 说明：${rev.change_note || "无"}`));
+          item.append(diffBox);
           if (list) list.append(item);
         });
       } catch (err) {
@@ -6452,6 +6642,16 @@
     },
 
     async rollbackSkillVersion(skillId, version) {
+      if (typeof this.confirmModal === "function") {
+        const ok = await this.confirmModal({
+          title: "回滚技能版本",
+          message: `确认将技能 ${skillId} 回滚至 v${version}？`,
+          desc: "将基于该历史版本生成一个递增的新版本号，历史记录不会丢失。",
+          type: "warning",
+          confirmText: "确认回滚"
+        });
+        if (!ok) return;
+      }
       try {
         const res = await this.multiAgentRequest(`skills/${encodeURIComponent(skillId)}/rollback`, "POST", { version });
         if (res?.skill && this.multiAgentConfig?.skills) {
@@ -6486,8 +6686,51 @@
     openSkillImportModal() {
       if (el("ma-skill-import-status")) el("ma-skill-import-status").textContent = "";
       if (el("ma-skill-import-zip-file")) el("ma-skill-import-zip-file").value = "";
+      if (el("ma-skill-import-zip-label")) el("ma-skill-import-zip-label").textContent = "拖拽 .zip / .skill 压缩包至此，或点击下方选择文件";
       if (el("ma-skill-import-url")) el("ma-skill-import-url").value = "";
+      const checkBox = el("ma-skill-import-check-result");
+      if (checkBox) { checkBox.hidden = true; checkBox.replaceChildren(); }
+      this.switchSkillImportTab("zip");
       this.openModal("modal-skill-import");
+    },
+
+    switchSkillImportTab(tab) {
+      const isZip = tab !== "url";
+      const zipPane = el("ma-skill-import-pane-zip");
+      const urlPane = el("ma-skill-import-pane-url");
+      const zipBtn = el("ma-skill-import-tab-zip");
+      const urlBtn = el("ma-skill-import-tab-url");
+      if (zipPane) zipPane.hidden = !isZip;
+      if (urlPane) urlPane.hidden = isZip;
+      if (zipBtn) {
+        zipBtn.classList.toggle("btn-primary", isZip);
+        zipBtn.classList.toggle("btn-secondary", !isZip);
+        zipBtn.setAttribute("aria-selected", String(isZip));
+      }
+      if (urlBtn) {
+        urlBtn.classList.toggle("btn-primary", !isZip);
+        urlBtn.classList.toggle("btn-secondary", isZip);
+        urlBtn.setAttribute("aria-selected", String(!isZip));
+      }
+    },
+
+    onSkillImportFileChange(input) {
+      const f = input?.files?.[0];
+      const lbl = el("ma-skill-import-zip-label");
+      if (lbl) lbl.textContent = f ? `已选择：${f.name} (${f.size} 字节)` : "拖拽 .zip / .skill 压缩包至此，或点击下方选择文件";
+    },
+
+    onSkillImportDrop(event) {
+      event.preventDefault();
+      const dz = el("ma-skill-zip-dropzone");
+      if (dz?.classList?.remove) dz.classList.remove("is-dragover");
+      const f = event.dataTransfer?.files?.[0];
+      const inp = el("ma-skill-import-zip-file");
+      if (f && inp) {
+        try { inp.files = event.dataTransfer.files; } catch (_) {}
+        const lbl = el("ma-skill-import-zip-label");
+        if (lbl) lbl.textContent = `已选择：${f.name} (${f.size} 字节)`;
+      }
     },
 
     async submitSkillZipImport() {
@@ -6507,6 +6750,7 @@
         const data = await resp.json().catch(() => ({}));
         if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
         if (status) status.textContent = `导入完成 (${data.status || "ok"}): ${data.skill?.id || ""}`;
+        if (data.check) this.renderSkillCheckResult(data.check, el("ma-skill-import-check-result"));
         await this.ensureMultiAgentConfig(true);
         this.renderMultiAgentSkills();
       } catch (err) {
@@ -6526,11 +6770,21 @@
           on_conflict: el("ma-skill-import-conflict")?.value || "skip",
         });
         if (status) status.textContent = `导入完成 (${data.status || "ok"}): ${data.skill?.id || ""}`;
+        if (data.check) this.renderSkillCheckResult(data.check, el("ma-skill-import-check-result"));
         await this.ensureMultiAgentConfig(true);
         this.renderMultiAgentSkills();
       } catch (err) {
         if (status) status.textContent = "导入失败：" + err.message;
       }
+    },
+
+    closeRuntimeSkillImportModal() {
+      if (this.multiAgentRuntimeSyncPollTimer) {
+        clearTimeout(this.multiAgentRuntimeSyncPollTimer);
+        this.multiAgentRuntimeSyncPollTimer = null;
+      }
+      this.multiAgentRuntimeSyncPollCount = 0;
+      this.closeModal("modal-runtime-skill-import");
     },
 
     async openRuntimeSkillImportModal() {
@@ -6566,6 +6820,21 @@
       if (status) status.textContent = "查询已发现的本地技能…";
       try {
         const data = await this.multiAgentRequest(`runtimes/${encodeURIComponent(rtID)}/skills`, "GET");
+        const banner = el("ma-runtime-skill-sync-banner");
+        if (banner) {
+          if (data?.sync_req?.skill_id) {
+            banner.hidden = false;
+            banner.textContent = `⏳ 正在等待客户端同步技能：${data.sync_req.skill_id}…`;
+          } else if (data?.sync_res) {
+            banner.hidden = false;
+            banner.textContent = data.sync_res.error
+              ? `❌ 上次同步失败：${data.sync_res.error}`
+              : `✅ 上次同步完成：${data.sync_res.skill?.id || "ok"}`;
+          } else {
+            banner.hidden = true;
+            banner.textContent = "";
+          }
+        }
         const items = data?.skills || [];
         if (!items.length) {
           if (status) status.textContent = "该 Runtime 未上报本地技能（需升级至支持扫描的 agent-cli）。";
@@ -6603,6 +6872,25 @@
           source_root: sourceRoot,
         });
         if (status) status.textContent = res?.message || `已下发技能同步请求：${skillID}，客户端下次心跳后自动完成导入。`;
+        if (this.multiAgentRuntimeSyncPollTimer) clearTimeout(this.multiAgentRuntimeSyncPollTimer);
+        this.multiAgentRuntimeSyncPollCount = 0;
+        const poll = async () => {
+          this.multiAgentRuntimeSyncPollCount++;
+          if (this.multiAgentRuntimeSyncPollCount > 6) {
+            this.multiAgentRuntimeSyncPollTimer = null;
+            return;
+          }
+          await this.loadRuntimeDiscoveredSkills();
+          const bannerText = el("ma-runtime-skill-sync-banner")?.textContent || "";
+          if (bannerText.includes("正在等待")) {
+            this.multiAgentRuntimeSyncPollTimer = setTimeout(poll, 2500);
+          } else {
+            this.multiAgentRuntimeSyncPollTimer = null;
+            if (typeof this.ensureMultiAgentConfig === "function") await this.ensureMultiAgentConfig(true);
+            this.renderMultiAgentSkills();
+          }
+        };
+        this.multiAgentRuntimeSyncPollTimer = setTimeout(poll, 2500);
       } catch (err) {
         if (status) status.textContent = "下发同步失败：" + err.message;
       }
@@ -6912,6 +7200,7 @@
       if (Array.isArray(draft.components) && el("ma-skill-components")) el("ma-skill-components").value = draft.components.join(", ");
       if (Array.isArray(draft.keywords) && el("ma-skill-keywords")) el("ma-skill-keywords").value = draft.keywords.join(", ");
       if (Array.isArray(draft.requires_bins) && el("ma-skill-requires-bins")) el("ma-skill-requires-bins").value = draft.requires_bins.join(", ");
+      if (Array.isArray(draft.requires_tools) && el("ma-skill-requires-tools")) el("ma-skill-requires-tools").value = draft.requires_tools.join(", ");
       this.renderSkillFileWorkbench();
       this.multiAgentSkillDesignResult = null;
       this.multiAgentSkillForceApply = false;
@@ -6944,6 +7233,8 @@
         if (keywords.length) skill.keywords = keywords;
         const requiresBins = this.parseSkillCommaList(el("ma-skill-requires-bins")?.value);
         if (requiresBins.length) skill.requires_bins = requiresBins;
+        const requiresTools = this.parseSkillCommaList(el("ma-skill-requires-tools")?.value);
+        if (requiresTools.length) skill.requires_tools = requiresTools;
         if (!/^[a-z0-9][a-z0-9-]{0,63}$/.test(skill.id) || !skill.name || !skill.content.trim()) throw new Error("请填写合法技能 ID、名称和 SKILL.md 正文。");
         if (!skill.files || Array.isArray(skill.files) || typeof skill.files !== "object" || Object.values(skill.files).some(value => typeof value !== "string")) throw new Error("附属文件必须是路径到文本的 JSON 对象。");
         cfg.skills ||= [];
@@ -8291,6 +8582,7 @@
         el("ma-binding-exclude").value = (fa?.exclude || []).join("\n");
       }
       this.onMultiAgentBindingModeChange();
+      this.renderExtraSkillChoices("ma-binding-skills", "ma-binding-skills-checkboxes", "", binding.skill_ids || []);
 
       const btnSave = el("btn-save-binding");
       if (btnSave) btnSave.textContent = "保存分工修改";
@@ -8317,6 +8609,7 @@
       el("ma-binding-include").value = "";
       el("ma-binding-exclude").value = "";
       this.onMultiAgentBindingModeChange();
+      this.renderExtraSkillChoices("ma-binding-skills", "ma-binding-skills-checkboxes", "", []);
 
       if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 编辑组件分工配置";
 
@@ -8359,12 +8652,15 @@
         fileAccess = { mode: "custom", include, exclude };
       }
 
+      const bindingSkillSel = el("ma-binding-skills");
+      const bindingSkillIDs = bindingSkillSel ? Array.from(bindingSkillSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
       const newBinding = {
         component,
         agent_id: agentID,
         fallback_agent_id: el("ma-binding-fallback").value,
         file_access: fileAccess
       };
+      if (bindingSkillIDs.length) newBinding.skill_ids = bindingSkillIDs;
 
       if (this.multiAgentEditingBindingIndex >= 0 && this.multiAgentEditingBindingIndex < cfg.bindings.length) {
         cfg.bindings[this.multiAgentEditingBindingIndex] = newBinding;
