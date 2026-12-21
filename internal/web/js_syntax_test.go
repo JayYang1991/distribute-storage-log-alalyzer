@@ -163,7 +163,7 @@ func TestJavaScript_MultiAgentAdmin(t *testing.T) {
 	if err != nil {
 		t.Skip("Node.js is required for frontend behavior checks")
 	}
-	for _, name := range []string{"test_multi_agent_admin.js", "test_ai_design_workbench.js"} {
+	for _, name := range []string{"test_multi_agent_admin.js", "test_ai_design_workbench.js", "test_skill_management_upgrade.js"} {
 		script := filepath.Join("..", "..", "tools", "js_tests", name)
 		if output, err := exec.Command(node, script).CombinedOutput(); err != nil {
 			t.Fatalf("multi-agent configuration %s: %v\n%s", name, err, output)

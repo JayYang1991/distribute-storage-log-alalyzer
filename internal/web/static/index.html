@@ -1061,8 +1061,24 @@
                 </div>
               </section>
               <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
-                <div class="card"><div class="card-header"><h4 class="card-title">共享技能库</h4><button class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button></div>
-                  <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent。保存后的更新随新诊断任务下发到客户端工作空间；运行中的任务保留原版本。</p><div id="ma-skill-list"></div></div></div>
+                <div class="card">
+                  <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                    <h4 class="card-title">共享技能库</h4>
+                    <div class="ma-skill-toolbar">
+                      <input id="ma-skill-search" class="form-control form-control-sm" type="search" placeholder="搜索 ID / 名称 / 标签 / 组件…" oninput="app.renderMultiAgentSkills()" style="width: 220px;">
+                      <select id="ma-skill-status-filter" class="form-control form-control-sm" onchange="app.renderMultiAgentSkills()" style="width: 120px;">
+                        <option value="all">全部状态</option>
+                        <option value="published">已发布</option>
+                        <option value="draft">草稿</option>
+                        <option value="deprecated">已废弃</option>
+                      </select>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openSkillImportModal()">📦 导入 Zip / URL</button>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openRuntimeSkillImportModal()">🔄 从 Runtime 扫描导入</button>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button>
+                    </div>
+                  </div>
+                  <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent、小队或组件。独立存储并支持版本回滚、渐进式按需加载、静态安全体检与诊断沉淀。</p><div id="ma-skill-list"></div></div>
+                </div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
                 <!-- 分工态势概览胶囊栏 (参考小队与任务优化) -->
@@ -3906,6 +3922,9 @@
                   <button type="button" class="ma-drawer-pill" id="btn-squad-drawer-logkb" onclick="app.openSquadContextDrawer('logkb')" hidden title="查看 Stage 0 LogKB 预检索定界线索">
                     <span>📚 LogKB</span>
                     <strong id="ma-drawer-logkb-count">0</strong>
+                  </button>
+                  <button type="button" class="ma-drawer-pill" id="btn-distill-skill-from-job" onclick="app.distillSkillFromJob()" hidden title="从当前诊断任务自动提炼沉淀为共享 Skill">
+                    <span>💡 沉淀为 Skill</span>
                   </button>
                   <button type="button" class="ma-drawer-pill" id="btn-squad-drawer-directives" onclick="app.openSquadContextDrawer('directives')" title="查看已登记调度强指令与任务审计">
                     <span>📜 调度与审计</span>
@@ -8050,6 +8069,11 @@
           <textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea>
           <span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span>
         </label>
+        <label class="ma-field">小队共享技能（可选）
+          <div id="ma-squad-skills-checkboxes" class="ma-checkbox-grid"></div>
+          <select id="ma-squad-skills" multiple size="3" style="display: none;"></select>
+          <span class="ma-hint">绑定到小队的技能将对小队所有成员按执行器兼容性自动下发。</span>
+        </label>
         <p id="ma-squad-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
@@ -8158,8 +8182,58 @@
         <label class="ma-field">技能 ID <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-skill-id" class="form-control" maxlength="64" placeholder="例如 storage-review（小写字母、数字、连字符）"></label>
         <label class="ma-field">技能名称 <span style="color: var(--danger-color, #ef4444);">*</span><input id="ma-skill-name" class="form-control" maxlength="100"></label>
         <label class="ma-field">适用场景 / 描述<input id="ma-skill-description" class="form-control" maxlength="1000"></label>
-        <label class="ma-field">SKILL.md 正文 <span style="color: var(--danger-color, #ef4444);">*</span><textarea id="ma-skill-content" class="form-control" rows="8" maxlength="32000" placeholder="填写适用场景、检查步骤、执行方法及交付要求。客户端自动添加 name / description 元数据。"></textarea></label>
-        <label class="ma-field">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
+        <div class="ma-skill-meta-grid">
+          <label class="ma-field">状态
+            <select id="ma-skill-status" class="form-control">
+              <option value="published">已发布 (published)</option>
+              <option value="draft">草稿 (draft)</option>
+              <option value="deprecated">已废弃 (deprecated)</option>
+            </select>
+          </label>
+          <label class="ma-field">执行器兼容性
+            <select id="ma-skill-compatibility" class="form-control">
+              <option value="all">全部执行器 (all)</option>
+              <option value="builtin">仅内置模型 (builtin)</option>
+              <option value="remote">仅宿主机执行器 (remote)</option>
+            </select>
+          </label>
+          <label class="ma-field" style="display:flex;align-items:center;gap:8px;padding-top:22px;">
+            <input type="checkbox" id="ma-skill-always-apply">
+            <span>常驻内联 (Always Apply)</span>
+          </label>
+        </div>
+        <div class="ma-skill-meta-grid">
+          <label class="ma-field">标签（逗号分隔）<input id="ma-skill-tags" class="form-control" placeholder="例如 storage, latency"></label>
+          <label class="ma-field">自动路由组件（逗号分隔）<input id="ma-skill-components" class="form-control" placeholder="例如 osd, mon, network"></label>
+          <label class="ma-field">依赖宿主机命令（逗号分隔）<input id="ma-skill-requires-bins" class="form-control" placeholder="例如 python3, jq"></label>
+        </div>
+        <label class="ma-field">触发关键词（逗号分隔）<input id="ma-skill-keywords" class="form-control" placeholder="例如 slow request, heartbeat timeout"></label>
+        <div class="ma-field">
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+            <span>可视化文件工作台（SKILL.md 与附属文件）</span>
+            <div style="display:flex;gap:6px;flex-wrap:wrap;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.addSkillWorkbenchFile()">＋ 新建附属文件</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.triggerSkillFileUpload()">📎 上传文本文件</button>
+              <input type="file" id="ma-skill-file-upload" style="display:none;" onchange="app.handleSkillFileUpload(this)">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleSkillRawJSON()">{} 原始 JSON</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.runSkillStaticCheck()">🔍 静态体检</button>
+            </div>
+          </div>
+          <div id="ma-skill-file-workbench" class="ma-skill-workbench">
+            <div id="ma-skill-file-tree" class="ma-skill-tree"></div>
+            <div class="ma-skill-editor-pane">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+                <code id="ma-skill-active-file-label">SKILL.md</code>
+                <button type="button" id="ma-skill-delete-file-btn" class="btn btn-danger btn-xs" hidden onclick="app.deleteSkillWorkbenchFile()">删除此文件</button>
+              </div>
+              <textarea id="ma-skill-active-file-editor" class="form-control" rows="8" oninput="app.onSkillWorkbenchEditorInput()" placeholder="在此编辑当前选中文件内容…"></textarea>
+            </div>
+          </div>
+        </div>
+        <label class="ma-field">SKILL.md 正文 <span style="color: var(--danger-color, #ef4444);">*</span><textarea id="ma-skill-content" class="form-control" rows="6" maxlength="65536" oninput="app.syncSkillWorkbenchFromFields()" placeholder="填写适用场景、检查步骤、执行方法及交付要求。客户端自动添加 name / description 元数据。"></textarea></label>
+        <label class="ma-field" id="ma-skill-raw-files-wrap">附属文件（可选，JSON 路径到文本映射）<textarea id="ma-skill-files" class="form-control" rows="3" oninput="app.syncSkillWorkbenchFromFields()" placeholder='{"references/checklist.md":"检查清单"}'></textarea></label>
+        <div id="ma-skill-check-result" class="ma-skill-check-box" hidden></div>
+        <label class="ma-field">变更说明（可选）<input id="ma-skill-change-note" class="form-control" maxlength="200" placeholder="例如：补充慢盘反证检查清单"></label>
         <label class="ma-field">分享给 Agent（勾选分配）
           <div id="ma-skill-agents-checkboxes" class="ma-checkbox-grid"></div>
           <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
@@ -8171,6 +8245,75 @@
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
         <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 共享技能版本历史与回滚 -->
+  <div class="modal-overlay" id="modal-skill-revisions" style="z-index: 1120;">
+    <div class="modal-content modal-workbench-md" style="max-width: 780px;">
+      <div class="modal-header">
+        <h3 class="modal-title"><span>📜</span> <span id="ma-skill-revisions-title">技能版本历史</span></h3>
+        <button class="modal-close" onclick="app.closeModal('modal-skill-revisions')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 24px; max-height: calc(85vh - 120px); overflow-y: auto;">
+        <div id="ma-skill-revisions-list"></div>
+        <p id="ma-skill-revisions-status" class="ma-hint" style="margin-top: 10px;"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 导入共享技能 (Zip / URL) -->
+  <div class="modal-overlay" id="modal-skill-import" style="z-index: 1120;">
+    <div class="modal-content modal-workbench-md" style="max-width: 620px;">
+      <div class="modal-header">
+        <h3 class="modal-title"><span>📦</span> 导入共享技能包</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-skill-import')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 24px;">
+        <label class="ma-field">冲突处理策略
+          <select id="ma-skill-import-conflict" class="form-control">
+            <option value="skip">跳过已存在技能 (skip)</option>
+            <option value="overwrite">覆盖更新 (overwrite)</option>
+            <option value="rename">自动重命名新建 (rename)</option>
+          </select>
+        </label>
+        <label class="ma-field">自定义技能 ID（可选，留空自动提取）
+          <input id="ma-skill-import-id" class="form-control" maxlength="64" placeholder="例如 my-storage-skill">
+        </label>
+        <div class="card card-body" style="margin-top:10px;">
+          <h5 style="margin-bottom:8px;">方式一：上传 .zip / .skill 压缩包</h5>
+          <input type="file" id="ma-skill-import-zip-file" accept=".zip,.skill" class="form-control">
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-primary btn-sm" onclick="app.submitSkillZipImport()">上传并导入</button>
+          </div>
+        </div>
+        <div class="card card-body" style="margin-top:12px;">
+          <h5 style="margin-bottom:8px;">方式二：从 HTTP(S) URL 导入（仅公网/白名单地址）</h5>
+          <input type="url" id="ma-skill-import-url" class="form-control" placeholder="https://example.com/skills/my-skill.zip 或 SKILL.md">
+          <div style="margin-top:8px;">
+            <button type="button" class="btn btn-secondary btn-sm" onclick="app.submitSkillURLImport()">拉取并导入</button>
+          </div>
+        </div>
+        <p id="ma-skill-import-status" class="ma-hint" style="margin-top: 10px;"></p>
+      </div>
+    </div>
+  </div>
+
+  <!-- 模态框: 从 Runtime 宿主机扫描导入技能 -->
+  <div class="modal-overlay" id="modal-runtime-skill-import" style="z-index: 1120;">
+    <div class="modal-content modal-workbench-md" style="max-width: 760px;">
+      <div class="modal-header">
+        <h3 class="modal-title"><span>🔄</span> 从 Runtime 扫描导入本地技能</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-runtime-skill-import')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 16px 24px; max-height: calc(85vh - 120px); overflow-y: auto;">
+        <div style="display:flex;gap:8px;align-items:center;margin-bottom:12px;">
+          <select id="ma-runtime-skill-select" class="form-control" onchange="app.loadRuntimeDiscoveredSkills()"></select>
+          <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadRuntimeDiscoveredSkills()">刷新</button>
+        </div>
+        <div id="ma-runtime-skill-list"></div>
+        <p id="ma-runtime-skill-status" class="ma-hint" style="margin-top: 10px;"></p>
       </div>
     </div>
   </div>

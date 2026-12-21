@@ -359,6 +359,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "无诊断访问权限", 403)
 		return
 	}
+	if len(parts) == 3 && parts[2] == "distill-skill" {
+		s.handleDistillSkillFromJob(w, r, j, u)
+		return
+	}
 	// Global squad visibility grants read access, never control of another user's job.
 	if (j.Kind == "squad" || j.Kind == "solo") && r.Method != http.MethodGet && !canManageSquadTask(u, j) {
 		http.Error(w, "仅管理员和任务创建者可以操作 AI 任务", http.StatusForbidden)

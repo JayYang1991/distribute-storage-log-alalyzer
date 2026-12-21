@@ -1310,6 +1310,9 @@
         }
         this.renderSquadMemberCheckboxes(squad?.member_ids || [], leader.value);
       }
+      if (typeof this.renderSquadSkillCheckboxes === "function") {
+        this.renderSquadSkillCheckboxes(squad?.skill_ids || []);
+      }
       setTimeout(() => {
         const nameInput = el("ma-squad-name");
         if (nameInput) nameInput.focus();
@@ -1392,6 +1395,48 @@
       this.squadEditingID = null;
     },
 
+    renderSquadSkillCheckboxes(selectedIds) {
+      const cfg = this.multiAgentConfig || { skills: [] };
+      const select = el("ma-squad-skills");
+      const container = el("ma-squad-skills-checkboxes");
+      if (select) select.replaceChildren();
+      if (container) container.replaceChildren();
+      const selectedSet = new Set(selectedIds || []);
+      (cfg.skills || []).forEach(sk => {
+        const isSelected = selectedSet.has(sk.id);
+        if (select) {
+          const opt = text("option", `${sk.name || sk.id} (${sk.id})`);
+          opt.value = sk.id;
+          opt.selected = isSelected;
+          select.append(opt);
+        }
+        if (container) {
+          const card = document.createElement("label");
+          card.className = `ma-checkbox-card ${isSelected ? "checked" : ""}`;
+          card.htmlFor = `ma-cb-squad-skill-${sk.id}`;
+          const cb = document.createElement("input");
+          cb.type = "checkbox";
+          cb.id = `ma-cb-squad-skill-${sk.id}`;
+          cb.value = sk.id;
+          cb.checked = isSelected;
+          cb.onchange = () => {
+            if (cb.checked) card.classList.add("checked");
+            else card.classList.remove("checked");
+            if (select) {
+              const opt = Array.from(select.options).find(o => o.value === sk.id);
+              if (opt) opt.selected = cb.checked;
+            }
+          };
+          const labelSpan = text("span", sk.name || sk.id);
+          labelSpan.className = "ma-cb-label";
+          const badgeSpan = text("span", sk.id);
+          badgeSpan.className = "ma-cb-badge";
+          card.append(cb, labelSpan, badgeSpan);
+          container.append(card);
+        }
+      });
+    },
+
     async saveAgentSquad() {
       if (!this.multiAgentConfig && typeof this.ensureMultiAgentConfig === "function") {
         try {
@@ -1408,7 +1453,9 @@
       if (!name || !leader) { el("ma-squad-editor-message").textContent = "请填写小队名称，并选择默认接收任务的智能体。"; return; }
       const ids = Array.from(el("ma-squad-member-picker").selectedOptions).map(option => option.value);
       if (!ids.includes(leader)) ids.push(leader);
-      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader };
+      const squadSkillSelect = el("ma-squad-skills");
+      const squadSkillIDs = squadSkillSelect ? Array.from(squadSkillSelect.selectedOptions || []).map(o => o.value) : [];
+      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader, skill_ids: squadSkillIDs };
       cfg.squads ||= []; const index = cfg.squads.findIndex(item => item.id === squad.id);
       if (index >= 0) cfg.squads[index] = squad; else cfg.squads.push(squad);
       this.squadEditingID = squad.id;

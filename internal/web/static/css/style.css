@@ -10505,3 +10505,100 @@ th.sortable-th.sorted-desc .sort-indicator {
     line-height: 1.5 !important;
   }
 }
+
+/* Shared Skills Workbench & Metadata Badges */
+.ma-skill-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.ma-skill-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 6px 0 8px;
+}
+.ma-skill-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  background: var(--bg-tertiary, rgba(148, 163, 184, 0.14));
+  color: var(--text-secondary, #cbd5e1);
+  border: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+}
+.ma-skill-badge-published { color: #10b981; border-color: rgba(16, 185, 129, 0.35); background: rgba(16, 185, 129, 0.08); }
+.ma-skill-badge-draft { color: #f59e0b; border-color: rgba(245, 158, 11, 0.35); background: rgba(245, 158, 11, 0.08); }
+.ma-skill-badge-deprecated { color: #ef4444; border-color: rgba(239, 68, 68, 0.35); background: rgba(239, 68, 68, 0.08); }
+.ma-skill-badge-always { color: #6366f1; border-color: rgba(99, 102, 241, 0.35); background: rgba(99, 102, 241, 0.1); }
+.ma-skill-meta-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 10px;
+}
+.ma-skill-workbench {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 10px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm, 6px);
+  padding: 10px;
+  background: var(--bg-secondary);
+}
+.ma-skill-tree {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 240px;
+  overflow-y: auto;
+  border-right: 1px solid var(--border-color);
+  padding-right: 8px;
+}
+.ma-skill-tree-item {
+  text-align: left;
+  padding: 5px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  background: transparent;
+  color: var(--text-primary);
+  border: 1px solid transparent;
+  cursor: pointer;
+  word-break: break-all;
+}
+.ma-skill-tree-item.active {
+  background: rgba(99, 102, 241, 0.15);
+  border-color: rgba(99, 102, 241, 0.45);
+  font-weight: 600;
+}
+.ma-skill-check-box {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm, 6px);
+  border: 1px solid var(--border-color);
+  background: var(--bg-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ma-skill-rev-item {
+  padding: 10px 12px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm, 6px);
+  margin-bottom: 8px;
+  background: var(--bg-secondary);
+}
+@media (max-width: 720px) {
+  .ma-skill-workbench {
+    grid-template-columns: 1fr;
+  }
+  .ma-skill-tree {
+    border-right: none;
+    border-bottom: 1px solid var(--border-color);
+    padding-right: 0;
+    padding-bottom: 8px;
+    max-height: 120px;
+  }
+}

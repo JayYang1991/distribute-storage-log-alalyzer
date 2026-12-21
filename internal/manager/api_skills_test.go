@@ -261,3 +261,33 @@ func TestDiagnosisSkillToolsReadAndTelemetry(t *testing.T) {
 	}
 	_ = context.Background()
 }
+
+func TestDistillSkillFromJobPermissionAndGuard(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	cfg := model.DiagnosisConfig{
+		Agents:     []model.DiagnosisAgent{{ID: "sre", Name: "SRE", Executor: "builtin", Instructions: "inspect"}},
+		SREAgentID: "sre",
+	}
+	job, err := diagnosis.NewJob("admin", "arc-1", "OSD slow request on 10.0.0.5", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.store.CreateDiagnosis(job); err != nil {
+		t.Fatal(err)
+	}
+
+	// Non-manager user is forbidden.
+	wForbidden := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "user-token", map[string]string{"goal_hint": "test"})
+	if wForbidden.Code != http.StatusForbidden && wForbidden.Code != http.StatusUnauthorized {
+		t.Fatalf("expected forbidden/unauthorized for non-manager, got %d %s", wForbidden.Code, wForbidden.Body)
+	}
+
+	// Without configured AI service returns 503 cleanly.
+	prevAI := s.aiSvc
+	s.aiSvc = nil
+	defer func() { s.aiSvc = prevAI }()
+	wNoAI := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{"goal_hint": "test"})
+	if wNoAI.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when AI service unconfigured, got %d %s", wNoAI.Code, wNoAI.Body)
+	}
+}

@@ -1143,3 +1143,77 @@ func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request, u 
 	}
 	diagnosisJSON(w, code, out)
 }
+
+func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Request, j *model.DiagnosisJob, u *model.User) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if !u.HasPermission(model.PermDiagnosisManage) {
+		http.Error(w, "无权沉淀共享技能", http.StatusForbidden)
+		return
+	}
+	var body struct {
+		GoalHint      string `json:"goal_hint,omitempty"`
+		TargetSkillID string `json:"target_skill_id,omitempty"`
+		designRoutingOptions
+	}
+	if r.Body != nil && r.ContentLength != 0 {
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+	}
+	if err := validateDesignTemperatures(body.DesignerTemperature, body.ReviewerTemperature); err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	cfg, err := s.store.GetDiagnosisConfig()
+	if err != nil {
+		diagnosisError(w, err)
+		return
+	}
+	description, sampleLog, suggestedComponents := diagnosis.BuildSkillDistillationRequest(j, body.GoalHint)
+	if strings.TrimSpace(description) == "" {
+		http.Error(w, "该诊断任务缺少可供提炼的结论与证据", http.StatusBadRequest)
+		return
+	}
+	var current diagnosis.SkillDesignDraft
+	editingID := strings.TrimSpace(body.TargetSkillID)
+	if editingID != "" {
+		sk, err := s.store.GetDiagnosisSkill(editingID)
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		current.DiagnosisSkill = *sk
+	} else {
+		current.Components = suggestedComponents
+		current.Source = &model.SkillSource{Kind: "distill", Path: j.ID}
+	}
+	if s.aiSvc == nil {
+		http.Error(w, "请先配置并启用 AI 模型", http.StatusServiceUnavailable)
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	process := newDesignProcess(w, r)
+	opts := diagnosis.DesignOptions{
+		MaxRepairAttempts: 2,
+		SampleLog:         sampleLog,
+		EnableDryRun:      body.EnableDryRun,
+	}
+	result, err := diagnosis.DesignSkillWithOptions(ctx, description, editingID, current, cfg, opts, process.streamCompletionWithModel(diagnosis.SkillDesignAssistants(), s.buildDesignStreamExecutor(u, body.designRoutingOptions)))
+	if err != nil {
+		process.finish(result, err)
+		return
+	}
+	if len(result.Draft.Components) == 0 && len(suggestedComponents) > 0 {
+		result.Draft.Components = suggestedComponents
+	}
+	if result.Draft.Source == nil {
+		result.Draft.Source = &model.SkillSource{Kind: "distill", Path: j.ID}
+	}
+	s.RecordAuditLog(r, u, "diagnosis", "distill_skill", j.ID, "从诊断沉淀 Skill", result.Draft.ID, "success", "", 0)
+	process.finish(result, nil)
+}

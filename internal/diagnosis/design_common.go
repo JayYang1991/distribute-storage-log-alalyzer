@@ -372,6 +372,29 @@ func lintSkillDesignDraft(draft SkillDesignDraft, editingID string, cfg model.Di
 	if est.Advisory != "" {
 		warnings = append(warnings, est.Advisory)
 	}
+	var boundAgents []model.DiagnosisAgent
+	if editingID != "" {
+		for _, ag := range cfg.Agents {
+			for _, sid := range ag.SkillIDs {
+				if sid == editingID {
+					boundAgents = append(boundAgents, ag)
+					break
+				}
+			}
+		}
+	}
+	checkRes := CheckSkillSecurityAndSyntax(draft.DiagnosisSkill, boundAgents)
+	for _, f := range checkRes.Findings {
+		msg := f.Message
+		if f.Path != "" {
+			msg = fmt.Sprintf("[%s] %s", f.Path, msg)
+		}
+		if f.Severity == "blocker" {
+			hardErrors = append(hardErrors, msg)
+		} else {
+			warnings = append(warnings, msg)
+		}
+	}
 	return hardErrors, warnings
 }
 
