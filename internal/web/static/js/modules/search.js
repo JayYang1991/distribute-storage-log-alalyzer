@@ -49,10 +49,26 @@
   },
   _searchScrollTicking: false,
   _searchEpoch: 0,
+  _searchLoadMoreController: null,
   _lastExpandedContextLines: 2,
+  SEARCH_SINGLE_FILE_BATCH_SIZE: 50,
+  SEARCH_SINGLE_FILE_MAX_DOM_ROWS: 200,
+  SEARCH_SINGLE_FILE_WINDOW_STEP: 50,
+  SEARCH_SCROLL_PRELOAD_MARGIN_PX: 450,
+  SEARCH_WINDOW_BUFFER_PX: 350,
+
+  _abortSearchFileLoadMore() {
+    if (this._searchLoadMoreController) {
+      try {
+        this._searchLoadMoreController.abort();
+      } catch (_) {}
+      this._searchLoadMoreController = null;
+    }
+  },
 
   resetArchiveSearchState(archiveID = "") {
     this._searchEpoch = (this._searchEpoch || 0) + 1;
+    this._abortSearchFileLoadMore();
     const compact = this.isSearchCompactMode();
     const ctxElem = document.getElementById("search-context-lines");
     const contextLines = compact ? 0 : this._resolveContextLines(ctxElem ? ctxElem.value : undefined, 0);
@@ -402,6 +418,7 @@
 
     if (!append) {
       this._searchEpoch = (this._searchEpoch || 0) + 1;
+      this._abortSearchFileLoadMore();
       if (btn) {
         btn.disabled = true;
         btn.innerText = "检索中...";
@@ -528,6 +545,8 @@
         this.searchState.filePageSize = data.file_page_size || filePageSize;
         this.searchState.currentPage = this.searchState.filePage;
         this.searchState.fileSort = data.file_sort || fileSort;
+        this.searchState.truncated = !!data.truncated;
+        this.searchState.excludedNoTimeCount = data.excluded_no_time_count || 0;
         if (sortSel) sortSel.value = this.searchState.fileSort;
 
         this.searchState.loadedFilesCount = append ? (this.searchState.loadedFilesCount + groups.length) : groups.length;
@@ -587,8 +606,17 @@
           this.renderSearchFilesNav();
         }
         this.renderSearchFileGroups(data.file_groups || [], keyword, isRegex, caseSensitive, wholeWord, append);
-        this.updateSearchSentinel();
-        this.renderSearchPagination(this.searchState.totalFiles, this.searchState.filePage, this.searchState.filePageSize, true);
+        this._syncSearchHasMoreState();
+        const singleFilePath = this._getAutoScrollSingleFilePath();
+        if (singleFilePath) {
+          const singleEntry = this.searchState.fileGroupsMap.get(singleFilePath);
+          this._updateSingleFileHeaderTitle(singleFilePath);
+          this.updateSearchSentinel();
+          this._renderSingleFilePagination(singleEntry);
+        } else {
+          this.updateSearchSentinel();
+          this.renderSearchPagination(this.searchState.totalFiles, this.searchState.filePage, this.searchState.filePageSize, true);
+        }
       } else {
         const hits = data.hits || [];
         this.renderSearchHits(hits, keyword, isRegex, caseSensitive, wholeWord, append);
@@ -614,6 +642,121 @@
     }
   },
 
+  _getAutoScrollSingleFilePath() {
+    const state = this.searchState;
+    if (!state || !state.groupedMode) return "";
+    if (state.focusedFilePath) return state.focusedFilePath;
+    if (state.totalFiles === 1 && state.fileGroupsMap && state.fileGroupsMap.size === 1) {
+      const iter = state.fileGroupsMap.keys().next();
+      return iter && !iter.done ? (iter.value || "") : "";
+    }
+    return "";
+  },
+
+  _hasMoreInSingleFile(entry) {
+    if (!entry) return false;
+    const cachedLen = Array.isArray(entry.hits) ? entry.hits.length : (entry.loadedCount || 0);
+    const renderedEnd = typeof entry.renderedEndIdx === "number" ? entry.renderedEndIdx : (entry.loadedCount || 0);
+    return renderedEnd < cachedLen || (entry.loadedCount || 0) < (entry.totalHits || 0);
+  },
+
+  _findSearchFileGroupEl(filePath) {
+    const c = document.getElementById("search-hits-container");
+    if (!c || typeof c.querySelectorAll !== "function") return null;
+    return Array.from(c.querySelectorAll(".search-file-group")).find(
+      g => g.getAttribute?.("data-file-path") === filePath
+    ) || null;
+  },
+
+  _syncSearchHasMoreState() {
+    const state = this.searchState;
+    if (!state) return;
+    const singleFilePath = this._getAutoScrollSingleFilePath();
+    if (singleFilePath && state.fileGroupsMap) {
+      const entry = state.fileGroupsMap.get(singleFilePath);
+      state.hasMore = this._hasMoreInSingleFile(entry);
+      state.renderedCount = entry ? (entry.loadedCount || 0) : 0;
+    } else if (state.groupedMode) {
+      state.hasMore = (state.loadedFilesCount || 0) < (state.totalFiles || 0);
+    }
+  },
+
+  _updateSingleFileHeaderTitle(filePath) {
+    const titleBadge = document.getElementById("search-result-title");
+    const state = this.searchState;
+    if (!titleBadge || !state || !state.fileGroupsMap) return;
+    const entry = state.fileGroupsMap.get(filePath);
+    if (!entry) return;
+
+    let excludedTip = "";
+    if (state.excludedNoTimeCount && state.excludedNoTimeCount > 0) {
+      excludedTip = `，已排除 ${state.excludedNoTimeCount.toLocaleString()} 条无有效时间戳记录`;
+    }
+    let timeTip = "";
+    if (state.startTime || state.endTime) {
+      timeTip = (state.startTime && state.endTime && state.startTime !== state.endTime)
+        ? ` [已聚焦: ${state.startTime} ~ ${state.endTime}]`
+        : ` [已聚焦: ${state.startTime || state.endTime}]`;
+    }
+    const isWindowed = entry.renderedStartIdx > 0 || entry.renderedEndIdx < entry.loadedCount;
+    const domCount = Math.max(0, (entry.renderedEndIdx || 0) - (entry.renderedStartIdx || 0));
+    const windowTip = isWindowed ? `，视口驻留 ${domCount.toLocaleString()} 条` : "";
+    const truncTip = (entry.truncated || state.truncated) ? "（已达采集上限）" : "";
+    const totalLabel = `${(entry.totalHits || 0).toLocaleString()}${entry.truncated ? "+" : ""}`;
+    titleBadge.innerText = `单文件聚焦结果 (已加载 ${(entry.loadedCount || 0).toLocaleString()} / ${totalLabel} 处匹配${windowTip}${excludedTip})${truncTip}${timeTip}`;
+  },
+
+  _renderSingleFilePagination(entry) {
+    const container = document.getElementById("search-pagination");
+    if (!container) return;
+    if (!entry) {
+      container.innerHTML = "";
+      return;
+    }
+    const batchSize = this.SEARCH_SINGLE_FILE_BATCH_SIZE || 50;
+    const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+    const totalHits = entry.totalHits || 0;
+    const loadedCount = entry.loadedCount || 0;
+    const cachedLen = Array.isArray(entry.hits) ? entry.hits.length : loadedCount;
+    const hasMore = this._hasMoreInSingleFile(entry);
+    if (!hasMore && totalHits <= batchSize && cachedLen <= maxDom) {
+      container.innerHTML = "";
+      return;
+    }
+
+    const rStart = typeof entry.renderedStartIdx === "number" ? entry.renderedStartIdx : 0;
+    const rEnd = typeof entry.renderedEndIdx === "number" ? entry.renderedEndIdx : loadedCount;
+    const domCount = Math.max(0, rEnd - rStart);
+    const winStart = domCount > 0 ? rStart + 1 : 0;
+    const winEnd = domCount > 0 ? rEnd : 0;
+    const remaining = Math.max(0, totalHits - loadedCount);
+    const cachedRemaining = Math.max(0, cachedLen - rEnd);
+    const nextBatch = cachedRemaining > 0
+      ? Math.min(this.SEARCH_SINGLE_FILE_WINDOW_STEP || 50, cachedRemaining)
+      : Math.min(batchSize, remaining);
+    const nextBtnLabel = cachedRemaining > 0
+      ? `向下滚动展示缓存 (+${nextBatch} 条) ▶`
+      : `加载下一批 (+${nextBatch} 条) ▶`;
+    const totalLabel = `${totalHits.toLocaleString()}${entry.truncated ? "+" : ""}`;
+
+    container.innerHTML = `
+      <div style="display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 12px; font-size: 12px; color: var(--text-dim); padding-top: 8px; border-top: 1px solid rgba(255, 255, 255, 0.06);">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+          <span>当前视口第 <b>${winStart.toLocaleString()}</b>–<b>${winEnd.toLocaleString()}</b> 条</span>
+          <span style="color: var(--text-muted); font-size: 11px;">(DOM 驻留 ${domCount.toLocaleString()} 条 · 已加载 ${loadedCount.toLocaleString()} / ${totalLabel} 条)</span>
+        </div>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.scrollSearchResultsTo('top')" title="回到检索结果顶部">⬆ 回到顶部</button>
+          ${hasMore ? `
+            <button type="button" class="btn btn-primary btn-xs" onclick="app.loadNextSearchPage()" ${entry.loading ? "disabled" : ""}>${entry.loading ? "⏳ 正在加载..." : nextBtnLabel}</button>
+          ` : `
+            <span class="badge badge-success" style="font-size: 11px;">已加载到底</span>
+          `}
+        </div>
+      </div>
+    `;
+  },
+
   updateSearchSentinel() {
     const sentinel = document.getElementById("search-scroll-sentinel");
     if (!sentinel) return;
@@ -621,6 +764,53 @@
       sentinel.style.display = "none";
       return;
     }
+    const singleFilePath = this._getAutoScrollSingleFilePath();
+    if (singleFilePath && this.searchState.fileGroupsMap) {
+      const entry = this.searchState.fileGroupsMap.get(singleFilePath);
+      if (!entry) {
+        sentinel.style.display = "none";
+        return;
+      }
+      sentinel.style.display = "block";
+      const totalHits = entry.totalHits || 0;
+      const loadedCount = entry.loadedCount || 0;
+      const rStart = typeof entry.renderedStartIdx === "number" ? entry.renderedStartIdx : 0;
+      const rEnd = typeof entry.renderedEndIdx === "number" ? entry.renderedEndIdx : loadedCount;
+      const domCount = Math.max(0, rEnd - rStart);
+      const isWindowed = rStart > 0 || rEnd < loadedCount;
+      const totalLabel = `${totalHits.toLocaleString()}${entry.truncated ? "+" : ""}`;
+      if (entry.loading) {
+        sentinel.innerHTML = `<span class="spinner-border spinner-border-sm" style="margin-right: 6px;"></span>正在自动加载后续匹配内容（已加载 ${loadedCount.toLocaleString()} / ${totalLabel} 条）...`;
+      } else if (entry.autoLoadPaused) {
+        sentinel.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: #fbbf24; cursor: pointer;" onclick="app.loadNextSearchPage()">
+            <span>⚠️ 自动加载已暂停（上次加载失败），点击重试加载后续内容（已加载 ${loadedCount.toLocaleString()} / ${totalLabel} 条）</span>
+          </div>
+        `;
+      } else if (this._hasMoreInSingleFile(entry)) {
+        const remaining = Math.max(0, totalHits - loadedCount);
+        const cachedRemaining = Math.max(0, (Array.isArray(entry.hits) ? entry.hits.length : loadedCount) - rEnd);
+        const detail = cachedRemaining > 0
+          ? `视口第 ${(domCount > 0 ? rStart + 1 : 0).toLocaleString()}–${rEnd.toLocaleString()} 条，下方还有 ${cachedRemaining.toLocaleString()} 条缓存内容`
+          : `已加载 ${loadedCount.toLocaleString()} / ${totalLabel} 条，剩余 ${remaining.toLocaleString()} 条`;
+        sentinel.innerHTML = `
+          <div style="display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--text-dim); cursor: pointer;" onclick="app.loadNextSearchPage()">
+            <span>🔽 向下滚动自动加载后续内容，或点击立即加载下一批（${detail}）</span>
+          </div>
+        `;
+      } else {
+        const windowHint = isWindowed
+          ? `（已启用滑动窗口保护，当前 DOM 驻留 ${domCount.toLocaleString()} 条）`
+          : "";
+        sentinel.innerHTML = `
+          <div style="color: var(--text-muted); font-size: 11.5px; padding: 4px 0;">
+            ✔ 已完整加载当前文件全部 ${totalLabel} 处匹配结果${windowHint}
+          </div>
+        `;
+      }
+      return;
+    }
+
     sentinel.style.display = "block";
     if (this.searchState.hasMore) {
       if (this.searchState.groupedMode) {
@@ -666,18 +856,62 @@
     const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
     if (!view) return;
     this.updateSearchFloatingNav();
-    if (!this.searchState || !this.searchState.hasMore || this.searchState.isLoadingMore) return;
+    if (!this.searchState) return;
+
+    const singleFilePath = this._getAutoScrollSingleFilePath();
+    if (singleFilePath && this.searchState.fileGroupsMap) {
+      const entry = this.searchState.fileGroupsMap.get(singleFilePath);
+      if (!entry) return;
+      const groupEl = this._findSearchFileGroupEl(singleFilePath);
+      this._syncSingleFileDomWindow(singleFilePath, view, groupEl);
+
+      const { scrollTop, clientHeight, scrollHeight } = view;
+      const distToBottom = scrollHeight - (scrollTop + clientHeight);
+      if (distToBottom > 600 && entry.autoLoadPaused) {
+        entry.autoLoadPaused = false;
+        this.updateSearchSentinel();
+      }
+      const preloadMargin = this.SEARCH_SCROLL_PRELOAD_MARGIN_PX || 450;
+      const isCollapsed = !!groupEl?.classList?.contains?.("collapsed");
+      if (distToBottom < preloadMargin && !isCollapsed) {
+        const cachedLen = Array.isArray(entry.hits) ? entry.hits.length : (entry.loadedCount || 0);
+        if (entry.renderedEndIdx < cachedLen) {
+          this._slideSingleFileWindowDown(singleFilePath, entry, groupEl, view);
+        } else if (!entry.loading && !entry.autoLoadPaused && entry.loadedCount < entry.totalHits) {
+          this.loadMoreInSearchFile(singleFilePath);
+        }
+      }
+      return;
+    }
+
+    if (!this.searchState.hasMore || this.searchState.isLoadingMore) return;
 
     const { scrollTop, clientHeight, scrollHeight } = view;
     // 离底部小于 450px 时提前预加载下一批，实现无缝连贯滚动
-    if (scrollHeight - (scrollTop + clientHeight) < 450) {
+    if (scrollHeight - (scrollTop + clientHeight) < (this.SEARCH_SCROLL_PRELOAD_MARGIN_PX || 450)) {
       this.loadNextSearchPage();
     }
   },
 
   scrollSearchResultsTo(target) {
     const region = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
-    if (!region || typeof region.scrollTo !== "function") return;
+    if (!region) return;
+    const singleFilePath = this._getAutoScrollSingleFilePath();
+    if (singleFilePath && this.searchState?.fileGroupsMap) {
+      const entry = this.searchState.fileGroupsMap.get(singleFilePath);
+      const groupEl = this._findSearchFileGroupEl(singleFilePath);
+      if (entry && Array.isArray(entry.hits) && entry.hits.length > 0 && groupEl) {
+        const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+        if (target !== "bottom" && entry.renderedStartIdx > 0) {
+          this._renderSingleFileWindowSlice(singleFilePath, entry, groupEl, 0, Math.min(entry.hits.length, maxDom));
+        } else if (target === "bottom" && entry.renderedEndIdx < entry.hits.length) {
+          const end = entry.hits.length;
+          const start = Math.max(0, end - maxDom);
+          this._renderSingleFileWindowSlice(singleFilePath, entry, groupEl, start, end);
+        }
+      }
+    }
+    if (typeof region.scrollTo !== "function") return;
     const top = target === "bottom" ? region.scrollHeight : 0;
     region.scrollTo({ top, behavior: "smooth" });
   },
@@ -703,7 +937,23 @@
   },
 
   loadNextSearchPage() {
-    if (!this.searchState || !this.searchState.hasMore || this.searchState.isLoadingMore) return;
+    if (!this.searchState) return;
+    const singleFilePath = this._getAutoScrollSingleFilePath();
+    if (singleFilePath && this.searchState.fileGroupsMap) {
+      const entry = this.searchState.fileGroupsMap.get(singleFilePath);
+      if (!entry || entry.loading) return;
+      entry.autoLoadPaused = false;
+      const cachedLen = Array.isArray(entry.hits) ? entry.hits.length : (entry.loadedCount || 0);
+      if (entry.renderedEndIdx < cachedLen) {
+        const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
+        const groupEl = this._findSearchFileGroupEl(singleFilePath);
+        this._slideSingleFileWindowDown(singleFilePath, entry, groupEl, view);
+      } else if (entry.loadedCount < entry.totalHits) {
+        this.loadMoreInSearchFile(singleFilePath);
+      }
+      return;
+    }
+    if (!this.searchState.hasMore || this.searchState.isLoadingMore) return;
     const nextPage = this.searchState.groupedMode
       ? ((this.searchState.filePage || 1) + 1)
       : ((this.searchState.currentPage || 1) + 1);
@@ -1163,10 +1413,13 @@
     const remaining = Math.max(0, totalHits - loadedCount);
     if (remaining <= 0 && !truncated) return "";
 
-    const nextBatch = Math.min(50, remaining);
+    const nextBatch = Math.min(this.SEARCH_SINGLE_FILE_BATCH_SIZE || 50, remaining);
+    const isFocusedThisFile = !!(this.searchState && this.searchState.focusedFilePath === filePath);
     const loadBtn = remaining > 0
       ? `<button type="button" class="btn btn-secondary btn-xs" data-path="${this.escape(filePath)}" onclick="app.loadMoreInSearchFile(this.dataset.path)" ${isLoading ? "disabled" : ""}>${isLoading ? "⏳ 正在加载..." : `🔽 加载本文件更多 (+${nextBatch} 条，剩余 ${remaining.toLocaleString()} 条)`}</button>`
-      : `<span style="color: #fbbf24;">⚠️ 全包模式已采集前 ${totalHits.toLocaleString()} 条，点击“只看此文件”可检索全部命中</span>`;
+      : isFocusedThisFile
+        ? `<span style="color: #fbbf24;">⚠️ 已达单文件检索上限 (${totalHits.toLocaleString()} 条)，可缩小时间范围或打开原文查看</span>`
+        : `<span style="color: #fbbf24;">⚠️ 全包模式已采集前 ${totalHits.toLocaleString()} 条，点击“只看此文件”可检索全部命中</span>`;
     const focusShortcut = (this.searchState && !this.searchState.focusedFilePath && this.searchState.totalFiles > 1)
       ? `<button type="button" class="btn btn-secondary btn-xs" data-path="${this.escape(filePath)}" onclick="app.focusSearchFile(this.dataset.path)" title="仅聚焦此文件，支持无限翻页">🎯 只看此文件</button>`
       : "";
@@ -1300,6 +1553,8 @@
     if (!filePath || !this.searchState) return;
     const state = this.searchState;
     state.focusedFilePath = filePath;
+    const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
+    if (view) view.scrollTop = 0;
     this.doSearch(1, false, {
       archive_id: state.archiveID,
       keyword: state.keyword,
@@ -1327,6 +1582,8 @@
     if (!this.searchState) return;
     const state = this.searchState;
     state.focusedFilePath = "";
+    const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
+    if (view) view.scrollTop = 0;
     this.doSearch(1, false, {
       archive_id: state.archiveID,
       keyword: state.keyword,
@@ -1422,17 +1679,32 @@
       const truncated = !!group.truncated;
       const searchArchID = (groupHits[0] && groupHits[0].archive_id) || defaultArchID;
 
+      const maxInitial = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+      const initialRendered = groupHits.slice(0, maxInitial);
+      const defaultRowHeight = (this.searchState && this.searchState.contextLines > 0)
+        ? (36 + this.searchState.contextLines * 36)
+        : 28;
+      const initialBottomSpacer = Math.max(0, groupHits.length - initialRendered.length) * defaultRowHeight;
+
       if (this.searchState && this.searchState.fileGroupsMap) {
         this.searchState.fileGroupsMap.set(fp, {
           totalHits,
           loadedCount,
           truncated,
           loading: false,
+          autoLoadPaused: false,
           archID: searchArchID,
+          hits: groupHits.slice(),
+          renderedStartIdx: 0,
+          renderedEndIdx: initialRendered.length,
+          rowHeights: [],
+          avgRowHeight: defaultRowHeight,
+          topSpacerHeight: 0,
+          bottomSpacerHeight: initialBottomSpacer,
         });
       }
 
-      const rowsHtml = groupHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, defaultArchID, keyword)).join("");
+      const rowsHtml = initialRendered.map(h => this._renderSingleHitRowHtml(h, highlightReg, defaultArchID, keyword)).join("");
       const footerHtml = this._buildSearchGroupFooterHtml(fp, loadedCount, totalHits, truncated, searchArchID, false);
       const lvlBadge = group.max_level
         ? `<span class="search-file-level-badge ${this._levelBadgeClass(group.max_level)}">${this.escape(group.max_level)}</span>`
@@ -1462,7 +1734,9 @@
           <div class="search-file-group-actions">${focusBtn}${dlBtn}</div>
         </div>
         <div class="search-file-group-body">
+          <div class="search-rows-spacer search-rows-top-spacer" style="height: 0px;"></div>
           <div class="search-file-group-rows">${rowsHtml}</div>
+          <div class="search-rows-spacer search-rows-bottom-spacer" style="height: ${initialBottomSpacer}px;"></div>
           ${footerHtml}
         </div>
       `;
@@ -1472,42 +1746,334 @@
     container.appendChild(frag);
   },
 
+  _measureRenderedRowHeights(rowsEl, entry) {
+    if (!rowsEl || !rowsEl.children || !entry) return;
+    if (!Array.isArray(entry.rowHeights)) entry.rowHeights = [];
+    const startIdx = typeof entry.renderedStartIdx === "number" ? entry.renderedStartIdx : 0;
+    const endIdx = typeof entry.renderedEndIdx === "number" ? entry.renderedEndIdx : (entry.loadedCount || 0);
+    const count = Math.min(rowsEl.children.length, Math.max(0, endIdx - startIdx));
+    if (count <= 0) return;
+
+    let measuredSum = 0;
+    let measuredCount = 0;
+    for (let i = 0; i < count; i++) {
+      const child = rowsEl.children[i];
+      if (!child) continue;
+      let h = 0;
+      const rect = typeof child.getBoundingClientRect === "function" ? child.getBoundingClientRect() : null;
+      if (i + 1 < count && rect && typeof rowsEl.children[i + 1]?.getBoundingClientRect === "function") {
+        const nextRect = rowsEl.children[i + 1].getBoundingClientRect();
+        if (nextRect && typeof nextRect.top === "number" && typeof rect.top === "number") {
+          const stride = nextRect.top - rect.top;
+          if (stride > 0 && isFinite(stride)) h = stride;
+        }
+      }
+      if (h <= 0 && rect && rect.height > 0 && isFinite(rect.height)) {
+        h = rect.height;
+      }
+      if (h <= 0 && child.offsetHeight > 0) {
+        h = child.offsetHeight;
+      }
+      if (h > 0) {
+        entry.rowHeights[startIdx + i] = h;
+        measuredSum += h;
+        measuredCount += 1;
+      }
+    }
+    if (measuredCount > 0) {
+      entry.avgRowHeight = Math.max(16, Math.round(measuredSum / measuredCount));
+    }
+  },
+
+  _sumRowHeights(entry, fromIdx, toIdx) {
+    const start = Math.max(0, fromIdx || 0);
+    const end = Math.max(start, toIdx || 0);
+    if (start >= end) return 0;
+    const avg = (entry && entry.avgRowHeight > 0) ? entry.avgRowHeight : 28;
+    const heights = (entry && Array.isArray(entry.rowHeights)) ? entry.rowHeights : [];
+    let sum = 0;
+    for (let i = start; i < end; i++) {
+      sum += (heights[i] > 0 ? heights[i] : avg);
+    }
+    return Math.round(sum);
+  },
+
+  _findRowIndexByOffset(entry, targetPx) {
+    const total = (entry && Array.isArray(entry.hits)) ? entry.hits.length : 0;
+    if (total <= 0 || !targetPx || targetPx <= 0) return 0;
+    const avg = (entry && entry.avgRowHeight > 0) ? entry.avgRowHeight : 28;
+    const heights = (entry && Array.isArray(entry.rowHeights)) ? entry.rowHeights : [];
+    let acc = 0;
+    for (let i = 0; i < total; i++) {
+      const h = heights[i] > 0 ? heights[i] : avg;
+      if (acc + h > targetPx) return i;
+      acc += h;
+    }
+    return Math.max(0, total - 1);
+  },
+
+  _updateSearchGroupFooterEl(groupEl, html) {
+    if (!groupEl) return;
+    const bodyEl = groupEl.querySelector?.(".search-file-group-body");
+    if (!bodyEl) return;
+    const existingFooter = bodyEl.querySelector?.(".search-file-group-footer");
+    if (existingFooter) {
+      if (html) {
+        existingFooter.outerHTML = html;
+      } else {
+        existingFooter.remove?.();
+      }
+    } else if (html) {
+      bodyEl.insertAdjacentHTML?.("beforeend", html);
+    }
+  },
+
+  _updateSingleFileGroupDomMeta(filePath, entry, groupEl, isLoading = false) {
+    if (!entry) return;
+    const resolvedGroupEl = groupEl || this._findSearchFileGroupEl(filePath);
+    if (resolvedGroupEl) {
+      const countEl = resolvedGroupEl.querySelector?.(".search-file-group-count");
+      if (countEl) {
+        countEl.setAttribute?.("data-count", String(entry.loadedCount));
+        countEl.innerText = entry.loadedCount < entry.totalHits
+          ? `已展示 ${entry.loadedCount.toLocaleString()} / ${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`
+          : `${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`;
+      }
+      this._updateSearchGroupFooterEl(
+        resolvedGroupEl,
+        this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, isLoading)
+      );
+    }
+    if (filePath === this._getAutoScrollSingleFilePath()) {
+      this._syncSearchHasMoreState();
+      this._updateSingleFileHeaderTitle(filePath);
+      this.updateSearchSentinel();
+      this._renderSingleFilePagination(entry);
+      this.updateSearchFloatingNav();
+    }
+  },
+
+  _renderSingleFileWindowSlice(filePath, entry, groupEl, targetStart, targetEnd) {
+    if (!entry || !Array.isArray(entry.hits) || !groupEl) return;
+    const state = this.searchState || {};
+    const total = entry.hits.length;
+    const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+    let start = Math.max(0, Math.min(targetStart, total));
+    let end = Math.max(start, Math.min(targetEnd, total));
+    if (end - start > maxDom) {
+      end = start + maxDom;
+    }
+
+    const rowsEl = groupEl.querySelector?.(".search-file-group-rows");
+    const topSpacer = groupEl.querySelector?.(".search-rows-top-spacer");
+    const bottomSpacer = groupEl.querySelector?.(".search-rows-bottom-spacer");
+    const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
+    const sliceHits = entry.hits.slice(start, end);
+    const rowsHtml = sliceHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+
+    if (rowsEl) {
+      rowsEl.innerHTML = rowsHtml;
+    }
+    entry.renderedStartIdx = start;
+    entry.renderedEndIdx = end;
+    this._measureRenderedRowHeights(rowsEl, entry);
+    entry.topSpacerHeight = this._sumRowHeights(entry, 0, entry.renderedStartIdx);
+    entry.bottomSpacerHeight = this._sumRowHeights(entry, entry.renderedEndIdx, total);
+    if (topSpacer && topSpacer.style) topSpacer.style.height = `${entry.topSpacerHeight}px`;
+    if (bottomSpacer && bottomSpacer.style) bottomSpacer.style.height = `${entry.bottomSpacerHeight}px`;
+
+    this._updateSingleFileGroupDomMeta(filePath, entry, groupEl, !!entry.loading);
+  },
+
+  _pruneTopRowsIfNeeded(entry, rowsEl, topSpacer, view) {
+    const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+    if (!entry || !rowsEl || !rowsEl.children || typeof rowsEl.removeChild !== "function") return;
+    const renderedCount = (entry.renderedEndIdx || 0) - (entry.renderedStartIdx || 0);
+    if (renderedCount <= maxDom) return;
+
+    this._measureRenderedRowHeights(rowsEl, entry);
+    const pruneCount = Math.min(renderedCount - maxDom, rowsEl.children.length);
+    if (pruneCount <= 0) return;
+
+    const anchorNode = rowsEl.children[pruneCount] || null;
+    const anchorTopBefore = anchorNode?.getBoundingClientRect?.().top;
+
+    for (let i = 0; i < pruneCount; i++) {
+      const first = rowsEl.firstElementChild || rowsEl.firstChild || rowsEl.children[0];
+      if (!first) break;
+      rowsEl.removeChild(first);
+    }
+
+    entry.renderedStartIdx = (entry.renderedStartIdx || 0) + pruneCount;
+    entry.topSpacerHeight = this._sumRowHeights(entry, 0, entry.renderedStartIdx);
+    if (topSpacer && topSpacer.style) topSpacer.style.height = `${entry.topSpacerHeight}px`;
+
+    const anchorTopAfter = anchorNode?.getBoundingClientRect?.().top;
+    if (view && typeof anchorTopBefore === "number" && typeof anchorTopAfter === "number" && isFinite(anchorTopBefore) && isFinite(anchorTopAfter)) {
+      const delta = anchorTopAfter - anchorTopBefore;
+      if (Math.abs(delta) >= 1) {
+        view.scrollTop = Math.max(0, (view.scrollTop || 0) + delta);
+      }
+    }
+  },
+
+  _pruneBottomRowsIfNeeded(entry, rowsEl, bottomSpacer) {
+    const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+    if (!entry || !rowsEl || !rowsEl.children || typeof rowsEl.removeChild !== "function") return;
+    const renderedCount = (entry.renderedEndIdx || 0) - (entry.renderedStartIdx || 0);
+    if (renderedCount <= maxDom) return;
+
+    this._measureRenderedRowHeights(rowsEl, entry);
+    const pruneCount = Math.min(renderedCount - maxDom, rowsEl.children.length);
+    if (pruneCount <= 0) return;
+
+    for (let i = 0; i < pruneCount; i++) {
+      const last = rowsEl.lastElementChild || rowsEl.lastChild || rowsEl.children[rowsEl.children.length - 1];
+      if (!last) break;
+      rowsEl.removeChild(last);
+    }
+
+    entry.renderedEndIdx = Math.max(entry.renderedStartIdx || 0, (entry.renderedEndIdx || 0) - pruneCount);
+    const total = Array.isArray(entry.hits) ? entry.hits.length : (entry.loadedCount || 0);
+    entry.bottomSpacerHeight = this._sumRowHeights(entry, entry.renderedEndIdx, total);
+    if (bottomSpacer && bottomSpacer.style) bottomSpacer.style.height = `${entry.bottomSpacerHeight}px`;
+  },
+
+  _slideSingleFileWindowDown(filePath, entry, groupEl, view) {
+    if (!entry || !Array.isArray(entry.hits) || !groupEl) return false;
+    const total = entry.hits.length;
+    if (entry.renderedEndIdx >= total) return false;
+    const step = Math.min(this.SEARCH_SINGLE_FILE_WINDOW_STEP || 50, total - entry.renderedEndIdx);
+    if (step <= 0) return false;
+
+    const state = this.searchState || {};
+    const rowsEl = groupEl.querySelector?.(".search-file-group-rows");
+    const topSpacer = groupEl.querySelector?.(".search-rows-top-spacer");
+    const bottomSpacer = groupEl.querySelector?.(".search-rows-bottom-spacer");
+    const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
+    const sliceHits = entry.hits.slice(entry.renderedEndIdx, entry.renderedEndIdx + step);
+    const rowsHtml = sliceHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+
+    if (rowsEl && rowsHtml) {
+      rowsEl.insertAdjacentHTML?.("beforeend", rowsHtml);
+    }
+    entry.renderedEndIdx += step;
+    this._pruneTopRowsIfNeeded(entry, rowsEl, topSpacer, view);
+    entry.bottomSpacerHeight = this._sumRowHeights(entry, entry.renderedEndIdx, total);
+    if (bottomSpacer && bottomSpacer.style) bottomSpacer.style.height = `${entry.bottomSpacerHeight}px`;
+    this._updateSingleFileGroupDomMeta(filePath, entry, groupEl, !!entry.loading);
+    return true;
+  },
+
+  _slideSingleFileWindowUp(filePath, entry, groupEl, view) {
+    if (!entry || !Array.isArray(entry.hits) || !groupEl) return false;
+    if ((entry.renderedStartIdx || 0) <= 0) return false;
+    const step = Math.min(this.SEARCH_SINGLE_FILE_WINDOW_STEP || 50, entry.renderedStartIdx);
+    if (step <= 0) return false;
+
+    const state = this.searchState || {};
+    const rowsEl = groupEl.querySelector?.(".search-file-group-rows");
+    const topSpacer = groupEl.querySelector?.(".search-rows-top-spacer");
+    const bottomSpacer = groupEl.querySelector?.(".search-rows-bottom-spacer");
+    const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
+    const prevStart = entry.renderedStartIdx - step;
+    const sliceHits = entry.hits.slice(prevStart, entry.renderedStartIdx);
+    const rowsHtml = sliceHits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+
+    const anchorNode = rowsEl ? (rowsEl.firstElementChild || rowsEl.firstChild || (rowsEl.children && rowsEl.children[0]) || null) : null;
+    const anchorTopBefore = anchorNode?.getBoundingClientRect?.().top;
+
+    if (rowsEl && rowsHtml) {
+      rowsEl.insertAdjacentHTML?.("afterbegin", rowsHtml);
+    }
+    entry.renderedStartIdx = prevStart;
+    this._measureRenderedRowHeights(rowsEl, entry);
+    entry.topSpacerHeight = this._sumRowHeights(entry, 0, entry.renderedStartIdx);
+    if (topSpacer && topSpacer.style) topSpacer.style.height = `${entry.topSpacerHeight}px`;
+
+    const anchorTopAfter = anchorNode?.getBoundingClientRect?.().top;
+    if (view && typeof anchorTopBefore === "number" && typeof anchorTopAfter === "number" && isFinite(anchorTopBefore) && isFinite(anchorTopAfter)) {
+      const delta = anchorTopAfter - anchorTopBefore;
+      if (Math.abs(delta) >= 1) {
+        view.scrollTop = Math.max(0, (view.scrollTop || 0) + delta);
+      }
+    }
+
+    this._pruneBottomRowsIfNeeded(entry, rowsEl, bottomSpacer);
+    this._updateSingleFileGroupDomMeta(filePath, entry, groupEl, !!entry.loading);
+    return true;
+  },
+
+  _syncSingleFileDomWindow(filePath, view, groupEl = null) {
+    if (!view || !this.searchState?.fileGroupsMap) return;
+    const entry = this.searchState.fileGroupsMap.get(filePath);
+    if (!entry || !Array.isArray(entry.hits) || entry.hits.length === 0) return;
+    const resolvedGroupEl = groupEl || this._findSearchFileGroupEl(filePath);
+    if (!resolvedGroupEl || resolvedGroupEl.classList?.contains?.("collapsed")) return;
+
+    const rowsEl = resolvedGroupEl.querySelector?.(".search-file-group-rows");
+    const topSpacer = resolvedGroupEl.querySelector?.(".search-rows-top-spacer");
+    if (!rowsEl) return;
+
+    const total = entry.hits.length;
+    const maxDom = this.SEARCH_SINGLE_FILE_MAX_DOM_ROWS || 200;
+    const bufferPx = this.SEARCH_WINDOW_BUFFER_PX || 350;
+
+    let rowsOriginTop = 0;
+    const originEl = topSpacer || rowsEl;
+    if (typeof view.getBoundingClientRect === "function" && typeof originEl.getBoundingClientRect === "function") {
+      const vRect = view.getBoundingClientRect();
+      const oRect = originEl.getBoundingClientRect();
+      if (vRect && oRect && typeof vRect.top === "number" && typeof oRect.top === "number") {
+        rowsOriginTop = (view.scrollTop || 0) + (oRect.top - vRect.top);
+      }
+    }
+
+    const relViewTop = (view.scrollTop || 0) - rowsOriginTop;
+    const relViewBottom = relViewTop + (view.clientHeight || 0);
+    const renderedDomHeight =
+      (typeof rowsEl.getBoundingClientRect === "function" && rowsEl.getBoundingClientRect()?.height) ||
+      rowsEl.offsetHeight ||
+      this._sumRowHeights(entry, entry.renderedStartIdx, entry.renderedEndIdx);
+    const renderedTopPx = entry.topSpacerHeight || 0;
+    const renderedBottomPx = renderedTopPx + renderedDomHeight;
+
+    // 拖动滚动条大幅跳跃进占位垫片区：直接按偏移重绘目标窗口
+    if (
+      (entry.renderedStartIdx > 0 && relViewTop < renderedTopPx - 600) ||
+      (entry.renderedEndIdx < total && relViewBottom > renderedBottomPx + 600)
+    ) {
+      const anchorIdx = this._findRowIndexByOffset(entry, Math.max(0, relViewTop));
+      let targetStart = Math.max(0, anchorIdx - Math.floor(maxDom / 4));
+      let targetEnd = Math.min(total, targetStart + maxDom);
+      if (targetEnd - targetStart < maxDom && targetStart > 0) {
+        targetStart = Math.max(0, targetEnd - maxDom);
+      }
+      this._renderSingleFileWindowSlice(filePath, entry, resolvedGroupEl, targetStart, targetEnd);
+      return;
+    }
+
+    if (entry.renderedStartIdx > 0 && relViewTop < renderedTopPx + bufferPx) {
+      this._slideSingleFileWindowUp(filePath, entry, resolvedGroupEl, view);
+    } else if (entry.renderedEndIdx < total && relViewBottom > renderedBottomPx - bufferPx) {
+      this._slideSingleFileWindowDown(filePath, entry, resolvedGroupEl, view);
+    }
+  },
+
   async loadMoreInSearchFile(filePath) {
     if (!filePath || !this.searchState || !this.searchState.fileGroupsMap) return;
     const entry = this.searchState.fileGroupsMap.get(filePath);
     if (!entry || entry.loading) return;
 
     const epoch = this._searchEpoch || 0;
-    const findGroupEl = () => {
-      const c = document.getElementById("search-hits-container");
-      if (!c || typeof c.querySelectorAll !== "function") return null;
-      return Array.from(c.querySelectorAll(".search-file-group")).find(
-        g => g.getAttribute?.("data-file-path") === filePath
-      ) || null;
-    };
-
     entry.loading = true;
-    const updateFooter = (html) => {
-      if ((this._searchEpoch || 0) !== epoch) return;
-      const groupEl = findGroupEl();
-      if (!groupEl) return;
-      const bodyEl = groupEl.querySelector?.(".search-file-group-body");
-      if (!bodyEl) return;
-      const existingFooter = bodyEl.querySelector?.(".search-file-group-footer");
-      if (existingFooter) {
-        if (html) {
-          existingFooter.outerHTML = html;
-        } else {
-          existingFooter.remove?.();
-        }
-      } else if (html) {
-        bodyEl.insertAdjacentHTML?.("beforeend", html);
-      }
-    };
-    updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, true));
+    entry.autoLoadPaused = false;
+    this._updateSingleFileGroupDomMeta(filePath, entry, null, true);
 
     const state = this.searchState;
+    const batchSize = this.SEARCH_SINGLE_FILE_BATCH_SIZE || 50;
     const ctrl = (typeof AbortController === "function") ? new AbortController() : null;
+    this._searchLoadMoreController = ctrl;
     let timedOut = false;
     const timeoutId = ctrl ? setTimeout(() => {
       timedOut = true;
@@ -1531,7 +2097,7 @@
         whole_word: !!state.wholeWord,
         context_lines: state.contextLines || 0,
         page: 1,
-        page_size: 50,
+        page_size: batchSize,
         offset: entry.loadedCount,
         group_by_file: false,
       };
@@ -1545,17 +2111,13 @@
       const data = await res.json();
       if ((this._searchEpoch || 0) !== epoch) return;
       const hits = data.hits || [];
-      const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
-      const rowsHtml = hits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+      const prevLoadedCount = entry.loadedCount;
+      if (!Array.isArray(entry.hits)) entry.hits = [];
+      if (typeof entry.renderedStartIdx !== "number") entry.renderedStartIdx = 0;
+      if (typeof entry.renderedEndIdx !== "number") entry.renderedEndIdx = prevLoadedCount;
+      const wasAtTail = entry.renderedEndIdx === prevLoadedCount;
 
-      const groupEl = findGroupEl();
-      if (groupEl) {
-        const rowsEl = groupEl.querySelector?.(".search-file-group-rows") || groupEl.querySelector?.(".search-file-group-body");
-        if (rowsEl && rowsHtml) {
-          rowsEl.insertAdjacentHTML?.("beforeend", rowsHtml);
-        }
-      }
-
+      entry.hits.push(...hits);
       entry.loadedCount += hits.length;
       if (typeof data.total_hits === "number") {
         if (!data.truncated) {
@@ -1573,27 +2135,46 @@
         entry.truncated = false;
       }
 
+      const groupEl = this._findSearchFileGroupEl(filePath);
       if (groupEl) {
-        const countEl = groupEl.querySelector?.(".search-file-group-count");
-        if (countEl) {
-          countEl.setAttribute?.("data-count", String(entry.loadedCount));
-          countEl.innerText = entry.loadedCount < entry.totalHits
-            ? `已展示 ${entry.loadedCount.toLocaleString()} / ${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`
-            : `${entry.totalHits.toLocaleString()}${entry.truncated ? "+" : ""} 条`;
+        const rowsEl = groupEl.querySelector?.(".search-file-group-rows") || groupEl.querySelector?.(".search-file-group-body");
+        const topSpacer = groupEl.querySelector?.(".search-rows-top-spacer");
+        const bottomSpacer = groupEl.querySelector?.(".search-rows-bottom-spacer");
+        const view = document.getElementById("search-results-region") || document.getElementById("viewer-search-view");
+        if (wasAtTail) {
+          const highlightReg = this._buildSearchHighlightReg(state.keyword, state.isRegex, state.caseSensitive, state.wholeWord);
+          const rowsHtml = hits.map(h => this._renderSingleHitRowHtml(h, highlightReg, state.archiveID, state.keyword)).join("");
+          if (rowsEl && rowsHtml) {
+            rowsEl.insertAdjacentHTML?.("beforeend", rowsHtml);
+          }
+          entry.renderedEndIdx = entry.hits.length;
+          this._pruneTopRowsIfNeeded(entry, rowsEl, topSpacer, view);
+          entry.bottomSpacerHeight = 0;
+          if (bottomSpacer && bottomSpacer.style) bottomSpacer.style.height = "0px";
+        } else {
+          entry.bottomSpacerHeight = this._sumRowHeights(entry, entry.renderedEndIdx, entry.hits.length);
+          if (bottomSpacer && bottomSpacer.style) bottomSpacer.style.height = `${entry.bottomSpacerHeight}px`;
         }
       }
-      updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
+
+      entry.loading = false;
+      this._updateSingleFileGroupDomMeta(filePath, entry, groupEl, false);
     } catch (e) {
       if ((this._searchEpoch || 0) !== epoch) return;
+      entry.autoLoadPaused = true;
+      entry.loading = false;
       if (typeof this.toastError === "function") {
         const errMsg = timedOut
           ? "加载文件更多匹配超时，请点击重试或使用「只看此文件」"
           : `加载文件更多匹配失败: ${(e && e.message) ? e.message : String(e)}`;
         this.toastError(errMsg);
       }
-      updateFooter(this._buildSearchGroupFooterHtml(filePath, entry.loadedCount, entry.totalHits, entry.truncated, entry.archID, false));
+      this._updateSingleFileGroupDomMeta(filePath, entry, null, false);
     } finally {
       if (timeoutId !== null) clearTimeout(timeoutId);
+      if (this._searchLoadMoreController === ctrl) {
+        this._searchLoadMoreController = null;
+      }
       entry.loading = false;
     }
   },

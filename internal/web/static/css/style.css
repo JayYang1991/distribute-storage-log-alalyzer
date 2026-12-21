@@ -4497,6 +4497,17 @@ mark.csv-match {
   color: var(--text-dim);
 }
 
+.search-rows-spacer {
+  width: 100%;
+  flex-shrink: 0;
+  pointer-events: none;
+  overflow-anchor: none;
+}
+
+.search-file-group-rows {
+  overflow-anchor: none;
+}
+
 .search-group-flash {
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.75);
 }

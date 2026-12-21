@@ -281,6 +281,20 @@ func TestJavaScript_SearchFileGroupedView(t *testing.T) {
 	t.Logf("✔ 全包检索文件分组视图看护测试通过:\n%s", string(output))
 }
 
+// TestJavaScript_SearchFocusFileScrollWindow 看护“只看此文件”聚焦模式的下拉自动加载与双向 DOM 滑动窗口限流
+func TestJavaScript_SearchFocusFileScrollWindow(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("本地环境未安装 Node.js，跳过单文件聚焦滚动窗口看护测试")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_search_focus_file_scroll_window.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 单文件聚焦滚动自动加载与 DOM 滑动窗口看护失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 单文件聚焦滚动自动加载与 DOM 滑动窗口看护测试通过:\n%s", string(output))
+}
+
 func TestJavaScript_SquadDiscussion(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {
