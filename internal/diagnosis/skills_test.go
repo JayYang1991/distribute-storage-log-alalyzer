@@ -138,22 +138,22 @@ func TestExecuteSkillPromptMaterializationAndInline(t *testing.T) {
 		return capturedSystem, capturedPrompt
 	}
 
-	// Case A: Local disk materialized skills (e.g. Claude)
+	// Case A: Local disk materialized skills (e.g. Claude) without AlwaysApply -> Layer 1 catalog only!
 	sysLocal, promptLocal := runCase(".claude/skills")
 	for _, want := range []string{
-		"## [共享技能 / SHARED SKILL: Review (review)]",
-		".claude/skills/review/",
+		"## [共享技能目录 / SHARED SKILLS CATALOG]",
+		"`review`",
+		".claude/skills/review/SKILL.md",
 		"$TASK_SKILLS/review/",
 		".claude/skills/review/references/check.md",
 		".claude/skills/review/scripts/run.sh",
-		skill.Content,
 	} {
 		if !strings.Contains(sysLocal, want) {
-			t.Fatalf("local skill system prompt missing %q:\n%s", want, sysLocal)
+			t.Fatalf("local skill catalog missing %q:\n%s", want, sysLocal)
 		}
 	}
-	if strings.Contains(sysLocal, "UNIQUE_REF_BODY") || strings.Contains(sysLocal, "UNIQUE_SCRIPT_BODY") {
-		t.Fatalf("local skill system prompt should not inline file bodies:\n%s", sysLocal)
+	if strings.Contains(sysLocal, skill.Content) || strings.Contains(sysLocal, "UNIQUE_REF_BODY") || strings.Contains(sysLocal, "UNIQUE_SCRIPT_BODY") {
+		t.Fatalf("non-always_apply local skill must not duplicate body/files into system prompt:\n%s", sysLocal)
 	}
 	if idxRef, idxScript := strings.Index(sysLocal, "references/check.md"), strings.Index(sysLocal, "scripts/run.sh"); idxRef < 0 || idxScript < 0 || idxRef > idxScript {
 		t.Fatalf("supporting file listing not sorted: ref=%d script=%d", idxRef, idxScript)
@@ -162,8 +162,38 @@ func TestExecuteSkillPromptMaterializationAndInline(t *testing.T) {
 		t.Fatalf("prompt JSON must omit skill content and supporting file bodies:\n%s", promptLocal)
 	}
 
-	// Case B: Prompt-only executor (e.g. api / agy / builtin)
-	sysInline, promptInline := runCase("")
+	// Case B: Builtin/API with read_skill tool available -> Layer 1 catalog only (no eager body/file dump)!
+	sysToolOnly, promptToolOnly := runCase("")
+	for _, want := range []string{
+		"## [共享技能目录 / SHARED SKILLS CATALOG]",
+		"read_skill",
+		"references/check.md",
+		"scripts/run.sh",
+	} {
+		if !strings.Contains(sysToolOnly, want) {
+			t.Fatalf("tool-mode catalog missing %q:\n%s", want, sysToolOnly)
+		}
+	}
+	if strings.Contains(sysToolOnly, skill.Content) || strings.Contains(sysToolOnly, "UNIQUE_REF_BODY") || strings.Contains(sysToolOnly, "UNIQUE_SCRIPT_BODY") {
+		t.Fatalf("tool-mode non-always_apply skill must load on demand via read_skill, not inline:\n%s", sysToolOnly)
+	}
+	if strings.Contains(promptToolOnly, "UNIQUE_REF_BODY") || strings.Contains(promptToolOnly, "UNIQUE_SCRIPT_BODY") {
+		t.Fatalf("tool-mode prompt JSON must omit supporting file bodies:\n%s", promptToolOnly)
+	}
+
+	// Case C: AlwaysApply=true on local disk -> inlines SKILL.md body, keeps supporting files on disk.
+	alwaysSkill := skill
+	alwaysSkill.AlwaysApply = true
+	sysAlways := formatSharedSkillsPrompt([]model.DiagnosisSkill{alwaysSkill}, ".claude/skills", true)
+	if !strings.Contains(sysAlways, "## [共享技能 / SHARED SKILL: Review (review)]") || !strings.Contains(sysAlways, skill.Content) {
+		t.Fatalf("always_apply skill missing body:\n%s", sysAlways)
+	}
+	if strings.Contains(sysAlways, "UNIQUE_REF_BODY") {
+		t.Fatalf("always_apply local skill should not inline supporting files:\n%s", sysAlways)
+	}
+
+	// Case D: Toolless fallback (no local root and no read_skill tool) -> inlines full content and files.
+	sysFallback := formatSharedSkillsPrompt([]model.DiagnosisSkill{skill}, "", false)
 	for _, want := range []string{
 		"## [共享技能 / SHARED SKILL: Review (review)]",
 		skill.Content,
@@ -172,11 +202,66 @@ func TestExecuteSkillPromptMaterializationAndInline(t *testing.T) {
 		"### [技能附属文件: scripts/run.sh]",
 		"UNIQUE_SCRIPT_BODY",
 	} {
-		if !strings.Contains(sysInline, want) {
-			t.Fatalf("inline skill system prompt missing %q:\n%s", want, sysInline)
+		if !strings.Contains(sysFallback, want) {
+			t.Fatalf("toolless fallback system prompt missing %q:\n%s", want, sysFallback)
 		}
 	}
-	if strings.Contains(promptInline, "UNIQUE_REF_BODY") || strings.Contains(promptInline, "UNIQUE_SCRIPT_BODY") {
-		t.Fatalf("inline prompt JSON must omit supporting file bodies:\n%s", promptInline)
+}
+
+func TestSkillLocksAutoRoutingAndCompatibilityFiltering(t *testing.T) {
+	cfg := model.DiagnosisConfig{
+		Skills: []model.DiagnosisSkill{
+			{ID: "osd-auto", Name: "OSD Auto", Content: "auto", Components: []string{"osd"}, Status: "published"},
+			{ID: "osd-draft", Name: "OSD Draft", Content: "draft", Components: []string{"osd"}, Status: "draft"},
+			{ID: "remote-only", Name: "Remote Only", Content: "script", Compatibility: "remote", Status: "published"},
+			{ID: "unused", Name: "Unused", Content: "never included", Status: "published"},
+			{ID: "squad-shared", Name: "Squad Shared", Content: "shared", Status: "published"},
+			{ID: "extra", Name: "Extra", Content: "extra", Status: "published"},
+		},
+		Agents: []model.DiagnosisAgent{
+			{ID: "builtin-osd", Name: "Builtin OSD", Executor: "builtin", Instructions: "i", SkillIDs: []string{"remote-only"}},
+			{ID: "remote-osd", Name: "Remote OSD", Executor: "remote", RuntimeGroup: "g1", Instructions: "i", SkillIDs: []string{"remote-only"}},
+		},
+		Bindings:   []model.DiagnosisBinding{{Component: "osd", AgentID: "builtin-osd"}},
+		Squads:     []model.AgentSquad{{ID: "sq1", Name: "S", MemberIDs: []string{"builtin-osd", "remote-osd"}, LeaderAgentID: "builtin-osd", SkillIDs: []string{"squad-shared"}}},
+		SREAgentID: "builtin-osd",
+	}
+	job, err := NewSquadJobWithArchive("user1", "check", "slow osd", "sq1", "arc-1", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Lockfile must exist and unrelated "unused" skill must be pruned from job snapshot.
+	if len(job.SkillLocks) == 0 || job.SkillLocks["osd-auto"].ContentSHA256 == "" {
+		t.Fatalf("expected SkillLocks populated, got %+v", job.SkillLocks)
+	}
+	for _, sk := range job.Config.Skills {
+		if sk.ID == "unused" {
+			t.Fatal("expected unrelated skill 'unused' pruned from job snapshot")
+		}
+	}
+
+	iss := model.DiagnosisIssue{ID: "i1", Component: "osd"}
+	builtinSkills := ResolveTaskSkills(job, &iss, cfg.Agents[0])
+	builtinIDs := map[string]bool{}
+	for _, sk := range builtinSkills {
+		builtinIDs[sk.ID] = true
+	}
+	if !builtinIDs["squad-shared"] || !builtinIDs["osd-auto"] {
+		t.Fatalf("expected squad-shared and osd-auto for builtin-osd, got %v", builtinIDs)
+	}
+	if builtinIDs["remote-only"] {
+		t.Fatal("remote-only skill must be skipped for builtin executor")
+	}
+	if builtinIDs["osd-draft"] {
+		t.Fatal("draft skill must be skipped for non-admin owner")
+	}
+
+	remoteSkills := ResolveTaskSkills(job, &iss, cfg.Agents[1])
+	remoteIDs := map[string]bool{}
+	for _, sk := range remoteSkills {
+		remoteIDs[sk.ID] = true
+	}
+	if !remoteIDs["remote-only"] {
+		t.Fatalf("expected remote-only skill included for remote executor, got %v", remoteIDs)
 	}
 }

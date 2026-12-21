@@ -30,6 +30,7 @@ type AgentSquad struct {
 	Instructions  string                 `json:"instructions,omitempty"`
 	MemberIDs     []string               `json:"member_ids"`
 	LeaderAgentID string                 `json:"leader_agent_id"`
+	SkillIDs      []string               `json:"skill_ids,omitempty"`
 	WorkflowType  string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
 	DiagnosticCfg *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
 }

@@ -106,24 +106,13 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 		}
 	}
 	members := []model.DiagnosisAgent{}
-	skillIDs := map[string]bool{}
 	for _, a := range snapshot.Agents {
 		if !containsString(squad.MemberIDs, a.ID) {
 			continue
 		}
 		members = append(members, a)
-		for _, id := range a.SkillIDs {
-			skillIDs[id] = true
-		}
-	}
-	skills := []model.DiagnosisSkill{}
-	for _, s := range snapshot.Skills {
-		if skillIDs[s.ID] {
-			skills = append(skills, s)
-		}
 	}
 	snapshot.Agents = members
-	snapshot.Skills = skills
 	snapshot.Squads = []model.AgentSquad{*squad}
 	bindings := snapshot.Bindings
 	snapshot.Bindings = nil
@@ -145,6 +134,7 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow", StartedAt: now}
 	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
+	PrepareJobSkillSnapshot(j)
 	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
 	return j, nil
 }
@@ -225,6 +215,8 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "read_squad_report_group", Description: "读取平台分层报告索引；只提供摘要、状态、来源哈希与未知项数量，不是独立验证。由 report_roots 向下读取，叶节点按 read_squad_tasks 原始偏移分页核验。", Parameters: map[string]string{"id": "report group ID", "query": "可选期望 hash，版本不一致须重载索引"}},
 		{Name: "read_squad_tasks", Description: "读取工作流各阶段的状态、交付报告与错误信息。仅队长可通过 result.assignments 进行任务委托分派。", Parameters: map[string]string{"source_hash": "后续分页传入第一页返回的 source_hash，内容变化时拒绝混合版本", "query": "report（默认）或 memory，可分段读取阶段原始记忆", "file_offset": "报告或记忆 UTF-8 字节偏移，默认0", "limit": "报告分段字节数，最大16000", "offset": "从 0 开始的任务偏移量，默认 0；每页返回一个阶段，报告使用 file_offset、limit 分段读取"}},
 		{Name: "search_diagnostic_knowledge", Description: "检索平台已配置的故障规则、术语表、误报消噪白名单及组件映射的 LogKB 源码知识库。", Parameters: map[string]string{"query": "检索关键词或原始日志报错行", "component": "可选组件名过滤（队员默认限定为自身负责组件）", "limit": "可选返回条数，默认5"}},
+		{Name: "read_skill", Description: "按技能 ID 读取当前任务已授权共享技能的完整 SKILL.md 正文与附属文件列表（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID"}},
+		{Name: "read_skill_file", Description: "按技能 ID 与相对路径读取共享技能的附属参考文档或脚本内容（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID", "path": "必填附属文件相对路径，如 references/checklist.md"}},
 	}
 }
 

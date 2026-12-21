@@ -79,6 +79,8 @@ func ToolCatalog() []ToolDefinition {
 		{"list_local_inputs", "列出当前已物化并校验在本地任务 inputs/ 目录下的所有文件清单，包含相对路径、字节大小及 SHA256 校验和。", map[string]string{}, &ToolRequest{Name: "list_local_inputs"}},
 		{"register_local_evidence", "从本地 inputs/ 目录下的日志文件中提取片断，正式登记为具备 formal evidence ID 的平台验证证据。", map[string]string{"materialization_id": "可选清单中的物化 ID（提供 file 时可省略）", "file": "可选本地或授权源文件相对路径", "start_line": "基于 1 的起始行号（切片相对行号或原始物理行号）", "end_line": "基于 1 的截止行号，默认等于 start_line", "excerpt": "引用的真实文本片段", "statement": "支持该观察的事实陈述"}, &ToolRequest{Name: "register_local_evidence", MaterializationID: "mat-sample", StartLine: 1, EndLine: 5, Excerpt: "error timeout", Statement: "Observed timeout error in local log"}},
 		{"submit_analysis_artifact", "将本地分析过程中生成的脚本、图表或数据产物上传至平台。", map[string]string{"filename": "产物文件名（如 analysis.py）", "file_type": "script, chart, report 或 data", "source_materializations": "可选关联的物化 ID 清单", "script": "可选产物源码或正文"}, &ToolRequest{Name: "submit_analysis_artifact", Filename: "analysis.py", FileType: "script"}},
+		{"read_skill", "按技能 ID 读取当前任务已授权共享技能的完整 SKILL.md 正文与附属文件列表（渐进式按需加载）。", map[string]string{"skill_id": "必填共享技能 ID"}, &ToolRequest{Name: "read_skill", SkillID: "storage-review"}},
+		{"read_skill_file", "按技能 ID 与相对路径读取共享技能的附属参考文档或脚本内容（渐进式按需加载）。", map[string]string{"skill_id": "必填共享技能 ID", "path": "必填附属文件相对路径，如 references/checklist.md"}, &ToolRequest{Name: "read_skill_file", SkillID: "storage-review", Path: "references/checklist.md"}},
 	}
 }
 

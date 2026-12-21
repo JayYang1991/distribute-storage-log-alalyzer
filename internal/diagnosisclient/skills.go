@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -11,19 +12,24 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
+var executorSkillRoots = map[string][]string{
+	"codex":    {".agents/skills"},
+	"claude":   {".claude/skills"},
+	"opencode": {".opencode/skills"},
+	"gemini":   {".gemini/skills"},
+	"cursor":   {".cursor/skills"},
+}
+
 func skillRootsForExecutor(executorKind string) (roots []string, primary string) {
-	switch strings.ToLower(strings.TrimSpace(executorKind)) {
-	case "codex":
-		return []string{".agents/skills"}, ".agents/skills"
-	case "claude":
-		return []string{".claude/skills"}, ".claude/skills"
-	case "opencode":
-		return []string{".opencode/skills"}, ".opencode/skills"
-	case "api", "agy":
+	kind := strings.ToLower(strings.TrimSpace(executorKind))
+	if kind == "api" || kind == "agy" {
 		return nil, ""
-	default:
-		return []string{".agents/skills", ".claude/skills", ".opencode/skills"}, ".agents/skills"
 	}
+	if mapped, ok := executorSkillRoots[kind]; ok {
+		return append([]string(nil), mapped...), mapped[0]
+	}
+	all := []string{".agents/skills", ".claude/skills", ".opencode/skills", ".gemini/skills", ".cursor/skills"}
+	return all, all[0]
 }
 
 func stripLeadingYAMLFrontmatter(content string) string {
@@ -91,9 +97,85 @@ func InstallTaskSkills(ws *TaskWorkspace, skills []model.DiagnosisSkill, logFn .
 	return err
 }
 
+func skillCacheDir(ws *TaskWorkspace, hash string) string {
+	if ws == nil || ws.RootDir == "" || hash == "" {
+		return ""
+	}
+	// TaskWorkspace RootDir is typically <workDir>/jobs/<job>/<issue>/<run>; place shared read-only cache under <workDir>/.skill-cache.
+	base := ws.RootDir
+	for i := 0; i < 4; i++ {
+		parent := filepath.Dir(base)
+		if parent == base {
+			return ""
+		}
+		if filepath.Base(base) == "jobs" {
+			return filepath.Join(parent, ".skill-cache", hash)
+		}
+		base = parent
+	}
+	return filepath.Join(filepath.Dir(ws.RootDir), ".skill-cache", hash)
+}
+
+func copySkillDir(srcDir, dstDir string) error {
+	return filepath.WalkDir(srcDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(srcDir, p)
+		if err != nil {
+			return err
+		}
+		if rel == "." {
+			return os.MkdirAll(dstDir, 0700)
+		}
+		target := filepath.Join(dstDir, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0700)
+		}
+		data, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		info, err := d.Info()
+		mode := os.FileMode(0600)
+		if err == nil {
+			mode = info.Mode().Perm()
+		}
+		return os.WriteFile(target, data, mode)
+	})
+}
+
+func writeSkillFilesToDir(dir string, skill model.DiagnosisSkill) error {
+	files := map[string]string{"SKILL.md": formatSkillMarkdown(skill)}
+	for name, content := range skill.Files {
+		files[name] = content
+	}
+	names := make([]string, 0, len(files))
+	for name := range files {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	for _, name := range names {
+		content := files[name]
+		dest := filepath.Join(dir, filepath.FromSlash(name))
+		rel, relErr := filepath.Rel(dir, dest)
+		if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
+			return fmt.Errorf("skill file path escapes target directory: %q", name)
+		}
+		if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
+			return err
+		}
+		if err := os.WriteFile(dest, []byte(content), skillFileMode(name, content)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // InstallTaskSkillsForExecutor materializes task skills only into the discovery
 // root(s) needed by executorKind, returning the primary relative skill root (or ""
-// for prompt-only executors).
+// for prompt-only executors). Reuses a content-addressed cache when available and
+// logs preflight warnings for any missing required host binaries.
 func InstallTaskSkillsForExecutor(ws *TaskWorkspace, executorKind string, skills []model.DiagnosisSkill, logFn ...func(string)) (string, error) {
 	emit := func(msg string) {
 		if len(logFn) > 0 && logFn[0] != nil {
@@ -108,6 +190,19 @@ func InstallTaskSkillsForExecutor(ws *TaskWorkspace, executorKind string, skills
 		emit("  • 任务未指定专有诊断技能，跳过技能注入。\n")
 		return "", nil
 	}
+	// Preflight check required host binaries (warning only; does not block non-script steps).
+	for _, skill := range skills {
+		for _, bin := range skill.RequiresBins {
+			b := strings.TrimSpace(bin)
+			if b == "" {
+				continue
+			}
+			if _, err := exec.LookPath(b); err != nil {
+				emit(fmt.Sprintf("  • [WARN] 技能 %s (%s) 依赖的宿主机命令 %q 未在 PATH 中找到\n", skill.Name, skill.ID, b))
+			}
+		}
+	}
+
 	roots, primary := skillRootsForExecutor(executorKind)
 	if len(roots) == 0 {
 		emit(fmt.Sprintf("  • 执行器 (%s) 为提示词直传模式，跳过本地技能目录落盘，通过系统提示词直接注入。\n", executorKind))
@@ -119,44 +214,61 @@ func InstallTaskSkillsForExecutor(ws *TaskWorkspace, executorKind string, skills
 	if ws == nil || ws.WorkspaceDir == "" {
 		return "", fmt.Errorf("task workspace is required for local skill installation")
 	}
-	for _, root := range roots {
-		for _, skill := range skills {
-			dir := filepath.Join(ws.WorkspaceDir, filepath.FromSlash(root), skill.ID)
-			files := map[string]string{"SKILL.md": formatSkillMarkdown(skill)}
-			for name, content := range skill.Files {
-				files[name] = content
-			}
-			names := make([]string, 0, len(files))
-			for name := range files {
-				names = append(names, name)
-			}
-			sort.Strings(names)
-			for _, name := range names {
-				content := files[name]
-				dest := filepath.Join(dir, filepath.FromSlash(name))
-				rel, relErr := filepath.Rel(dir, dest)
-				if relErr != nil || rel == "." || strings.HasPrefix(rel, "..") {
-					err := fmt.Errorf("skill file path escapes target directory: %q", name)
-					emit(fmt.Sprintf("  • [FAIL] 非法技能文件路径 [%s]: %v\n", name, err))
-					return "", err
-				}
-				if err := os.MkdirAll(filepath.Dir(dest), 0700); err != nil {
-					emit(fmt.Sprintf("  • [FAIL] 创建技能目录失败 [%s]: %v\n", dest, err))
-					return "", err
-				}
-				if err := os.WriteFile(dest, []byte(content), skillFileMode(name, content)); err != nil {
-					emit(fmt.Sprintf("  • [FAIL] 写入技能文件失败 [%s]: %v\n", dest, err))
-					return "", err
+	for _, skill := range skills {
+		hash := skill.ContentSHA256
+		if hash == "" {
+			hash = model.ComputeSkillSHA256(skill)
+		}
+		cacheDir := skillCacheDir(ws, hash)
+		cacheHit := false
+		if cacheDir != "" {
+			if _, err := os.Stat(filepath.Join(cacheDir, "SKILL.md")); err == nil {
+				cacheHit = true
+			} else {
+				// Atomic materialize into cache via temp dir.
+				parent := filepath.Dir(cacheDir)
+				if os.MkdirAll(parent, 0700) == nil {
+					if tmp, err := os.MkdirTemp(parent, ".tmp-*"); err == nil {
+						if err := writeSkillFilesToDir(tmp, skill); err == nil {
+							if err := os.Rename(tmp, cacheDir); err == nil {
+								cacheHit = true
+							} else if _, statErr := os.Stat(filepath.Join(cacheDir, "SKILL.md")); statErr == nil {
+								cacheHit = true
+								_ = os.RemoveAll(tmp)
+							} else {
+								_ = os.RemoveAll(tmp)
+							}
+						} else {
+							_ = os.RemoveAll(tmp)
+						}
+					}
 				}
 			}
 		}
-	}
-	for _, skill := range skills {
+
+		for _, root := range roots {
+			dir := filepath.Join(ws.WorkspaceDir, filepath.FromSlash(root), skill.ID)
+			var err error
+			if cacheHit && cacheDir != "" {
+				err = copySkillDir(cacheDir, dir)
+			} else {
+				err = writeSkillFilesToDir(dir, skill)
+			}
+			if err != nil {
+				emit(fmt.Sprintf("  • [FAIL] 写入技能目录失败 [%s]: %v\n", dir, err))
+				return "", err
+			}
+		}
+
 		skillTarget := filepath.Join(ws.WorkspaceDir, filepath.FromSlash(primary), skill.ID, "SKILL.md")
+		cacheNote := ""
+		if cacheHit {
+			cacheNote = ", cache=hit"
+		}
 		if len(roots) > 1 {
-			emit(fmt.Sprintf("  • [OK] 注入共享技能: %s (%s) -> %s (共 %d 个发现目录, 正文 %d 字节, 附加文件 %d 个)\n", skill.Name, skill.ID, skillTarget, len(roots), len(skill.Content), len(skill.Files)))
+			emit(fmt.Sprintf("  • [OK] 注入共享技能: %s (%s) -> %s (共 %d 个发现目录, 正文 %d 字节, 附加文件 %d 个%s)\n", skill.Name, skill.ID, skillTarget, len(roots), len(skill.Content), len(skill.Files), cacheNote))
 		} else {
-			emit(fmt.Sprintf("  • [OK] 注入共享技能: %s (%s) -> %s (正文 %d 字节, 附加文件 %d 个)\n", skill.Name, skill.ID, skillTarget, len(skill.Content), len(skill.Files)))
+			emit(fmt.Sprintf("  • [OK] 注入共享技能: %s (%s) -> %s (正文 %d 字节, 附加文件 %d 个%s)\n", skill.Name, skill.ID, skillTarget, len(skill.Content), len(skill.Files), cacheNote))
 		}
 	}
 	return primary, nil

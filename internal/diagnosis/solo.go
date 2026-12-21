@@ -127,6 +127,7 @@ func NewSoloJob(owner, title, description, agentID, archiveID string, cfg model.
 			CreatedAt:  now,
 		},
 	}
+	PrepareJobSkillSnapshot(j)
 	Event(j, root.ID, "solo.created", fmt.Sprintf("独立专家任务已下发给 %s，执行完成后将直接交付", targetAgent.Name))
 	return j, nil
 }
@@ -573,15 +574,25 @@ func MakeSoloTask(j *model.DiagnosisJob, _ model.DiagnosisRun, t Task) Task {
 	}
 
 	if j.ArchiveID == "" {
-		// Standalone tasks without an archive must not carry log/evidence tools.
-		t.Tools = nil
+		// Standalone tasks without an archive only expose skill reader tools when skills are assigned.
+		if len(t.Skills) > 0 {
+			var skillTools []ToolDefinition
+			for _, def := range ToolCatalog() {
+				if def.Name == "read_skill" || def.Name == "read_skill_file" {
+					skillTools = append(skillTools, def)
+				}
+			}
+			t.Tools = skillTools
+		} else {
+			t.Tools = nil
+		}
 	} else {
 		var tools []ToolDefinition
 		for _, def := range ToolCatalog() {
 			if def.Name == "request_verification" || def.Name == "append_memory" || def.Name == "read_memory" {
 				continue
 			}
-			if t.Agent.Executor == "remote" && def.Name != "register_local_evidence" && def.Name != "request_log_materialization" && def.Name != "get_archive_version" {
+			if t.Agent.Executor == "remote" && def.Name != "register_local_evidence" && def.Name != "request_log_materialization" && def.Name != "get_archive_version" && def.Name != "read_skill" && def.Name != "read_skill_file" {
 				continue
 			}
 			tools = append(tools, def)

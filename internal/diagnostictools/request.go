@@ -22,6 +22,7 @@ type ToolRequest struct {
 	FileType                 string                          `json:"file_type,omitempty"`
 	SourceMaterialization    []string                        `json:"source_materializations,omitempty"`
 	Script                   string                          `json:"script,omitempty"`
+	SkillID                  string                          `json:"skill_id,omitempty"`
 	Query                    string                          `json:"query,omitempty"`
 	StartLine                int                             `json:"start_line,omitempty"`
 	EvidenceID               string                          `json:"evidence_id,omitempty"`

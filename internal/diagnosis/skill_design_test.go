@@ -109,18 +109,40 @@ func TestDesignSkillEditingAndLimits(t *testing.T) {
 
 func TestSkillDraftUsesWholeLibraryBudget(t *testing.T) {
 	cfg := model.DiagnosisConfig{}
-	for n := 0; n < 64; n++ {
+	for n := 0; n < model.MaxDiagnosisSkillsCount; n++ {
 		cfg.Skills = append(cfg.Skills, model.DiagnosisSkill{ID: fmt.Sprintf("skill-%d", n), Name: "existing", Content: "steps"})
 	}
 	draft := SkillDesignDraft{DiagnosisSkill: model.DiagnosisSkill{ID: "new-skill", Name: "new", Description: "scope", Content: "steps"}}
 	if err := validateSkillDesignDraft(draft, "", cfg); err == nil {
-		t.Fatal("65th skill accepted")
+		t.Fatalf("%dth skill accepted", model.MaxDiagnosisSkillsCount+1)
 	}
 	draft.ID = "skill-0"
 	if err := validateSkillDesignDraft(draft, "skill-0", cfg); err != nil {
 		t.Fatalf("editing a full library must replace, not append: %v", err)
 	}
-	cfg.Skills = []model.DiagnosisSkill{{ID: "large", Name: "existing", Content: strings.Repeat("x", 32000), Files: map[string]string{"references/one.md": strings.Repeat("x", 32000), "references/two.md": strings.Repeat("x", 31000)}}}
+	files := map[string]string{}
+	remaining := model.MaxDiagnosisSkillTotalBytes - 1000
+	idx := 0
+	for remaining > 0 {
+		chunk := 60000
+		if chunk > remaining {
+			chunk = remaining
+		}
+		files[fmt.Sprintf("references/part-%d.md", idx)] = strings.Repeat("x", chunk)
+		remaining -= chunk
+		idx++
+	}
+	// Distribute across multiple skills so each stays under per-skill file count limits.
+	cfg.Skills = nil
+	bytesLeft := model.MaxDiagnosisSkillTotalBytes - 1000
+	for sIdx := 0; bytesLeft > 0; sIdx++ {
+		chunk := 60000
+		if chunk > bytesLeft {
+			chunk = bytesLeft
+		}
+		cfg.Skills = append(cfg.Skills, model.DiagnosisSkill{ID: fmt.Sprintf("large-%d", sIdx), Name: "existing", Content: strings.Repeat("x", chunk)})
+		bytesLeft -= chunk
+	}
 	draft.ID, draft.Content = "new-skill", strings.Repeat("x", 2000)
 	if err := validateSkillDesignDraft(draft, "", cfg); err == nil {
 		t.Fatal("combined library byte budget ignored")

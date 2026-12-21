@@ -96,6 +96,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleContextOperations(w, r, parts, u)
 		return
 	}
+	if parts[0] == "skills" {
+		s.handleSkills(w, r, parts, u)
+		return
+	}
 	if parts[0] == "squad-tasks" {
 		s.handleSquadTasks(w, r, parts, u)
 		return
@@ -196,12 +200,13 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				ArchiveID   string `json:"archive_id"`
-				Symptom     string `json:"symptom"`
-				Priority    int    `json:"priority"`
-				WindowStart string `json:"window_start,omitempty"`
-				WindowEnd   string `json:"window_end,omitempty"`
-				Force       bool   `json:"force,omitempty"`
+				ArchiveID     string   `json:"archive_id"`
+				Symptom       string   `json:"symptom"`
+				Priority      int      `json:"priority"`
+				WindowStart   string   `json:"window_start,omitempty"`
+				WindowEnd     string   `json:"window_end,omitempty"`
+				Force         bool     `json:"force,omitempty"`
+				ExtraSkillIDs []string `json:"extra_skill_ids,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -250,6 +255,11 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			if e != nil {
 				diagnosisError(w, e)
 				return
+			}
+			if len(body.ExtraSkillIDs) > 0 {
+				job.ExtraSkillIDs = body.ExtraSkillIDs
+				job.Config.Skills = cfg.Skills
+				diagnosis.PrepareJobSkillSnapshot(job)
 			}
 			if archive != nil {
 				job.ArchiveName = archive.Filename
@@ -586,7 +596,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 			return
 		}
 		var cfg model.DiagnosisConfig
-		if err := diagnosisDecode(w, r, &cfg); err != nil {
+		if err := diagnosisDecodeLimit(w, r, &cfg, 4<<20); err != nil {
 			diagnosisError(w, err)
 			return
 		}
@@ -1279,7 +1289,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			seen[a.ID] = true
 			switch a.Kind {
-			case "api", "command", "codex", "claude", "opencode", "agy":
+			case "api", "command", "codex", "claude", "opencode", "gemini", "cursor", "agy":
 			default:
 				http.Error(w, "unsupported executor kind", 400)
 				return
@@ -1615,6 +1625,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 					protocol = 1
 				}
 				task.ExecutionCapabilities.ContextProtocolVersion = protocol
+				s.recordTaskSkillsInjected(task)
 				diagnosisJSON(w, 200, task)
 				return
 			}
@@ -1866,6 +1877,11 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	if err != nil {
 		diagnosisError(w, err)
 		return
+	}
+	if parts[0] == "complete" || parts[0] == "fail" {
+		if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil {
+			s.recordJobRunSkillsOutcome(updatedJob, body.RunID, parts[0] == "complete")
+		}
 	}
 	terminal := false
 	if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil && len(updatedJob.Issues) > 0 {

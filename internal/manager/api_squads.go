@@ -170,20 +170,21 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:
 			var body struct {
-				Kind                 string `json:"kind,omitempty"`
-				SquadID              string `json:"squad_id"`
-				ArchiveID            string `json:"archive_id,omitempty"`
-				Title                string `json:"title"`
-				Description          string `json:"description"`
-				WorkflowType         string `json:"workflow_type,omitempty"`
-				ExecutionMode        string `json:"execution_mode,omitempty"`
-				DirectAgentID        string `json:"direct_agent_id,omitempty"`
-				DirectComponent      string `json:"direct_component,omitempty"`
-				Priority             int    `json:"priority"`
-				WindowStart          string `json:"window_start,omitempty"`
-				WindowEnd            string `json:"window_end,omitempty"`
-				EnableLogKBPreTriage *bool  `json:"enable_logkb_pre_triage,omitempty"`
-				LogKBTopK            int    `json:"logkb_top_k,omitempty"`
+				Kind                 string   `json:"kind,omitempty"`
+				SquadID              string   `json:"squad_id"`
+				ArchiveID            string   `json:"archive_id,omitempty"`
+				Title                string   `json:"title"`
+				Description          string   `json:"description"`
+				WorkflowType         string   `json:"workflow_type,omitempty"`
+				ExecutionMode        string   `json:"execution_mode,omitempty"`
+				DirectAgentID        string   `json:"direct_agent_id,omitempty"`
+				DirectComponent      string   `json:"direct_component,omitempty"`
+				Priority             int      `json:"priority"`
+				WindowStart          string   `json:"window_start,omitempty"`
+				WindowEnd            string   `json:"window_end,omitempty"`
+				EnableLogKBPreTriage *bool    `json:"enable_logkb_pre_triage,omitempty"`
+				LogKBTopK            int      `json:"logkb_top_k,omitempty"`
+				ExtraSkillIDs        []string `json:"extra_skill_ids,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -226,6 +227,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if err != nil {
 				diagnosisError(w, err)
 				return
+			}
+			if len(body.ExtraSkillIDs) > 0 {
+				job.ExtraSkillIDs = body.ExtraSkillIDs
+				job.Config.Skills = cfg.Skills
+				diagnosis.PrepareJobSkillSnapshot(job)
 			}
 			if body.ArchiveID != "" {
 				if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil {
@@ -528,6 +534,8 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 	// No diagnostic/file APIs are exposed merely by joining a squad.
 	catalog := diagnosis.SquadTaskToolCatalog(j, diagnosis.Issue(j, run.IssueID))
 	switch req.Name {
+	case "read_skill", "read_skill_file":
+		return s.diagnosisSkillTool(j, diagnosis.Issue(j, run.IssueID), req)
 	case "append_memory":
 		if req.MemoryRecord == nil {
 			return nil, errors.New("memory_record required")

@@ -267,6 +267,7 @@ type DiagnosisBinding struct {
 	FallbackAgentID string               `json:"fallback_agent_id,omitempty"`
 	FileAccess      *ComponentFileAccess `json:"file_access,omitempty"`
 	LogKBBundleIDs  []string             `json:"logkb_bundle_ids,omitempty"`
+	SkillIDs        []string             `json:"skill_ids,omitempty"`
 }
 
 type SquadMemoryEntry struct {
@@ -307,6 +308,8 @@ type DiagnosisJob struct {
 	ArchiveName                string                            `json:"archive_name,omitempty"`
 	Symptom                    string                            `json:"symptom"`
 	Config                     DiagnosisConfig                   `json:"config"`
+	SkillLocks                 map[string]SkillLockEntry         `json:"skill_locks,omitempty"`
+	ExtraSkillIDs              []string                          `json:"extra_skill_ids,omitempty"`
 	Revision                   int                               `json:"revision"`
 	Priority                   int                               `json:"priority"`
 	WindowStart                string                            `json:"window_start,omitempty"`
@@ -641,6 +644,9 @@ type DiagnosisRuntime struct {
 	CleanResult         *RuntimeCleanResult         `json:"clean_result,omitempty"`
 	ConfigUpdateRequest *RuntimeConfigUpdateRequest `json:"config_update_request,omitempty"`
 	ConfigUpdateResult  *RuntimeConfigUpdateResult  `json:"config_update_result,omitempty"`
+	LocalSkills         []DiscoveredRuntimeSkill    `json:"local_skills,omitempty"`
+	SkillSyncRequest    *RuntimeSkillSyncRequest    `json:"skill_sync_request,omitempty"`
+	SkillSyncResult     *RuntimeSkillSyncResult     `json:"skill_sync_result,omitempty"`
 }
 
 // DiagnosisRuntimeStorage reports the host filesystem capacity and client task disk usage.

@@ -37,19 +37,11 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if err := model.ValidateDiagnosisSkills(cfg.Skills); err != nil {
 		return err
 	}
-	skills := map[string]bool{}
-	for _, skill := range cfg.Skills {
-		skills[skill.ID] = true
+	if err := ValidateSkillReferences(cfg); err != nil {
+		return err
 	}
 	agents := map[string]bool{}
 	for _, a := range cfg.Agents {
-		selected := map[string]bool{}
-		for _, id := range a.SkillIDs {
-			if !skills[id] || selected[id] {
-				return fmt.Errorf("agent %s references missing or duplicate skill %s", a.ID, id)
-			}
-			selected[id] = true
-		}
 		if len(a.ID) > 80 || len(a.Instructions) > 32000 || len(a.Knowledge) > 64000 {
 			return errors.New("expert configuration exceeds size limit")
 		}
@@ -289,6 +281,7 @@ func NewJobWithTriage(owner, archive, symptom string, cfg model.DiagnosisConfig,
 		Status:       "todo",
 		Phase:        "waiting_dependencies",
 	})
+	PrepareJobSkillSnapshot(j)
 	Event(j, root.ID, "job.created", fmt.Sprintf("SRE 智能体已创建诊断任务并完成动态分发（已编排 %d 个专职任务）: %s", len(triage.DispatchedTasks), boundedText(triage.Analysis, 120)))
 	return j, nil
 }

@@ -208,7 +208,34 @@ func (s *Store) DeleteDiagnosis(id string) error {
 
 func (s *Store) GetDiagnosisConfig() (model.DiagnosisConfig, error) {
 	var cfg model.DiagnosisConfig
-	err := s.diagnosisSetting("config", &cfg, false)
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisSettingsBucket)
+		if b != nil {
+			if raw := b.Get([]byte("config")); raw != nil {
+				if err := json.Unmarshal(raw, &cfg); err != nil {
+					return err
+				}
+			}
+		}
+		// Hydrate skills from independent bucket when it exists (even if empty).
+		if sb := tx.Bucket(diagnosisSkillsBucket); sb != nil {
+			skills, err := listDiagnosisSkillsFromBucket(sb)
+			if err != nil {
+				return err
+			}
+			cfg.Skills = skills
+		} else {
+			for i := range cfg.Skills {
+				if cfg.Skills[i].Version <= 0 {
+					cfg.Skills[i].Version = 1
+				}
+				if cfg.Skills[i].ContentSHA256 == "" {
+					cfg.Skills[i].ContentSHA256 = model.ComputeSkillSHA256(cfg.Skills[i])
+				}
+			}
+		}
+		return nil
+	})
 	if cfg.AgentTimeoutSec < 7200 {
 		cfg.AgentTimeoutSec = 7200
 	}
@@ -221,6 +248,14 @@ func (s *Store) SaveDiagnosisConfig(cfg model.DiagnosisConfig) error {
 		if err != nil {
 			return err
 		}
+		sb, err := tx.CreateBucketIfNotExists(diagnosisSkillsBucket)
+		if err != nil {
+			return err
+		}
+		rb, err := tx.CreateBucketIfNotExists(diagnosisSkillRevisionsBucket)
+		if err != nil {
+			return err
+		}
 		var old model.DiagnosisConfig
 		if v := b.Get([]byte("config")); v != nil {
 			if err := json.Unmarshal(v, &old); err != nil {
@@ -230,6 +265,31 @@ func (s *Store) SaveDiagnosisConfig(cfg model.DiagnosisConfig) error {
 		if old.Revision != cfg.Revision {
 			return ErrDiagnosisConflict
 		}
+
+		// Sync incoming skills into independent buckets, then omit them from the config blob.
+		keepIDs := make(map[string]bool, len(cfg.Skills))
+		for _, sk := range cfg.Skills {
+			keepIDs[sk.ID] = true
+			if _, err := putSkillWithRevision(sb, rb, sk, "config-sync", ""); err != nil {
+				return err
+			}
+		}
+		var toDelete [][]byte
+		_ = sb.ForEach(func(k, _ []byte) error {
+			if !keepIDs[string(k)] {
+				cp := make([]byte, len(k))
+				copy(cp, k)
+				toDelete = append(toDelete, cp)
+			}
+			return nil
+		})
+		for _, k := range toDelete {
+			if err := sb.Delete(k); err != nil {
+				return err
+			}
+		}
+
+		cfg.Skills = nil
 		cfg.Revision++
 		v, err := json.Marshal(cfg)
 		if err != nil {

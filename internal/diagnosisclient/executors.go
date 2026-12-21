@@ -92,7 +92,7 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 			}
 			path, err := resolveExecutable(command)
 			cap.Available = err == nil
-			if err == nil && (e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode") {
+			if err == nil && (e.Kind == "codex" || e.Kind == "claude" || e.Kind == "opencode" || e.Kind == "gemini" || e.Kind == "cursor") {
 				probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 				cmd := executorCommand(probe, path, "--version")
 				cmd.Env = executorEnvironment(c.Token)

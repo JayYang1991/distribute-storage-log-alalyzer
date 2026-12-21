@@ -56,7 +56,7 @@ func TestInstallTaskSkillsForExecutorRoots(t *testing.T) {
 		Content:     "Read references/check.md",
 		Files:       map[string]string{"references/check.md": "unique fixture"},
 	}}
-	allRoots := []string{".agents/skills", ".claude/skills", ".opencode/skills"}
+	allRoots := []string{".agents/skills", ".claude/skills", ".opencode/skills", ".gemini/skills", ".cursor/skills"}
 
 	cases := []struct {
 		kind     string
@@ -67,6 +67,8 @@ func TestInstallTaskSkillsForExecutorRoots(t *testing.T) {
 		{kind: "codex", wantRoot: ".agents/skills", wantDirs: []string{".agents/skills"}},
 		{kind: "claude", wantRoot: ".claude/skills", wantDirs: []string{".claude/skills"}},
 		{kind: "opencode", wantRoot: ".opencode/skills", wantDirs: []string{".opencode/skills"}},
+		{kind: "gemini", wantRoot: ".gemini/skills", wantDirs: []string{".gemini/skills"}},
+		{kind: "cursor", wantRoot: ".cursor/skills", wantDirs: []string{".cursor/skills"}},
 		{kind: "command", wantRoot: ".agents/skills", wantDirs: allRoots},
 		{kind: "api", wantRoot: "", wantDirs: nil, wantLog: "跳过本地技能目录落盘"},
 		{kind: "agy", wantRoot: "", wantDirs: nil, wantLog: "跳过本地技能目录落盘"},
@@ -309,4 +311,41 @@ func TestTaskSkillCommandExecHelper(t *testing.T) {
 	}
 	fmt.Print(`{"result":{"summary":"env-and-readme-verified","memory":"ok","report":"verified","workflow_action":"complete"}}`)
 	os.Exit(0)
+}
+
+func TestInstallTaskSkillsCacheAndMissingBinWarning(t *testing.T) {
+	base := t.TempDir()
+	ws1, err := NewTaskWorkspace(base, "runtime", "job1", "issue1", "run1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws2, err := NewTaskWorkspace(base, "runtime", "job2", "issue2", "run2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	skills := []model.DiagnosisSkill{{
+		ID:           "cached-skill",
+		Name:         "Cached",
+		Description:  "Cache test",
+		Content:      "body text",
+		Files:        map[string]string{"references/a.md": "hello cache"},
+		RequiresBins: []string{"definitely-nonexistent-bin-xyz-9999"},
+	}}
+	var log1, log2 strings.Builder
+	if _, err := InstallTaskSkillsForExecutor(ws1, "claude", skills, func(s string) { log1.WriteString(s) }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := InstallTaskSkillsForExecutor(ws2, "claude", skills, func(s string) { log2.WriteString(s) }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log1.String(), "[WARN]") || !strings.Contains(log1.String(), "definitely-nonexistent-bin-xyz-9999") {
+		t.Fatalf("expected missing requires_bins warning, got:\n%s", log1.String())
+	}
+	if !strings.Contains(log2.String(), "cache=hit") {
+		t.Fatalf("expected content-addressed cache hit, got:\n%s", log2.String())
+	}
+	got, err := os.ReadFile(filepath.Join(ws2.WorkspaceDir, ".claude", "skills", "cached-skill", "references", "a.md"))
+	if err != nil || string(got) != "hello cache" {
+		t.Fatalf("cached copy mismatch: %q %v", got, err)
+	}
 }

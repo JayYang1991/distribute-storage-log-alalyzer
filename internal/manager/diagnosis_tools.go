@@ -68,6 +68,10 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if req.Name == "read_tool_result" {
 		return s.diagnosisToolReadResult(jobID, r.IssueID, req)
 	}
+	if req.Name == "read_skill" || req.Name == "read_skill_file" {
+		issue := diagnosis.Issue(j, r.IssueID)
+		return s.diagnosisSkillTool(j, issue, req)
+	}
 	{
 		defer func() {
 			request, _ := json.Marshal(req)

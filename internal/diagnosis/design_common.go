@@ -82,7 +82,7 @@ func DesignStepMetaFromContext(ctx context.Context) (DesignStepMeta, bool) {
 }
 
 const (
-	totalSharedSkillsBudgetBytes = 96000
+	totalSharedSkillsBudgetBytes = model.MaxDiagnosisSkillTotalBytes
 	maxDesignPromptContextBytes  = 120000
 )
 
