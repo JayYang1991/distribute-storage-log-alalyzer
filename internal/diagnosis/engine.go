@@ -393,8 +393,9 @@ func ClaimWithConcurrencyAndGroup(j *model.DiagnosisJob, runtime, runtimeGroup s
 
 // ClaimOptions supplies cross-job admission context to ClaimWithOptions.
 type ClaimOptions struct {
-	GlobalAgentUsage map[string]int
-	FencingEpoch     uint64
+	GlobalAgentUsage      map[string]int
+	GlobalSquadActiveJobs map[string]int
+	FencingEpoch          uint64
 }
 
 // ClaimWithConcurrencyAndGroups admits a ready issue for the specified runtime and multiple runtime groups,
@@ -428,7 +429,7 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 			continue
 		}
 		a := Agent(j, issue.AgentID)
-		if IsAgentGloballyBusy(a, opts.GlobalAgentUsage) {
+		if IsAgentGloballyBusy(a, opts.GlobalAgentUsage) || IsSquadThrottled(j, issue, now, opts.GlobalSquadActiveJobs) {
 			continue
 		}
 		allowed := (runtime == "builtin" || strings.HasPrefix(runtime, "builtin/")) && a.Executor == "builtin"

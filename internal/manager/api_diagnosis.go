@@ -452,12 +452,14 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "仅管理员和任务创建者可以停止任务", http.StatusForbidden)
 			return
 		}
+		beforeCancel, _ := s.store.GetDiagnosis(j.ID)
 		err = s.store.UpdateDiagnosis(j.ID, diagnosis.Cancel)
 		if err != nil {
 			diagnosisError(w, err)
 			return
 		}
 		if updated, e := s.store.GetDiagnosis(j.ID); e == nil {
+			s.pushCancelledRunsDiff(beforeCancel, updated, "job cancelled")
 			s.syncAutopilotRunForJob(updated)
 		}
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
@@ -1617,6 +1619,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
+	if parts[0] == "control-stream" && r.Method == http.MethodGet {
+		s.handleDiagnosisControlStream(w, r, rt)
+		return
+	}
 	if parts[0] == "upgrade-report" {
 		s.handleClientUpgradeReport(w, r)
 		return
@@ -1889,6 +1895,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	var prevRootStatus string
 	var completedIssueID string
+	var beforeRunsSnapshot *model.DiagnosisJob
+	if parts[0] == "complete" {
+		beforeRunsSnapshot, _ = s.store.GetDiagnosis(body.JobID)
+	}
 	err = s.updateDiagnosisWithProblems(body.JobID, func(j *model.DiagnosisJob) error {
 		if len(j.Issues) > 0 {
 			prevRootStatus = j.Issues[0].Status
@@ -2029,6 +2039,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	if parts[0] == "complete" || parts[0] == "fail" {
 		if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil {
+			if beforeRunsSnapshot != nil {
+				s.pushCancelledRunsDiff(beforeRunsSnapshot, updatedJob, "stage cancelled or early-stopped")
+			}
 			s.recordJobRunSkillsOutcome(updatedJob, body.RunID, parts[0] == "complete")
 			var compIssue *model.DiagnosisIssue
 			if completedIssueID != "" {

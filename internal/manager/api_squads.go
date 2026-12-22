@@ -415,6 +415,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		return
 	}
 	if len(parts) == 3 && parts[2] == "solo-cancel-turn" && r.Method == http.MethodPost {
+		beforeCancel, _ := s.store.GetDiagnosis(parts[1])
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
 				return errors.New("无任务访问权限")
@@ -426,6 +427,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 		updated, _ := s.store.GetDiagnosis(parts[1])
+		s.pushCancelledRunsDiff(beforeCancel, updated, "solo turn cancelled")
 		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "job": updated})
 		return
 	}
@@ -604,6 +606,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		beforeSteer, _ := s.store.GetDiagnosis(parts[1])
 		err := s.store.UpdateDiagnosis(parts[1], func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
 				return errors.New("无小队任务访问权限")
@@ -613,6 +616,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		if err != nil {
 			diagnosisError(w, err)
 			return
+		}
+		if body.Preempt {
+			if updated, e := s.store.GetDiagnosis(parts[1]); e == nil {
+				s.pushCancelledRunsDiff(beforeSteer, updated, "stage preempted")
+			}
 		}
 		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})

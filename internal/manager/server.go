@@ -52,6 +52,9 @@ type Server struct {
 	runtimeDiagnosisNext map[string]bool   // guarded by diagnosisMu
 	fairServeSeq         uint64            // guarded by diagnosisMu
 	fairServeCursor      map[string]uint64 // guarded by diagnosisMu
+	lastMaintainedAt     time.Time         // guarded by diagnosisMu
+	runtimeStreamsMu     sync.Mutex
+	runtimeStreams       map[string]map[chan runtimeControlEvent]struct{}
 	modelProxyMu         sync.Mutex
 	modelProxyRequests   map[string]*modelProxyRequest
 	taskNotifyMu         sync.Mutex
@@ -84,11 +87,12 @@ func (s *Server) getTEIManager() *embeddingruntime.Manager {
 
 func (s *Server) notifyTaskAvailable() {
 	s.taskNotifyMu.Lock()
-	defer s.taskNotifyMu.Unlock()
 	if s.taskNotifyCh != nil {
 		close(s.taskNotifyCh)
 		s.taskNotifyCh = nil
 	}
+	s.taskNotifyMu.Unlock()
+	s.broadcastTaskAvailableToRuntimes(nil)
 }
 
 func (s *Server) waitTaskNotify() <-chan struct{} {

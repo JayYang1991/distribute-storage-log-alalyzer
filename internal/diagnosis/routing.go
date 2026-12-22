@@ -55,6 +55,69 @@ func CountActiveAgentRuns(jobs []model.DiagnosisJob, now time.Time) map[string]i
 	return counts
 }
 
+// CountActiveSquadJobs counts distinct jobs per squad that currently hold at least
+// one non-expired running run.
+func CountActiveSquadJobs(jobs []model.DiagnosisJob, now time.Time) map[string]int {
+	counts := make(map[string]int)
+	for i := range jobs {
+		j := &jobs[i]
+		if j.Squad == nil || j.Squad.ID == "" {
+			continue
+		}
+		for _, r := range j.Runs {
+			if r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) {
+				counts[j.Squad.ID]++
+				break
+			}
+		}
+	}
+	return counts
+}
+
+// CountActiveSquadMembersInJob returns the number of non-expired running squad_member
+// runs within a single job.
+func CountActiveSquadMembersInJob(j *model.DiagnosisJob, now time.Time) int {
+	if j == nil {
+		return 0
+	}
+	n := 0
+	for _, r := range j.Runs {
+		if r.Status != "running" || !now.Before(r.LeaseUntil) || !now.Before(r.Deadline) {
+			continue
+		}
+		if iss := Issue(j, r.IssueID); iss != nil && iss.Kind == "squad_member" {
+			n++
+		}
+	}
+	return n
+}
+
+// IsSquadThrottled reports whether admitting issue would violate squad-level
+// MaxConcurrentMembers (per job) or MaxConcurrentJobs (across active squad jobs).
+func IsSquadThrottled(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now time.Time, activeSquadJobs map[string]int) bool {
+	if j == nil || j.Squad == nil || issue == nil {
+		return false
+	}
+	if j.Squad.MaxConcurrentMembers > 0 && issue.Kind == "squad_member" {
+		if CountActiveSquadMembersInJob(j, now) >= j.Squad.MaxConcurrentMembers {
+			return true
+		}
+	}
+	if j.Squad.MaxConcurrentJobs > 0 && activeSquadJobs != nil {
+		hasOwnRunning := false
+		for _, r := range j.Runs {
+			if r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) {
+				hasOwnRunning = true
+				break
+			}
+		}
+		if !hasOwnRunning && activeSquadJobs[j.Squad.ID] >= j.Squad.MaxConcurrentJobs {
+			return true
+		}
+	}
+	return false
+}
+
 // IsAgentGloballyBusy reports whether an agent with an explicit MaxConcurrentRuns cap
 // has reached its cross-job concurrency limit in the supplied active run ledger.
 // Agents without an explicit MaxConcurrentRuns remain bounded by runtime slot capacity.

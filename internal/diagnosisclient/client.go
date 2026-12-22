@@ -117,6 +117,7 @@ type Client struct {
 	executorsMu sync.RWMutex
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
+	runCancels  map[string]context.CancelFunc
 
 	clientID         string
 	relayEndpoints   []string
@@ -698,6 +699,8 @@ func (c *Client) Run(ctx context.Context) error {
 		maxSlots = 4
 	}
 	sem := make(chan struct{}, maxSlots)
+	wakeCh := make(chan struct{}, 1)
+	var controlStreamStarted bool
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
@@ -767,6 +770,10 @@ func (c *Client) Run(ctx context.Context) error {
 				}
 			}
 			delay = 3 * time.Second
+			if !controlStreamStarted && rt.Approved && c.Token != "" {
+				controlStreamStarted = true
+				go c.startControlStream(ctx, wakeCh)
+			}
 			if c.Token == "" {
 				c.state("waiting_for_approval")
 			} else {
@@ -918,6 +925,7 @@ func (c *Client) Run(ctx context.Context) error {
 		select {
 		case <-ctx.Done():
 			return nil
+		case <-wakeCh:
 		case <-time.After(delayDuration):
 		}
 	}
@@ -929,6 +937,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		c.executeModelProxy(parent, t)
 		return
 	}
+	runParent, runCancel := context.WithCancel(parent)
+	c.registerRunCancel(t.Run.ID, runCancel)
+	defer func() {
+		c.unregisterRunCancel(t.Run.ID)
+		runCancel()
+	}()
+	parent = runParent
 	defer c.reapSessions(parent)
 	budget := 2 * time.Hour
 	if !t.Run.Deadline.IsZero() {

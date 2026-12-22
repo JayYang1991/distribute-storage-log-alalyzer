@@ -1478,7 +1478,7 @@ func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, un
 			if i.QueuedAt.IsZero() {
 				i.QueuedAt = now
 				changed = true
-			} else if isAgentBusyInJob(j, i, now) || IsAgentGloballyBusy(Agent(j, i.AgentID), globalAgentUsage) {
+			} else if isAgentBusyInJob(j, i, now) || IsAgentGloballyBusy(Agent(j, i.AgentID), globalAgentUsage) || IsSquadThrottled(j, i, now, nil) {
 				if now.Sub(i.QueuedAt) > 30*time.Second {
 					i.QueuedAt = now
 					changed = true

@@ -88,61 +88,41 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	jobs = OrderJobsFairly(jobs, s.fairServeCursor)
 	now := time.Now().UTC()
 	globalAgentUsage := diagnosis.CountActiveAgentRuns(jobs, now)
-	for idx := range jobs {
-		j := &jobs[idx]
-		if len(j.Issues) == 0 {
-			continue
-		}
-		expired := false
-		for _, r := range j.Runs {
-			if r.Status == "running" && (!now.Before(r.LeaseUntil) || !now.Before(r.Deadline)) {
-				expired = true
+	needsMaintenance := s.lastMaintainedAt.IsZero() || now.Sub(s.lastMaintainedAt) >= 2*time.Second
+	if !needsMaintenance {
+		for idx := range jobs {
+			j := &jobs[idx]
+			for _, r := range j.Runs {
+				if r.Status == "running" && (!now.Before(r.LeaseUntil) || !now.Before(r.Deadline)) {
+					needsMaintenance = true
+					break
+				}
+			}
+			if needsMaintenance {
+				break
+			}
+			if len(j.Issues) > 0 && j.Issues[0].Status == "in_progress" {
+				for _, iss := range j.Issues[1:] {
+					if iss.Status == "blocked" || (iss.Status == "todo" && !iss.QueuedAt.IsZero() && now.Sub(iss.QueuedAt) >= 30*time.Second) {
+						needsMaintenance = true
+						break
+					}
+				}
+			}
+			if needsMaintenance {
 				break
 			}
 		}
-		if j.Issues[0].Status != "in_progress" {
-			if j.Issues[0].Status == "blocked" && expired {
-				if err = s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
-					diagnosis.Reap(job, now)
-					return nil
-				}); err != nil {
-					return nil, err
-				}
-				fresh, e := s.store.GetDiagnosis(j.ID)
-				if e != nil {
-					return nil, e
-				}
-				jobs[idx] = *fresh
-			}
-			continue
-		}
-		curJob := jobs[idx]
-		unavailable := func(agent model.DiagnosisAgent) string {
-			if _, ownerErr := s.diagnosisOwner(&curJob); ownerErr != nil {
-				return "任务权限或关联归档校验未通过：" + ownerErr.Error()
-			}
-			return diagnosis.RuntimeUnavailableForConfig(curJob.Config, agent, runtimes, now)
-		}
-		if expired {
-			diagnosis.Reap(j, now)
-		}
-		if diagnosis.MaintainQueuesWithGlobalUsage(j, now, unavailable, globalAgentUsage) || expired {
-			if err = s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
-				diagnosis.Reap(job, now)
-				diagnosis.MaintainQueuesWithGlobalUsage(job, now, unavailable, globalAgentUsage)
-				return nil
-			}); err != nil {
-				return nil, err
-			}
-			fresh, e := s.store.GetDiagnosis(j.ID)
-			if e != nil {
-				return nil, e
-			}
-			jobs[idx] = *fresh
-		}
 	}
-	// Recompute ledger after reaping expired leases and maintaining queues.
-	globalAgentUsage = diagnosis.CountActiveAgentRuns(jobs, now)
+	if needsMaintenance {
+		if err = s.maintainActiveDiagnosesLocked(jobs, runtimes, now, globalAgentUsage); err != nil {
+			return nil, err
+		}
+		s.lastMaintainedAt = now
+		// Recompute ledger after reaping expired leases and maintaining queues.
+		globalAgentUsage = diagnosis.CountActiveAgentRuns(jobs, now)
+	}
+	activeSquadJobs := diagnosis.CountActiveSquadJobs(jobs, now)
 	activeAutopilotRuns := 0
 	for _, j := range jobs {
 		if j.AutopilotID == "" {
@@ -225,8 +205,9 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			callingRTGroups = callingRT.AllGroups()
 		}
 		claimOpts := diagnosis.ClaimOptions{
-			GlobalAgentUsage: globalAgentUsage,
-			FencingEpoch:     fencingEpoch,
+			GlobalAgentUsage:      globalAgentUsage,
+			GlobalSquadActiveJobs: activeSquadJobs,
+			FencingEpoch:          fencingEpoch,
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
 		r, e := diagnosis.ClaimWithOptions(j, runtime, callingRTGroups, now, maxConcurrency, claimOpts, jobCapabilities)
@@ -288,6 +269,63 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		return task, nil
 	}
 	return nil, nil
+}
+
+func (s *Server) maintainActiveDiagnosesLocked(jobs []model.DiagnosisJob, runtimes []model.DiagnosisRuntime, now time.Time, globalAgentUsage map[string]int) error {
+	for idx := range jobs {
+		j := &jobs[idx]
+		if len(j.Issues) == 0 {
+			continue
+		}
+		expired := false
+		for _, r := range j.Runs {
+			if r.Status == "running" && (!now.Before(r.LeaseUntil) || !now.Before(r.Deadline)) {
+				expired = true
+				break
+			}
+		}
+		if j.Issues[0].Status != "in_progress" {
+			if j.Issues[0].Status == "blocked" && expired {
+				if err := s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
+					diagnosis.Reap(job, now)
+					return nil
+				}); err != nil {
+					return err
+				}
+				fresh, e := s.store.GetDiagnosis(j.ID)
+				if e != nil {
+					return e
+				}
+				jobs[idx] = *fresh
+			}
+			continue
+		}
+		curJob := jobs[idx]
+		unavailable := func(agent model.DiagnosisAgent) string {
+			if _, ownerErr := s.diagnosisOwner(&curJob); ownerErr != nil {
+				return "任务权限或关联归档校验未通过：" + ownerErr.Error()
+			}
+			return diagnosis.RuntimeUnavailableForConfig(curJob.Config, agent, runtimes, now)
+		}
+		if expired {
+			diagnosis.Reap(j, now)
+		}
+		if diagnosis.MaintainQueuesWithGlobalUsage(j, now, unavailable, globalAgentUsage) || expired {
+			if err := s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
+				diagnosis.Reap(job, now)
+				diagnosis.MaintainQueuesWithGlobalUsage(job, now, unavailable, globalAgentUsage)
+				return nil
+			}); err != nil {
+				return err
+			}
+			fresh, e := s.store.GetDiagnosis(j.ID)
+			if e != nil {
+				return e
+			}
+			jobs[idx] = *fresh
+		}
+	}
+	return nil
 }
 
 func (s *Server) startDiagnosisScheduler(ctx context.Context) {
