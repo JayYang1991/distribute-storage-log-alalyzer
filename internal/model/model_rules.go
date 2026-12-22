@@ -901,20 +901,21 @@ type SearchResponse struct {
 
 // HAStatus 高可用主备状态
 type HAStatus struct {
-	Mode          string    `json:"mode"`            // standalone | primary | backup
-	Role          string    `json:"role"`            // active (主) | standby (备) | candidate (竞选晋升中)
-	NodeName      string    `json:"node_name"`       // 本节点名称
-	LocalAddr     string    `json:"local_addr"`      // 本地管理地址
-	PeerURL       string    `json:"peer_url"`        // 对端地址
-	PeerOnline    bool      `json:"peer_online"`     // 对端是否在线
-	PeerLatencyMS int64     `json:"peer_latency_ms"` // 对端心跳往返延迟 (毫秒)
-	LastHeartbeat time.Time `json:"last_heartbeat"`  // 最后心跳探测时间
-	LastSyncTime  time.Time `json:"last_sync_time"`  // 备机最后数据同步时间
-	LastSyncBytes int64     `json:"last_sync_bytes"` // 最后一次快照同步数据量 (字节)
-	SyncStatus    string    `json:"sync_status"`     // synced (已同步) | syncing (同步中) | error (同步异常) | none
-	VIP           string    `json:"vip"`             // 绑定的虚拟高可用 IP
-	VIPActive     bool      `json:"vip_active"`      // 本机当前是否持有 VIP
-	FailoverCount int       `json:"failover_count"`  // 发生故障切换次数
+	Mode           string    `json:"mode"`                      // standalone | primary | backup
+	Role           string    `json:"role"`                      // active (主) | standby (备) | candidate (竞选晋升中)
+	NodeName       string    `json:"node_name"`                 // 本节点名称
+	LocalAddr      string    `json:"local_addr"`                // 本地管理地址
+	PeerURL        string    `json:"peer_url"`                  // 对端地址
+	PeerOnline     bool      `json:"peer_online"`               // 对端是否在线
+	PeerLatencyMS  int64     `json:"peer_latency_ms"`           // 对端心跳往返延迟 (毫秒)
+	LastHeartbeat  time.Time `json:"last_heartbeat"`            // 最后心跳探测时间
+	LastSyncTime   time.Time `json:"last_sync_time"`            // 备机最后数据同步时间
+	LastSyncBytes  int64     `json:"last_sync_bytes"`           // 最后一次快照同步数据量 (字节)
+	SyncStatus     string    `json:"sync_status"`               // synced (已同步) | syncing (同步中) | error (同步异常) | none
+	VIP            string    `json:"vip"`                       // 绑定的虚拟高可用 IP
+	VIPActive      bool      `json:"vip_active"`                // 本机当前是否持有 VIP
+	FailoverCount  int       `json:"failover_count"`            // 发生故障切换次数
+	SchedulerEpoch uint64    `json:"scheduler_epoch,omitempty"` // 调度租约 Fencing Epoch
 
 	// 防脑裂指标
 	GatewayIP          string `json:"gateway_ip"`           // 探测的网关 IP

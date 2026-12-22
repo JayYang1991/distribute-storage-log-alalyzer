@@ -45,7 +45,21 @@ func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
 	return s.claimDiagnosisLocked(runtime)
 }
 
+// ErrStandbyNode is returned when a non-active HA manager refuses scheduling mutations.
+var ErrStandbyNode = errors.New("HA standby node cannot schedule tasks")
+
+func (s *Server) isSchedulerActive() (bool, uint64) {
+	if s.cfg == nil || s.cfg.HAMode == "" || s.cfg.HAMode == "standalone" || s.ha == nil {
+		return true, 0
+	}
+	return s.ha.IsActive(), s.ha.FencingEpoch()
+}
+
 func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
+	active, fencingEpoch := s.isSchedulerActive()
+	if !active {
+		return nil, ErrStandbyNode
+	}
 	runtimes, err := s.store.ListDiagnosisRuntimes()
 	if err != nil {
 		return nil, err
@@ -212,6 +226,7 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		}
 		claimOpts := diagnosis.ClaimOptions{
 			GlobalAgentUsage: globalAgentUsage,
+			FencingEpoch:     fencingEpoch,
 		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
 		r, e := diagnosis.ClaimWithOptions(j, runtime, callingRTGroups, now, maxConcurrency, claimOpts, jobCapabilities)
@@ -276,24 +291,24 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 }
 
 func (s *Server) startDiagnosisScheduler(ctx context.Context) {
-	// Explicitly single-manager until lease fencing across HA replicas exists.
-	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
-		log.Print("[Diagnosis] multi-agent scheduler disabled in HA mode")
-		return
-	}
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		notifyCh := s.waitTaskNotify()
-		for _, runtime := range []string{"builtin/0", "builtin/1", "builtin/2", "builtin/3"} {
-			task, err := s.claimDiagnosis(runtime)
-			if err != nil {
-				log.Printf("[Diagnosis] scheduling: %v", err)
-				continue
-			}
-			if task != nil {
-				t := *task
-				go s.executeDiagnosis(ctx, t)
+		if active, _ := s.isSchedulerActive(); active {
+			for _, runtime := range []string{"builtin/0", "builtin/1", "builtin/2", "builtin/3"} {
+				task, err := s.claimDiagnosis(runtime)
+				if err != nil {
+					if errors.Is(err, ErrStandbyNode) {
+						break
+					}
+					log.Printf("[Diagnosis] scheduling: %v", err)
+					continue
+				}
+				if task != nil {
+					t := *task
+					go s.executeDiagnosis(ctx, t)
+				}
 			}
 		}
 		select {

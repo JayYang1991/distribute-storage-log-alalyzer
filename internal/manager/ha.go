@@ -33,6 +33,7 @@ type HAManager struct {
 	peerLatencyMS int64
 	lastHeartbeat time.Time
 	failoverCount int
+	epoch         uint64
 	vipActive     bool
 
 	// 防脑裂状态
@@ -76,6 +77,11 @@ func NewHAManager(cfg *config.Config, st *store.Store) *HAManager {
 		quorumPassed:  true,
 	}
 	h.syncEngine = NewHASyncEngine(h, st)
+	if mode != "standalone" && role == "active" && st != nil {
+		if next, err := st.AdvanceSchedulerEpoch(0); err == nil {
+			h.epoch = next
+		}
+	}
 	return h
 }
 
@@ -108,6 +114,7 @@ func (h *HAManager) GetStatus() model.HAStatus {
 		VIP:                h.cfg.VIP,
 		VIPActive:          h.vipActive,
 		FailoverCount:      h.failoverCount,
+		SchedulerEpoch:     h.epoch,
 		GatewayIP:          h.gatewayIP,
 		GatewayOnline:      h.gatewayOnline,
 		WorkerQuorumTotal:  h.workerQuorumTotal,
@@ -123,6 +130,23 @@ func (h *HAManager) IsActive() bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.role == "active"
+}
+
+// FencingEpoch returns the current monotonic HA scheduler fencing epoch.
+func (h *HAManager) FencingEpoch() uint64 {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.epoch
+}
+
+func (h *HAManager) advanceEpochLocked() {
+	if h.store != nil {
+		if next, err := h.store.AdvanceSchedulerEpoch(h.epoch); err == nil {
+			h.epoch = next
+			return
+		}
+	}
+	h.epoch++
 }
 
 // GetConfig 获取当前 HA 配置
@@ -413,6 +437,7 @@ func (h *HAManager) markPeerFailure(reason string, failoverLimit int) {
 		h.role = "active"
 		h.failoverCount++
 		h.consecutiveFailures = 0
+		h.advanceEpochLocked()
 		h.bindVIPLocked()
 		return
 	}
@@ -445,6 +470,7 @@ func (h *HAManager) PromoteToActive(reason string) error {
 	log.Printf("[HA Manager] 节点晋升为 Active 主节点 (原因: %s)", reason)
 	h.role = "active"
 	h.failoverCount++
+	h.advanceEpochLocked()
 	h.bindVIPLocked()
 	return nil
 }

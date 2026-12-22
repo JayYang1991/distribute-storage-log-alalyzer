@@ -340,6 +340,7 @@ type DiagnosisJob struct {
 	SkillLocks                 map[string]SkillLockEntry         `json:"skill_locks,omitempty"`
 	ExtraSkillIDs              []string                          `json:"extra_skill_ids,omitempty"`
 	Revision                   int                               `json:"revision"`
+	LastFencingEpoch           uint64                            `json:"last_fencing_epoch,omitempty"`
 	Priority                   int                               `json:"priority"`
 	WindowStart                string                            `json:"window_start,omitempty"`
 	WindowEnd                  string                            `json:"window_end,omitempty"`
@@ -566,6 +567,7 @@ type DiagnosisRun struct {
 	ExecutorSessionID   string            `json:"executor_session_id,omitempty"`
 	ExecutorKind        string            `json:"executor_kind,omitempty"`
 	QueueWaitMs         int64             `json:"queue_wait_ms,omitempty"`
+	FencingEpoch        uint64            `json:"fencing_epoch,omitempty"`
 }
 
 type DiagnosisUsage struct {

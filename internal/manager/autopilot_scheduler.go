@@ -10,10 +10,6 @@ import (
 )
 
 func (s *Server) startAutopilotScheduler(ctx context.Context) {
-	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
-		log.Print("[Autopilot] scheduler disabled in HA mode")
-		return
-	}
 	ticker := time.NewTicker(15 * time.Second)
 	defer ticker.Stop()
 	for {
@@ -21,6 +17,9 @@ func (s *Server) startAutopilotScheduler(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
+			if active, _ := s.isSchedulerActive(); !active {
+				continue
+			}
 			s.runDueAutopilots(ctx, now.UTC())
 		}
 	}

@@ -54,12 +54,15 @@ func diagnosisError(w http.ResponseWriter, err error) {
 	if errors.Is(err, diagnosis.ErrConflict) {
 		status = http.StatusConflict
 	}
+	if errors.Is(err, ErrStandbyNode) {
+		status = http.StatusServiceUnavailable
+	}
 	http.Error(w, err.Error(), status)
 }
 
 func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
-	if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
-		http.Error(w, "多 Agent 诊断当前仅支持 standalone Manager", http.StatusServiceUnavailable)
+	if active, _ := s.isSchedulerActive(); !active {
+		http.Error(w, "当前为 HA Standby 备节点，多 Agent 调度仅在 Active 主节点开放", http.StatusServiceUnavailable)
 		return
 	}
 	path := strings.Trim(strings.TrimPrefix(r.URL.Path, "/api/diagnosis/"), "/")
@@ -1892,6 +1895,23 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			if run.ID == body.RunID {
 				completedIssueID = run.IssueID
 				break
+			}
+		}
+		switch parts[0] {
+		case "heartbeat", "complete", "fail":
+			active, curEpoch := s.isSchedulerActive()
+			if !active {
+				return ErrStandbyNode
+			}
+			if curEpoch > 0 {
+				for _, run := range j.Runs {
+					if run.ID == body.RunID && run.RuntimeID == rt.ID && run.Status == "running" {
+						if run.FencingEpoch > 0 && run.FencingEpoch < curEpoch {
+							return diagnosis.ErrConflict
+						}
+						break
+					}
+				}
 			}
 		}
 		switch parts[0] {

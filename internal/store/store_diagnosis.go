@@ -504,6 +504,51 @@ func (s *Store) DeleteDiagnosisRuntime(id string) error {
 	})
 }
 
+// GetSchedulerEpoch returns the persisted monotonic HA scheduler fencing epoch.
+func (s *Store) GetSchedulerEpoch() (uint64, error) {
+	var epoch uint64
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisSettingsBucket)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get([]byte("scheduler_epoch"))
+		if raw == nil {
+			return nil
+		}
+		return json.Unmarshal(raw, &epoch)
+	})
+	return epoch, err
+}
+
+// AdvanceSchedulerEpoch atomically increments the persisted scheduler fencing epoch
+// so that it is strictly greater than both the stored value and minEpoch.
+func (s *Store) AdvanceSchedulerEpoch(minEpoch uint64) (uint64, error) {
+	var next uint64
+	err := s.update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(diagnosisSettingsBucket)
+		if err != nil {
+			return err
+		}
+		var cur uint64
+		if raw := b.Get([]byte("scheduler_epoch")); raw != nil {
+			if err := json.Unmarshal(raw, &cur); err != nil {
+				return err
+			}
+		}
+		if minEpoch > cur {
+			cur = minEpoch
+		}
+		next = cur + 1
+		data, err := json.Marshal(next)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte("scheduler_epoch"), data)
+	})
+	return next, err
+}
+
 // GetDiagnosisRuntime returns a single runtime by ID.
 func (s *Store) GetDiagnosisRuntime(id string) (model.DiagnosisRuntime, error) {
 	var rt model.DiagnosisRuntime

@@ -406,6 +406,9 @@ func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtim
 // ClaimWithOptions admits a ready issue while enforcing runtime capacity, pool memberships,
 // cross-job agent concurrency caps, and retry affinity / anti-affinity policies.
 func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []string, now time.Time, maxConcurrency int, opts ClaimOptions, capabilities ...[]string) (*model.DiagnosisRun, error) {
+	if opts.FencingEpoch > 0 && j.LastFencingEpoch > 0 && opts.FencingEpoch < j.LastFencingEpoch {
+		return nil, ErrConflict
+	}
 	Reap(j, now)
 	if maxConcurrency <= 0 {
 		maxConcurrency = 1
@@ -512,7 +515,10 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 		}
 		issue.Attempts++
 		agentTimeout := j.Config.GetAgentTimeout()
-		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout), QueueWaitMs: queueWaitMs}
+		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout), QueueWaitMs: queueWaitMs, FencingEpoch: opts.FencingEpoch}
+		if opts.FencingEpoch > j.LastFencingEpoch {
+			j.LastFencingEpoch = opts.FencingEpoch
+		}
 		r.SourceReportHashes = sourceReportSnapshot(j, issue)
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
@@ -568,10 +574,26 @@ func ActiveRun(j *model.DiagnosisJob, runID, runtime string, now time.Time) (*mo
 	for i := range j.Runs {
 		r := &j.Runs[i]
 		if r.ID == runID && r.RuntimeID == runtime && r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) && j.Issues[0].Status == "in_progress" {
+			if r.FencingEpoch > 0 && j.LastFencingEpoch > 0 && r.FencingEpoch < j.LastFencingEpoch {
+				return nil, ErrConflict
+			}
 			return r, nil
 		}
 	}
 	return nil, ErrConflict
+}
+
+// ActiveRunForEpoch validates that the run is active AND was issued under an epoch
+// not older than currentEpoch (used by HA active managers to fence stale runs).
+func ActiveRunForEpoch(j *model.DiagnosisJob, runID, runtime string, currentEpoch uint64, now time.Time) (*model.DiagnosisRun, error) {
+	r, err := ActiveRun(j, runID, runtime, now)
+	if err != nil {
+		return nil, err
+	}
+	if currentEpoch > 0 && r.FencingEpoch > 0 && r.FencingEpoch < currentEpoch {
+		return nil, ErrConflict
+	}
+	return r, nil
 }
 
 func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk string, revision int, now time.Time) error {
