@@ -239,7 +239,57 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if isSoloRequest {
 				job, err = diagnosis.NewSoloJob(u.Username, body.Title, body.Description, body.DirectAgentID, body.ArchiveID, cfg)
 			} else {
-				job, err = diagnosis.NewSquadJobWithOptions(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg, diagnosis.SquadJobOptions{})
+				var targetSquad *model.AgentSquad
+				for i := range cfg.Squads {
+					if cfg.Squads[i].ID == strings.TrimSpace(body.SquadID) {
+						sqCopy := cfg.Squads[i]
+						targetSquad = &sqCopy
+						break
+					}
+				}
+				var fastPathDone bool
+				if targetSquad != nil {
+					if fpAgentID, fpComp, ok := diagnosis.EvaluateSquadFastPath(body.Title, body.Description, targetSquad, cfg); ok {
+						var fpAgent model.DiagnosisAgent
+						for _, ag := range cfg.Agents {
+							if ag.ID == fpAgentID {
+								fpAgent = ag
+								break
+							}
+						}
+						if fpAgent.ID != "" && diagnosis.CanUserUseAgent(u, fpAgent) {
+							job, err = diagnosis.NewSoloJob(u.Username, body.Title, body.Description, fpAgentID, body.ArchiveID, cfg)
+							if err == nil {
+								job.DirectComponent = fpComp
+								diagnosis.Event(job, job.Issues[0].ID, "squad.fast_path_solo", fmt.Sprintf("单组件任务命中快速通道，直接由专家 %s (%s) 执行", fpAgentID, fpComp))
+								fastPathDone = true
+							}
+						}
+					}
+				}
+				if !fastPathDone {
+					var opts diagnosis.SquadJobOptions
+					if targetSquad != nil && targetSquad.SchedulingPolicy != nil && targetSquad.SchedulingPolicy.EnableTemplateReuse {
+						wfType := body.WorkflowType
+						if wfType == "" {
+							wfType = targetSquad.EffectiveWorkflowType()
+						}
+						arcTag := ""
+						if body.ArchiveID != "" {
+							if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil && len(arc.Tags) > 0 {
+								arcTag = arc.Tags[0]
+							}
+						}
+						tplKey := diagnosis.SquadTemplateKey(targetSquad.ID, wfType, arcTag)
+						if tpl, tErr := s.store.GetSquadTemplate(tplKey); tErr == nil && tpl != nil && len(tpl.Criteria) > 0 {
+							opts.TemplateCriteria = tpl.Criteria
+							opts.TemplateKey = tplKey
+							tpl.UseCount++
+							_ = s.store.SaveSquadTemplate(*tpl)
+						}
+					}
+					job, err = diagnosis.NewSquadJobWithOptions(u.Username, body.Title, body.Description, body.SquadID, body.ArchiveID, cfg, opts)
+				}
 			}
 			if err != nil {
 				diagnosisError(w, err)

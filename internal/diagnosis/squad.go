@@ -62,6 +62,60 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 
 type SquadJobOptions struct {
 	EscalatedFromJobID string
+	TemplateCriteria   []model.SquadAcceptanceCriterion
+	TemplateKey        string
+}
+
+// SquadTemplateKey builds a deterministic cache key for squad plan template reuse.
+func SquadTemplateKey(squadID, workflowType, archiveTag string) string {
+	wf := strings.TrimSpace(workflowType)
+	if wf == "" {
+		wf = "generic"
+	}
+	tag := strings.ToLower(strings.TrimSpace(archiveTag))
+	return strings.TrimSpace(squadID) + "|" + wf + "|" + tag
+}
+
+// EvaluateSquadFastPath checks whether a squad job configured with EnableFastPathSolo
+// unambiguously maps to a single squad member component so it can execute directly in solo mode.
+func EvaluateSquadFastPath(title, description string, squad *model.AgentSquad, cfg model.DiagnosisConfig) (agentID, component string, ok bool) {
+	if squad == nil || squad.SchedulingPolicy == nil || !squad.SchedulingPolicy.EnableFastPathSolo {
+		return "", "", false
+	}
+	if len(cfg.Bindings) == 0 || len(squad.MemberIDs) == 0 {
+		return "", "", false
+	}
+	var filteredBindings []model.DiagnosisBinding
+	for _, b := range cfg.Bindings {
+		if containsString(squad.MemberIDs, b.AgentID) {
+			filteredBindings = append(filteredBindings, b)
+		}
+	}
+	if len(filteredBindings) == 0 {
+		return "", "", false
+	}
+	filteredCfg := cfg
+	filteredCfg.Bindings = filteredBindings
+	// Only match components explicitly mentioned in the request text.
+	text := strings.ToLower(strings.TrimSpace(title + " " + description))
+	var matched []model.DiagnosisBinding
+	for _, b := range filteredBindings {
+		comp := strings.ToLower(strings.TrimSpace(b.Component))
+		if comp != "" && strings.Contains(text, comp) {
+			matched = append(matched, b)
+		}
+	}
+	if len(matched) == 1 {
+		return matched[0].AgentID, matched[0].Component, true
+	}
+	if len(matched) > 1 {
+		return "", "", false
+	}
+	triage := fallbackSRETriage(title+" "+description, filteredCfg)
+	if triage != nil && len(triage.DispatchedTasks) == 1 && len(filteredBindings) == 1 {
+		return filteredBindings[0].AgentID, filteredBindings[0].Component, true
+	}
+	return "", "", false
 }
 
 func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
@@ -136,11 +190,25 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
-	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ExecutionMode: "orchestrated", EscalatedFromJobID: strings.TrimSpace(opts.EscalatedFromJobID), ArchiveID: archiveID, Acceptance: &model.SquadAcceptance{Version: 1, Status: "planning"}, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
+	hasTemplate := len(opts.TemplateCriteria) > 0
+	acceptance := &model.SquadAcceptance{Version: 1, Status: "planning"}
+	leaderTitle := "生成并固化任务验收标准"
+	if hasTemplate {
+		acceptance = &model.SquadAcceptance{
+			Version:  1,
+			Status:   "frozen",
+			Criteria: append([]model.SquadAcceptanceCriterion(nil), opts.TemplateCriteria...),
+		}
+		leaderTitle = "依据复用的验收标准组织任务执行"
+	}
+	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ExecutionMode: "orchestrated", EscalatedFromJobID: strings.TrimSpace(opts.EscalatedFromJobID), ArchiveID: archiveID, Acceptance: acceptance, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow", StartedAt: now}
-	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: "生成并固化任务验收标准", Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
+	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: leaderTitle, Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
 	j.Issues = []model.DiagnosisIssue{root, leader}
 	PrepareJobSkillSnapshot(j)
+	if hasTemplate {
+		Event(j, root.ID, "squad.template_reused", fmt.Sprintf("已复用验收模板 %s（共 %d 条标准），跳过规划回合", opts.TemplateKey, len(opts.TemplateCriteria)))
+	}
 	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
 	return j, nil
 }
@@ -579,6 +647,8 @@ func normalizeWorkflowAction(action string) string {
 		return "plan"
 	case "blocked", "block", "blocking":
 		return "blocked"
+	case "wait", "waiting":
+		return "wait"
 	default:
 		return action
 	}
@@ -609,8 +679,39 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 		return errors.New("小队结果需要 summary 和 memory，并符合内容长度限制")
 	}
 	f.WorkflowAction = normalizeWorkflowAction(f.WorkflowAction)
-	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" && f.WorkflowAction != "plan" {
-		return fmt.Errorf("workflow_action 必须为 plan、complete、dispatch 或 blocked（实际值: %q）", f.WorkflowAction)
+	if f.WorkflowAction != "complete" && f.WorkflowAction != "dispatch" && f.WorkflowAction != "blocked" && f.WorkflowAction != "plan" && f.WorkflowAction != "wait" {
+		return fmt.Errorf("workflow_action 必须为 plan、complete、dispatch 或 blocked（亦支持增量复核 wait；实际值: %q）", f.WorkflowAction)
+	}
+	if f.WorkflowAction == "wait" && i.Kind != "squad_leader" {
+		return errors.New("只有小队默认接收智能体可以使用 wait 决策")
+	}
+	if len(f.CancelIssueIDs) > 0 {
+		if i.Kind != "squad_leader" {
+			return errors.New("只有小队默认接收智能体可以取消成员阶段")
+		}
+		if len(f.CancelIssueIDs) > 16 {
+			return errors.New("cancel_issue_ids 最多 16 项")
+		}
+		seenCancel := map[string]bool{}
+		for _, cid := range f.CancelIssueIDs {
+			if seenCancel[cid] {
+				return errors.New("重复的 cancel_issue_ids")
+			}
+			seenCancel[cid] = true
+			target := Issue(j, cid)
+			if target == nil || target.Kind != "squad_member" || squadTerminal(target.Status) {
+				return fmt.Errorf("cancel_issue_ids 引用的阶段 %q 不存在或不可取消", cid)
+			}
+		}
+	}
+	if f.WorkflowAction == "wait" {
+		cancelSet := map[string]bool{}
+		for _, cid := range f.CancelIssueIDs {
+			cancelSet[cid] = true
+		}
+		if !hasActiveSquadMemberStages(j, cancelSet) {
+			return errors.New("当前没有仍在执行的成员阶段，无法使用 wait 决策")
+		}
 	}
 	if len(f.Followups) > 0 {
 		return errors.New("通用小队不能调用诊断互证流程")
@@ -831,7 +932,17 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 	i.Status = "done"
 	i.Phase = "completed"
 	if i.Kind == "squad_leader" {
+		for _, cid := range f.CancelIssueIDs {
+			if target := Issue(j, cid); target != nil && !squadTerminal(target.Status) {
+				target.Status = "cancelled"
+				target.Phase = "leader_cancelled"
+				cancelRunningIssueRuns(j, cid, now)
+				Event(j, cid, "squad.stage_cancelled", "队长在复核决策中取消了该成员阶段")
+			}
+		}
 		switch f.WorkflowAction {
+		case "wait":
+			Event(j, id, "squad.incremental_wait", "队长增量复核完毕，继续等待剩余成员阶段完成")
 		case "plan":
 			j.Issues = append(j.Issues, model.DiagnosisIssue{ID: ID("issue-"), ParentID: j.Issues[0].ID, Kind: "squad_leader", Title: "依据验收标准组织任务执行", AgentID: j.Squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now})
 			j.Issues[0].Phase = "acceptance_planned"
@@ -902,6 +1013,20 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 				}
 			}
 		case "complete":
+			earlyCancelled := 0
+			for n := range j.Issues {
+				s := &j.Issues[n]
+				if s.ID == id || s.Kind == "root" || squadTerminal(s.Status) {
+					continue
+				}
+				s.Status = "cancelled"
+				s.Phase = "early_stopped"
+				cancelRunningIssueRuns(j, s.ID, now)
+				earlyCancelled++
+			}
+			if earlyCancelled > 0 {
+				Event(j, j.Issues[0].ID, "squad.early_stopped", fmt.Sprintf("验收标准已全部满足，触发早停并取消 %d 个剩余阶段", earlyCancelled))
+			}
 			j.Issues[0].Status = "done"
 			j.Issues[0].Phase = "delivered"
 			j.Issues[0].Result = &f
@@ -924,11 +1049,65 @@ func CompleteSquad(j *model.DiagnosisJob, runID, runtime string, f model.Diagnos
 		i.Phase = "member_blocked"
 		i.Error = f.Summary
 		Event(j, id, "squad.member_blocked", "队员执行受阻: "+f.Summary)
+		maybeScheduleIncrementalReview(j, id, "member_blocked", now)
+	} else if i.Kind == "squad_member" && f.Verdict == "supported" {
+		maybeScheduleIncrementalReview(j, id, "member_supported", now)
 	}
 	squadMessage(j, id, j.Issues[0].ID, id, Issue(j, id).AgentID, "", "result", f.Summary+"\n"+f.Report, now)
 	RefreshSquadReportHierarchy(j)
 	Event(j, id, "run.completed", f.Summary)
 	return nil
+}
+
+func hasActiveSquadMemberStages(j *model.DiagnosisJob, excludeIDs map[string]bool) bool {
+	for n := range j.Issues {
+		s := &j.Issues[n]
+		if s.Kind == "squad_member" && !excludeIDs[s.ID] && (s.Status == "todo" || s.Status == "in_progress") {
+			return true
+		}
+	}
+	return false
+}
+
+// maybeScheduleIncrementalReview wakes the leader early when incremental review is enabled
+// and a member finishes with a high-confidence result or gets blocked while siblings remain active.
+func maybeScheduleIncrementalReview(j *model.DiagnosisJob, triggerIssueID, reason string, now time.Time) bool {
+	if j == nil || j.Squad == nil || j.Squad.SchedulingPolicy == nil || !j.Squad.SchedulingPolicy.EnableIncrementalReview {
+		return false
+	}
+	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+		return false
+	}
+	if !hasActiveSquadMemberStages(j, nil) {
+		return false
+	}
+	rounds := 0
+	for n := range j.Issues {
+		s := &j.Issues[n]
+		if s.Kind != "squad_leader" {
+			continue
+		}
+		rounds++
+		if s.Status == "in_progress" || (s.Status == "todo" && squadReady(j, s)) {
+			return false
+		}
+	}
+	if rounds >= maxSquadRounds || len(j.Issues) >= maxSquadIssues {
+		return false
+	}
+	review := model.DiagnosisIssue{
+		ID:       ID("issue-"),
+		ParentID: j.Issues[0].ID,
+		Kind:     "squad_leader",
+		Title:    "增量复核已交付成员结果",
+		AgentID:  j.Squad.LeaderAgentID,
+		Status:   "todo",
+		Phase:    "incremental_review",
+		QueuedAt: now,
+	}
+	j.Issues = append(j.Issues, review)
+	Event(j, review.ID, "squad.incremental_review_triggered", fmt.Sprintf("成员阶段 %s (%s) 触发队长增量复核", triggerIssueID, reason))
+	return true
 }
 
 func resetPassedAcceptanceForReopenedSquad(j *model.DiagnosisJob) {
@@ -1332,6 +1511,7 @@ func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, un
 				i.Status = "failed"
 				i.Phase = "execution_failed"
 				Event(j, i.ID, "squad.execution_blocked", i.Error)
+				maybeScheduleIncrementalReview(j, i.ID, "member_failed", now)
 			}
 			changed = true
 		}

@@ -199,6 +199,21 @@ func (s *Server) onDiagnosisJobStateUpdated(prevRootStatus string, job *model.Di
 	if root.Status != prevRootStatus {
 		switch root.Status {
 		case "done":
+			if job.Kind == "squad" && job.Squad != nil && job.Squad.SchedulingPolicy != nil && job.Squad.SchedulingPolicy.EnableTemplateReuse && job.Acceptance != nil && job.Acceptance.Status == "passed" && len(job.Acceptance.Criteria) > 0 {
+				tplKey := diagnosis.SquadTemplateKey(job.Squad.ID, job.EffectiveWorkflowType(), job.ArchiveTag)
+				tpl := model.SquadPlanTemplate{
+					Key:          tplKey,
+					SquadID:      job.Squad.ID,
+					WorkflowType: job.EffectiveWorkflowType(),
+					Criteria:     append([]model.SquadAcceptanceCriterion(nil), job.Acceptance.Criteria...),
+					SourceJobID:  job.ID,
+					UpdatedAt:    now.Format(time.RFC3339),
+				}
+				if old, e := s.store.GetSquadTemplate(tplKey); e == nil && old != nil {
+					tpl.UseCount = old.UseCount
+				}
+				_ = s.store.SaveSquadTemplate(tpl)
+			}
 			kind, severity, label := "task_done", "success", "任务已交付"
 			if job.AutopilotID != "" {
 				kind = "autopilot_done"

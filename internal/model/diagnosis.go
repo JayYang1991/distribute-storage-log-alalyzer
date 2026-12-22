@@ -600,6 +600,7 @@ type DiagnosisFinding struct {
 	AcceptanceCriteria []SquadAcceptanceCriterion  `json:"acceptance_criteria,omitempty"`
 	AcceptanceChecks   []SquadAcceptanceCheck      `json:"acceptance_checks,omitempty"`
 	WorkflowAction     string                      `json:"workflow_action,omitempty"`
+	CancelIssueIDs     []string                    `json:"cancel_issue_ids,omitempty"`
 	Assignments        []SquadAssignment           `json:"assignments,omitempty"`
 	Summary            string                      `json:"summary"`
 	Verdict            string                      `json:"verdict"` // supported, refuted, partial, insufficient

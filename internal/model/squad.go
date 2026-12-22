@@ -22,20 +22,43 @@ func DefaultSquadDiagnosticConfig() SquadDiagnosticConfig {
 	}
 }
 
+// SquadSchedulingPolicy opts a squad into lower-latency orchestration behaviors.
+// Zero value preserves legacy full-barrier behavior.
+type SquadSchedulingPolicy struct {
+	EnableIncrementalReview bool `json:"enable_incremental_review,omitempty"`
+	EnableEarlyStop         bool `json:"enable_early_stop,omitempty"`
+	EnableFastPathSolo      bool `json:"enable_fast_path_solo,omitempty"`
+	EnableTemplateReuse     bool `json:"enable_template_reuse,omitempty"`
+}
+
+// SquadPlanTemplate caches frozen acceptance criteria from successful squad deliveries
+// so matching follow-up tasks can skip the initial planning LLM turn.
+type SquadPlanTemplate struct {
+	Key          string                     `json:"key"`
+	SquadID      string                     `json:"squad_id"`
+	Signature    string                     `json:"signature,omitempty"`
+	WorkflowType string                     `json:"workflow_type,omitempty"`
+	Criteria     []SquadAcceptanceCriterion `json:"criteria"`
+	SourceJobID  string                     `json:"source_job_id,omitempty"`
+	UseCount     int                        `json:"use_count,omitempty"`
+	UpdatedAt    string                     `json:"updated_at,omitempty"`
+}
+
 // AgentSquad is administrator-owned routing configuration, not an access grant.
 type AgentSquad struct {
-	ID            string                 `json:"id"`
-	Name          string                 `json:"name"`
-	Description   string                 `json:"description,omitempty"`
-	Instructions  string                 `json:"instructions,omitempty"`
-	MemberIDs     []string               `json:"member_ids"`
-	LeaderAgentID string                 `json:"leader_agent_id"`
-	SkillIDs      []string               `json:"skill_ids,omitempty"`
-	WorkflowType  string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
-	DiagnosticCfg *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
-	Visibility    string                 `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
-	AllowedUsers  []string               `json:"allowed_users,omitempty"`
-	Owner         string                 `json:"owner,omitempty"`
+	ID               string                 `json:"id"`
+	Name             string                 `json:"name"`
+	Description      string                 `json:"description,omitempty"`
+	Instructions     string                 `json:"instructions,omitempty"`
+	MemberIDs        []string               `json:"member_ids"`
+	LeaderAgentID    string                 `json:"leader_agent_id"`
+	SkillIDs         []string               `json:"skill_ids,omitempty"`
+	WorkflowType     string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
+	DiagnosticCfg    *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
+	SchedulingPolicy *SquadSchedulingPolicy `json:"scheduling_policy,omitempty"`
+	Visibility       string                 `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
+	AllowedUsers     []string               `json:"allowed_users,omitempty"`
+	Owner            string                 `json:"owner,omitempty"`
 }
 
 func (s *AgentSquad) EffectiveWorkflowType() string {

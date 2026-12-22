@@ -219,9 +219,16 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 				return fmt.Errorf("验收项 %s 未通过，必须补充验证、修复或请求人工处理", c.CriterionID)
 			}
 		}
-		for _, s := range j.Issues {
-			if s.ID != i.ID && s.Kind != "root" && !squadTerminal(s.Status) {
-				return errors.New("仍有未结束的阶段，不能交付整个任务")
+		allowEarlyStop := j.Squad != nil && j.Squad.SchedulingPolicy != nil && j.Squad.SchedulingPolicy.EnableEarlyStop
+		cancelSet := make(map[string]bool, len(f.CancelIssueIDs))
+		for _, cid := range f.CancelIssueIDs {
+			cancelSet[cid] = true
+		}
+		if !allowEarlyStop {
+			for _, s := range j.Issues {
+				if s.ID != i.ID && s.Kind != "root" && !squadTerminal(s.Status) && !cancelSet[s.ID] {
+					return errors.New("仍有未结束的阶段，不能交付整个任务")
+				}
 			}
 		}
 	}
