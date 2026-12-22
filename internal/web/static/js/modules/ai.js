@@ -6241,12 +6241,38 @@
 
   renderMarkdown(text) {
     if (!text) return "";
-    return this.escape(text)
+    const raw = String(text);
+    if (!this._markdownMemoCache) this._markdownMemoCache = new Map();
+    if (this._markdownMemoCache.has(raw)) {
+      return this._markdownMemoCache.get(raw);
+    }
+    const placeholders = [];
+    const withTokens = raw.replace(/```mermaid[ \t]*\r?\n([\s\S]*?)```/gi, (_, code) => {
+      const idx = placeholders.length;
+      const src = String(code || "").trim();
+      const svg = typeof this.renderMermaidToSVG === "function" ? this.renderMermaidToSVG(src) : null;
+      const encoded = encodeURIComponent(src);
+      const card = svg
+        ? `<div class="mc-mermaid-card"><div class="mc-mermaid-head"><span>📊 Mermaid 图表</span><div class="mc-mermaid-actions"><button type="button" class="btn btn-secondary btn-xs" onclick="app.openMermaidLightbox('${encoded}')">🔍 全屏查看</button></div></div><div class="mc-mermaid-body">${svg}</div></div>`
+        : `<div class="mc-mermaid-card"><div class="mc-mermaid-head"><span>Mermaid 源码</span><button type="button" class="btn btn-secondary btn-xs" onclick="app.openMermaidLightbox('${encoded}')">🔍 查看源码</button></div><pre class="mc-code-block">${this.escape(src)}</pre></div>`;
+      placeholders.push(card);
+      return `@@MC_MERMAID_BLOCK_${idx}@@`;
+    });
+    let html = this.escape(withTokens)
       .replace(/\n\n/g, "<br><br>")
       .replace(/\n/g, "<br>")
       .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
       .replace(/\*(.+?)\*/g, "<em>$1</em>")
       .replace(/`([^`]+)`/g, "<code>$1</code>");
+    placeholders.forEach((card, idx) => {
+      html = html.replace(`@@MC_MERMAID_BLOCK_${idx}@@`, card);
+    });
+    if (this._markdownMemoCache.size >= 128) {
+      const firstKey = this._markdownMemoCache.keys().next().value;
+      this._markdownMemoCache.delete(firstKey);
+    }
+    this._markdownMemoCache.set(raw, html);
+    return html;
   }
 
   });

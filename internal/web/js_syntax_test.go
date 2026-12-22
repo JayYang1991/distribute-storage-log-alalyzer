@@ -1044,3 +1044,17 @@ func TestJavaScript_CommandExecutorConfig(t *testing.T) {
 	}
 	t.Logf("✔ command 执行器扩展配置前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_MulticaArchitectParity 看护离线 Mermaid 图表/灯箱、MCP 接入中心与 A2A 治理 UI
+func TestJavaScript_MulticaArchitectParity(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_multica_architect_parity.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Multica 架构补齐前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Multica 架构补齐前端回归测试 100%% 通过:\n%s", string(output))
+}

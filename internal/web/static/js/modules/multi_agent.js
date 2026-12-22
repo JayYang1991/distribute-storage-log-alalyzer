@@ -7355,6 +7355,10 @@
       if (el("ma-agent-visibility")) el("ma-agent-visibility").value = agent?.visibility || "workspace";
       if (el("ma-agent-allowed-users")) el("ma-agent-allowed-users").value = Array.isArray(agent?.allowed_users) ? agent.allowed_users.join(", ") : "";
       if (typeof this.onVisibilitySelectChange === "function") this.onVisibilitySelectChange("ma-agent");
+      if (el("ma-agent-a2a-policy")) el("ma-agent-a2a-policy").value = agent?.a2a_policy || "any_agent";
+      if (el("ma-agent-allowed-callers")) el("ma-agent-allowed-callers").value = Array.isArray(agent?.allowed_caller_agents) ? agent.allowed_caller_agents.join(", ") : "";
+      if (el("ma-agent-mcp-servers")) el("ma-agent-mcp-servers").value = Array.isArray(agent?.mcp_servers) && agent.mcp_servers.length ? JSON.stringify(agent.mcp_servers, null, 2) : "";
+      if (typeof this.onAgentA2APolicyChange === "function") this.onAgentA2APolicyChange();
 
       // 判定内置模式下的三档模型模式
       const hasSpecificModel = Boolean(agent?.model_ids && agent.model_ids.length > 0 && agent.model_ids[0]);
@@ -8372,6 +8376,22 @@
       this.updateMultiAgentExecutorHint();
     },
 
+    onAgentA2APolicyChange() {
+      const policy = el("ma-agent-a2a-policy")?.value || "any_agent";
+      const row = el("ma-agent-allowed-callers-row");
+      if (row && row.style) row.style.display = policy === "specific_agents" ? "" : "none";
+      const hint = el("ma-agent-a2a-hint");
+      if (hint) {
+        const hints = {
+          any_agent: "允许任意协作 Agent 或小队队长调用该 Agent（禁止自调用）。",
+          squad_leaders: "仅允许小队队长在任务分派时调用该 Agent，成员间不可互证调用。",
+          specific_agents: "仅允许下方白名单中的 Agent ID 调用该 Agent。",
+          disabled: "禁止其他任何 Agent 通过 A2A/互证调用该 Agent（人类仍可直接派发）。"
+        };
+        hint.textContent = hints[policy] || hints.any_agent;
+      }
+    },
+
     async saveMultiAgentExpert() {
       const cfg = this.multiAgentConfig;
       this.captureMultiAgentPolicy();
@@ -8394,6 +8414,23 @@
       agent.visibility = el("ma-agent-visibility")?.value || "workspace";
       const allowedRaw = el("ma-agent-allowed-users")?.value || "";
       agent.allowed_users = agent.visibility === "restricted" ? allowedRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
+      agent.a2a_policy = el("ma-agent-a2a-policy")?.value || "any_agent";
+      const callerRaw = el("ma-agent-allowed-callers")?.value || "";
+      agent.allowed_caller_agents = agent.a2a_policy === "specific_agents" ? callerRaw.split(",").map(s => s.trim()).filter(Boolean) : [];
+      const mcpRaw = (el("ma-agent-mcp-servers")?.value || "").trim();
+      if (mcpRaw) {
+        try {
+          const parsedMCP = JSON.parse(mcpRaw);
+          if (!Array.isArray(parsedMCP)) throw new Error("mcp_servers 必须是 JSON 数组");
+          agent.mcp_servers = parsedMCP;
+        } catch (err) {
+          const msgEl = el("ma-agent-editor-message");
+          if (msgEl) msgEl.textContent = `托管 MCP 配置 JSON 格式无效: ${err.message}`;
+          return;
+        }
+      } else {
+        agent.mcp_servers = [];
+      }
       agent.executor_id = executorId;
       if (agent.executor === "remote") {
         const groupVal = el("ma-agent-runtime-group")?.value?.trim() || "";

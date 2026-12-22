@@ -1778,6 +1778,9 @@
                 <button type="button" id="btn-squad-subview-analytics" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('analytics')">
                   <span>📈 用量与分析</span>
                 </button>
+                <button type="button" id="btn-squad-subview-mcp" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('mcp')">
+                  <span>🔌 MCP 接入</span>
+                </button>
               </div>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
@@ -2205,6 +2208,54 @@
                       <div style="font-size: 13px; font-weight: 600; color: var(--text-main); margin-bottom: 8px;">按执行环境统计</div>
                       <div class="table-responsive"><table class="data-table"><thead><tr><th>Runtime</th><th>运行 (失败)</th><th>Tokens 占比</th><th>均耗时</th><th>估算成本</th></tr></thead><tbody id="ma-analytics-by-runtime"></tbody></table></div>
                     </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <!-- 子视图 F：MCP 接入中心 -->
+            <div id="ma-squad-subview-mcp" style="display: none;">
+              <div class="card">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                  <div>
+                    <span class="card-title">🔌 MCP 接入中心（Model Context Protocol）</span>
+                    <span id="mc-mcp-tools-count-badge" class="badge" style="margin-left: 8px; font-size: 11px;">0 个工具</span>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center;">
+                    <code id="mc-mcp-endpoint-url" style="font-size: 12px; padding: 4px 8px; border-radius: 6px; background: var(--bg-subtle); border: 1px solid var(--border-color);">/api/mcp</code>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.copyMCPSnippet('url')">复制端点</button>
+                    <button type="button" class="btn btn-primary btn-sm" onclick="app.loadMCPConnectInfo()">🔄 刷新工具清单</button>
+                  </div>
+                </div>
+                <div class="card-body" style="display: flex; flex-direction: column; gap: 16px;">
+                  <div style="font-size: 12.5px; color: var(--text-muted); line-height: 1.6;">
+                    通过标准 <strong>Streamable HTTP (JSON-RPC 2.0)</strong> 或 <code>agent-cli mcp</code> Stdio 桥接，让 Claude Code、Codex CLI、Cursor 等客户端直接检索任务、创建小队/独立专家任务、查看执行消息、回答阻塞提问或触发巡检。鉴权复用个人 API Token（<code>Authorization: Bearer &lt;token&gt;</code>），并严格遵循用户 RBAC 与可见性隔离。
+                  </div>
+                  <div class="mc-mcp-grid">
+                    <div class="mc-mcp-card">
+                      <div class="mc-mcp-card-head"><strong>Claude Code (~/.claude.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('claude')">复制</button></div>
+                      <pre class="mc-code-block" id="mc-mcp-snippet-claude"></pre>
+                    </div>
+                    <div class="mc-mcp-card">
+                      <div class="mc-mcp-card-head"><strong>Codex CLI (~/.codex/config.toml)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('codex')">复制</button></div>
+                      <pre class="mc-code-block" id="mc-mcp-snippet-codex"></pre>
+                    </div>
+                    <div class="mc-mcp-card">
+                      <div class="mc-mcp-card-head"><strong>Cursor (.cursor/mcp.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cursor')">复制</button></div>
+                      <pre class="mc-code-block" id="mc-mcp-snippet-cursor"></pre>
+                    </div>
+                    <div class="mc-mcp-card">
+                      <div class="mc-mcp-card-head"><strong>agent-cli mcp (Stdio 桥接)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cli')">复制</button></div>
+                      <pre class="mc-code-block" id="mc-mcp-snippet-cli"></pre>
+                    </div>
+                  </div>
+                  <div>
+                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">📚 可读资源 (Resources)</div>
+                    <div id="mc-mcp-resources-list" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+                  </div>
+                  <div>
+                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">🧰 已暴露工具 (Tools)</div>
+                    <div class="table-responsive"><table class="data-table"><thead><tr><th>工具名</th><th>说明</th><th>必填参数</th></tr></thead><tbody id="mc-mcp-tools-tbody"></tbody></table></div>
                   </div>
                 </div>
               </div>
@@ -8992,6 +9043,30 @@
           </div>
           <span id="ma-agent-visibility-hint" class="ma-hint" style="margin: 0;">所有已登录的非访客用户均可查看并派发该 Agent。</span>
         </div>
+        <div class="mc-visibility-card" style="margin-top: 10px;">
+          <div style="font-size: 12.5px; font-weight: 600; color: var(--text-main);">🤝 Agent 间调用治理 (A2A Policy)</div>
+          <div class="mc-form-grid-2">
+            <label class="ma-field" style="margin: 0;">允许哪些 Agent 调用
+              <select id="ma-agent-a2a-policy" class="form-control" onchange="app.onAgentA2APolicyChange()">
+                <option value="any_agent">任意协作 Agent (any_agent)</option>
+                <option value="squad_leaders">仅限小队队长 (squad_leaders)</option>
+                <option value="specific_agents">指定白名单 (specific_agents)</option>
+                <option value="disabled">禁止 A2A 调用 (disabled)</option>
+              </select>
+            </label>
+            <label class="ma-field" id="ma-agent-allowed-callers-row" style="margin: 0; display: none;">允许调用的 Agent ID（逗号分隔）
+              <input id="ma-agent-allowed-callers" class="form-control" type="text" placeholder="例如：sre-lead, osd-expert">
+            </label>
+          </div>
+          <span id="ma-agent-a2a-hint" class="ma-hint" style="margin: 0;">允许任意协作 Agent 或小队队长调用该 Agent（禁止自调用）。</span>
+        </div>
+        <details style="margin-top: 10px; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--bg-subtle);">
+          <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-main);">🔌 托管 MCP Server 配置（可选，自动注入 Claude / Codex / OpenCode / Command 工作区）</summary>
+          <div style="margin-top: 8px;">
+            <textarea id="ma-agent-mcp-servers" class="form-control" rows="5" style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;" placeholder='[{"name":"github","transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-github"]}]'></textarea>
+            <div class="ma-hint" style="margin-top: 4px;">留空表示不注入。支持 <code>stdio</code>、<code>http</code>、<code>sse</code>，最多 16 个；禁填 <code>DIAGNOSIS_*</code> / <code>AGENT_CLI_*</code> 环境变量。</div>
+          </div>
+        </details>
         <p id="ma-agent-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger);"></p>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
@@ -9297,6 +9372,24 @@
   </div>
 
   <script src="/js/modules/squads.js?v=1.1.6"></script>
+  <!-- 模态框: Mermaid 图表全屏灯箱 -->
+  <div class="modal-overlay" id="modal-mermaid-lightbox" style="z-index: 10020;">
+    <div class="modal-content" style="max-width: 92vw; width: 1080px; max-height: 90vh; display: flex; flex-direction: column;">
+      <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; gap: 10px;">
+        <h3 class="modal-title">📊 Mermaid 图表预览</h3>
+        <div style="display: flex; gap: 6px; align-items: center;">
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.zoomMermaidLightbox(-25)">－</button>
+          <span id="mc-mermaid-zoom-label" style="font-size: 12px; min-width: 42px; text-align: center;">100%</span>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.zoomMermaidLightbox(25)">＋</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.zoomMermaidLightbox(0)">重置</button>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMermaidLightboxSource()">复制源码</button>
+          <button class="modal-close" onclick="app.closeMermaidLightbox()">&times;</button>
+        </div>
+      </div>
+      <div class="modal-body" id="mc-mermaid-lightbox-body" style="padding: 20px; overflow: auto; text-align: center; background: var(--bg-card);"></div>
+    </div>
+  </div>
+
   <script src="/js/modules/multica_hub.js?v=1.1.6"></script>
   <script src="/js/modules/audit.js?v=1.1.6"></script>
   <!-- 前端总入口与生命周期启动器 -->

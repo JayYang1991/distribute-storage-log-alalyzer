@@ -78,6 +78,10 @@ Commands:
                                           Download and safely extract a shared skill zip
   autopilot list|get|trigger|runs [--id ID] [--payload TEXT] [--limit N] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]
                                           Inspect or manually trigger scheduled/webhook autopilots
+  issue search|get|runs|run-messages|create|comment|cancel|rerun [flags] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]
+                                          Search, inspect, create, comment, cancel, or rerun tasks
+  mcp [--config FILE] [--manager-url URL] [--api-token TOKEN]
+                                          Run stdio JSON-RPC 2.0 MCP bridge forwarding to Manager /api/mcp
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -114,6 +118,12 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "autopilot" {
 		return runAutopilotCommand(ctx, args[1:], rawOut)
+	}
+	if command == "issue" {
+		return runIssueCommand(ctx, args[1:], rawOut)
+	}
+	if command == "mcp" {
+		return runMCPCommand(ctx, args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""

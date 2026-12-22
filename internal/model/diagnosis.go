@@ -239,23 +239,38 @@ func (c DiagnosisConfig) GetMaxPrefetchTotalMB() int {
 	return c.MaxPrefetchTotalMB
 }
 
+// AgentMCPServer defines a managed MCP server injected into an agent's task workspace.
+type AgentMCPServer struct {
+	Name      string            `json:"name"`
+	Transport string            `json:"transport,omitempty"` // "stdio" (default), "http", "sse"
+	Command   string            `json:"command,omitempty"`
+	Args      []string          `json:"args,omitempty"`
+	URL       string            `json:"url,omitempty"`
+	Env       map[string]string `json:"env,omitempty"`
+	Headers   map[string]string `json:"headers,omitempty"`
+	Disabled  bool              `json:"disabled,omitempty"`
+}
+
 type DiagnosisAgent struct {
-	SkillIDs          []string           `json:"skill_ids,omitempty"`
-	ID                string             `json:"id"`
-	Name              string             `json:"name"`
-	Instructions      string             `json:"instructions"`
-	Knowledge         string             `json:"knowledge,omitempty"`
-	Executor          string             `json:"executor"` // builtin or remote
-	RuntimeIDs        []string           `json:"runtime_ids,omitempty"`
-	ExecutorID        string             `json:"executor_id,omitempty"`
-	ModelGroup        string             `json:"model_group,omitempty"`
-	ModelIDs          []string           `json:"model_ids,omitempty"`
-	RuntimeGroup      string             `json:"runtime_group,omitempty"`
-	MaxConcurrentRuns int                `json:"max_concurrent_runs,omitempty"`
-	ReActPolicy       *ReActEnginePolicy `json:"react_policy,omitempty"`
-	Visibility        string             `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
-	AllowedUsers      []string           `json:"allowed_users,omitempty"`
-	Owner             string             `json:"owner,omitempty"`
+	SkillIDs            []string           `json:"skill_ids,omitempty"`
+	ID                  string             `json:"id"`
+	Name                string             `json:"name"`
+	Instructions        string             `json:"instructions"`
+	Knowledge           string             `json:"knowledge,omitempty"`
+	Executor            string             `json:"executor"` // builtin or remote
+	RuntimeIDs          []string           `json:"runtime_ids,omitempty"`
+	ExecutorID          string             `json:"executor_id,omitempty"`
+	ModelGroup          string             `json:"model_group,omitempty"`
+	ModelIDs            []string           `json:"model_ids,omitempty"`
+	RuntimeGroup        string             `json:"runtime_group,omitempty"`
+	MaxConcurrentRuns   int                `json:"max_concurrent_runs,omitempty"`
+	ReActPolicy         *ReActEnginePolicy `json:"react_policy,omitempty"`
+	Visibility          string             `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
+	AllowedUsers        []string           `json:"allowed_users,omitempty"`
+	Owner               string             `json:"owner,omitempty"`
+	A2APolicy           string             `json:"a2a_policy,omitempty"`            // "", "any_agent", "squad_leaders", "specific_agents", "disabled"
+	AllowedCallerAgents []string           `json:"allowed_caller_agents,omitempty"` // explicit caller agent IDs when a2a_policy == "specific_agents"
+	MCPServers          []AgentMCPServer   `json:"mcp_servers,omitempty"`           // per-agent managed MCP server configs
 }
 
 type ComponentFileAccess struct {

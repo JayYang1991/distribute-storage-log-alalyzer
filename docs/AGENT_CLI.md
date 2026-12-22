@@ -72,7 +72,7 @@ Manager 在批准后使用 Go `crypto/rand` 生成 **16 字节随机数（128 �
 | `kind` | `opencode`、`codex`、`claude`、`api` 或 `command`。 |
 | `command` | CLI/command 的原生可执行文件路径；内置 CLI 未填时按 kind 从 PATH 查找。服务推荐使用绝对路径；路径内不能附带命令参数。API 不填。 |
 | `input_mode` | 仅 `kind=command` 自定义执行器有效：`stdin`（默认，标准 JSON `{"system","prompt"}` 输入）、`prompt_stdin`（System+Prompt 纯文本输入）、`stdin_prompt_only`（仅任务 Prompt 文本输入）、`raw_prompt`、`arg`（参数传递）或 `agy_stream`（AGY NDJSON stdin 协议）。 |
-| `args` | 仅 `kind=command` 可使用的参数数组（用于新建会话或默认单轮执行）。支持动态参数映射宏：`{session_id}`（标准 RFC 4122 UUID 或捕获的原生会话 ID）、`{prompt}`、`{system}`、`{combined_prompt}`、`{prompt_file}`、`{system_file}`、`{combined_prompt_file}`、`{workspace_dir}`、`{inputs_dir}`、`{outputs_dir}`、`{skills_dir}`、`{model}`、`{is_resume}`、`{issue_id}`、`{run_id}`、`{job_id}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
+| `args` | 仅 `kind=command` 可使用的参数数组（用于新建会话或默认单轮执行）。支持动态参数映射宏：`{session_id}`（标准 RFC 4122 UUID 或捕获的原生会话 ID）、`{prompt}`、`{system}`、`{combined_prompt}`、`{prompt_file}`、`{system_file}`、`{combined_prompt_file}`、`{workspace_dir}`、`{inputs_dir}`、`{outputs_dir}`、`{skills_dir}`、`{mcp_config_file}`、`{model}`、`{is_resume}`、`{issue_id}`、`{run_id}`、`{job_id}`。内置 CLI 适配器禁止自定义参数，以固定协议调用。 |
 | `resume_args` | 仅 `kind=command` 可选：恢复会话专用参数数组（用于模式 2：显式区分新建与恢复）。同一 Issue 进行第 2 轮及后续多轮交互时生效；恢复时标准输入自动仅传入增量 `prompt`，避免重复消耗 token。未配置时自动回退沿用 `args`。 |
 | `preset` | 仅 `kind=command` 可选能力预设：`claude`、`codex`、`opencode`、`agy`、`gemini`、`cursor`。预设仅为**未显式填写**的字段填充默认值，用户显式配置的任何字段优先级更高。 |
 | `output_format` | 仅 `kind=command` 可选输出解析协议：`auto`（默认，保持历史兼容）、`text`、`json`、`claude_stream`、`codex_jsonl`、`opencode_json`、`agy_stream`。 |
@@ -595,5 +595,17 @@ API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查
 - `agent-cli autopilot get --id ID [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：查看单条自动化巡检的脱敏配置详情。
 - `agent-cli autopilot trigger --id ID [--payload TEXT] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：手动触发一次巡检执行，可选传入上下文载荷文本。
 - `agent-cli autopilot runs --id ID [--limit 20] [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]`：查看指定巡检任务的最近触发历史与关联任务 ID。
+
+### 任务检索、执行轨迹与 MCP 桥接 (`issue` / `mcp`)
+
+- `agent-cli issue search [--q TEXT] [--status STATUS] [--kind all|squad|solo|diagnosis] [--squad ID] [--agent ID] [--archive ID] [--compact] [--limit 50] [--json]`：跨小队/独立专家/诊断任务检索，支持紧凑投影与 `[WAITING_HUMAN]` 标识。
+- `agent-cli issue get --id JOB_ID [--compact] [--json]`：查看任务详情（`--compact` 剥离大体积事件/消息/配置快照）。
+- `agent-cli issue runs --id JOB_ID [--json]`：查看扁平化的全部阶段运行记录。
+- `agent-cli issue run-messages --id JOB_ID [--issue ISSUE_ID] [--run RUN_ID] [--limit 50] [--json]`：按时间顺序查看事件、协作讨论与执行输出摘要。
+- `agent-cli issue create --title TITLE [--description TEXT] [--squad ID | --agent ID] [--archive ID] [--json]`：创建小队或独立专家任务。
+- `agent-cli issue comment --id JOB_ID --body TEXT [--issue ISSUE_ID] [--json]`：向任务提交评论或人工指导（支持 `@username` 提及通知）。
+- `agent-cli issue cancel --id JOB_ID [--json]`：停止运行中的任务。
+- `agent-cli issue rerun --id JOB_ID [--guidance TEXT] [--json]`：重试或带补充指导恢复任务。
+- `agent-cli mcp [--config FILE] [--manager-url URL] [--api-token TOKEN]`：启动 Stdio JSON-RPC 2.0 MCP 桥接器，透传至 Manager `/api/mcp`（可直接接入 Claude Code、Codex CLI、Cursor）。
 
 鉴权 Token 支持通过 `--api-token` 参数或 `DIAGNOSIS_API_TOKEN` 环境变量传入。

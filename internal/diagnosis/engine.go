@@ -60,6 +60,15 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 		if len(a.AllowedUsers) > 128 {
 			return fmt.Errorf("expert %s allowed_users exceeds 128 entries", a.ID)
 		}
+		if _, err := NormalizeA2APolicy(a.A2APolicy); err != nil {
+			return fmt.Errorf("expert %s: %w", a.ID, err)
+		}
+		if len(a.AllowedCallerAgents) > 128 {
+			return fmt.Errorf("expert %s allowed_caller_agents exceeds 128 entries", a.ID)
+		}
+		if err := ValidateAgentMCPServers(a.MCPServers); err != nil {
+			return fmt.Errorf("expert %s: %w", a.ID, err)
+		}
 		agents[a.ID] = true
 	}
 	if err := ValidateSquads(cfg); err != nil {

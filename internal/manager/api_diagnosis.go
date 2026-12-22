@@ -108,6 +108,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleSquadTasks(w, r, parts, u)
 		return
 	}
+	if parts[0] == "tasks" {
+		s.handleDiagnosisTasksAPI(w, r, parts, u)
+		return
+	}
 	if parts[0] == "autopilots" {
 		s.handleAutopilots(w, r, parts, u)
 		return

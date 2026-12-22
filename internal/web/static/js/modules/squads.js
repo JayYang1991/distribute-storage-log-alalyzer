@@ -1255,7 +1255,7 @@
     },
 
     switchSquadTasksSubview(view = "tasks") {
-      const allowed = ["tasks", "squads", "autopilots", "inbox", "analytics"];
+      const allowed = ["tasks", "squads", "autopilots", "inbox", "analytics", "mcp"];
       const target = allowed.includes(view) ? view : "tasks";
       this.squadTasksSubview = target;
       const paneMap = {
@@ -1263,14 +1263,16 @@
         squads: "ma-squad-subview-squads",
         autopilots: "ma-squad-subview-autopilots",
         inbox: "ma-squad-subview-inbox",
-        analytics: "ma-squad-subview-analytics"
+        analytics: "ma-squad-subview-analytics",
+        mcp: "ma-squad-subview-mcp"
       };
       const btnMap = {
         tasks: "btn-squad-subview-tasks",
         squads: "btn-squad-subview-squads",
         autopilots: "btn-squad-subview-autopilots",
         inbox: "btn-squad-subview-inbox",
-        analytics: "btn-squad-subview-analytics"
+        analytics: "btn-squad-subview-analytics",
+        mcp: "btn-squad-subview-mcp"
       };
       allowed.forEach(key => {
         const pane = el(paneMap[key]);
@@ -1293,6 +1295,8 @@
         this.loadInbox();
       } else if (target === "analytics" && typeof this.loadUsageAnalytics === "function") {
         this.loadUsageAnalytics();
+      } else if (target === "mcp" && typeof this.loadMCPConnectInfo === "function") {
+        this.loadMCPConnectInfo();
       }
     },
 

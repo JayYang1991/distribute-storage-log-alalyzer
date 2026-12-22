@@ -1044,6 +1044,337 @@
         .catch(err => {
           if (typeof this.showNotification === "function") this.showNotification(`导出 CSV 失败：${err.message}`, "danger");
         });
+    },
+
+    // ================= Offline-Safe Mermaid Diagram Renderer & Lightbox =================
+    _mermaidLightboxState: { source: "", zoom: 100 },
+
+    renderMermaidToSVG(rawSource) {
+      const src = String(rawSource || "").replace(/\r\n/g, "\n").trim();
+      if (!src) return null;
+      const lines = src.split("\n").map(l => l.trim()).filter(l => l && !l.startsWith("%%"));
+      if (!lines.length) return null;
+      const header = lines[0];
+
+      const flowRe = new RegExp("^(?:flowchart|graph)\\s+(TD|TB|BT|LR|RL)\\b", "i");
+      const seqRe = new RegExp("^sequenceDiagram\\b", "i");
+      if (seqRe.test(header)) {
+        return this._renderMermaidSequenceSVG(lines.slice(1));
+      }
+      if (flowRe.test(header)) {
+        const dir = header.split(/\s+/)[1].toUpperCase();
+        return this._renderMermaidFlowchartSVG(lines.slice(1), dir === "LR" || dir === "RL");
+      }
+      return null;
+    },
+
+    _renderMermaidFlowchartSVG(lines, horizontal) {
+      const nodes = new Map();
+      const order = [];
+      const edges = [];
+      const ensureNode = (rawId, label, shape) => {
+        const id = String(rawId || "").trim();
+        if (!id) return null;
+        if (!nodes.has(id)) {
+          nodes.set(id, { id, label: label || id, shape: shape || "rect", col: 0, row: 0 });
+          order.push(id);
+        } else if (label) {
+          const n = nodes.get(id);
+          n.label = label;
+          if (shape) n.shape = shape;
+        }
+        return nodes.get(id);
+      };
+      const parseNodeToken = tok => {
+        const t = String(tok || "").trim();
+        let m = t.match(/^([A-Za-z0-9_.-]+)\s*\(\[([^\]]+)\]\)$/);
+        if (m) return ensureNode(m[1], m[2].trim(), "stadium");
+        m = t.match(/^([A-Za-z0-9_.-]+)\s*\[([^\]]+)\]$/);
+        if (m) return ensureNode(m[1], m[2].trim(), "rect");
+        m = t.match(/^([A-Za-z0-9_.-]+)\s*\(([^)]+)\)$/);
+        if (m) return ensureNode(m[1], m[2].trim(), "round");
+        m = t.match(/^([A-Za-z0-9_.-]+)\s*\{([^}]+)\}$/);
+        if (m) return ensureNode(m[1], m[2].trim(), "diamond");
+        m = t.match(/^([A-Za-z0-9_.-]+)$/);
+        if (m) return ensureNode(m[1], null, null);
+        return null;
+      };
+      const skipRe = new RegExp("^(?:subgraph|end|style|classDef|class|linkStyle)\\b", "i");
+      const edgeRe = new RegExp("^(.+?)\\s*(-->|-\\.->|==>)(?:\\|([^|]+)\\|)?\\s*(.+)$");
+      for (const line of lines) {
+        if (skipRe.test(line)) continue;
+        const em = line.match(edgeRe);
+        if (em) {
+          const from = parseNodeToken(em[1]);
+          const to = parseNodeToken(em[4]);
+          if (from && to) {
+            edges.push({ from: from.id, to: to.id, style: em[2], label: (em[3] || "").trim() });
+          }
+        } else {
+          parseNodeToken(line);
+        }
+      }
+      if (order.length === 0) return null;
+
+      // Longest-path topological layering (bounded to survive cycles).
+      const depth = new Map(order.map(id => [id, 0]));
+      for (let pass = 0; pass < Math.min(order.length, 12); pass++) {
+        let changed = false;
+        for (const e of edges) {
+          if (e.from === e.to) continue;
+          const next = (depth.get(e.from) || 0) + 1;
+          if (next > (depth.get(e.to) || 0) && next <= order.length) {
+            depth.set(e.to, next);
+            changed = true;
+          }
+        }
+        if (!changed) break;
+      }
+      const layers = new Map();
+      let maxLayer = 0;
+      let maxPerLayer = 1;
+      for (const id of order) {
+        const l = depth.get(id) || 0;
+        if (!layers.has(l)) layers.set(l, []);
+        layers.get(l).push(id);
+        maxLayer = Math.max(maxLayer, l);
+        maxPerLayer = Math.max(maxPerLayer, layers.get(l).length);
+      }
+
+      const nodeW = 152;
+      const nodeH = 44;
+      const gapX = horizontal ? 64 : 36;
+      const gapY = horizontal ? 28 : 54;
+      const pad = 24;
+      const coords = new Map();
+      for (const [layer, ids] of layers.entries()) {
+        ids.forEach((id, idx) => {
+          const offset = (maxPerLayer - ids.length) / 2;
+          const x = horizontal ? pad + layer * (nodeW + gapX) : pad + (idx + offset) * (nodeW + gapX);
+          const y = horizontal ? pad + (idx + offset) * (nodeH + gapY) : pad + layer * (nodeH + gapY);
+          coords.set(id, { x, y, cx: x + nodeW / 2, cy: y + nodeH / 2 });
+        });
+      }
+      const width = horizontal
+        ? pad * 2 + (maxLayer + 1) * nodeW + maxLayer * gapX
+        : pad * 2 + maxPerLayer * nodeW + Math.max(0, maxPerLayer - 1) * gapX;
+      const height = horizontal
+        ? pad * 2 + maxPerLayer * nodeH + Math.max(0, maxPerLayer - 1) * gapY
+        : pad * 2 + (maxLayer + 1) * nodeH + maxLayer * gapY;
+
+      const markerId = `mc-arrow-${Math.abs(order.join("|").length * 31 + edges.length)}`;
+      const edgeSvg = edges.map(e => {
+        const a = coords.get(e.from);
+        const b = coords.get(e.to);
+        if (!a || !b) return "";
+        const x1 = horizontal ? a.x + nodeW : a.cx;
+        const y1 = horizontal ? a.cy : a.y + nodeH;
+        const x2 = horizontal ? b.x : b.cx;
+        const y2 = horizontal ? b.cy : b.y;
+        const dash = e.style === "-.->" ? ' stroke-dasharray="5,4"' : "";
+        const sw = e.style === "==>" ? "2.4" : "1.5";
+        const mx = (x1 + x2) / 2;
+        const my = (y1 + y2) / 2;
+        const lbl = e.label
+          ? `<rect x="${mx - 28}" y="${my - 9}" width="56" height="17" rx="4" fill="var(--bg-card, #1e293b)" stroke="var(--border-color, #334155)" stroke-width="0.8"/><text x="${mx}" y="${my + 3}" text-anchor="middle" font-size="10" fill="var(--text-muted, #94a3b8)">${esc(e.label.slice(0, 14))}</text>`
+          : "";
+        return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="var(--primary, #38bdf8)" stroke-width="${sw}"${dash} marker-end="url(#${markerId})"/>${lbl}`;
+      }).join("");
+
+      const nodeSvg = order.map(id => {
+        const n = nodes.get(id);
+        const c = coords.get(id);
+        const text = esc(n.label.length > 20 ? `${n.label.slice(0, 19)}…` : n.label);
+        if (n.shape === "diamond") {
+          const pts = `${c.cx},${c.y} ${c.x + nodeW},${c.cy} ${c.cx},${c.y + nodeH} ${c.x},${c.cy}`;
+          return `<g><polygon points="${pts}" fill="var(--bg-subtle, #0f172a)" stroke="var(--primary, #38bdf8)" stroke-width="1.4"/><text x="${c.cx}" y="${c.cy + 4}" text-anchor="middle" font-size="11.5" font-weight="600" fill="var(--text-main, #e2e8f0)">${text}</text></g>`;
+        }
+        const rx = n.shape === "stadium" ? nodeH / 2 : (n.shape === "round" ? 12 : 6);
+        return `<g><rect x="${c.x}" y="${c.y}" width="${nodeW}" height="${nodeH}" rx="${rx}" fill="var(--bg-subtle, #0f172a)" stroke="var(--border-color, #334155)" stroke-width="1.3"/><text x="${c.cx}" y="${c.cy + 4}" text-anchor="middle" font-size="12" font-weight="500" fill="var(--text-main, #e2e8f0)">${text}</text></g>`;
+      }).join("");
+
+      return `<svg class="mc-mermaid-svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px;" role="img" aria-label="Mermaid flowchart"><defs><marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="var(--primary, #38bdf8)"/></marker></defs>${edgeSvg}${nodeSvg}</svg>`;
+    },
+
+    _renderMermaidSequenceSVG(lines) {
+      const participants = [];
+      const pSet = new Set();
+      const ensureP = name => {
+        const clean = String(name || "").trim();
+        if (!clean || pSet.has(clean)) return;
+        pSet.add(clean);
+        participants.push(clean);
+      };
+      const events = [];
+      for (const line of lines) {
+        let m = line.match(/^(?:participant|actor)\s+([A-Za-z0-9_.-]+)(?:\s+as\s+(.+))?$/i);
+        if (m) {
+          ensureP(m[1]);
+          continue;
+        }
+        m = line.match(/^([A-Za-z0-9_.-]+)\s*(-->>|->>|-->|->)\s*([A-Za-z0-9_.-]+)\s*:\s*(.*)$/);
+        if (m) {
+          ensureP(m[1]);
+          ensureP(m[3]);
+          events.push({ kind: "msg", from: m[1], to: m[3], dashed: m[2].startsWith("--"), text: m[4].trim() });
+          continue;
+        }
+        m = line.match(/^Note\s+(?:over|left of|right of)\s+([^:]+):\s*(.*)$/i);
+        if (m) {
+          events.push({ kind: "note", target: m[1].split(",")[0].trim(), text: m[2].trim() });
+        }
+      }
+      if (!participants.length || !events.length) return null;
+
+      const colW = 150;
+      const padX = 30;
+      const topY = 20;
+      const boxH = 34;
+      const rowH = 44;
+      const width = padX * 2 + participants.length * colW;
+      const height = topY + boxH + 24 + events.length * rowH + 24;
+      const xOf = id => padX + participants.indexOf(id) * colW + colW / 2;
+      const markerId = `mc-seq-arrow-${participants.length}-${events.length}`;
+
+      const lifelines = participants.map(p => {
+        const x = xOf(p);
+        return `<line x1="${x}" y1="${topY + boxH}" x2="${x}" y2="${height - 16}" stroke="var(--border-color, #475569)" stroke-dasharray="4,4" stroke-width="1"/><rect x="${x - 56}" y="${topY}" width="112" height="${boxH}" rx="6" fill="var(--bg-subtle, #0f172a)" stroke="var(--primary, #38bdf8)" stroke-width="1.2"/><text x="${x}" y="${topY + 21}" text-anchor="middle" font-size="12" font-weight="600" fill="var(--text-main, #e2e8f0)">${esc(p.slice(0, 14))}</text>`;
+      }).join("");
+
+      const msgs = events.map((ev, idx) => {
+        const y = topY + boxH + 34 + idx * rowH;
+        if (ev.kind === "note") {
+          const x = xOf(ev.target) || width / 2;
+          return `<rect x="${x - 74}" y="${y - 16}" width="148" height="24" rx="4" fill="var(--bg-card, #1e293b)" stroke="var(--warning, #f59e0b)" stroke-width="1"/><text x="${x}" y="${y}" text-anchor="middle" font-size="11" fill="var(--text-main, #e2e8f0)">${esc(ev.text.slice(0, 22))}</text>`;
+        }
+        const x1 = xOf(ev.from);
+        const x2 = xOf(ev.to);
+        const dash = ev.dashed ? ' stroke-dasharray="5,4"' : "";
+        const mx = (x1 + x2) / 2;
+        return `<line x1="${x1}" y1="${y}" x2="${x2}" y2="${y}" stroke="var(--primary, #38bdf8)" stroke-width="1.5"${dash} marker-end="url(#${markerId})"/><text x="${mx}" y="${y - 7}" text-anchor="middle" font-size="11" fill="var(--text-main, #e2e8f0)">${esc(ev.text.slice(0, 32))}</text>`;
+      }).join("");
+
+      return `<svg class="mc-mermaid-svg" viewBox="0 0 ${width} ${height}" width="100%" style="max-width:${width}px;" role="img" aria-label="Mermaid sequence diagram"><defs><marker id="${markerId}" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto"><path d="M0,0 L8,4 L0,8 Z" fill="var(--primary, #38bdf8)"/></marker></defs>${lifelines}${msgs}</svg>`;
+    },
+
+    openMermaidLightbox(encodedSource) {
+      let src = "";
+      try { src = decodeURIComponent(String(encodedSource || "")); } catch (_) { src = String(encodedSource || ""); }
+      this._mermaidLightboxState = { source: src, zoom: 100 };
+      const body = el("mc-mermaid-lightbox-body");
+      const zoomLabel = el("mc-mermaid-zoom-label");
+      if (zoomLabel) zoomLabel.textContent = "100%";
+      if (body) {
+        const svg = this.renderMermaidToSVG(src);
+        body.innerHTML = svg
+          ? `<div class="mc-mermaid-lightbox-stage" id="mc-mermaid-lightbox-stage" style="transform: scale(1); transform-origin: center top;">${svg}</div>`
+          : `<pre class="mc-code-block">${esc(src)}</pre>`;
+      }
+      if (typeof this.openModal === "function") this.openModal("modal-mermaid-lightbox");
+    },
+
+    zoomMermaidLightbox(delta) {
+      const next = delta === 0 ? 100 : Math.min(250, Math.max(50, (this._mermaidLightboxState.zoom || 100) + delta));
+      this._mermaidLightboxState.zoom = next;
+      const stage = el("mc-mermaid-lightbox-stage");
+      if (stage && stage.style) stage.style.transform = `scale(${next / 100})`;
+      const label = el("mc-mermaid-zoom-label");
+      if (label) label.textContent = `${next}%`;
+    },
+
+    copyMermaidLightboxSource() {
+      return copyTextSafe(this._mermaidLightboxState.source || "", "已复制 Mermaid 源码");
+    },
+
+    closeMermaidLightbox() {
+      if (typeof this.closeModal === "function") this.closeModal("modal-mermaid-lightbox");
+    },
+
+    // ================= MCP Connect Center =================
+    mcpTools: [],
+    mcpResources: [],
+    mcpMeta: null,
+
+    async loadMCPConnectInfo() {
+      const endpoint = `${window.location.origin}/api/mcp`;
+      const endpointEl = el("mc-mcp-endpoint-url");
+      if (endpointEl) endpointEl.textContent = endpoint;
+      this.renderMCPConnectSnippets(endpoint);
+      try {
+        const headers = authHeaders(true);
+        const [listResp, resResp] = await Promise.all([
+          fetch("/api/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }) }),
+          fetch("/api/mcp", { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "resources/list" }) })
+        ]);
+        const listData = await listResp.json();
+        const resData = await resResp.json();
+        this.mcpTools = listData?.result?.tools || [];
+        this.mcpResources = resData?.result?.resources || [];
+        this.renderMCPConnectPanel();
+      } catch (err) {
+        const tbody = el("mc-mcp-tools-tbody");
+        if (tbody) tbody.innerHTML = `<tr><td colspan="3" class="ma-empty">加载 MCP 工具清单失败：${esc(err.message)}</td></tr>`;
+      }
+    },
+
+    renderMCPConnectSnippets(endpoint) {
+      const url = endpoint || `${window.location.origin}/api/mcp`;
+      const claudeCfg = JSON.stringify({
+        mcpServers: {
+          "dist-log-analyzer": {
+            type: "http",
+            url,
+            headers: { Authorization: "Bearer <YOUR_PERSONAL_API_TOKEN>" }
+          }
+        }
+      }, null, 2);
+      const codexCfg = `[mcp_servers.dist_log_analyzer]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer <YOUR_PERSONAL_API_TOKEN>" }`;
+      const cursorCfg = JSON.stringify({
+        mcpServers: {
+          "dist-log-analyzer": {
+            url,
+            headers: { Authorization: "Bearer <YOUR_PERSONAL_API_TOKEN>" }
+          }
+        }
+      }, null, 2);
+      const cliCfg = JSON.stringify({
+        mcpServers: {
+          "dist-log-analyzer": {
+            command: "agent-cli",
+            args: ["mcp", "--manager-url", window.location.origin, "--api-token", "<YOUR_PERSONAL_API_TOKEN>"]
+          }
+        }
+      }, null, 2);
+      if (el("mc-mcp-snippet-claude")) el("mc-mcp-snippet-claude").textContent = claudeCfg;
+      if (el("mc-mcp-snippet-codex")) el("mc-mcp-snippet-codex").textContent = codexCfg;
+      if (el("mc-mcp-snippet-cursor")) el("mc-mcp-snippet-cursor").textContent = cursorCfg;
+      if (el("mc-mcp-snippet-cli")) el("mc-mcp-snippet-cli").textContent = cliCfg;
+      this._mcpSnippets = { claude: claudeCfg, codex: codexCfg, cursor: cursorCfg, cli: cliCfg, url };
+    },
+
+    copyMCPSnippet(kind) {
+      const val = this._mcpSnippets?.[kind] || "";
+      return copyTextSafe(val, "已复制 MCP 配置片段");
+    },
+
+    renderMCPConnectPanel() {
+      const badge = el("mc-mcp-tools-count-badge");
+      if (badge) badge.textContent = `${this.mcpTools.length} 个工具`;
+      const tbody = el("mc-mcp-tools-tbody");
+      if (tbody) {
+        if (!this.mcpTools.length) {
+          tbody.innerHTML = `<tr><td colspan="3" class="ma-empty">暂无可用 MCP 工具</td></tr>`;
+        } else {
+          tbody.innerHTML = this.mcpTools.map(t => {
+            const req = Array.isArray(t.inputSchema?.required) ? t.inputSchema.required.join(", ") : "-";
+            return `<tr><td><code>${esc(t.name)}</code></td><td>${esc(t.description || "")}</td><td><span class="badge">${esc(req || "无必填")}</span></td></tr>`;
+          }).join("");
+        }
+      }
+      const resEl = el("mc-mcp-resources-list");
+      if (resEl) {
+        resEl.innerHTML = (this.mcpResources || []).map(r => `<span class="mc-var-chip" title="${esc(r.name)}">${esc(r.uri)}</span>`).join(" ");
+      }
     }
   });
 })();

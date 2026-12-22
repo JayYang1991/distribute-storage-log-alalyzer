@@ -172,3 +172,100 @@ func ExtractMentions(content string) []string {
 	}
 	return out
 }
+
+var mcpServerNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`)
+
+// NormalizeA2APolicy validates and normalizes an agent-to-agent invocation policy.
+// Empty string defaults to "any_agent" for full backward compatibility.
+func NormalizeA2APolicy(p string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(p)) {
+	case "", "any_agent":
+		return "any_agent", nil
+	case "disabled":
+		return "disabled", nil
+	case "squad_leaders":
+		return "squad_leaders", nil
+	case "specific_agents":
+		return "specific_agents", nil
+	default:
+		return "", fmt.Errorf("无效的 A2A 调用策略: %q（仅支持 any_agent、squad_leaders、specific_agents 或 disabled）", p)
+	}
+}
+
+// CanAgentInvokeAgent evaluates whether caller is permitted to invoke target
+// according to target's A2A policy. Legacy unset policies allow shared-agent
+// reuse across distinct component issues; explicit policies reject self-invocation.
+func CanAgentInvokeAgent(caller, target model.DiagnosisAgent, callerIsSquadLeader bool) (bool, string) {
+	explicit := strings.TrimSpace(target.A2APolicy) != ""
+	if explicit && caller.ID != "" && caller.ID == target.ID {
+		return false, "self_invocation_not_allowed"
+	}
+	policy, err := NormalizeA2APolicy(target.A2APolicy)
+	if err != nil {
+		return false, "invalid_a2a_policy"
+	}
+	switch policy {
+	case "disabled":
+		return false, "a2a_disabled"
+	case "squad_leaders":
+		if !callerIsSquadLeader {
+			return false, "caller_not_squad_leader"
+		}
+		return true, ""
+	case "specific_agents":
+		for _, allowed := range target.AllowedCallerAgents {
+			if strings.TrimSpace(allowed) == caller.ID && caller.ID != "" {
+				return true, ""
+			}
+		}
+		return false, "caller_not_in_allowlist"
+	default:
+		return true, ""
+	}
+}
+
+// ValidateAgentMCPServers validates per-agent managed MCP server definitions.
+func ValidateAgentMCPServers(servers []model.AgentMCPServer) error {
+	if len(servers) > 16 {
+		return fmt.Errorf("mcp_servers supports at most 16 entries")
+	}
+	seen := make(map[string]bool, len(servers))
+	for _, s := range servers {
+		name := strings.TrimSpace(s.Name)
+		if !mcpServerNamePattern.MatchString(name) {
+			return fmt.Errorf("invalid MCP server name %q", s.Name)
+		}
+		if seen[name] {
+			return fmt.Errorf("duplicate MCP server name %q", name)
+		}
+		seen[name] = true
+		transport := strings.ToLower(strings.TrimSpace(s.Transport))
+		if transport == "" {
+			transport = "stdio"
+		}
+		switch transport {
+		case "stdio":
+			cmd := strings.TrimSpace(s.Command)
+			if cmd == "" || strings.ContainsAny(cmd, "\r\n\x00") {
+				return fmt.Errorf("MCP server %q requires a valid command", name)
+			}
+			if len(s.Args) > 32 {
+				return fmt.Errorf("MCP server %q args exceeds 32 entries", name)
+			}
+		case "http", "sse":
+			u := strings.ToLower(strings.TrimSpace(s.URL))
+			if !strings.HasPrefix(u, "http://") && !strings.HasPrefix(u, "https://") {
+				return fmt.Errorf("MCP server %q requires an http:// or https:// URL", name)
+			}
+		default:
+			return fmt.Errorf("MCP server %q has unsupported transport %q", name, s.Transport)
+		}
+		for k := range s.Env {
+			upper := strings.ToUpper(strings.TrimSpace(k))
+			if upper == "" || strings.HasPrefix(upper, "DIAGNOSIS_") || strings.HasPrefix(upper, "AGENT_CLI_") {
+				return fmt.Errorf("MCP server %q env key %q is forbidden", name, k)
+			}
+		}
+	}
+	return nil
+}

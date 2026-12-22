@@ -94,6 +94,15 @@ func RequestVerification(j *model.DiagnosisJob, runID, runtime string, follow mo
 		return "", err
 	}
 	target := followupTarget(j, follow)
+	if target != nil && target.AgentID != "" && source.AgentID != "" {
+		sourceAgent := Agent(j, source.AgentID)
+		targetAgent := Agent(j, target.AgentID)
+		if ok, reason := CanAgentInvokeAgent(sourceAgent, targetAgent, source.Kind == "squad_leader"); !ok {
+			msg := fmt.Sprintf("A2A 策略拒绝 %s 调用 %s (%s)", sourceAgent.ID, targetAgent.ID, reason)
+			ReportProblem(j, source, "invocation_not_allowed", "warning", msg, now)
+			return "", fmt.Errorf("invocation_not_allowed: %s cannot invoke %s (%s)", sourceAgent.ID, targetAgent.ID, reason)
+		}
+	}
 	targetID, component := follow.TargetIssueID, strings.TrimSpace(follow.TargetComponent)
 	if target != nil {
 		targetID, component = target.ID, target.Component

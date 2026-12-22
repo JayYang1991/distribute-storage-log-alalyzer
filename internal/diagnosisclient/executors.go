@@ -399,6 +399,8 @@ type taskMetaContextKey struct{}
 type TaskMeta struct {
 	Workspace      *TaskWorkspace
 	SkillRoot      string
+	MCPConfigFile  string
+	MCPServers     []model.AgentMCPServer
 	JobID          string
 	RunID          string
 	IssueID        string
@@ -514,14 +516,20 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	inputsDir := ""
 	outputsDir := ""
 	skillsDir := ""
-	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
-		workspaceDir = meta.Workspace.WorkspaceDir
-		if meta.Kind != "solo" || meta.HasTools {
-			inputsDir = meta.Workspace.InputsDir
-		}
-		outputsDir = meta.Workspace.OutputsDir
-		if meta.SkillRoot != "" {
-			skillsDir = filepath.Join(meta.Workspace.WorkspaceDir, filepath.FromSlash(meta.SkillRoot))
+	mcpConfigFile := ""
+	var mcpServers []model.AgentMCPServer
+	if meta := getTaskMeta(ctx); meta != nil {
+		mcpConfigFile = meta.MCPConfigFile
+		mcpServers = meta.MCPServers
+		if meta.Workspace != nil {
+			workspaceDir = meta.Workspace.WorkspaceDir
+			if meta.Kind != "solo" || meta.HasTools {
+				inputsDir = meta.Workspace.InputsDir
+			}
+			outputsDir = meta.Workspace.OutputsDir
+			if meta.SkillRoot != "" {
+				skillsDir = filepath.Join(meta.Workspace.WorkspaceDir, filepath.FromSlash(meta.SkillRoot))
+			}
 		}
 	}
 	placeholderReplacer := strings.NewReplacer(
@@ -535,6 +543,7 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"{inputs_dir}", inputsDir,
 		"{outputs_dir}", outputsDir,
 		"{skills_dir}", skillsDir,
+		"{mcp_config_file}", mcpConfigFile,
 		"{model}", e.Model.Model,
 		"{session_id}", sessID,
 		"{issue_id}", issueID,
@@ -620,6 +629,13 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 	case "codex":
 		args = buildCodexArgs(e, session)
+		if overrides := codexMCPConfigOverrides(mcpServers); len(overrides) > 0 {
+			if len(args) > 0 && args[len(args)-1] == "-" {
+				args = append(append(append([]string{}, args[:len(args)-1]...), overrides...), "-")
+			} else {
+				args = append(args, overrides...)
+			}
+		}
 		input = system + "\n\nTask:\n" + prompt
 	case "claude":
 		if e.DisableLiveTrace {
@@ -631,6 +647,9 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			args = append(args, "--no-session-persistence")
 		} else if session.ID != "" {
 			args = append(args, "--resume", session.ID)
+		}
+		if mcpConfigFile != "" {
+			args = append(args, "--mcp-config", mcpConfigFile)
 		}
 		if e.Model.Model != "" {
 			args = append(args, "--model", e.Model.Model)
@@ -687,11 +706,18 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	if e.Kind == "command" {
 		cmd.Env = replaceEnvironment(cmd.Env, "TASK_SESSION_ID", sessID)
 		cmd.Env = replaceEnvironment(cmd.Env, "TASK_IS_RESUME", isResumeStr)
+		if mcpConfigFile != "" {
+			cmd.Env = replaceEnvironment(cmd.Env, "TASK_MCP_CONFIG_FILE", mcpConfigFile)
+		}
 		if soloTurnStr != "0" {
 			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_TURN", soloTurnStr)
 		}
 		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
 			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_SESSION_GEN", soloSessionGenStr)
+		}
+	} else if e.Kind == "opencode" {
+		if ocMCP := openCodeMCPConfigJSON(mcpServers); ocMCP != "" {
+			cmd.Env = replaceEnvironment(cmd.Env, "OPENCODE_CONFIG_CONTENT", ocMCP)
 		}
 	}
 	for k, v := range e.Env {

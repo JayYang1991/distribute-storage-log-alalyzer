@@ -1172,6 +1172,22 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	}
 	t.SkillRoot = skillRoot
 	echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
+	mcpConfigFile, activeMCPServers, mcpErr := MaterializeTaskMCPConfig(ws, t.Agent.MCPServers)
+	if mcpErr != nil {
+		echo(fmt.Sprintf("[ERROR] MCP 配置注入失败: %v\n", mcpErr))
+		_ = ws.Cleanup()
+		failParent := parent
+		if failParent == nil || failParent.Err() != nil {
+			failParent = context.Background()
+		}
+		failCtx, failCancel := context.WithTimeout(failParent, 10*time.Second)
+		defer failCancel()
+		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "mcp config injection failed: " + mcpErr.Error()}, nil)
+		return
+	}
+	if len(activeMCPServers) > 0 {
+		echo(fmt.Sprintf("  • 已注入托管 MCP Server: %d 个 (%s)\n", len(activeMCPServers), mcpConfigFile))
+	}
 
 	cleaner := NewTaskCleaner(c)
 	procRuntime := NewDefaultHostProcessRuntime()
@@ -1273,6 +1289,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			HasTools:       len(t.Tools) > 0,
 			Workspace:      ws,
 			SkillRoot:      skillRoot,
+			MCPConfigFile:  mcpConfigFile,
+			MCPServers:     activeMCPServers,
 			Revision:       revision,
 			SoloTurn:       t.SoloTurn,
 			SoloSessionGen: t.SoloSessionGen,

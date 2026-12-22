@@ -14,8 +14,21 @@
 | 交互式阻塞澄清问答 | 智能体阻塞时向人类发起结构化选择题与补充输入 | **已补齐** | `DiagnosisFinding.blocking_questions` 支持单选/多选/自定义输入，在收件箱与任务预览中一键提交并调用 `/resume` 恢复执行 |
 | 用量与效率分析 (Usage & Analytics) | 时间范围过滤、Token 统计、估算成本、按 Agent/小队/Runtime 归因 | **已补齐** | 新增 `/api/diagnosis/analytics`（支持 JSON 与 CSV 导出）及主题自适应 SVG 趋势图 |
 | 可见性与权限隔离 (Visibility) | Agent / 小队按私有、指定用户、工作区公开控制 | **已补齐** | 支持 `workspace` / `restricted` / `private`；配置列表自动过滤，任务派发与 Autopilot 触发强校验 `403` |
+| 原生 MCP Server (`POST /api/mcp`) | 让 Claude Code / Codex / Cursor 等客户端直连平台工具与资源 | **已补齐（第 2 轮）** | Streamable HTTP JSON-RPC 2.0 端点（14 个工具 + 3 类可见性过滤资源）+ `agent-cli mcp` Stdio 桥接 + Web **🔌 MCP 接入**中心 |
+| Agent 间调用治理 (A2A Policy) | 独立 A2A 调用策略与调用方白名单、防自调用死循环 | **已补齐（第 2 轮）** | `DiagnosisAgent.a2a_policy`（`any_agent`/`squad_leaders`/`specific_agents`/`disabled`）+ `allowed_caller_agents`；互证与小队分派强校验并返回 `invocation_not_allowed` |
+| 托管 MCP Config 跨执行器注入 | 按 Agent 下发 `mcp_servers` 至 Claude/Codex/OpenCode/Command | **已补齐（第 2 轮）** | 自动物化工作区 `.mcp.json`，为 Claude 注入 `--mcp-config`、Codex 注入 `-c mcp_servers.*`、OpenCode 注入 `OPENCODE_CONFIG_CONTENT`、Command 暴露 `{mcp_config_file}` 与 `TASK_MCP_CONFIG_FILE` |
+| 统一任务检索、Runs 与 CLI | `issue search`（紧凑投影）、`runs`、`run-messages`、生命周期操作 | **已补齐（第 2 轮）** | 新增 `/api/diagnosis/tasks/search`（支持 `compact`/`fields` 投影）、`/runs`、`/run-messages` 及 `agent-cli issue` 8 个子命令 |
+| 离线 Mermaid 图表与灯箱 | 聊天/报告内联流程图与时序图渲染、全屏缩放查看、Markdown 缓存 | **已补齐（第 2 轮）** | 零外部依赖 SVG 渲染器（`flowchart`/`graph`/`sequenceDiagram`）、`#modal-mermaid-lightbox` 缩放灯箱及 128 项 LRU 渲染缓存 |
 
 ## 主要接口概览
+
+- **MCP Server**
+  - `GET /api/mcp`（元信息发现）
+  - `POST /api/mcp`（Streamable HTTP JSON-RPC 2.0：`initialize`、`ping`、`tools/list`、`tools/call`、`resources/list`、`resources/read`）
+- **Tasks Search & Run Diagnostics**
+  - `GET /api/diagnosis/tasks/search?q=...&status=...&kind=all|squad|solo|diagnosis&compact=true&fields=id,status,waiting_human&limit=50&offset=0`
+  - `GET /api/diagnosis/tasks/{job_id}/runs`
+  - `GET /api/diagnosis/tasks/{job_id}/run-messages?issue_id=...&run_id=...&limit=50`
 
 - **Autopilots**
   - `GET/POST /api/diagnosis/autopilots`

@@ -699,6 +699,11 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 		if _, ok := byKey[a.RequestID]; ok {
 			return errors.New("重复的分派 request_id")
 		}
+		leaderAgent := Agent(j, i.AgentID)
+		memberAgent := Agent(j, a.AgentID)
+		if ok, reason := CanAgentInvokeAgent(leaderAgent, memberAgent, true); !ok {
+			return fmt.Errorf("invocation_not_allowed: leader %s cannot invoke agent %s (%s)", leaderAgent.ID, memberAgent.ID, reason)
+		}
 		if len(a.ArtifactIssueIDs) > 16 {
 			return errors.New("too many artifact references")
 		}
