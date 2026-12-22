@@ -1294,11 +1294,78 @@
     mcpTools: [],
     mcpResources: [],
     mcpMeta: null,
+    mcpSelectedClient: "claude",
+
+    selectMCPClientTab(key) {
+      const allowed = ["claude", "codex", "cursor", "cli"];
+      const target = allowed.includes(key) ? key : "claude";
+      this.mcpSelectedClient = target;
+      allowed.forEach(k => {
+        const card = el(`mc-mcp-card-${k}`);
+        if (card && card.style) card.style.display = k === target ? "" : "none";
+        const tab = el(`mc-mcp-client-tab-${k}`);
+        if (tab) {
+          if (tab.classList && typeof tab.classList.toggle === "function") {
+            tab.classList.toggle("active", k === target);
+          }
+          if (typeof tab.setAttribute === "function") {
+            tab.setAttribute("aria-selected", k === target ? "true" : "false");
+          }
+        }
+      });
+    },
+
+    openMCPTokenManager() {
+      if (typeof this.switchTab === "function") {
+        this.switchTab("users");
+      }
+      if (typeof this.showNotification === "function") {
+        this.showNotification("已跳转至「用户与存储空间」，请在个人 API Token 区域创建或复制令牌。", "info");
+      }
+    },
+
+    async testMCPHandshake() {
+      const statusEl = el("mc-mcp-handshake-status");
+      const btn = el("btn-mcp-test-handshake");
+      if (btn) btn.disabled = true;
+      if (statusEl) statusEl.textContent = "正在执行 initialize 与 ping 握手检测...";
+      const started = Date.now();
+      try {
+        const headers = authHeaders(true);
+        const initResp = await fetch("/api/mcp", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 101, method: "initialize" })
+        });
+        if (!initResp.ok) throw new Error(`HTTP ${initResp.status}`);
+        const initData = await initResp.json();
+        const pingResp = await fetch("/api/mcp", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ jsonrpc: "2.0", id: 102, method: "ping" })
+        });
+        if (!pingResp.ok) throw new Error(`ping HTTP ${pingResp.status}`);
+        const latency = Math.max(1, Date.now() - started);
+        const proto = initData?.result?.protocolVersion || "2025-03-26";
+        if (statusEl) {
+          statusEl.textContent = `✅ 握手成功 · 协议 ${proto} · ${this.mcpTools.length || 0} 个工具 · ${latency}ms`;
+          if (statusEl.style) statusEl.style.color = "var(--success, #10b981)";
+        }
+      } catch (err) {
+        if (statusEl) {
+          statusEl.textContent = `❌ 握手失败：${err.message}`;
+          if (statusEl.style) statusEl.style.color = "var(--danger, #ef4444)";
+        }
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
 
     async loadMCPConnectInfo() {
       const endpoint = `${window.location.origin}/api/mcp`;
       const endpointEl = el("mc-mcp-endpoint-url");
       if (endpointEl) endpointEl.textContent = endpoint;
+      this.selectMCPClientTab(this.mcpSelectedClient || "claude");
       this.renderMCPConnectSnippets(endpoint);
       try {
         const headers = authHeaders(true);
@@ -1319,21 +1386,23 @@
 
     renderMCPConnectSnippets(endpoint) {
       const url = endpoint || `${window.location.origin}/api/mcp`;
+      const previewToken = (el("mc-mcp-token-preview")?.value || "").trim() || "<YOUR_PERSONAL_API_TOKEN>";
+      const authHeader = `Bearer ${previewToken}`;
       const claudeCfg = JSON.stringify({
         mcpServers: {
           "dist-log-analyzer": {
             type: "http",
             url,
-            headers: { Authorization: "Bearer <YOUR_PERSONAL_API_TOKEN>" }
+            headers: { Authorization: authHeader }
           }
         }
       }, null, 2);
-      const codexCfg = `[mcp_servers.dist_log_analyzer]\nurl = "${url}"\nhttp_headers = { Authorization = "Bearer <YOUR_PERSONAL_API_TOKEN>" }`;
+      const codexCfg = `[mcp_servers.dist_log_analyzer]\nurl = "${url}"\nhttp_headers = { Authorization = "${authHeader}" }`;
       const cursorCfg = JSON.stringify({
         mcpServers: {
           "dist-log-analyzer": {
             url,
-            headers: { Authorization: "Bearer <YOUR_PERSONAL_API_TOKEN>" }
+            headers: { Authorization: authHeader }
           }
         }
       }, null, 2);
@@ -1341,7 +1410,7 @@
         mcpServers: {
           "dist-log-analyzer": {
             command: "agent-cli",
-            args: ["mcp", "--manager-url", window.location.origin, "--api-token", "<YOUR_PERSONAL_API_TOKEN>"]
+            args: ["mcp", "--manager-url", window.location.origin, "--api-token", previewToken]
           }
         }
       }, null, 2);

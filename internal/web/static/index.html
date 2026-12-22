@@ -34,16 +34,47 @@
         <div class="brand-text">
           <div class="brand-title" style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <span>DistLog Analyzer</span>
-            <span class="brand-version" id="app-brand-version" onclick="event.stopPropagation(); app.openAboutModal();" title="点击查看系统版本与构建信息" style="cursor: pointer; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); font-family: monospace;">v1.1.4-0eb84b4</span>
+            <span class="brand-version" id="app-brand-version" onclick="event.stopPropagation(); app.openAboutModal();" title="点击查看系统版本与构建信息" style="cursor: pointer; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); font-family: monospace;">v1.1.6</span>
           </div>
           <div class="brand-subtitle">分布式系统日志与诊断系统</div>
         </div>
       </div>
 
       <nav class="nav-menu">
+        <div class="nav-group-label" aria-hidden="true">日志洞察与排障</div>
         <div class="nav-item active" data-tab="dashboard" data-role="all">
           <span class="icon">📊</span>
           <span>概览仪表盘</span>
+        </div>
+        <div class="nav-item" data-tab="archives" data-role="all">
+          <span class="icon">📦</span>
+          <span>日志归档与文件</span>
+        </div>
+        <div class="nav-item" data-tab="diff" data-role="all">
+          <span class="icon">⚖️</span>
+          <span>基准差分对比</span>
+        </div>
+
+        <div class="nav-group-label" aria-hidden="true">AI 协同与配置</div>
+        <div class="nav-item" data-tab="squad-tasks" data-role="all">
+          <span class="icon">🚀</span>
+          <span>AI 任务中心</span>
+          <span class="badge badge-warning" id="nav-squad-attention-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
+        </div>
+        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
+          <span class="icon">🧠</span>
+          <span>AI 配置中心</span>
+        </div>
+
+        <div class="nav-group-label" aria-hidden="true">平台与安全治理</div>
+        <div class="nav-item" data-tab="rules" data-role="all">
+          <span class="icon">🛡️</span>
+          <span>规则与引擎中心</span>
+        </div>
+        <div class="nav-item" data-tab="alarms" id="nav-alarms" data-role="admin">
+          <span class="icon">🚨</span>
+          <span>实时告警中心</span>
+          <span class="badge badge-danger" id="nav-alarm-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
         <div class="nav-item" data-tab="nodes" data-role="admin">
           <span class="icon">🖥️</span>
@@ -52,31 +83,6 @@
         <div class="nav-item" data-tab="users" id="nav-users" data-role="admin">
           <span class="icon">👥</span>
           <span>用户与存储空间</span>
-        </div>
-        <div class="nav-item" data-tab="archives" data-role="all">
-          <span class="icon">📦</span>
-          <span>日志归档与文件</span>
-        </div>
-        <div class="nav-item" data-tab="rules" data-role="all">
-          <span class="icon">🛡️</span>
-          <span>规则与引擎中心</span>
-        </div>
-        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
-          <span class="icon">🤖</span>
-          <span>AI 配置中心</span>
-        </div>
-        <div class="nav-item" data-tab="squad-tasks" data-role="all">
-          <span class="icon">🤖</span>
-          <span>AI 任务</span>
-        </div>
-        <div class="nav-item" data-tab="diff" data-role="all">
-          <span class="icon">⚖️</span>
-          <span>基准差分对比</span>
-        </div>
-        <div class="nav-item" data-tab="alarms" id="nav-alarms" data-role="admin">
-          <span class="icon">🚨</span>
-          <span>实时告警中心</span>
-          <span class="badge badge-danger" id="nav-alarm-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
         <div class="nav-item" data-tab="audit" id="nav-audit" data-role="admin">
           <span class="icon">📜</span>
@@ -1759,35 +1765,38 @@
             <!-- 顶部双子视图切换条：任务中心（高频主视角） / 小队编排（低频资产配置） -->
             <div id="ma-squad-subview-bar" class="ma-squad-subview-bar">
               <div class="ma-squad-subview-tabs" role="tablist" aria-label="AI 任务中心视图切换">
-                <button type="button" id="btn-squad-subview-tasks" class="squad-subview-tab active" role="tab" aria-selected="true" onclick="app.switchSquadTasksSubview('tasks')">
+                <button type="button" id="btn-squad-subview-tasks" class="squad-subview-tab active" role="tab" aria-selected="true" onclick="app.switchSquadTasksSubview('tasks')" title="日常作业：查看和跟进全部小队与独立专家任务">
                   <span>📋 任务中心</span>
                   <span id="ma-squad-tasks-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 条任务</span>
                 </button>
-                <button type="button" id="btn-squad-subview-squads" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('squads')">
-                  <span>👥 小队编排</span>
-                  <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
-                </button>
-                <button type="button" id="btn-squad-subview-autopilots" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('autopilots')">
-                  <span>⏱️ 自动化巡检</span>
-                  <span id="ma-autopilot-count-badge" class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 11px;">0 条巡检</span>
-                </button>
-                <button type="button" id="btn-squad-subview-inbox" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('inbox')">
+                <button type="button" id="btn-squad-subview-inbox" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('inbox')" title="日常作业：集中处理待你确认的阻塞提问、交付报告与 @提及">
                   <span>📥 收件箱</span>
                   <span id="ma-inbox-unread-badge" class="badge" style="font-size: 11px;">0 未读</span>
                 </button>
-                <button type="button" id="btn-squad-subview-analytics" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('analytics')">
+                <span class="mc-tab-divider" aria-hidden="true"></span>
+                <button type="button" id="btn-squad-subview-squads" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('squads')" title="编排与自动化：配置专家小队角色与验收流">
+                  <span>👥 小队编排</span>
+                  <span id="ma-squad-count-badge" class="badge" style="background: rgba(99, 102, 241, 0.15); color: #818cf8; font-size: 11px;">0 支小队</span>
+                </button>
+                <button type="button" id="btn-squad-subview-autopilots" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('autopilots')" title="编排与自动化：配置 Cron 定时或 Webhook 触发的自动巡检">
+                  <span>⏱️ 自动化巡检</span>
+                  <span id="ma-autopilot-count-badge" class="badge" style="background: rgba(14, 165, 233, 0.15); color: #38bdf8; font-size: 11px;">0 条巡检</span>
+                </button>
+                <span class="mc-tab-divider" aria-hidden="true"></span>
+                <button type="button" id="btn-squad-subview-analytics" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('analytics')" title="洞察与接入：分析 Token 消耗、耗时与成本归因">
                   <span>📈 用量与分析</span>
                 </button>
-                <button type="button" id="btn-squad-subview-mcp" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('mcp')">
+                <button type="button" id="btn-squad-subview-mcp" class="squad-subview-tab" role="tab" aria-selected="false" onclick="app.switchSquadTasksSubview('mcp')" title="洞察与接入：将平台工具通过 MCP 接入 Claude Code / Codex / Cursor">
                   <span>🔌 MCP 接入</span>
                 </button>
               </div>
               <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadSquadTasks()">🔄 刷新列表</button>
-                <button type="button" id="btn-open-create-solo-task" class="btn btn-secondary btn-sm" onclick="app.openCreateSoloTaskModal('')" style="border-color: rgba(14, 165, 233, 0.5); color: #38bdf8; font-weight: 500;">⚡ ＋ 新建独立专家任务</button>
-                <button type="button" id="btn-open-create-squad-task" class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
+                <button type="button" id="btn-squad-subview-refresh" class="btn btn-secondary btn-sm" onclick="app.refreshCurrentSquadSubview()" title="刷新当前子视图数据">🔄 刷新</button>
+                <button type="button" id="btn-open-create-solo-task" class="btn btn-secondary btn-sm" onclick="app.openCreateSoloTaskModal('')" title="单专家快速多轮对话，适合聚焦排障与问答" style="border-color: rgba(14, 165, 233, 0.5); color: #38bdf8; font-weight: 500;">⚡ ＋ 新建独立专家任务</button>
+                <button type="button" id="btn-open-create-squad-task" class="btn btn-primary btn-sm" onclick="app.openCreateSquadTaskModal('')" title="多专家分工编排与固化验收，适合复杂根因分析" style="background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 ＋ 新建小队任务</button>
               </div>
             </div>
+            <div id="ma-squad-subview-context-hint" class="mc-subview-context-hint" role="note">日常作业：跟进正在运行的 AI 任务，优先处理标有「待你确认」的阻塞项。</div>
 
             <!-- 子视图 A：任务中心（默认首屏） -->
             <div id="ma-squad-subview-tasks">
@@ -2228,23 +2237,57 @@
                   </div>
                 </div>
                 <div class="card-body" style="display: flex; flex-direction: column; gap: 16px;">
-                  <div style="font-size: 12.5px; color: var(--text-muted); line-height: 1.6;">
-                    通过标准 <strong>Streamable HTTP (JSON-RPC 2.0)</strong> 或 <code>agent-cli mcp</code> Stdio 桥接，让 Claude Code、Codex CLI、Cursor 等客户端直接检索任务、创建小队/独立专家任务、查看执行消息、回答阻塞提问或触发巡检。鉴权复用个人 API Token（<code>Authorization: Bearer &lt;token&gt;</code>），并严格遵循用户 RBAC 与可见性隔离。
+                  <div class="mc-mcp-steps" aria-label="MCP 三步接入引导">
+                    <div class="mc-mcp-step">
+                      <span class="mc-mcp-step-num">1</span>
+                      <div class="mc-mcp-step-body">
+                        <strong>准备个人 API Token</strong>
+                        <span>用于客户端身份认证与可见性隔离</span>
+                      </div>
+                      <button type="button" class="btn btn-secondary btn-xs" onclick="app.openMCPTokenManager()">🔑 管理 Token</button>
+                    </div>
+                    <div class="mc-mcp-step">
+                      <span class="mc-mcp-step-num">2</span>
+                      <div class="mc-mcp-step-body">
+                        <strong>选择客户端并复制配置</strong>
+                        <span>在下方切换目标客户端，可填入临时 Token 预览</span>
+                      </div>
+                    </div>
+                    <div class="mc-mcp-step">
+                      <span class="mc-mcp-step-num">3</span>
+                      <div class="mc-mcp-step-body">
+                        <strong>一键握手自检</strong>
+                        <span id="mc-mcp-handshake-status">尚未检测，点击右侧按钮验证协议连通性</span>
+                      </div>
+                      <button type="button" id="btn-mcp-test-handshake" class="btn btn-primary btn-xs" onclick="app.testMCPHandshake()">🧪 测试握手</button>
+                    </div>
                   </div>
-                  <div class="mc-mcp-grid">
-                    <div class="mc-mcp-card">
+                  <div class="mc-mcp-toolbar">
+                    <div class="mc-filter-pills" role="tablist" aria-label="MCP 客户端配置切换">
+                      <button type="button" class="mc-filter-pill active" id="mc-mcp-client-tab-claude" role="tab" aria-selected="true" onclick="app.selectMCPClientTab('claude')">Claude Code</button>
+                      <button type="button" class="mc-filter-pill" id="mc-mcp-client-tab-codex" role="tab" aria-selected="false" onclick="app.selectMCPClientTab('codex')">Codex CLI</button>
+                      <button type="button" class="mc-filter-pill" id="mc-mcp-client-tab-cursor" role="tab" aria-selected="false" onclick="app.selectMCPClientTab('cursor')">Cursor</button>
+                      <button type="button" class="mc-filter-pill" id="mc-mcp-client-tab-cli" role="tab" aria-selected="false" onclick="app.selectMCPClientTab('cli')">agent-cli Stdio</button>
+                    </div>
+                    <label class="mc-mcp-token-preview-wrap" title="仅用于当前浏览器本地预览替换配置片段中的占位符，不会保存或发送至服务端">
+                      <span style="font-size: 11.5px; color: var(--text-muted); white-space: nowrap;">Token 预览:</span>
+                      <input type="password" id="mc-mcp-token-preview" class="form-control form-control-sm" style="width: 210px; font-size: 11.5px;" placeholder="粘贴临时 Token 自动填入片段" oninput="app.renderMCPConnectSnippets()">
+                    </label>
+                  </div>
+                  <div class="mc-mcp-grid mc-mcp-grid-single">
+                    <div class="mc-mcp-card" id="mc-mcp-card-claude">
                       <div class="mc-mcp-card-head"><strong>Claude Code (~/.claude.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('claude')">复制</button></div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-claude"></pre>
                     </div>
-                    <div class="mc-mcp-card">
+                    <div class="mc-mcp-card" id="mc-mcp-card-codex" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>Codex CLI (~/.codex/config.toml)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('codex')">复制</button></div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-codex"></pre>
                     </div>
-                    <div class="mc-mcp-card">
+                    <div class="mc-mcp-card" id="mc-mcp-card-cursor" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>Cursor (.cursor/mcp.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cursor')">复制</button></div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-cursor"></pre>
                     </div>
-                    <div class="mc-mcp-card">
+                    <div class="mc-mcp-card" id="mc-mcp-card-cli" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>agent-cli mcp (Stdio 桥接)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cli')">复制</button></div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-cli"></pre>
                     </div>
@@ -9060,11 +9103,26 @@
           </div>
           <span id="ma-agent-a2a-hint" class="ma-hint" style="margin: 0;">允许任意协作 Agent 或小队队长调用该 Agent（禁止自调用）。</span>
         </div>
-        <details style="margin-top: 10px; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--bg-subtle);">
-          <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-main);">🔌 托管 MCP Server 配置（可选，自动注入 Claude / Codex / OpenCode / Command 工作区）</summary>
-          <div style="margin-top: 8px;">
-            <textarea id="ma-agent-mcp-servers" class="form-control" rows="5" style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;" placeholder='[{"name":"github","transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-github"]}]'></textarea>
-            <div class="ma-hint" style="margin-top: 4px;">留空表示不注入。支持 <code>stdio</code>、<code>http</code>、<code>sse</code>，最多 16 个；禁填 <code>DIAGNOSIS_*</code> / <code>AGENT_CLI_*</code> 环境变量。</div>
+        <details id="ma-agent-mcp-details" style="margin-top: 10px; border: 1px solid var(--border-color); border-radius: 8px; padding: 8px 12px; background: var(--bg-subtle);">
+          <summary style="cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--text-main); display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+            <span>🔌 托管 MCP Server 配置（自动注入 Claude / Codex / OpenCode / Command 工作区）</span>
+            <span id="ma-agent-mcp-count-badge" class="badge" style="font-size: 11px;">0 个服务</span>
+          </summary>
+          <div style="margin-top: 10px; display: flex; flex-direction: column; gap: 10px;">
+            <div class="mc-mcp-builder-toolbar">
+              <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+                <button type="button" class="mc-var-chip" onclick="app.addAgentMCPServerTemplate('github')">+ GitHub (Stdio)</button>
+                <button type="button" class="mc-var-chip" onclick="app.addAgentMCPServerTemplate('http')">+ HTTP MCP</button>
+                <button type="button" class="mc-var-chip" onclick="app.addAgentMCPServerTemplate('sse')">+ SSE MCP</button>
+                <button type="button" class="mc-var-chip" onclick="app.addAgentMCPServerTemplate('blank')">+ 空白服务</button>
+              </div>
+              <button type="button" id="btn-agent-mcp-toggle-json" class="btn btn-secondary btn-xs" onclick="app.toggleAgentMCPJSONMode()">切换 JSON 高级视图</button>
+            </div>
+            <div id="ma-agent-mcp-visual-list" class="mc-mcp-visual-list"></div>
+            <div id="ma-agent-mcp-json-wrap" style="display: none;">
+              <textarea id="ma-agent-mcp-servers" class="form-control" rows="5" style="font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;" placeholder='[{"name":"github","transport":"stdio","command":"npx","args":["-y","@modelcontextprotocol/server-github"]}]' oninput="app.syncAgentMCPFromTextarea()"></textarea>
+            </div>
+            <div class="ma-hint" style="margin: 0;">留空表示不注入。支持 <code>stdio</code>、<code>http</code>、<code>sse</code>，最多 16 个；禁填 <code>DIAGNOSIS_*</code> / <code>AGENT_CLI_*</code> 环境变量。</div>
           </div>
         </details>
         <p id="ma-agent-editor-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger);"></p>

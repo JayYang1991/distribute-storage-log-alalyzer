@@ -1298,6 +1298,36 @@
       } else if (target === "mcp" && typeof this.loadMCPConnectInfo === "function") {
         this.loadMCPConnectInfo();
       }
+      const contextHints = {
+        tasks: "日常作业：跟进正在运行的 AI 任务，优先处理标有「待你确认」的阻塞项。",
+        inbox: "日常作业：集中查看任务交付、阻塞澄清请求、巡检告警与讨论 @提及。",
+        squads: "编排与自动化：管理专家小队花名册、默认队长、技能挂载与固化验收流程。",
+        autopilots: "编排与自动化：通过 Cron 定时计划或 Webhook 自动唤醒小队/专家执行巡检。",
+        analytics: "洞察与接入：按时间范围与维度分析 Token 消耗、耗时趋势及估算成本。",
+        mcp: "洞察与接入：将平台工具与资源通过 MCP 协议接入 Claude Code、Codex CLI 与 Cursor。"
+      };
+      const hintEl = el("ma-squad-subview-context-hint");
+      if (hintEl) hintEl.textContent = contextHints[target] || contextHints.tasks;
+    },
+
+    refreshCurrentSquadSubview() {
+      const target = this.squadTasksSubview || "tasks";
+      if (target === "squads" && typeof this.renderAgentSquads === "function") {
+        return this.renderAgentSquads();
+      }
+      if (target === "autopilots" && typeof this.loadAutopilots === "function") {
+        return this.loadAutopilots();
+      }
+      if (target === "inbox" && typeof this.loadInbox === "function") {
+        return this.loadInbox();
+      }
+      if (target === "analytics" && typeof this.loadUsageAnalytics === "function") {
+        return this.loadUsageAnalytics();
+      }
+      if (target === "mcp" && typeof this.loadMCPConnectInfo === "function") {
+        return this.loadMCPConnectInfo();
+      }
+      return this.loadSquadTasks();
     },
 
     toggleSquadKpiFilter(status) {
@@ -1719,6 +1749,12 @@
         if (el("ma-kpi-card-attention")?.classList?.toggle) el("ma-kpi-card-attention").classList.toggle("has-alert", attention > 0);
         if (el("ma-kpi-tasks-done")) el("ma-kpi-tasks-done").textContent = String(done);
         if (el("ma-squad-tasks-badge")) el("ma-squad-tasks-badge").textContent = `${this.allSquadJobs.length} 条任务`;
+        const navSquadBadge = el("nav-squad-attention-badge");
+        if (navSquadBadge) {
+          navSquadBadge.textContent = String(attention);
+          if (navSquadBadge.style) navSquadBadge.style.display = attention > 0 ? "" : "none";
+          navSquadBadge.title = attention > 0 ? `当前有 ${attention} 个任务等待确认或执行失败` : "";
+        }
 
         this.syncSquadFilterDropdown(this.allSquadJobs);
 
@@ -1894,7 +1930,10 @@
           statusSpan.textContent = "🔴 执行失败";
         } else if (job.status === "blocked") {
           statusSpan.className = "squad-status-pill is-blocked";
-          statusSpan.textContent = "⚠️ 等待介入";
+          statusSpan.title = "Agent 正在等待您回答澄清问题或提供补充，点击即可处理并恢复";
+          const dot = document.createElement("span");
+          dot.className = "squad-waiting-dot";
+          statusSpan.append(dot, text("span", "等待介入 · 待你确认"));
         } else if (job.status === "cancelled") {
           statusSpan.className = "squad-status-pill is-cancelled";
           statusSpan.textContent = "⏹️ 已停止";

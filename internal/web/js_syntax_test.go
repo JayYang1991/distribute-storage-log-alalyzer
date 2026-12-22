@@ -1058,3 +1058,17 @@ func TestJavaScript_MulticaArchitectParity(t *testing.T) {
 	}
 	t.Logf("✔ Multica 架构补齐前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_UIMentalModelPolish 看护导航分组、待确认状态、可视化 MCP 构建器、渐进式执行器抽屉与 MCP 闭环引导
+func TestJavaScript_UIMentalModelPolish(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_ui_mental_model_polish.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ UI 心智模型优化前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ UI 心智模型优化前端回归测试 100%% 通过:\n%s", string(output))
+}

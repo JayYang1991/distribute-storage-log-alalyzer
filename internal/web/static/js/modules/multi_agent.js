@@ -7359,6 +7359,7 @@
       if (el("ma-agent-allowed-callers")) el("ma-agent-allowed-callers").value = Array.isArray(agent?.allowed_caller_agents) ? agent.allowed_caller_agents.join(", ") : "";
       if (el("ma-agent-mcp-servers")) el("ma-agent-mcp-servers").value = Array.isArray(agent?.mcp_servers) && agent.mcp_servers.length ? JSON.stringify(agent.mcp_servers, null, 2) : "";
       if (typeof this.onAgentA2APolicyChange === "function") this.onAgentA2APolicyChange();
+      if (typeof this.syncAgentMCPFromTextarea === "function") this.syncAgentMCPFromTextarea();
 
       // 判定内置模式下的三档模型模式
       const hasSpecificModel = Boolean(agent?.model_ids && agent.model_ids.length > 0 && agent.model_ids[0]);
@@ -8374,6 +8375,158 @@
         if (customBtn) customBtn.textContent = "📋 下拉选择";
       }
       this.updateMultiAgentExecutorHint();
+    },
+
+    _agentMCPServersState: [],
+    _agentMCPShowRawJSON: false,
+
+    syncAgentMCPFromTextarea() {
+      const ta = el("ma-agent-mcp-servers");
+      const raw = (ta?.value || "").trim();
+      let list = [];
+      let valid = true;
+      if (raw) {
+        try {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) list = parsed;
+          else valid = false;
+        } catch (_) {
+          valid = false;
+        }
+      }
+      if (valid) this._agentMCPServersState = list;
+      const badge = el("ma-agent-mcp-count-badge");
+      if (badge) badge.textContent = valid ? `${list.length} 个服务` : "JSON 待修正";
+      this.renderAgentMCPVisualList();
+    },
+
+    _flushAgentMCPToTextarea() {
+      const ta = el("ma-agent-mcp-servers");
+      const list = Array.isArray(this._agentMCPServersState) ? this._agentMCPServersState : [];
+      if (ta) ta.value = list.length ? JSON.stringify(list, null, 2) : "";
+      const badge = el("ma-agent-mcp-count-badge");
+      if (badge) badge.textContent = `${list.length} 个服务`;
+    },
+
+    addAgentMCPServerTemplate(preset) {
+      if (!Array.isArray(this._agentMCPServersState)) this._agentMCPServersState = [];
+      const idx = this._agentMCPServersState.length + 1;
+      let item;
+      if (preset === "github") {
+        item = { name: `github-${idx}`, transport: "stdio", command: "npx", args: ["-y", "@modelcontextprotocol/server-github"] };
+      } else if (preset === "http") {
+        item = { name: `http-mcp-${idx}`, transport: "http", url: "https://mcp.example.internal/api" };
+      } else if (preset === "sse") {
+        item = { name: `sse-mcp-${idx}`, transport: "sse", url: "http://127.0.0.1:9000/sse" };
+      } else {
+        item = { name: `custom-${idx}`, transport: "stdio", command: "" };
+      }
+      this._agentMCPServersState.push(item);
+      this._flushAgentMCPToTextarea();
+      this.renderAgentMCPVisualList();
+      const details = el("ma-agent-mcp-details");
+      if (details) details.open = true;
+    },
+
+    toggleAgentMCPJSONMode() {
+      this._agentMCPShowRawJSON = !this._agentMCPShowRawJSON;
+      const visual = el("ma-agent-mcp-visual-list");
+      const jsonWrap = el("ma-agent-mcp-json-wrap");
+      const btn = el("btn-agent-mcp-toggle-json");
+      if (visual && visual.style) visual.style.display = this._agentMCPShowRawJSON ? "none" : "";
+      if (jsonWrap && jsonWrap.style) jsonWrap.style.display = this._agentMCPShowRawJSON ? "" : "none";
+      if (btn) btn.textContent = this._agentMCPShowRawJSON ? "返回可视化表单" : "切换 JSON 高级视图";
+      if (!this._agentMCPShowRawJSON) this.syncAgentMCPFromTextarea();
+    },
+
+    renderAgentMCPVisualList() {
+      const container = el("ma-agent-mcp-visual-list");
+      if (!container) return;
+      if (typeof container.replaceChildren === "function") container.replaceChildren();
+      const list = Array.isArray(this._agentMCPServersState) ? this._agentMCPServersState : [];
+      if (!list.length) {
+        const empty = document.createElement("div");
+        empty.className = "mc-mcp-visual-empty";
+        empty.textContent = "尚未添加托管 MCP Server，可点击上方快捷模板一键添加。";
+        container.append(empty);
+        return;
+      }
+      list.forEach((srv, idx) => {
+        const card = document.createElement("div");
+        card.className = "mc-mcp-visual-card";
+
+        const head = document.createElement("div");
+        head.className = "mc-mcp-visual-card-head";
+        const nameInput = document.createElement("input");
+        nameInput.type = "text";
+        nameInput.className = "form-control form-control-sm";
+        nameInput.placeholder = "服务名 (如 github)";
+        nameInput.value = srv.name || "";
+        nameInput.oninput = () => { srv.name = nameInput.value.trim(); this._flushAgentMCPToTextarea(); };
+
+        const transportSel = document.createElement("select");
+        transportSel.className = "form-control form-control-sm";
+        transportSel.style.width = "105px";
+        ["stdio", "http", "sse"].forEach(t => {
+          const opt = document.createElement("option");
+          opt.value = t;
+          opt.textContent = t;
+          opt.selected = (srv.transport || "stdio") === t;
+          transportSel.append(opt);
+        });
+        transportSel.onchange = () => {
+          srv.transport = transportSel.value;
+          if (srv.transport === "stdio") { delete srv.url; srv.command = srv.command || ""; }
+          else { delete srv.command; delete srv.args; srv.url = srv.url || ""; }
+          this._flushAgentMCPToTextarea();
+          this.renderAgentMCPVisualList();
+        };
+
+        const rmBtn = document.createElement("button");
+        rmBtn.type = "button";
+        rmBtn.className = "btn btn-secondary btn-xs";
+        rmBtn.textContent = "删除";
+        rmBtn.onclick = () => {
+          this._agentMCPServersState.splice(idx, 1);
+          this._flushAgentMCPToTextarea();
+          this.renderAgentMCPVisualList();
+        };
+        head.append(nameInput, transportSel, rmBtn);
+
+        const bodyRow = document.createElement("div");
+        bodyRow.className = "mc-form-grid-2";
+        if ((srv.transport || "stdio") === "stdio") {
+          const cmdInput = document.createElement("input");
+          cmdInput.type = "text";
+          cmdInput.className = "form-control form-control-sm";
+          cmdInput.placeholder = "可执行命令 (如 npx)";
+          cmdInput.value = srv.command || "";
+          cmdInput.oninput = () => { srv.command = cmdInput.value.trim(); this._flushAgentMCPToTextarea(); };
+
+          const argsInput = document.createElement("input");
+          argsInput.type = "text";
+          argsInput.className = "form-control form-control-sm";
+          argsInput.placeholder = "参数 (空格分隔)";
+          argsInput.value = Array.isArray(srv.args) ? srv.args.join(" ") : "";
+          argsInput.oninput = () => {
+            const parts = argsInput.value.trim().split(/\s+/).filter(Boolean);
+            if (parts.length) srv.args = parts; else delete srv.args;
+            this._flushAgentMCPToTextarea();
+          };
+          bodyRow.append(cmdInput, argsInput);
+        } else {
+          const urlInput = document.createElement("input");
+          urlInput.type = "text";
+          urlInput.className = "form-control form-control-sm";
+          urlInput.style.gridColumn = "1 / -1";
+          urlInput.placeholder = "服务端地址 (https://... 或 http://...)";
+          urlInput.value = srv.url || "";
+          urlInput.oninput = () => { srv.url = urlInput.value.trim(); this._flushAgentMCPToTextarea(); };
+          bodyRow.append(urlInput);
+        }
+        card.append(head, bodyRow);
+        container.append(card);
+      });
     },
 
     onAgentA2APolicyChange() {
@@ -10751,6 +10904,18 @@
       body.append(envSec);
     },
 
+    _getCommandPresetSummary(preset) {
+      const summaries = {
+        claude: "预设自动配置：prompt_stdin · claude_stream 输出 · claude 实时追踪 · capture 会话捕获 · .claude/skills · --version",
+        codex: "预设自动配置：prompt_stdin · codex_jsonl 输出 · codex 实时追踪 · capture 会话捕获 · .agents/skills · --version",
+        opencode: "预设自动配置：prompt_stdin · opencode_json 输出 · opencode 实时追踪 · capture 会话捕获 · .opencode/skills · session delete",
+        agy: "预设自动配置：agy_stream 输入/输出 · agy 实时追踪 · disabled 无状态 · 仅提示词内联技能",
+        gemini: "预设自动配置：prompt_stdin · json_lines 实时追踪 · .gemini/skills · --version",
+        cursor: "预设自动配置：prompt_stdin · json_lines 实时追踪 · .cursor/skills · --version"
+      };
+      return summaries[preset] || "纯自定义模式：未设置预设时保持默认 stdin JSON 与向后兼容解析行为。";
+    },
+
     _renderRuntimeExecutorEditForm(body, runtime, agent, policy) {
       const draft = this._executorEditDraft;
       const state = this._executorDrawerState;
@@ -10893,6 +11058,11 @@
             wrap.append(lbl, sel);
             return wrap;
           };
+          const presetSummaryEl = document.createElement("div");
+          presetSummaryEl.id = "ma-exec-edit-preset-summary";
+          presetSummaryEl.className = "ma-preset-summary-box";
+          presetSummaryEl.textContent = this._getCommandPresetSummary(draft.preset);
+
           procSec.append(
             makeSelectField("适配器预设 (preset，可按需覆盖任意字段)", "ma-exec-edit-preset", draft.preset, [
               ["", "无 (纯自定义)"],
@@ -10902,7 +11072,42 @@
               ["agy", "agy (AGY Stream-JSON 协议)"],
               ["gemini", "gemini (Gemini CLI 技能目录 + JSONL 追踪)"],
               ["cursor", "cursor (Cursor Agent 技能目录 + JSONL 追踪)"]
-            ], v => { draft.preset = v; }),
+            ], v => {
+              draft.preset = v;
+              presetSummaryEl.textContent = this._getCommandPresetSummary(v);
+            }),
+            presetSummaryEl,
+            makeInputField("启动参数 (args，每行一个参数)", draft.argsText, {
+              id: "ma-exec-edit-args",
+              textarea: true,
+              rows: 3,
+              placeholder: "--fast\n--json",
+              onChange: v => { draft.argsText = v; }
+            })
+          );
+
+          const hasAdvancedCustom = Boolean(
+            draft.input_mode || draft.output_format || draft.result_field ||
+            draft.trace_format || draft.session_mode || draft.session_id_field ||
+            draft.resumeArgsText || draft.statelessArgsText || draft.cleanupArgsText ||
+            draft.versionArgsText || draft.skillDirsText || draft.fatalPatternsText
+          );
+          const advDetails = document.createElement("details");
+          advDetails.id = "ma-exec-edit-advanced-details";
+          advDetails.className = "ma-drawer-advanced-details";
+          if (hasAdvancedCustom) advDetails.open = true;
+          const advSummary = document.createElement("summary");
+          advSummary.className = "ma-drawer-advanced-summary";
+          advSummary.textContent = "🔧 协议与生命周期高级微调（留空自动沿用预设）";
+          advDetails.append(advSummary);
+
+          const grpIO = document.createElement("div");
+          grpIO.className = "ma-drawer-subgroup";
+          const grpIOTitle = document.createElement("div");
+          grpIOTitle.className = "ma-drawer-subgroup-title";
+          grpIOTitle.textContent = "① 输入、输出与实时追踪";
+          grpIO.append(
+            grpIOTitle,
             makeSelectField("输入模式 (input_mode)", "ma-exec-edit-inputmode", draft.input_mode, [
               ["", "默认 (stdin JSON)"],
               ["stdin", "stdin (JSON {system,prompt})"],
@@ -10933,7 +11138,16 @@
               ["codex", "codex"],
               ["opencode", "opencode"],
               ["agy", "agy"]
-            ], v => { draft.trace_format = v; }),
+            ], v => { draft.trace_format = v; })
+          );
+
+          const grpSess = document.createElement("div");
+          grpSess.className = "ma-drawer-subgroup";
+          const grpSessTitle = document.createElement("div");
+          grpSessTitle.className = "ma-drawer-subgroup-title";
+          grpSessTitle.textContent = "② 会话生命周期";
+          grpSess.append(
+            grpSessTitle,
             makeSelectField("会话模式 (session_mode)", "ma-exec-edit-sessionmode", draft.session_mode, [
               ["", "自动 (auto，按占位符检测)"],
               ["always", "always (强制开启多轮会话)"],
@@ -10944,13 +11158,6 @@
               id: "ma-exec-edit-sessionidfield",
               placeholder: "例如：session_id / thread_id / sessionID",
               onChange: v => { draft.session_id_field = v; }
-            }),
-            makeInputField("启动参数 (args，每行一个参数)", draft.argsText, {
-              id: "ma-exec-edit-args",
-              textarea: true,
-              rows: 3,
-              placeholder: "--fast\n--json",
-              onChange: v => { draft.argsText = v; }
             }),
             makeInputField("会话恢复参数 (resume_args，每行一个参数)", draft.resumeArgsText, {
               id: "ma-exec-edit-resumeargs",
@@ -10972,7 +11179,16 @@
               rows: 2,
               placeholder: "session\ndelete\n{session_id}",
               onChange: v => { draft.cleanupArgsText = v; }
-            }),
+            })
+          );
+
+          const grpProbe = document.createElement("div");
+          grpProbe.className = "ma-drawer-subgroup";
+          const grpProbeTitle = document.createElement("div");
+          grpProbeTitle.className = "ma-drawer-subgroup-title";
+          grpProbeTitle.textContent = "③ 版本探测、技能目录与熔断";
+          grpProbe.append(
+            grpProbeTitle,
             makeInputField("版本探测参数 (version_args，每行一个参数)", draft.versionArgsText, {
               id: "ma-exec-edit-versionargs",
               textarea: true,
@@ -10995,6 +11211,9 @@
               onChange: v => { draft.fatalPatternsText = v; }
             })
           );
+
+          advDetails.append(grpIO, grpSess, grpProbe);
+          procSec.append(advDetails);
         } else {
           const adapterNote = document.createElement("div");
           adapterNote.style.cssText = "font-size: 11.5px; color: var(--text-dim);";
