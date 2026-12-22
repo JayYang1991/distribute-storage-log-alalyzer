@@ -27,6 +27,21 @@
       }
     });
 
+    const pipelineHints = {
+      'extract-scripts': '阶段 ① 接入与识别 · 定义自定义解压脚本，处理特殊压缩格式、嵌套归档与目录结构重组。',
+      'service-categories': '阶段 ① 接入与识别 · 定义系统服务分类与匹配特征，作为后续版本识别、诊断规则与图表脚本的归属锚点。',
+      'version-rules': '阶段 ① 接入与识别 · 在归档入库时自动识别软件组件版本号，辅助精准匹配对应版本规则与知识库。',
+      'preprocess': '阶段 ② 清洗与诊断 · 在日志检索与诊断前执行字段脱敏、时间归一化及结构化清洗流水线。',
+      'fault-rules': '阶段 ② 清洗与诊断 · 维护故障特征匹配规则，对日志归档进行自动化根因命中与严重度定级。',
+      'noise-shield': '阶段 ② 清洗与诊断 · 维护良性或偶发误报日志消噪白名单，减少无效告警对 AI 诊断的干扰。',
+      'chart-scripts': '阶段 ③ 可视化与工具 · 注册时序指标与火焰图解析脚本，为归档图表全景与跨机对比提供数据。',
+      'tools': '阶段 ③ 可视化与工具 · 管理可随归档诊断与 AI 排查调用的离线分析工具程序库。'
+    };
+    const hintEl = document.getElementById('rules-pipeline-hint');
+    if (hintEl && pipelineHints[tabId]) {
+      hintEl.innerText = pipelineHints[tabId];
+    }
+
     // 触发对应子视图的按需刷新
     if (tabId === 'service-categories') {
       if (typeof this.renderCategoriesTable === 'function') this.renderCategoriesTable();

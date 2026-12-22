@@ -55,6 +55,34 @@
     }
   },
 
+  toggleArchiveUploadPanel(forceOpen, isAuto) {
+    if (typeof document === "undefined" || typeof document.getElementById !== "function") return false;
+    const body = document.getElementById("archive-upload-card-body");
+    const btn = document.getElementById("btn-toggle-archive-upload");
+    const card = document.getElementById("archive-upload-card");
+    if (!body) return false;
+    const currentlyOpen = body.style.display !== "none";
+    const nextOpen = typeof forceOpen === "boolean" ? forceOpen : !currentlyOpen;
+    body.style.display = nextOpen ? "block" : "none";
+    if (card && card.classList && typeof card.classList.toggle === "function") {
+      card.classList.toggle("is-expanded", nextOpen);
+    }
+    if (btn) {
+      if (typeof btn.setAttribute === "function") {
+        btn.setAttribute("aria-expanded", nextOpen ? "true" : "false");
+      }
+      btn.innerText = nextOpen ? "收起上传区 ▲" : "展开上传区 ▼";
+      if (btn.classList && typeof btn.classList.toggle === "function") {
+        btn.classList.toggle("btn-secondary", nextOpen);
+        btn.classList.toggle("btn-primary", !nextOpen);
+      }
+    }
+    if (!isAuto) {
+      this._archiveUploadManualState = nextOpen ? "open" : "closed";
+    }
+    return nextOpen;
+  },
+
   renderArchives() {
     const compareByUploadTime = (a, b) => {
       const ta = Date.parse(a?.upload_time || a?.created_at || "") || 0;
@@ -370,6 +398,16 @@
 
     renderTable("#table-recent-archives tbody", true);
     renderTable("#table-all-archives tbody", false);
+
+    // 列表优先策略：无归档包时自动展开上传区引导首次上传；有归档包时保持用户状态或默认折叠
+    if (typeof this.toggleArchiveUploadPanel === "function") {
+      const hasArchives = Array.isArray(this.archives) && this.archives.length > 0;
+      if (!hasArchives && this._archiveUploadManualState !== "closed") {
+        this.toggleArchiveUploadPanel(true, true);
+      } else if (hasArchives && this._archiveUploadManualState === undefined) {
+        this.toggleArchiveUploadPanel(false, true);
+      }
+    }
   },
 
   formatArchiveError(errorMsg) {
@@ -920,6 +958,10 @@
     const rawFiles = Array.isArray(fileList) ? fileList : (fileList ? Array.from(fileList) : []);
     const files = rawFiles.filter(f => f && f.name);
     if (files.length === 0) return;
+
+    if (typeof this.toggleArchiveUploadPanel === "function") {
+      this.toggleArchiveUploadPanel(true);
+    }
 
     const pBox = document.getElementById("upload-progress-box");
     const pBar = document.getElementById("upload-progress-bar");

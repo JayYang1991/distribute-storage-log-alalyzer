@@ -1072,3 +1072,17 @@ func TestJavaScript_UIMentalModelPolish(t *testing.T) {
 	}
 	t.Logf("✔ UI 心智模型优化前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_UIMentalModelRound2 看护全局命令面板、归档页列表优先折叠上传、规则流水线分组、AI 三支柱、仪表盘下钻与差分模式卡片
+func TestJavaScript_UIMentalModelRound2(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_ui_mental_model_round2.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Round 2 UI 心智模型优化前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Round 2 UI 心智模型优化前端回归测试 100%% 通过:\n%s", string(output))
+}

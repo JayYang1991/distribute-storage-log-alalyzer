@@ -151,6 +151,11 @@
           </div>
         </div>
         <div class="top-actions">
+          <button type="button" class="cmd-palette-trigger" id="btn-command-palette" onclick="app.openCommandPalette()" title="打开全局快捷命令面板 (Ctrl/Cmd + K)">
+            <span>⌘</span>
+            <span class="cmd-palette-trigger-label">快速跳转</span>
+            <kbd class="cmd-palette-kbd">Ctrl+K</kbd>
+          </button>
           <div id="inbox-top-indicator" class="mc-top-pill" onclick="app.openInboxFromTopBar()" title="打开 AI 任务收件箱（阻塞确认、交付与 @提及）">
             <span class="mc-inbox-pulse-dot" id="inbox-top-pulse" style="display: none;"></span>
             <span>📥</span>
@@ -174,60 +179,85 @@
         <!-- 1. 概览仪表盘 Tab -->
         <section class="tab-pane active" id="pane-dashboard">
           <div class="stats-grid">
-            <div class="stat-card">
+            <div class="stat-card is-clickable" role="button" tabindex="0" onclick="app.currentUser && app.currentUser.role === 'admin' ? app.switchTab('nodes') : app.switchTab('archives')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="点击查看集群节点状态与部署详情">
               <div class="stat-icon blue">🖥️</div>
-              <div>
+              <div class="stat-body">
                 <div class="stat-label">集群总节点数</div>
                 <div class="stat-val" id="stat-nodes">1</div>
+                <div class="stat-drill-hint">查看节点 ›</div>
               </div>
             </div>
-            <div class="stat-card">
+            <div class="stat-card is-clickable" role="button" tabindex="0" onclick="app.switchTab('archives')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="点击前往日志归档与文件列表">
               <div class="stat-icon green">📦</div>
-              <div>
+              <div class="stat-body">
                 <div class="stat-label">已处理日志归档包</div>
                 <div class="stat-val" id="stat-archives">0</div>
+                <div class="stat-drill-hint">浏览归档 ›</div>
               </div>
             </div>
-            <div class="stat-card">
+            <div class="stat-card is-clickable" role="button" tabindex="0" onclick="app.switchTab('archives')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="点击管理归档包与存储生命周期">
               <div class="stat-icon purple">💾</div>
-              <div>
+              <div class="stat-body">
                 <div class="stat-label">存储占用空间</div>
                 <div class="stat-val" id="stat-storage">0.0 MB</div>
+                <div class="stat-drill-hint">管理空间 ›</div>
               </div>
             </div>
-            <div class="stat-card" style="cursor: pointer;" onclick="app.switchTab('alarms')" title="点击查看未解除业务告警">
+            <div class="stat-card is-clickable" role="button" tabindex="0" onclick="app.switchTab('alarms')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="点击查看未解除业务告警">
               <div class="stat-icon red">🚨</div>
-              <div>
+              <div class="stat-body">
                 <div class="stat-label">未解除业务告警</div>
                 <div class="stat-val" id="stat-active-alarms">0</div>
+                <div class="stat-drill-hint">处理告警 ›</div>
               </div>
             </div>
-            <div class="stat-card">
+            <div class="stat-card is-clickable" role="button" tabindex="0" onclick="app.switchTab('archives')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click();}" title="点击进入归档查看检出故障事件报告">
               <div class="stat-icon red">⚠️</div>
-              <div>
+              <div class="stat-body">
                 <div class="stat-label">检出故障事件总数</div>
                 <div class="stat-val" id="stat-events">0</div>
+                <div class="stat-drill-hint">查看报告 ›</div>
               </div>
             </div>
           </div>
 
           <div class="card">
             <div class="card-header">
-              <span class="card-title">🚀 快捷操作与分布式节点接入</span>
+              <span class="card-title">🚀 快捷操作工作台</span>
             </div>
-            <div class="card-body" style="display: flex; gap: 16px; flex-wrap: wrap;">
-              <button data-config-permission="admin" class="btn btn-primary" onclick="app.switchTab('nodes'); app.openDeployModal();">
-                ➕ 一键远程安装业务组件 (SSH)
-              </button>
-              <button data-config-permission="admin" class="btn btn-secondary" onclick="app.openAgentScriptModal();">
-                📋 查看业务组件离线一键接入脚本
-              </button>
-              <button class="btn btn-secondary" onclick="app.switchTab('rules');">
-                🛠️ 查看系统故障预设特征库
-              </button>
-              <button data-config-permission="admin" class="btn btn-primary" onclick="app.openUpgradeModal();">
-                ⬆️ 系统在线平滑升级
-              </button>
+            <div class="card-body dashboard-workflow-body">
+              <div class="dashboard-workflow-section">
+                <span class="dashboard-workflow-label">日常排障</span>
+                <div class="dashboard-workflow-actions">
+                  <button type="button" class="btn btn-primary" onclick="app.switchTab('archives'); if(app.toggleArchiveUploadPanel) app.toggleArchiveUploadPanel(true);">
+                    ⬆️ 上传日志压缩包
+                  </button>
+                  <button type="button" class="btn btn-secondary" onclick="app.switchTab('squad-tasks');">
+                    🚀 AI 任务中心
+                  </button>
+                  <button type="button" class="btn btn-secondary" onclick="app.switchTab('diff');">
+                    ⚖️ 基准差分对比
+                  </button>
+                  <button type="button" class="btn btn-secondary" onclick="app.switchTab('rules'); if(app.switchRulesSubTab) app.switchRulesSubTab('fault-rules');">
+                    🛡️ 故障特征库
+                  </button>
+                </div>
+              </div>
+              <div class="dashboard-workflow-divider" data-config-permission="admin"></div>
+              <div class="dashboard-workflow-section" data-config-permission="admin">
+                <span class="dashboard-workflow-label">集群运维</span>
+                <div class="dashboard-workflow-actions">
+                  <button data-config-permission="admin" type="button" class="btn btn-secondary" onclick="app.switchTab('nodes'); app.openDeployModal();">
+                    ➕ 一键远程安装业务组件 (SSH)
+                  </button>
+                  <button data-config-permission="admin" type="button" class="btn btn-secondary" onclick="app.openAgentScriptModal();">
+                    📋 查看业务组件离线一键接入脚本
+                  </button>
+                  <button data-config-permission="admin" type="button" class="btn btn-secondary" onclick="app.openUpgradeModal();">
+                    ⬆️ 系统在线平滑升级
+                  </button>
+                </div>
+              </div>
             </div>
           </div>
 
@@ -379,12 +409,18 @@
 
         <!-- 4. 日志归档与文件 Tab -->
         <section class="tab-pane" id="pane-archives" style="display: none;">
-          <!-- 拖拽上传 -->
-          <div class="card">
-            <div class="card-header">
-              <span class="card-title">⬆️ 上传系统日志压缩包 (.tar.gz, .zip, .7z, .rar, .tar.xz, .tar.zst, .tar, .gz, .bz2)</span>
+          <!-- 拖拽上传（默认折叠为单行，列表优先；空列表/拖入文件/点击上传时自动展开） -->
+          <div class="card archive-upload-card" id="archive-upload-card">
+            <div class="card-header archive-upload-header" id="archive-upload-toggle-bar" onclick="if(event.target.closest('button')) return; app.toggleArchiveUploadPanel()">
+              <div class="archive-upload-header-left">
+                <span class="card-title">⬆️ 上传系统日志压缩包</span>
+                <span class="archive-upload-meta">支持 .tar.gz / .zip / .7z / .rar / .tar.xz / .tar.zst / .bz2 / .log 等 · 拖拽到此处自动展开</span>
+              </div>
+              <button type="button" class="btn btn-primary btn-sm archive-upload-toggle-btn" id="btn-toggle-archive-upload" aria-expanded="false" aria-controls="archive-upload-card-body" onclick="app.toggleArchiveUploadPanel()">
+                展开上传区 ▼
+              </button>
             </div>
-            <div class="card-body">
+            <div class="card-body" id="archive-upload-card-body" style="display: none;">
               <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; margin-bottom: 14px; background: var(--bg-subtle); padding: 12px 14px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);">
                 <div>
                   <label class="form-label" style="margin-bottom: 4px; font-weight: 600; color: var(--primary);">🎯 存放业务存储节点:</label>
@@ -470,33 +506,45 @@
 
         <!-- 6. 规则与引擎中心 Tab -->
         <section class="tab-pane" id="pane-rules" style="display: none;">
-          <!-- 规则与引擎中心 顶部分段子导航 (Segmented Sub-Tabs) -->
-          <div class="rules-subtab-bar" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
-            <button type="button" id="rules-subtab-btn-service-categories" class="btn btn-sm btn-primary rules-subtab-btn" onclick="app.switchRulesSubTab('service-categories')">
-              🏷️ 系统服务定义 (<span id="subtab-services-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-fault-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('fault-rules')">
-              🎯 故障匹配特征库 (<span id="subtab-fault-rules-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-noise-shield" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('noise-shield')">
-              🚫 误报消噪白名单 (<span id="subtab-noise-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-preprocess" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('preprocess')">
-              ⚙️ 日志清洗与预处理 (<span id="subtab-preprocess-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-chart-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('chart-scripts')">
-              📈 时序图表脚本库 (<span id="subtab-chart-scripts-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-extract-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('extract-scripts')">
-              📦 定制解压脚本 (<span id="subtab-extract-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-version-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('version-rules')">
-              🧩 版本识别规则 (<span id="subtab-version-rules-count">0</span>)
-            </button>
-            <button type="button" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
-              🛠️ 工具程序库 (<span id="subtab-tools-count">0</span>)
-            </button>
+          <!-- 规则与引擎中心 顶部分段子导航（按日志流水线 3 阶段编排） -->
+          <div class="rules-subtab-bar rules-pipeline-bar">
+            <div class="rules-pipeline-group">
+              <span class="rules-pipeline-step">① 接入与识别</span>
+              <button type="button" id="rules-subtab-btn-extract-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('extract-scripts')">
+                📦 定制解压脚本 (<span id="subtab-extract-count">0</span>)
+              </button>
+              <button type="button" id="rules-subtab-btn-service-categories" class="btn btn-sm btn-primary rules-subtab-btn" onclick="app.switchRulesSubTab('service-categories')">
+                🏷️ 系统服务定义 (<span id="subtab-services-count">0</span>)
+              </button>
+              <button type="button" id="rules-subtab-btn-version-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('version-rules')">
+                🧩 版本识别规则 (<span id="subtab-version-rules-count">0</span>)
+              </button>
+            </div>
+            <span class="rules-pipeline-arrow" aria-hidden="true">→</span>
+            <div class="rules-pipeline-group">
+              <span class="rules-pipeline-step">② 清洗与诊断</span>
+              <button type="button" id="rules-subtab-btn-preprocess" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('preprocess')">
+                ⚙️ 日志清洗与预处理 (<span id="subtab-preprocess-count">0</span>)
+              </button>
+              <button type="button" id="rules-subtab-btn-fault-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('fault-rules')">
+                🎯 故障匹配特征库 (<span id="subtab-fault-rules-count">0</span>)
+              </button>
+              <button type="button" id="rules-subtab-btn-noise-shield" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('noise-shield')">
+                🚫 误报消噪白名单 (<span id="subtab-noise-count">0</span>)
+              </button>
+            </div>
+            <span class="rules-pipeline-arrow" aria-hidden="true">→</span>
+            <div class="rules-pipeline-group">
+              <span class="rules-pipeline-step">③ 可视化与工具</span>
+              <button type="button" id="rules-subtab-btn-chart-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('chart-scripts')">
+                📈 时序图表脚本库 (<span id="subtab-chart-scripts-count">0</span>)
+              </button>
+              <button type="button" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
+                🛠️ 工具程序库 (<span id="subtab-tools-count">0</span>)
+              </button>
+            </div>
           </div>
+          <div id="rules-pipeline-hint" class="rules-pipeline-hint">阶段 ① 接入与识别 · 定义系统服务分类与匹配特征，作为后续版本识别、诊断规则与图表脚本的归属锚点。</div>
 
           <!-- 子视图 0: 系统服务定义与分类管理 -->
           <div id="rules-view-service-categories" class="rules-subview" style="display: block;">
@@ -998,10 +1046,42 @@
 
         <!-- 子视图 5: AI 大模型增强根因分析 (RCA) 与企业专有知识库 -->
         <div id="rules-view-ai-knowledge" role="tabpanel" aria-labelledby="ai-subtab-btn-ai-knowledge" class="ai-center-subview" style="display: block;">
-          <div class="card ai-model-card">
-            <div class="card-header ai-center-header">
-              <div><h3 class="card-title">🤖 当前账号的 AI 模型</h3><p class="ma-hint">设置当前账号使用的模型与连接参数，并测试可用性。</p></div>
-              <button class="btn btn-primary btn-sm" onclick="app.openAIConfigModal()">配置与测试模型</button>
+          <div class="ai-foundation-grid" aria-label="AI 基础设施三大支柱">
+            <div class="card ai-foundation-card">
+              <div class="ai-foundation-card-head">
+                <span class="ai-foundation-icon">🤖</span>
+                <div>
+                  <h3 class="card-title">当前账号的 AI 推理模型</h3>
+                  <p class="ai-foundation-desc">设置 Ollama / DeepSeek / OpenAI 等大模型连接参数并测试可用性。</p>
+                </div>
+              </div>
+              <div class="ai-foundation-card-foot">
+                <button type="button" class="btn btn-primary btn-sm" onclick="app.openAIConfigModal()">配置与测试模型</button>
+              </div>
+            </div>
+            <div class="card ai-foundation-card">
+              <div class="ai-foundation-card-head">
+                <span class="ai-foundation-icon">🧬</span>
+                <div>
+                  <h3 class="card-title">Embedding 向量模型 (TEI)</h3>
+                  <p class="ai-foundation-desc">导入本地 Embedding 模型并管理 HuggingFace TEI CPU 向量服务部署。</p>
+                </div>
+              </div>
+              <div class="ai-foundation-card-foot">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.openEmbeddingTEIModal()">管理 TEI 部署</button>
+              </div>
+            </div>
+            <div class="card ai-foundation-card">
+              <div class="ai-foundation-card-head">
+                <span class="ai-foundation-icon">📚</span>
+                <div>
+                  <h3 class="card-title">LogKB 向量知识库</h3>
+                  <p class="ai-foundation-desc">按系统组件映射并导入源码日志知识包，执行语义召回检索测试。</p>
+                </div>
+              </div>
+              <div class="ai-foundation-card-foot">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="app.openLogKBModal()">管理知识库</button>
+              </div>
             </div>
           </div>
 
@@ -2317,21 +2397,32 @@
                 选择一份“正常/健康基准日志包”与一份“故障/异常现场日志包”（或两台配置相同但吞吐异常的节点日志），系统将自动进行全方位特征差分比对：包括<strong>解压文件增减、告警激增率、以及基于 Drain 算法自动挖掘的全新突发异常模式（Zero-Shot Patterns）</strong>。
               </div>
 
-              <!-- 差分对比模式选择器 -->
-              <div style="display: flex; flex-wrap: wrap; gap: 20px; align-items: center; margin-bottom: 14px; padding-bottom: 12px; border-bottom: 1px solid var(--border-color);">
-                <span style="font-weight: 600; font-size: 13px; color: var(--text-primary);">对比分析维度:</span>
-                <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
-                  <input type="radio" name="diff-mode" id="diff-mode-inter" value="inter" checked onchange="app.onDiffModeChange()">
-                  <span>📦 跨日志包对比 (两份独立的归档包)</span>
-                </label>
-                <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
-                  <input type="radio" name="diff-mode" id="diff-mode-intra" value="intra" onchange="app.onDiffModeChange()">
-                  <span style="color: #38bdf8; font-weight: 500;">🧩 同一压缩包内多子包/节点对比 (聚合大包内部两两对比)</span>
-                </label>
-                <label style="display: flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer;">
-                  <input type="radio" name="diff-mode" id="diff-mode-timerange" value="timerange" onchange="app.onDiffModeChange()">
-                  <span style="color: #a78bfa; font-weight: 500;">⏱️ 同一日志文件不同时间段对比 (基准区间 vs 异常区间)</span>
-                </label>
+              <!-- 差分对比模式选择器（场景化卡片） -->
+              <div class="diff-mode-section">
+                <div class="diff-mode-section-label">选择对比分析维度</div>
+                <div class="diff-mode-card-grid">
+                  <label class="diff-mode-card" for="diff-mode-inter">
+                    <input type="radio" name="diff-mode" id="diff-mode-inter" value="inter" checked onchange="app.onDiffModeChange()">
+                    <div class="diff-mode-card-body">
+                      <span class="diff-mode-card-title">📦 跨日志包对比</span>
+                      <span class="diff-mode-card-desc">选择两份独立归档包（如健康基准 vs 故障现场）横向比对</span>
+                    </div>
+                  </label>
+                  <label class="diff-mode-card" for="diff-mode-intra">
+                    <input type="radio" name="diff-mode" id="diff-mode-intra" value="intra" onchange="app.onDiffModeChange()">
+                    <div class="diff-mode-card-body">
+                      <span class="diff-mode-card-title">🧩 同包多子包/节点对比</span>
+                      <span class="diff-mode-card-desc">在同一聚合大包内部，选取不同节点或子包做两两差异定位</span>
+                    </div>
+                  </label>
+                  <label class="diff-mode-card" for="diff-mode-timerange">
+                    <input type="radio" name="diff-mode" id="diff-mode-timerange" value="timerange" onchange="app.onDiffModeChange()">
+                    <div class="diff-mode-card-body">
+                      <span class="diff-mode-card-title">⏱️ 同文件不同时段对比</span>
+                      <span class="diff-mode-card-desc">对比同一份日志文件的正常时段与异常爆发时段，捕获突发模式</span>
+                    </div>
+                  </label>
+                </div>
               </div>
 
               <!-- ⚙️ 差分日志级别过滤控制条 (默认过滤: WARN, ERR, CRITIC) -->
@@ -9445,6 +9536,24 @@
         </div>
       </div>
       <div class="modal-body" id="mc-mermaid-lightbox-body" style="padding: 20px; overflow: auto; text-align: center; background: var(--bg-card);"></div>
+    </div>
+  </div>
+
+  <!-- 模态框: 全局快捷命令面板 (Ctrl/Cmd + K) -->
+  <div class="modal-overlay cmd-palette-overlay" id="modal-command-palette" style="z-index: 10040;" onclick="if(event.target === this) app.closeCommandPalette()">
+    <div class="modal-content cmd-palette-modal" role="dialog" aria-modal="true" aria-label="全局快捷命令面板">
+      <div class="cmd-palette-search">
+        <span class="cmd-palette-search-icon" aria-hidden="true">⌘</span>
+        <input type="text" id="cmd-palette-input" class="cmd-palette-input" placeholder="输入页面、规则阶段、AI 配置或快捷操作..." autocomplete="off" oninput="app.filterCommandPalette()" onkeydown="app.onCommandPaletteKeydown(event)">
+        <button type="button" class="btn btn-secondary btn-xs" onclick="app.closeCommandPalette()" aria-label="关闭命令面板">ESC</button>
+      </div>
+      <div class="cmd-palette-list" id="cmd-palette-list" role="listbox"></div>
+      <div class="cmd-palette-footer">
+        <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
+        <span><kbd>Enter</kbd> 执行</span>
+        <span><kbd>Esc</kbd> 关闭</span>
+        <span style="margin-left: auto;">提示：日志查看器内按 <kbd>Ctrl+K</kbd> 可直接唤起全包检索</span>
+      </div>
     </div>
   </div>
 

@@ -11769,3 +11769,393 @@ th.sortable-th.sorted-desc .sort-indicator {
     grid-template-columns: 1fr;
   }
 }
+
+/* ================= Round 2 Core Product Mental-Model Optimizations ================= */
+
+/* 1. 全局快捷命令面板 (Ctrl/Cmd + K) */
+.cmd-palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.cmd-palette-trigger:hover {
+  border-color: var(--primary);
+  color: var(--text-main);
+  background: var(--bg-subtle);
+}
+.cmd-palette-kbd {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  line-height: 1.3;
+}
+.cmd-palette-overlay {
+  align-items: flex-start;
+  padding-top: 10vh;
+}
+.cmd-palette-modal {
+  max-width: 600px;
+  width: 92vw;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  border-radius: 12px;
+  box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
+}
+.cmd-palette-search {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+}
+.cmd-palette-search-icon {
+  font-size: 15px;
+  color: var(--primary);
+}
+.cmd-palette-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 14px;
+}
+.cmd-palette-input::placeholder {
+  color: var(--text-muted);
+}
+.cmd-palette-list {
+  max-height: 52vh;
+  overflow-y: auto;
+  padding: 8px;
+}
+.cmd-palette-group {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text-muted);
+}
+.cmd-palette-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+.cmd-palette-item:hover,
+.cmd-palette-item.active {
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--text-main);
+}
+.cmd-palette-item-icon {
+  width: 20px;
+  text-align: center;
+  flex-shrink: 0;
+}
+.cmd-palette-item-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.cmd-palette-item-hint {
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 700;
+}
+.cmd-palette-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 13px;
+  color: var(--text-muted);
+}
+.cmd-palette-footer {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+.cmd-palette-footer kbd {
+  padding: 1px 4px;
+  border-radius: 3px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  font-size: 10px;
+  margin-right: 2px;
+}
+
+/* 2. 归档页：列表优先 + 可折叠智能上传区 */
+.archive-upload-card {
+  transition: border-color 0.15s ease;
+}
+.archive-upload-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  cursor: pointer;
+  user-select: none;
+}
+.archive-upload-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+.archive-upload-meta {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.archive-upload-card:not(.is-expanded) .archive-upload-header {
+  border-bottom: none;
+}
+.archive-upload-toggle-btn {
+  flex-shrink: 0;
+}
+
+/* 3. 规则与引擎中心：3 阶段流水线导航 */
+.rules-pipeline-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--border-color);
+}
+.rules-pipeline-group {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+.rules-pipeline-step {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+  padding: 0 4px;
+  white-space: nowrap;
+}
+.rules-pipeline-arrow {
+  color: var(--text-muted);
+  font-weight: 700;
+  font-size: 13px;
+  user-select: none;
+}
+.rules-pipeline-hint {
+  margin-bottom: 14px;
+  padding: 7px 12px;
+  border-radius: 6px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* 4. AI 配置中心：三大基础设施支柱卡片 */
+.ai-foundation-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+.ai-foundation-card {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 0;
+  border: 1px solid var(--border-color);
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.ai-foundation-card:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+.ai-foundation-card-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.ai-foundation-icon {
+  font-size: 22px;
+  line-height: 1.2;
+  flex-shrink: 0;
+}
+.ai-foundation-card-head .card-title {
+  margin: 0 0 4px;
+  font-size: 14px;
+}
+.ai-foundation-desc {
+  margin: 0;
+  font-size: 12px;
+  color: var(--text-muted);
+  line-height: 1.45;
+}
+.ai-foundation-card-foot {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* 5. 仪表盘：可下钻 KPI 卡片与分流快捷工作台 */
+.stat-card.is-clickable {
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+.stat-card.is-clickable:hover,
+.stat-card.is-clickable:focus-visible {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+  outline: none;
+}
+.stat-card .stat-body {
+  min-width: 0;
+  flex: 1;
+}
+.stat-drill-hint {
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-muted);
+  opacity: 0.78;
+  transition: color 0.15s ease, opacity 0.15s ease;
+}
+.stat-card.is-clickable:hover .stat-drill-hint {
+  color: var(--primary);
+  opacity: 1;
+}
+.dashboard-workflow-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.dashboard-workflow-section {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.dashboard-workflow-label {
+  min-width: 64px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  letter-spacing: 0.03em;
+}
+.dashboard-workflow-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.dashboard-workflow-divider {
+  height: 1px;
+  background: var(--border-color);
+  opacity: 0.7;
+}
+
+/* 6. 基准差分对比：场景化模式选择卡片 */
+.diff-mode-section {
+  margin-bottom: 14px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border-color);
+}
+.diff-mode-section-label {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text-main);
+  margin-bottom: 8px;
+}
+.diff-mode-card-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+.diff-mode-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  cursor: pointer;
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.diff-mode-card:hover {
+  border-color: var(--primary);
+}
+.diff-mode-card:has(input:checked) {
+  border-color: var(--primary);
+  background: rgba(56, 189, 248, 0.1);
+}
+.diff-mode-card input[type="radio"] {
+  margin-top: 3px;
+  flex-shrink: 0;
+}
+.diff-mode-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+.diff-mode-card-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+.diff-mode-card-desc {
+  font-size: 11.5px;
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+
+@media (max-width: 960px) {
+  .ai-foundation-grid,
+  .diff-mode-card-grid {
+    grid-template-columns: 1fr;
+  }
+  .cmd-palette-trigger-label,
+  .cmd-palette-kbd {
+    display: none;
+  }
+  .rules-pipeline-arrow {
+    display: none;
+  }
+}

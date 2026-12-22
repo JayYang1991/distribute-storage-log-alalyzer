@@ -725,6 +725,11 @@ const app = {
         viewSettingsMenu.style.display = "none";
         return;
       }
+      const cmdPalette = document.getElementById("modal-command-palette");
+      if (cmdPalette && cmdPalette.classList.contains("active")) {
+        this.closeCommandPalette();
+        return;
+      }
       const activeModals = Array.from(document.querySelectorAll(".modal-overlay.active")).sort((a, b) => {
         const za = parseInt(window.getComputedStyle(a).zIndex, 10) || 1000;
         const zb = parseInt(window.getComputedStyle(b).zIndex, 10) || 1000;
@@ -810,10 +815,29 @@ const app = {
       }
     }
 
-    // 3. Ctrl/Cmd + K 或非输入态下的 '/': 快捷唤醒全局检索
+    // 3. Ctrl/Cmd + K: 日志查看器内切换全包检索；其余页面呼出全局快捷命令面板
     const targetTag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : "";
     const isInputActive = targetTag === "input" || targetTag === "textarea" || targetTag === "select";
-    if (!isInputActive && (e.key === "/" || ((e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K")))) {
+    const isCmdPaletteInput = Boolean(e.target && e.target.id === "cmd-palette-input");
+    const isCtrlK = (e.ctrlKey || e.metaKey) && (e.key === "k" || e.key === "K");
+    if (isCtrlK && (!isInputActive || isCmdPaletteInput)) {
+      e.preventDefault();
+      const fileBrowserModal = document.getElementById("modal-file-browser");
+      if (fileBrowserModal && fileBrowserModal.classList.contains("active") && typeof this.switchToArchiveSearchTab === "function") {
+        this.switchToArchiveSearchTab();
+      } else {
+        const cmdPalette = document.getElementById("modal-command-palette");
+        if (cmdPalette && cmdPalette.classList.contains("active")) {
+          this.closeCommandPalette();
+        } else {
+          this.openCommandPalette();
+        }
+      }
+      return;
+    }
+
+    // 3.1 非输入态下的 '/': 快捷唤醒全包日志检索
+    if (!isInputActive && e.key === "/") {
       e.preventDefault();
       const fileBrowserModal = document.getElementById("modal-file-browser");
       if (fileBrowserModal && fileBrowserModal.classList.contains("active") && typeof this.switchToArchiveSearchTab === "function") {
@@ -828,6 +852,152 @@ const app = {
       } else {
         this.switchTab("archives");
       }
+    }
+  },
+
+  // ================= 全局快捷命令面板 (Ctrl/Cmd + K) =================
+
+  getCommandPaletteItems() {
+    const isAdmin = Boolean(this.currentUser && this.currentUser.role === "admin");
+    const allItems = [
+      // 日志洞察
+      { id: "nav-dashboard", group: "日志洞察", icon: "📊", title: "概览仪表盘", keywords: "dashboard home 首页 指标 节点", action: () => this.switchTab("dashboard") },
+      { id: "nav-archives", group: "日志洞察", icon: "📦", title: "日志归档与文件", keywords: "archives logs 归档 文件 上传 浏览", action: () => this.switchTab("archives") },
+      { id: "act-upload-archive", group: "日志洞察", icon: "⬆️", title: "上传系统日志压缩包", keywords: "upload 上传 压缩包 拖拽", action: () => { this.switchTab("archives"); if (typeof this.toggleArchiveUploadPanel === "function") this.toggleArchiveUploadPanel(true); } },
+      { id: "nav-diff", group: "日志洞察", icon: "⚖️", title: "基准差分对比", keywords: "diff baseline 对比 差异 正常 异常", action: () => this.switchTab("diff") },
+
+      // AI 协同
+      { id: "nav-squad-tasks", group: "AI 协同", icon: "🚀", title: "AI 任务中心", keywords: "tasks issues squad 任务 看板 收件箱", action: () => this.switchTab("squad-tasks") },
+      { id: "act-open-inbox", group: "AI 协同", icon: "📥", title: "打开 AI 任务收件箱", keywords: "inbox 阻塞 确认 待办 提及", action: () => { if (typeof this.openInboxFromTopBar === "function") this.openInboxFromTopBar(); else this.switchTab("squad-tasks"); } },
+      { id: "act-squad-team", group: "AI 协同", icon: "👥", title: "专家小队编排", keywords: "squad team 小队 角色", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("squads"); } },
+      { id: "act-autopilot", group: "AI 协同", icon: "⏱️", title: "定时巡检 (Autopilot)", keywords: "autopilot cron 巡检 调度", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("autopilots"); } },
+      { id: "act-mcp-connect", group: "AI 协同", icon: "🔌", title: "外部 MCP 接入中心", keywords: "mcp claude codex cursor token stdio", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("mcp"); } },
+
+      // AI 基础资产
+      { id: "act-ai-config", group: "AI 基础资产", icon: "🤖", title: "配置 AI 推理模型", keywords: "llm model ollama deepseek openai 模型", action: () => { if (typeof this.openAIConfigModal === "function") this.openAIConfigModal(); } },
+      { id: "act-tei-modal", group: "AI 基础资产", icon: "🧬", title: "TEI Embedding 向量模型部署", keywords: "embedding tei huggingface cpu 向量", action: () => { if (typeof this.openEmbeddingTEIModal === "function") this.openEmbeddingTEIModal(); } },
+      { id: "act-logkb-modal", group: "AI 基础资产", icon: "📚", title: "LogKB 向量知识库管理", keywords: "logkb knowledge 知识库 检索 召回", action: () => { if (typeof this.openLogKBModal === "function") this.openLogKBModal(); } },
+      { id: "nav-ai-center-knowledge", group: "AI 基础资产", icon: "🧠", title: "AI 模型与术语词典配置", keywords: "ai center glossary 词典 知识", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("ai-knowledge"); } },
+      { id: "nav-ai-center-agents", group: "AI 基础资产", icon: "⚙️", title: "Agent 与协作策略 (A2A)", keywords: "agent a2a skill 协作 权限", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("multi-agent-admin"); } },
+      { id: "nav-ai-center-runtimes", group: "AI 基础资产", icon: "🖥️", title: "执行环境与客户端节点", keywords: "runtime executor command codex claude 执行器", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("runtimes"); } },
+
+      // 规则引擎（按流水线顺序）
+      { id: "rule-extract", group: "规则引擎", icon: "📦", title: "定制解压脚本 (阶段①)", keywords: "extract 解压 脚本", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("extract-scripts"); } },
+      { id: "rule-services", group: "规则引擎", icon: "🏷️", title: "系统服务定义 (阶段①)", keywords: "service category 服务 分类", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("service-categories"); } },
+      { id: "rule-version", group: "规则引擎", icon: "🧩", title: "版本识别规则 (阶段①)", keywords: "version 版本 识别", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("version-rules"); } },
+      { id: "rule-preprocess", group: "规则引擎", icon: "⚙️", title: "日志清洗与预处理 (阶段②)", keywords: "preprocess clean 清洗 预处理", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("preprocess"); } },
+      { id: "rule-faults", group: "规则引擎", icon: "🎯", title: "故障匹配特征库 (阶段②)", keywords: "fault rule 故障 特征 规则", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("fault-rules"); } },
+      { id: "rule-noise", group: "规则引擎", icon: "🚫", title: "误报消噪白名单 (阶段②)", keywords: "noise whitelist 消噪 误报 白名单", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("noise-shield"); } },
+      { id: "rule-charts", group: "规则引擎", icon: "📈", title: "时序图表脚本库 (阶段③)", keywords: "chart script 图表 火焰图 时序", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("chart-scripts"); } },
+      { id: "rule-tools", group: "规则引擎", icon: "🛠️", title: "工具程序库 (阶段③)", keywords: "tools 工具 程序", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("tools"); } },
+
+      // 平台治理
+      { id: "nav-alarms", group: "平台治理", icon: "🚨", title: "实时告警中心", keywords: "alarms 告警 异常", adminOnly: true, action: () => this.switchTab("alarms") },
+      { id: "nav-nodes", group: "平台治理", icon: "🖥️", title: "集群节点与安装", keywords: "nodes cluster ssh 节点 集群 安装", adminOnly: true, action: () => this.switchTab("nodes") },
+      { id: "nav-users", group: "平台治理", icon: "👥", title: "用户与存储空间", keywords: "users quota rbac 用户 权限 配额", adminOnly: true, action: () => this.switchTab("users") },
+      { id: "nav-audit", group: "平台治理", icon: "📜", title: "运维审计中心", keywords: "audit 审计 日志 升级历史", adminOnly: true, action: () => this.switchTab("audit") },
+      { id: "act-upgrade", group: "平台治理", icon: "⬆️", title: "系统在线平滑升级", keywords: "upgrade 升级 版本", adminOnly: true, action: () => { if (typeof this.openUpgradeModal === "function") this.openUpgradeModal(); } },
+      { id: "act-about", group: "平台治理", icon: "ℹ️", title: "查看系统版本与构建信息", keywords: "about version 版本 构建", action: () => { if (typeof this.openAboutModal === "function") this.openAboutModal(); } },
+      { id: "act-password", group: "平台治理", icon: "🔑", title: "修改个人登录密码", keywords: "password 密码", action: () => { if (typeof this.openChangePasswordModal === "function") this.openChangePasswordModal(); } },
+    ];
+    return allItems.filter(item => !item.adminOnly || isAdmin);
+  },
+
+  openCommandPalette() {
+    const modal = document.getElementById("modal-command-palette");
+    if (!modal) return;
+    this._cmdPaletteIndex = 0;
+    modal.classList.add("active");
+    const input = document.getElementById("cmd-palette-input");
+    if (input) {
+      input.value = "";
+      if (typeof input.focus === "function") input.focus();
+    }
+    this.filterCommandPalette();
+  },
+
+  closeCommandPalette() {
+    const modal = document.getElementById("modal-command-palette");
+    if (modal) modal.classList.remove("active");
+  },
+
+  filterCommandPalette() {
+    const input = document.getElementById("cmd-palette-input");
+    const query = (input && input.value ? input.value : "").trim().toLowerCase();
+    const items = this.getCommandPaletteItems();
+    const filtered = !query
+      ? items
+      : items.filter(item => `${item.group} ${item.title} ${item.keywords || ""}`.toLowerCase().includes(query));
+    this._cmdPaletteFiltered = filtered;
+    this._cmdPaletteIndex = 0;
+    this.renderCommandPalette();
+  },
+
+  renderCommandPalette() {
+    const listEl = document.getElementById("cmd-palette-list");
+    if (!listEl) return;
+    const items = this._cmdPaletteFiltered || [];
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="cmd-palette-empty">未找到匹配的页面或命令，试试“AI”、“MCP”、“解压”或“差分”。</div>`;
+      return;
+    }
+    const activeIdx = Math.max(0, Math.min(this._cmdPaletteIndex || 0, items.length - 1));
+    this._cmdPaletteIndex = activeIdx;
+    let lastGroup = "";
+    const parts = [];
+    items.forEach((item, idx) => {
+      if (item.group !== lastGroup) {
+        lastGroup = item.group;
+        parts.push(`<div class="cmd-palette-group">${this.escape(item.group)}</div>`);
+      }
+      const cls = idx === activeIdx ? "cmd-palette-item active" : "cmd-palette-item";
+      parts.push(
+        `<button type="button" class="${cls}" role="option" aria-selected="${idx === activeIdx ? "true" : "false"}" data-cmd-idx="${idx}" onclick="app.executeCommandPaletteItem(${idx})">` +
+        `<span class="cmd-palette-item-icon">${item.icon}</span>` +
+        `<span class="cmd-palette-item-title">${this.escape(item.title)}</span>` +
+        `<span class="cmd-palette-item-hint">${idx === activeIdx ? "↵" : ""}</span>` +
+        `</button>`
+      );
+    });
+    listEl.innerHTML = parts.join("");
+    const activeEl = listEl.querySelector ? listEl.querySelector(".cmd-palette-item.active") : null;
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest" });
+    }
+  },
+
+  onCommandPaletteKeydown(e) {
+    const items = this._cmdPaletteFiltered || [];
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      if (items.length > 0) {
+        this._cmdPaletteIndex = ((this._cmdPaletteIndex || 0) + 1) % items.length;
+        this.renderCommandPalette();
+      }
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      if (items.length > 0) {
+        this._cmdPaletteIndex = ((this._cmdPaletteIndex || 0) - 1 + items.length) % items.length;
+        this.renderCommandPalette();
+      }
+    } else if (e.key === "Enter") {
+      e.preventDefault();
+      if (items.length > 0) {
+        this.executeCommandPaletteItem(this._cmdPaletteIndex || 0);
+      }
+    } else if (e.key === "Escape") {
+      e.preventDefault();
+      this.closeCommandPalette();
+    }
+  },
+
+  executeCommandPaletteItem(idx) {
+    const items = this._cmdPaletteFiltered || [];
+    const item = items[idx];
+    if (!item) return;
+    this.closeCommandPalette();
+    if (typeof item.action === "function") {
+      item.action();
     }
   },
 
@@ -1204,10 +1374,26 @@ const app = {
     // 快速上传按钮
     document.getElementById("btn-quick-upload").addEventListener("click", () => {
       this.switchTab("archives");
+      if (typeof this.toggleArchiveUploadPanel === "function") {
+        this.toggleArchiveUploadPanel(true);
+      }
       document.getElementById("file-input").click();
     });
 
-    // 拖拽上传
+    // 拖拽上传（拖入折叠的上传卡片顶条时自动展开）
+    const uploadCard = document.getElementById("archive-upload-card");
+    if (uploadCard) {
+      const autoExpandOnDrag = e => {
+        if (e.dataTransfer && (!e.dataTransfer.types || Array.from(e.dataTransfer.types).includes("Files"))) {
+          if (typeof this.toggleArchiveUploadPanel === "function") {
+            this.toggleArchiveUploadPanel(true, true);
+          }
+        }
+      };
+      uploadCard.addEventListener("dragenter", autoExpandOnDrag);
+      uploadCard.addEventListener("dragover", autoExpandOnDrag);
+    }
+
     const dropzone = document.getElementById("archive-dropzone");
     const fileInput = document.getElementById("file-input");
 
