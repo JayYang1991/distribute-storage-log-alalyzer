@@ -366,6 +366,7 @@ type DiagnosisJob struct {
 	AutopilotID                string                            `json:"autopilot_id,omitempty"`
 	AutopilotRunID             string                            `json:"autopilot_run_id,omitempty"`
 	TriggerSource              string                            `json:"trigger_source,omitempty"`
+	TriggerActor               string                            `json:"trigger_actor,omitempty"`
 }
 
 // SoloTurn records one conversational turn of a standalone single-expert task.

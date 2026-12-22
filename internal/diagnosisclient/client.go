@@ -118,6 +118,8 @@ type Client struct {
 	tasksMu     sync.RWMutex
 	activeTasks map[string]*ActiveTask
 	runCancels  map[string]context.CancelFunc
+	warmPoolMu  sync.Mutex
+	warmPool    *WarmSessionPool
 
 	clientID         string
 	relayEndpoints   []string
@@ -488,6 +490,7 @@ func (c *Client) prepare() error {
 	if c.WorkDir == "" {
 		c.WorkDir = "state"
 	}
+	c.ensureWarmPool()
 	if c.HTTP == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
 		tr.MaxIdleConns = 100
@@ -1281,8 +1284,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	var isTerminalComplete bool
 	// Guarantee workspace cleanup and host process termination on all exit branches
 	defer func() {
-		if session != nil && (isTerminalComplete || !session.RanOnce || session.Broken) {
-			_ = session.cleanup(context.Background())
+		if session != nil {
+			pool := c.ensureWarmPool()
+			if isTerminalComplete || !session.RanOnce || session.Broken {
+				pool.Invalidate(session.ExecutorID, session.warmScopeKey)
+				_ = session.cleanup(context.Background())
+			} else {
+				pool.Release(session.ExecutorID, session.warmScopeKey, session.ID, session.Fingerprint)
+			}
 		}
 		var activeCmd *exec.Cmd
 		if session != nil {

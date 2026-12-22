@@ -597,6 +597,89 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		diagnosisJSON(w, 201, map[string]interface{}{"ok": true, "stage": created})
 		return
 	}
+	if len(parts) == 3 && parts[2] == "invite-specialist" && r.Method == http.MethodPost {
+		if !s.canViewDiagnosis(u, job) {
+			http.Error(w, "无小队任务访问权限", http.StatusForbidden)
+			return
+		}
+		if job.Kind != "squad" || job.Squad == nil {
+			http.Error(w, "仅协同小队任务支持动态邀请专家", http.StatusBadRequest)
+			return
+		}
+		var body struct {
+			AgentID string `json:"agent_id"`
+			Reason  string `json:"reason"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		targetID := strings.TrimSpace(body.AgentID)
+		if targetID == "" {
+			http.Error(w, "agent_id 必填", http.StatusBadRequest)
+			return
+		}
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		var target model.DiagnosisAgent
+		found := false
+		for _, ag := range cfg.Agents {
+			if ag.ID == targetID {
+				target = ag
+				found = true
+				break
+			}
+		}
+		if !found {
+			http.Error(w, "目标专家 Agent 不存在", http.StatusNotFound)
+			return
+		}
+		if !diagnosis.CanUserUseAgent(u, target) {
+			http.Error(w, "无权邀请该专家 Agent", http.StatusForbidden)
+			return
+		}
+		var leader model.DiagnosisAgent
+		for _, ag := range job.Config.Agents {
+			if ag.ID == job.Squad.LeaderAgentID {
+				leader = ag
+				break
+			}
+		}
+		var targetBindings []model.DiagnosisBinding
+		for _, b := range cfg.Bindings {
+			if b.AgentID == targetID {
+				targetBindings = append(targetBindings, b)
+			}
+		}
+		var memberIDs []string
+		err = s.store.UpdateDiagnosis(parts[1], func(j *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, j) {
+				return errors.New("无小队任务访问权限")
+			}
+			if e := diagnosis.InviteSquadSpecialist(j, target, targetBindings, u.Username, true, leader, time.Now().UTC()); e != nil {
+				return e
+			}
+			if reason := strings.TrimSpace(body.Reason); reason != "" && len(j.Issues) > 0 {
+				diagnosis.Event(j, j.Issues[0].ID, "squad.specialist_invite_reason", fmt.Sprintf("邀请说明 (%s -> %s): %s", u.Username, targetID, reason))
+			}
+			memberIDs = append([]string(nil), j.Squad.MemberIDs...)
+			return nil
+		})
+		if err != nil {
+			if strings.Contains(err.Error(), "A2A 策略拒绝") {
+				http.Error(w, err.Error(), http.StatusForbidden)
+				return
+			}
+			diagnosisError(w, err)
+			return
+		}
+		s.notifyTaskAvailable()
+		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "agent_id": targetID, "member_ids": memberIDs})
+		return
+	}
 	if len(parts) == 5 && parts[2] == "stages" && parts[4] == "steer" && r.Method == http.MethodPost {
 		var body struct {
 			Guidance string `json:"guidance"`
@@ -732,6 +815,67 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 	case "list_squad_members":
 		task := diagnosis.MakeTask(j, *run)
 		return json.Marshal(task.Squad.Members)
+	case "invite_specialist":
+		callerIssue := diagnosis.Issue(j, run.IssueID)
+		if callerIssue == nil || callerIssue.Kind != "squad_leader" {
+			return nil, errors.New("仅小队队长可调用 invite_specialist")
+		}
+		targetID := strings.TrimSpace(req.ID)
+		if targetID == "" {
+			return nil, errors.New("id (目标专家 Agent ID) 必填")
+		}
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			return nil, err
+		}
+		var target model.DiagnosisAgent
+		found := false
+		for _, ag := range cfg.Agents {
+			if ag.ID == targetID {
+				target = ag
+				found = true
+				break
+			}
+		}
+		if !found {
+			return nil, errors.New("目标专家 Agent 不存在")
+		}
+		owner, err := s.store.GetUserByUsername(j.Owner)
+		if err != nil || owner == nil || !diagnosis.CanUserUseAgent(owner, target) {
+			return nil, errors.New("任务所有者无权使用目标专家 Agent")
+		}
+		var caller model.DiagnosisAgent
+		for _, ag := range j.Config.Agents {
+			if ag.ID == callerIssue.AgentID {
+				caller = ag
+				break
+			}
+		}
+		if caller.ID == "" {
+			caller = model.DiagnosisAgent{ID: callerIssue.AgentID}
+		}
+		var targetBindings []model.DiagnosisBinding
+		for _, b := range cfg.Bindings {
+			if b.AgentID == targetID {
+				targetBindings = append(targetBindings, b)
+			}
+		}
+		memberCount := 0
+		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+			if e := diagnosis.InviteSquadSpecialist(job, target, targetBindings, caller.ID, true, caller, time.Now().UTC()); e != nil {
+				return e
+			}
+			if reason := strings.TrimSpace(req.Summary); reason != "" && len(job.Issues) > 0 {
+				diagnosis.Event(job, job.Issues[0].ID, "squad.specialist_invite_reason", fmt.Sprintf("队长邀请说明 (%s -> %s): %s", caller.ID, targetID, reason))
+			}
+			memberCount = len(job.Squad.MemberIDs)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		s.notifyTaskAvailable()
+		return json.Marshal(map[string]interface{}{"ok": true, "agent_id": targetID, "member_count": memberCount})
 	case "read_squad_report_group":
 		group, err := diagnosis.ReadSquadReportGroup(j, diagnosis.Issue(j, run.IssueID), req.ID, req.Query)
 		if err != nil {

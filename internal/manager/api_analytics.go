@@ -43,17 +43,30 @@ type analyticsSummary struct {
 	CostBasis        string  `json:"cost_basis"`
 }
 
+type schedulingQueueItem struct {
+	JobID      string `json:"job_id"`
+	JobTitle   string `json:"job_title"`
+	IssueID    string `json:"issue_id"`
+	IssueTitle string `json:"issue_title"`
+	AgentID    string `json:"agent_id"`
+	AgentName  string `json:"agent_name"`
+	RuntimeID  string `json:"runtime_id,omitempty"`
+	WaitMs     int64  `json:"wait_ms"`
+	Reason     string `json:"reason"`
+}
+
 type schedulingAnalytics struct {
-	LiveQueueDepth      int            `json:"live_queue_depth"`
-	QueueDepthByAgent   map[string]int `json:"queue_depth_by_agent"`
-	QueueDepthByRuntime map[string]int `json:"queue_depth_by_runtime"`
-	QueueWaitAvgMs      int64          `json:"queue_wait_avg_ms"`
-	QueueWaitP50Ms      int64          `json:"queue_wait_p50_ms"`
-	QueueWaitP95Ms      int64          `json:"queue_wait_p95_ms"`
-	LeaseExpirations    int            `json:"lease_expirations"`
-	BarrierWaitAvgMs    int64          `json:"barrier_wait_avg_ms"`
-	BarrierWaitP95Ms    int64          `json:"barrier_wait_p95_ms"`
-	SessionResumedRuns  int            `json:"session_resumed_runs"`
+	LiveQueueDepth      int                   `json:"live_queue_depth"`
+	QueueDepthByAgent   map[string]int        `json:"queue_depth_by_agent"`
+	QueueDepthByRuntime map[string]int        `json:"queue_depth_by_runtime"`
+	QueueWaitAvgMs      int64                 `json:"queue_wait_avg_ms"`
+	QueueWaitP50Ms      int64                 `json:"queue_wait_p50_ms"`
+	QueueWaitP95Ms      int64                 `json:"queue_wait_p95_ms"`
+	LeaseExpirations    int                   `json:"lease_expirations"`
+	BarrierWaitAvgMs    int64                 `json:"barrier_wait_avg_ms"`
+	BarrierWaitP95Ms    int64                 `json:"barrier_wait_p95_ms"`
+	SessionResumedRuns  int                   `json:"session_resumed_runs"`
+	QueuedItems         []schedulingQueueItem `json:"queued_items,omitempty"`
 }
 
 func percentileMs(sorted []int64, p float64) int64 {
@@ -144,6 +157,40 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 		diagnosisError(w, err)
 		return
 	}
+	cfg, _ := s.store.GetDiagnosisConfig()
+	agentCapByID := make(map[string]int, len(cfg.Agents))
+	for _, ag := range cfg.Agents {
+		if ag.ID != "" {
+			agentCapByID[ag.ID] = ag.MaxConcurrentRuns
+		}
+	}
+	globalAgentRunning := make(map[string]int)
+	globalSquadActiveJobs := make(map[string]int)
+	globalAutopilotActive := 0
+	for i := range jobs {
+		j := &jobs[i]
+		if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
+			continue
+		}
+		if j.AutopilotID != "" {
+			globalAutopilotActive++
+		}
+		if j.Squad != nil && j.Squad.ID != "" {
+			globalSquadActiveJobs[j.Squad.ID]++
+		}
+		issAgent := make(map[string]string, len(j.Issues))
+		for _, iss := range j.Issues {
+			issAgent[iss.ID] = iss.AgentID
+		}
+		for _, run := range j.Runs {
+			if run.Status == "running" && run.LeaseUntil.After(now) {
+				if aid := issAgent[run.IssueID]; aid != "" {
+					globalAgentRunning[aid]++
+				}
+			}
+		}
+	}
+	maxAutopilotCap := cfg.GetMaxConcurrentAutopilotRuns()
 
 	summary := analyticsSummary{CostBasis: "estimated"}
 	sched := schedulingAnalytics{
@@ -286,6 +333,14 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 
 		// Compute live queue depth and squad wave barrier wait times.
 		issueParent := make(map[string]string, len(j.Issues))
+		activeMembersInJob := 0
+		if rootStatus == "in_progress" && j.Squad != nil && j.Squad.MaxConcurrentMembers > 0 {
+			for _, run := range j.Runs {
+				if run.Status == "running" && run.LeaseUntil.After(now) {
+					activeMembersInJob++
+				}
+			}
+		}
 		for _, iss := range j.Issues {
 			issueParent[iss.ID] = iss.ParentID
 			if rootStatus == "in_progress" && iss.Kind != "root" && iss.Status == "todo" {
@@ -296,6 +351,48 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 				if iss.LastRuntimeID != "" {
 					sched.QueueDepthByRuntime[iss.LastRuntimeID]++
 				}
+				qTime := iss.QueuedAt
+				if qTime.IsZero() {
+					qTime = j.CreatedAt
+				}
+				var waitMs int64
+				if !qTime.IsZero() && now.After(qTime) {
+					waitMs = now.Sub(qTime).Milliseconds()
+				}
+				agCap := agentCapByID[iss.AgentID]
+				if agCap <= 0 {
+					for _, ag := range j.Config.Agents {
+						if ag.ID == iss.AgentID && ag.MaxConcurrentRuns > 0 {
+							agCap = ag.MaxConcurrentRuns
+							break
+						}
+					}
+				}
+				reason := "waiting_claim"
+				if agCap > 0 && globalAgentRunning[iss.AgentID] >= agCap {
+					reason = "agent_cap"
+				} else if j.Squad != nil && j.Squad.MaxConcurrentJobs > 0 && globalSquadActiveJobs[j.Squad.ID] >= j.Squad.MaxConcurrentJobs {
+					reason = "squad_cap"
+				} else if j.Squad != nil && j.Squad.MaxConcurrentMembers > 0 && activeMembersInJob >= j.Squad.MaxConcurrentMembers {
+					reason = "squad_cap"
+				} else if j.AutopilotID != "" && globalAutopilotActive >= maxAutopilotCap {
+					reason = "autopilot_cap"
+				}
+				agLabel := agentNames[iss.AgentID]
+				if agLabel == "" {
+					agLabel = iss.AgentID
+				}
+				sched.QueuedItems = append(sched.QueuedItems, schedulingQueueItem{
+					JobID:      j.ID,
+					JobTitle:   j.Symptom,
+					IssueID:    iss.ID,
+					IssueTitle: iss.Title,
+					AgentID:    iss.AgentID,
+					AgentName:  agLabel,
+					RuntimeID:  iss.LastRuntimeID,
+					WaitMs:     waitMs,
+					Reason:     reason,
+				})
 			}
 		}
 		seenIssueSessions := make(map[string]string)
@@ -447,6 +544,17 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 		}
 	}
 
+	if len(sched.QueuedItems) > 0 {
+		sort.Slice(sched.QueuedItems, func(i, j int) bool {
+			if sched.QueuedItems[i].WaitMs != sched.QueuedItems[j].WaitMs {
+				return sched.QueuedItems[i].WaitMs > sched.QueuedItems[j].WaitMs
+			}
+			return sched.QueuedItems[i].IssueID < sched.QueuedItems[j].IssueID
+		})
+		if len(sched.QueuedItems) > 50 {
+			sched.QueuedItems = sched.QueuedItems[:50]
+		}
+	}
 	if len(queueWaits) > 0 {
 		sort.Slice(queueWaits, func(i, j int) bool { return queueWaits[i] < queueWaits[j] })
 		sched.QueueWaitAvgMs = queueWaitSum / int64(len(queueWaits))

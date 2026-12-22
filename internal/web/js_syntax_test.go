@@ -1114,3 +1114,17 @@ func TestJavaScript_SchedulingPolicyUI(t *testing.T) {
 	}
 	t.Logf("✔ 小队智能调度策略前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_QueueDrilldownAndHandoffFold 看护排队明细下钻面板与小队中间交接阶段折叠交互
+func TestJavaScript_QueueDrilldownAndHandoffFold(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_queue_drilldown_and_handoff_fold.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 排队明细下钻与阶段折叠前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 排队明细下钻与阶段折叠前端回归测试 100%% 通过:\n%s", string(output))
+}

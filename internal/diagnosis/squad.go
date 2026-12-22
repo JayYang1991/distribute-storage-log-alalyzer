@@ -297,6 +297,7 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "search_diagnostic_knowledge", Description: "检索平台已配置的故障规则、术语表、误报消噪白名单及组件映射的 LogKB 源码知识库。", Parameters: map[string]string{"query": "检索关键词或原始日志报错行", "component": "可选组件名过滤（队员默认限定为自身负责组件）", "limit": "可选返回条数，默认5"}},
 		{Name: "read_skill", Description: "按技能 ID 读取当前任务已授权共享技能的完整 SKILL.md 正文与附属文件列表（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID"}},
 		{Name: "read_skill_file", Description: "按技能 ID 与相对路径读取共享技能的附属参考文档或脚本内容（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID", "path": "必填附属文件相对路径，如 references/checklist.md"}},
+		{Name: "invite_specialist", Description: "仅队长可调用：在当前小队任务运行期间动态邀请一名平台已配置的专家智能体加入本小队并同步绑定其日志组件权限。", Parameters: map[string]string{"id": "目标专家 Agent ID", "summary": "邀请原因与期望协助事项（可选）"}},
 	}
 }
 
@@ -1911,4 +1912,90 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 	default:
 		return fmt.Errorf("当前阶段状态 %s 不支持纠偏", target.Status)
 	}
+}
+
+// InviteSquadSpecialist dynamically enrolls an authorized specialist agent into an active squad job.
+// When caller.ID is non-empty, caller must be the squad leader and satisfy target's A2A policy.
+func InviteSquadSpecialist(j *model.DiagnosisJob, target model.DiagnosisAgent, targetBindings []model.DiagnosisBinding, inviter string, callerIsLeader bool, caller model.DiagnosisAgent, now time.Time) error {
+	if j == nil || j.Kind != "squad" || j.Squad == nil {
+		return errors.New("仅协同小队任务支持动态邀请专家成员")
+	}
+	if len(j.Issues) == 0 {
+		return errors.New("小队任务状态异常：缺少根任务")
+	}
+	switch j.Issues[0].Status {
+	case "done", "failed", "cancelled":
+		return fmt.Errorf("任务已处于终态 (%s)，无法动态邀请新专家", j.Issues[0].Status)
+	}
+	targetID := strings.TrimSpace(target.ID)
+	if targetID == "" {
+		return errors.New("目标专家 Agent ID 不能为空")
+	}
+	if containsString(j.Squad.MemberIDs, targetID) {
+		return fmt.Errorf("专家 %s 已在当前小队成员列表中", targetID)
+	}
+	if len(j.Squad.MemberIDs) >= 32 {
+		return errors.New("小队成员数量已达上限 (32)")
+	}
+	if caller.ID != "" {
+		if !callerIsLeader {
+			return errors.New("仅小队队长可动态邀请新专家加入")
+		}
+		if allowed, reason := CanAgentInvokeAgent(caller, target, true); !allowed {
+			return fmt.Errorf("A2A 策略拒绝邀请专家 %s: %s", targetID, reason)
+		}
+	}
+	// Detach target agent snapshot before appending.
+	var targetCopy model.DiagnosisAgent
+	rawAgent, err := json.Marshal(target)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(rawAgent, &targetCopy); err != nil {
+		return err
+	}
+	j.Squad.MemberIDs = append(j.Squad.MemberIDs, targetID)
+	hasAgent := false
+	for _, a := range j.Config.Agents {
+		if a.ID == targetID {
+			hasAgent = true
+			break
+		}
+	}
+	if !hasAgent {
+		j.Config.Agents = append(j.Config.Agents, targetCopy)
+	}
+	if j.ArchiveID != "" && len(targetBindings) > 0 {
+		existingBinding := make(map[string]bool, len(j.Config.Bindings))
+		for _, b := range j.Config.Bindings {
+			existingBinding[b.AgentID+"\x00"+strings.ToLower(strings.TrimSpace(b.Component))] = true
+		}
+		for _, b := range targetBindings {
+			if b.AgentID != targetID {
+				continue
+			}
+			key := b.AgentID + "\x00" + strings.ToLower(strings.TrimSpace(b.Component))
+			if existingBinding[key] {
+				continue
+			}
+			bCopy := b
+			if !containsString(j.Squad.MemberIDs, bCopy.FallbackAgentID) {
+				bCopy.FallbackAgentID = ""
+			}
+			j.Config.Bindings = append(j.Config.Bindings, bCopy)
+			existingBinding[key] = true
+		}
+	}
+	actor := strings.TrimSpace(inviter)
+	if actor == "" {
+		actor = "system"
+	}
+	label := strings.TrimSpace(target.Name)
+	if label == "" {
+		label = targetID
+	}
+	msg := fmt.Sprintf("[%s] 动态邀请专家 %s (%s) 加入当前小队", actor, label, targetID)
+	Event(j, j.Issues[0].ID, "squad.specialist_invited", msg)
+	squadMessage(j, j.Issues[0].ID, j.Issues[0].ID, j.Issues[0].ID, "", actor, "comment", msg, now)
+	return nil
 }

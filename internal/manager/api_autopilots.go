@@ -654,9 +654,12 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 	}
 
 	// Validate visibility on target before dispatching.
+	execCfg := cfg
+	var filteredMembers []string
 	if ap.TargetKind == "squad" {
 		found := false
-		for _, sq := range cfg.Squads {
+		for i := range cfg.Squads {
+			sq := cfg.Squads[i]
 			if sq.ID == ap.SquadID {
 				found = true
 				if !diagnosis.CanUserUseSquad(owner, sq) {
@@ -666,6 +669,54 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 					_ = s.store.SaveAutopilotRun(run)
 					_ = s.updateAutopilotStatsOnTrigger(ap.ID, now, "failed", true)
 					return &run, nil, errors.New(run.Error)
+				}
+				agentByID := make(map[string]model.DiagnosisAgent, len(cfg.Agents))
+				for _, ag := range cfg.Agents {
+					agentByID[ag.ID] = ag
+				}
+				if leader, ok := agentByID[sq.LeaderAgentID]; ok && !diagnosis.CanUserUseAgent(owner, leader) {
+					run.Status = "failed"
+					run.Error = "巡检所有者无权使用小队队长 Agent"
+					run.CompletedAt = time.Now().UTC()
+					_ = s.store.SaveAutopilotRun(run)
+					_ = s.updateAutopilotStatsOnTrigger(ap.ID, now, "failed", true)
+					return &run, nil, errors.New(run.Error)
+				}
+				allowedMembers := make([]string, 0, len(sq.MemberIDs))
+				allowedSet := make(map[string]bool, len(sq.MemberIDs))
+				for _, mid := range sq.MemberIDs {
+					if mid == sq.LeaderAgentID {
+						allowedMembers = append(allowedMembers, mid)
+						allowedSet[mid] = true
+						continue
+					}
+					ag, ok := agentByID[mid]
+					if !ok || !diagnosis.CanUserUseAgent(owner, ag) {
+						filteredMembers = append(filteredMembers, mid)
+						continue
+					}
+					allowedMembers = append(allowedMembers, mid)
+					allowedSet[mid] = true
+				}
+				if len(filteredMembers) > 0 {
+					sqCopy := sq
+					sqCopy.MemberIDs = allowedMembers
+					squadsCopy := make([]model.AgentSquad, len(cfg.Squads))
+					copy(squadsCopy, cfg.Squads)
+					squadsCopy[i] = sqCopy
+					execCfg.Squads = squadsCopy
+					filteredBindings := make([]model.DiagnosisBinding, 0, len(cfg.Bindings))
+					for _, b := range cfg.Bindings {
+						if !allowedSet[b.AgentID] {
+							continue
+						}
+						bCopy := b
+						if bCopy.FallbackAgentID != "" && !allowedSet[bCopy.FallbackAgentID] {
+							bCopy.FallbackAgentID = ""
+						}
+						filteredBindings = append(filteredBindings, bCopy)
+					}
+					execCfg.Bindings = filteredBindings
 				}
 				break
 			}
@@ -722,9 +773,9 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 
 	var job *model.DiagnosisJob
 	if ap.TargetKind == "solo" {
-		job, err = diagnosis.NewSoloJob(owner.Username, title, desc, ap.AgentID, archiveID, cfg)
+		job, err = diagnosis.NewSoloJob(owner.Username, title, desc, ap.AgentID, archiveID, execCfg)
 	} else {
-		job, err = diagnosis.NewSquadJobWithOptions(owner.Username, title, desc, ap.SquadID, archiveID, cfg, diagnosis.SquadJobOptions{})
+		job, err = diagnosis.NewSquadJobWithOptions(owner.Username, title, desc, ap.SquadID, archiveID, execCfg, diagnosis.SquadJobOptions{})
 	}
 	if err != nil {
 		run.Status = "failed"
@@ -752,6 +803,10 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 	job.AutopilotID = ap.ID
 	job.AutopilotRunID = run.ID
 	job.TriggerSource = source
+	job.TriggerActor = actor
+	if len(filteredMembers) > 0 {
+		diagnosis.Event(job, job.Issues[0].ID, "autopilot.originator_filtered", fmt.Sprintf("基于发起者 %s 权限过滤了 %d 名无权访问的非队长成员: %s", owner.Username, len(filteredMembers), strings.Join(filteredMembers, ", ")))
+	}
 	diagnosis.Event(job, job.Issues[0].ID, "autopilot.triggered", fmt.Sprintf("自动化巡检 %s 触发 (%s)", ap.Name, source))
 
 	payloadBytes, _ := json.Marshal(map[string]interface{}{"autopilot_id": ap.ID, "run_id": run.ID, "source": source})

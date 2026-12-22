@@ -144,7 +144,7 @@ func TestSquadArchiveRealClientPrefetchBeforeAgent(t *testing.T) {
 	defer agent.Close()
 	endpoint := httptest.NewServer(http.HandlerFunc(s.handleDiagnosis))
 	defer endpoint.Close()
-	client := diagnosisclient.Client{ManagerURL: endpoint.URL, Token: "squad-runtime-token", WorkDir: root, MaxConcurrency: 1, Executors: []diagnosisclient.Executor{{ID: "fixture", Kind: "api", Model: model.AIConfig{Provider: "ollama", BaseURL: agent.URL, Model: "mock"}}}}
+	client := diagnosisclient.Client{ManagerURL: endpoint.URL, Token: "squad-runtime-token", WorkDir: root, MaxConcurrency: 1, Executors: []diagnosisclient.Executor{{ID: "fixture", Kind: "api", Model: model.AIConfig{Provider: "ollama", BaseURL: agent.URL, Model: "mock", ContextWindow: 32768}}}}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	done := make(chan error, 1)

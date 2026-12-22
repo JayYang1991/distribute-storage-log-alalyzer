@@ -91,6 +91,7 @@
     inboxPreferences: { include_stage_handoffs: false },
     analyticsData: null,
     analyticsChartMode: "jobs",
+    analyticsQueueDetailOpen: false,
 
     // ================= Visibility Progressive Disclosure =================
     onVisibilitySelectChange(prefix) {
@@ -823,6 +824,71 @@
     },
 
     // ================= Usage & Analytics =================
+    toggleAnalyticsQueueDetail() {
+      this.analyticsQueueDetailOpen = !this.analyticsQueueDetailOpen;
+      if (this.analyticsData) {
+        this.renderUsageAnalytics();
+      } else {
+        this.renderAnalyticsQueueDetail({});
+      }
+    },
+
+    renderAnalyticsQueueDetail(sc) {
+      const panel = el("ma-analytics-queue-detail");
+      if (!panel) return;
+      if (!this.analyticsQueueDetailOpen) {
+        panel.hidden = true;
+        return;
+      }
+      panel.hidden = false;
+      const items = Array.isArray(sc?.queued_items) ? sc.queued_items : [];
+      const reasonMeta = {
+        agent_cap: "Agent 并发上限",
+        squad_cap: "小队并发上限",
+        autopilot_cap: "巡检并发上限",
+        waiting_claim: "等待拉取"
+      };
+      if (items.length === 0) {
+        panel.innerHTML = `<div class="mc-queue-detail-header"><strong>实时排队明细</strong><span>当前无排队阶段</span></div>`;
+        return;
+      }
+      const rows = items.map(item => {
+        const reason = item.reason || "waiting_claim";
+        const label = reasonMeta[reason] || reason;
+        return `
+          <tr>
+            <td>${esc(item.job_title || item.job_id || "-")}</td>
+            <td>${esc(item.issue_title || item.issue_id || "-")}</td>
+            <td>${esc(item.agent_name || item.agent_id || "-")}</td>
+            <td>${esc(item.runtime_id || "任意可用端")}</td>
+            <td>${esc(formatDurationShort(item.wait_ms))}</td>
+            <td><span class="mc-queue-reason-badge mc-queue-reason-${esc(reason)}">${esc(label)}</span></td>
+          </tr>
+        `;
+      }).join("");
+      panel.innerHTML = `
+        <div class="mc-queue-detail-header">
+          <strong>🚦 实时排队明细 (${items.length} 项)</strong>
+          <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleAnalyticsQueueDetail()">收起</button>
+        </div>
+        <div style="overflow-x: auto;">
+          <table class="data-table" style="width: 100%; font-size: 12px;">
+            <thead>
+              <tr>
+                <th>任务</th>
+                <th>阶段</th>
+                <th>Agent</th>
+                <th>运行端</th>
+                <th>已等待</th>
+                <th>限流原因</th>
+              </tr>
+            </thead>
+            <tbody>${rows}</tbody>
+          </table>
+        </div>
+      `;
+    },
+
     setAnalyticsChartMode(mode) {
       this.analyticsChartMode = mode === "tokens" ? "tokens" : "jobs";
       const btnJobs = el("ma-analytics-chart-mode-jobs");
@@ -973,11 +1039,12 @@
         const depth = Number(sc.live_queue_depth) || 0;
         const leases = Number(sc.lease_expirations) || 0;
         const resumed = Number(sc.session_resumed_runs) || 0;
+        const isOpen = Boolean(this.analyticsQueueDetailOpen);
         schedGrid.innerHTML = `
-          <div class="mc-kpi accent-info">
+          <div class="mc-kpi accent-info mc-kpi-clickable" role="button" tabindex="0" aria-expanded="${isOpen ? "true" : "false"}" onclick="app.toggleAnalyticsQueueDetail()">
             <div class="mc-kpi-top"><span class="mc-kpi-label">实时排队深度</span><span>🚦</span></div>
             <div class="mc-kpi-val">${depth}</div>
-            <div class="mc-kpi-sub">活跃待领阶段数</div>
+            <div class="mc-kpi-sub">活跃待领阶段数 · 点击${isOpen ? "收起" : "下钻"}</div>
           </div>
           <div class="mc-kpi accent-primary">
             <div class="mc-kpi-top"><span class="mc-kpi-label">排队等待 P50 / P95</span><span>⏳</span></div>
@@ -1000,6 +1067,7 @@
             <div class="mc-kpi-sub">跨 Run 复用 CLI Session</div>
           </div>
         `;
+        this.renderAnalyticsQueueDetail(sc);
       }
 
       const splitEl = el("ma-analytics-trigger-split");

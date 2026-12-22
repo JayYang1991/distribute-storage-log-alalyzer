@@ -22,25 +22,26 @@ import (
 )
 
 type nativeSession struct {
-	JobID       string   `json:"job_id"`
-	IssueID     string   `json:"issue_id"`
-	RunID       string   `json:"run_id,omitempty"`
-	Revision    int      `json:"revision,omitempty"`
-	InstanceID  string   `json:"instance_id,omitempty"`
-	ExecutorID  string   `json:"executor_id"`
-	Kind        string   `json:"kind"`
-	ID          string   `json:"session_id"`
-	RanOnce     bool     `json:"ran_once,omitempty"`
-	Retired     []string `json:"retired,omitempty"`
-	Broken      bool     `json:"broken,omitempty"`
-	Fingerprint string   `json:"fingerprint,omitempty"`
-	Home        string   `json:"home"`
-	Project     string   `json:"project"`
-	dir         string
-	ws          *TaskWorkspace
-	activeCmd   *exec.Cmd
-	c           *Client
-	e           Executor
+	JobID        string   `json:"job_id"`
+	IssueID      string   `json:"issue_id"`
+	RunID        string   `json:"run_id,omitempty"`
+	Revision     int      `json:"revision,omitempty"`
+	InstanceID   string   `json:"instance_id,omitempty"`
+	ExecutorID   string   `json:"executor_id"`
+	Kind         string   `json:"kind"`
+	ID           string   `json:"session_id"`
+	RanOnce      bool     `json:"ran_once,omitempty"`
+	Retired      []string `json:"retired,omitempty"`
+	Broken       bool     `json:"broken,omitempty"`
+	Fingerprint  string   `json:"fingerprint,omitempty"`
+	Home         string   `json:"home"`
+	Project      string   `json:"project"`
+	dir          string
+	ws           *TaskWorkspace
+	activeCmd    *exec.Cmd
+	warmScopeKey string
+	c            *Client
+	e            Executor
 }
 
 var uuidSession = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -175,18 +176,19 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		return nil, err
 	}
 	s := &nativeSession{
-		JobID:      t.JobID,
-		IssueID:    t.Issue.ID,
-		RunID:      t.Run.ID,
-		Revision:   t.Issue.MemoryRevision,
-		InstanceID: ws.InstanceID,
-		ExecutorID: e.ID,
-		Kind:       e.Kind,
-		Project:    "diagnosis-" + key,
-		dir:        dir,
-		ws:         ws,
-		c:          c,
-		e:          e,
+		JobID:        t.JobID,
+		IssueID:      t.Issue.ID,
+		RunID:        t.Run.ID,
+		Revision:     t.Issue.MemoryRevision,
+		InstanceID:   ws.InstanceID,
+		ExecutorID:   e.ID,
+		Kind:         e.Kind,
+		Project:      "diagnosis-" + key,
+		dir:          dir,
+		ws:           ws,
+		warmScopeKey: taskWarmScopeKey(t),
+		c:            c,
+		e:            e,
 	}
 	if e.Kind == "claude" || e.Kind == "codex" {
 		s.Home, err = nativeHome(e.Kind)
@@ -219,6 +221,15 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		return nil, err
 	}
 	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
+	if !freshnessInvalidated && s.ID == "" && c.warmPool != nil {
+		if pooled, ok := c.warmPool.Acquire(e.ID, s.warmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) {
+			s.ID = pooled.SessionID
+			s.RanOnce = true
+			if pooled.Fingerprint != "" {
+				s.Fingerprint = pooled.Fingerprint
+			}
+		}
+	}
 	if t.SessionFingerprint != "" {
 		s.Fingerprint = t.SessionFingerprint
 	}
@@ -233,6 +244,9 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		s.RanOnce = true
 	}
 	if s.Broken {
+		if c.warmPool != nil {
+			c.warmPool.Invalidate(e.ID, s.warmScopeKey)
+		}
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
 		}
@@ -254,7 +268,7 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	if err = os.MkdirAll(filepath.Join(dir, "work"), 0700); err != nil {
 		return nil, err
 	}
-	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, RunID: t.Run.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, c: c, e: e}
+	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, RunID: t.Run.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, warmScopeKey: taskWarmScopeKey(t), c: c, e: e}
 	if e.Kind == "claude" || e.Kind == "codex" {
 		s.Home, err = nativeHome(e.Kind)
 		if err != nil {
@@ -285,6 +299,15 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		return nil, err
 	}
 	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
+	if !freshnessInvalidated && s.ID == "" && c.warmPool != nil {
+		if pooled, ok := c.warmPool.Acquire(e.ID, s.warmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) {
+			s.ID = pooled.SessionID
+			s.RanOnce = true
+			if pooled.Fingerprint != "" {
+				s.Fingerprint = pooled.Fingerprint
+			}
+		}
+	}
 	if t.SessionFingerprint != "" {
 		s.Fingerprint = t.SessionFingerprint
 	}
@@ -299,6 +322,9 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		s.RanOnce = true
 	}
 	if s.Broken {
+		if c.warmPool != nil {
+			c.warmPool.Invalidate(e.ID, s.warmScopeKey)
+		}
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
 		}
@@ -661,6 +687,7 @@ func (c *Client) reapSessions(ctx context.Context) {
 	cleaner.ProcessPendingCleanups(ctx)
 	_, _ = ReapOrphanedWorkspaces(c.WorkDir, c.activeInstanceIDs(), 24*time.Hour)
 	c.reapJobCaches(ctx)
+	c.ensureWarmPool().ReapIdle()
 
 	entries, err := os.ReadDir(c.sessionRoot())
 	if err != nil {

@@ -17,6 +17,7 @@
     squadContextDrawerOpen: false,
     squadContextDrawerTab: "acceptance",
     squadDagRibbonExpanded: false,
+    squadFoldIntermediateHandoffs: false,
     _squadTasksFingerprint: "",
     _squadSteerContext: null,
 
@@ -2309,6 +2310,13 @@
       }
     },
 
+    toggleSquadHandoffFold() {
+      this.squadFoldIntermediateHandoffs = !this.squadFoldIntermediateHandoffs;
+      if (this.squadTaskJob) {
+        this.renderSquadTask(this.squadTaskJob);
+      }
+    },
+
     renderSquadTask(job) {
       if (!job) return;
       this.squadTaskJob = job;
@@ -2392,7 +2400,40 @@
         return;
       }
       stages.hidden = false;
-      (job.issues || []).filter(issue => issue.kind !== "root").forEach(issue => {
+      const nonRootIssues = (job.issues || []).filter(issue => issue.kind !== "root");
+      const foldableSet = new Set();
+      for (let i = 1; i < nonRootIssues.length - 1; i++) {
+        if (nonRootIssues[i].status === "done") {
+          foldableSet.add(nonRootIssues[i].id);
+        }
+      }
+      const foldableCount = foldableSet.size;
+      const shouldFold = Boolean(this.squadFoldIntermediateHandoffs) && foldableCount >= 2;
+      if (foldableCount >= 2) {
+        const foldBar = document.createElement("div");
+        foldBar.className = "mc-handoff-fold-bar";
+        foldBar.append(text("span", shouldFold
+          ? `已折叠 ${foldableCount} 个中间已完成交接阶段（保留首尾与活跃/异常阶段）`
+          : `共 ${nonRootIssues.length} 个阶段，含 ${foldableCount} 个中间已完成阶段可折叠`));
+        const foldBtn = button(shouldFold
+          ? `展开全部 ${nonRootIssues.length} 个阶段`
+          : `折叠中间已完成阶段 (${foldableCount})`, () => this.toggleSquadHandoffFold());
+        foldBtn.className = "btn btn-secondary btn-xs";
+        foldBar.append(foldBtn);
+        stages.append(foldBar);
+      }
+      let insertedFoldPlaceholder = false;
+      nonRootIssues.forEach(issue => {
+        if (shouldFold && foldableSet.has(issue.id)) {
+          if (!insertedFoldPlaceholder) {
+            const foldedNote = document.createElement("div");
+            foldedNote.className = "mc-handoff-folded-summary";
+            foldedNote.textContent = `⋯ 已折叠 ${foldableCount} 个已完成的中间交接阶段`;
+            stages.append(foldedNote);
+            insertedFoldPlaceholder = true;
+          }
+          return;
+        }
         const card = document.createElement("details"); card.className = "card card-body";
         const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";
         card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}${injectedTag}`));
