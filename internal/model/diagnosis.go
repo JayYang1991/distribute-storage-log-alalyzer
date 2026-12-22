@@ -29,6 +29,7 @@ type DiagnosisConfig struct {
 	MaxEvidencePerJob          int                    `json:"max_evidence_per_job,omitempty"`
 	MaxPrefetchSingleFileMB    int                    `json:"max_prefetch_single_file_mb,omitempty"`
 	MaxPrefetchTotalMB         int                    `json:"max_prefetch_total_mb,omitempty"`
+	MaxConcurrentAutopilotRuns int                    `json:"max_concurrent_autopilot_runs,omitempty"`
 }
 
 // ReActEnginePolicy controls the agent's iterative reasoning, tool execution, and self-healing loop.
@@ -237,6 +238,16 @@ func (c DiagnosisConfig) GetMaxPrefetchTotalMB() int {
 		return 500
 	}
 	return c.MaxPrefetchTotalMB
+}
+
+func (c DiagnosisConfig) GetMaxConcurrentAutopilotRuns() int {
+	if c.MaxConcurrentAutopilotRuns <= 0 {
+		return 4
+	}
+	if c.MaxConcurrentAutopilotRuns > 32 {
+		return 32
+	}
+	return c.MaxConcurrentAutopilotRuns
 }
 
 // AgentMCPServer defines a managed MCP server injected into an agent's task workspace.

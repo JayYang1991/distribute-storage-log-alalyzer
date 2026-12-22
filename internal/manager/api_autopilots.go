@@ -769,6 +769,7 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 	run.Status = "running"
 	_ = s.store.SaveAutopilotRun(run)
 	_ = s.updateAutopilotStatsOnTrigger(ap.ID, now, "running", false)
+	s.notifyTaskAvailable()
 	return &run, created, nil
 }
 

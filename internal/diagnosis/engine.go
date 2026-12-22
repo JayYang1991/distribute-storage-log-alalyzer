@@ -116,6 +116,9 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.GetMaxPrefetchSingleFileMB() > cfg.GetMaxPrefetchTotalMB() {
 		return errors.New("max_prefetch_single_file_mb cannot exceed max_prefetch_total_mb")
 	}
+	if cfg.MaxConcurrentAutopilotRuns < 0 || cfg.MaxConcurrentAutopilotRuns > 32 {
+		return errors.New("max_concurrent_autopilot_runs must be 0 (default 4) or 1..32")
+	}
 	components := map[string]bool{}
 	for _, b := range cfg.Bindings {
 		if b.FallbackAgentID != "" && (!agents[b.FallbackAgentID] || b.FallbackAgentID == b.AgentID) {

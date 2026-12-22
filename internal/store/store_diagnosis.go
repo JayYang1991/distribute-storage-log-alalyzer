@@ -16,7 +16,67 @@ import (
 var ErrDiagnosisNotFound = errors.New("diagnosis not found")
 var ErrDiagnosisConflict = errors.New("diagnosis state conflict")
 var diagnosisBucket = []byte("diagnosis_jobs_v1")
+var diagnosisActiveIndexBucket = []byte("diagnosis_active_idx_v1")
 var diagnosisSettingsBucket = []byte("diagnosis_settings_v1")
+
+type activeDiagnosisIndexEntry struct {
+	ID          string    `json:"id"`
+	Owner       string    `json:"owner,omitempty"`
+	Kind        string    `json:"kind,omitempty"`
+	Priority    int       `json:"priority"`
+	Status      string    `json:"status"`
+	AutopilotID string    `json:"autopilot_id,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+	UpdatedAt   time.Time `json:"updated_at"`
+}
+
+func isDiagnosisSchedulable(job *model.DiagnosisJob) bool {
+	if job == nil || len(job.Issues) == 0 {
+		return false
+	}
+	st := job.Issues[0].Status
+	if st == "in_progress" || st == "todo" {
+		return true
+	}
+	for _, r := range job.Runs {
+		if r.Status == "running" {
+			return true
+		}
+	}
+	return false
+}
+
+func syncActiveDiagnosisIndex(tx *bolt.Tx, job *model.DiagnosisJob) error {
+	if tx == nil || job == nil || job.ID == "" {
+		return nil
+	}
+	idx, err := tx.CreateBucketIfNotExists(diagnosisActiveIndexBucket)
+	if err != nil {
+		return err
+	}
+	if !isDiagnosisSchedulable(job) {
+		return idx.Delete([]byte(job.ID))
+	}
+	status := ""
+	if len(job.Issues) > 0 {
+		status = job.Issues[0].Status
+	}
+	entry := activeDiagnosisIndexEntry{
+		ID:          job.ID,
+		Owner:       job.Owner,
+		Kind:        job.Kind,
+		Priority:    job.Priority,
+		Status:      status,
+		AutopilotID: job.AutopilotID,
+		CreatedAt:   job.CreatedAt,
+		UpdatedAt:   job.UpdatedAt,
+	}
+	data, err := json.Marshal(entry)
+	if err != nil {
+		return err
+	}
+	return idx.Put([]byte(job.ID), data)
+}
 
 // CreateDiagnosisOnce atomically indexes a caller-owned idempotency key. A
 // matching retry returns the original job; changing its payload is a conflict.
@@ -111,7 +171,10 @@ func putDiagnosis(b *bolt.Bucket, job *model.DiagnosisJob) error {
 	if len(data) > 16<<20 {
 		return fmt.Errorf("diagnosis exceeds 16 MiB limit")
 	}
-	return b.Put([]byte(job.ID), data)
+	if err := b.Put([]byte(job.ID), data); err != nil {
+		return err
+	}
+	return syncActiveDiagnosisIndex(b.Tx(), job)
 }
 
 func (s *Store) GetDiagnosis(id string) (*model.DiagnosisJob, error) {
@@ -142,6 +205,86 @@ func (s *Store) UpdateDiagnosis(id string, fn func(*model.DiagnosisJob) error) e
 		}
 		return putDiagnosis(b, &job)
 	})
+}
+
+// ListActiveDiagnoses returns only schedulable jobs (in_progress, todo, or holding
+// a running run) using diagnosis_active_idx_v1 so terminal jobs are skipped during
+// scheduling polls. Upgraded databases are lazily backfilled on first access.
+func (s *Store) ListActiveDiagnoses() ([]model.DiagnosisJob, error) {
+	needBackfill := false
+	_ = s.view(func(tx *bolt.Tx) error {
+		if tx.Bucket(diagnosisBucket) != nil && tx.Bucket(diagnosisActiveIndexBucket) == nil {
+			needBackfill = true
+		}
+		return nil
+	})
+	if needBackfill {
+		if err := s.update(func(tx *bolt.Tx) error {
+			if tx.Bucket(diagnosisActiveIndexBucket) != nil {
+				return nil
+			}
+			idx, err := tx.CreateBucketIfNotExists(diagnosisActiveIndexBucket)
+			if err != nil {
+				return err
+			}
+			b := tx.Bucket(diagnosisBucket)
+			if b == nil {
+				return nil
+			}
+			return b.ForEach(func(_, v []byte) error {
+				var job model.DiagnosisJob
+				if err := json.Unmarshal(v, &job); err != nil {
+					return err
+				}
+				if !isDiagnosisSchedulable(&job) {
+					return nil
+				}
+				status := ""
+				if len(job.Issues) > 0 {
+					status = job.Issues[0].Status
+				}
+				data, err := json.Marshal(activeDiagnosisIndexEntry{
+					ID:          job.ID,
+					Owner:       job.Owner,
+					Kind:        job.Kind,
+					Priority:    job.Priority,
+					Status:      status,
+					AutopilotID: job.AutopilotID,
+					CreatedAt:   job.CreatedAt,
+					UpdatedAt:   job.UpdatedAt,
+				})
+				if err != nil {
+					return err
+				}
+				return idx.Put([]byte(job.ID), data)
+			})
+		}); err != nil {
+			return nil, err
+		}
+	}
+
+	jobs := []model.DiagnosisJob{}
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisBucket)
+		idx := tx.Bucket(diagnosisActiveIndexBucket)
+		if b == nil || idx == nil {
+			return nil
+		}
+		return idx.ForEach(func(k, _ []byte) error {
+			raw := b.Get(k)
+			if raw == nil {
+				return nil
+			}
+			var job model.DiagnosisJob
+			if err := json.Unmarshal(raw, &job); err != nil {
+				return err
+			}
+			jobs = append(jobs, job)
+			return nil
+		})
+	})
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.Before(jobs[j].CreatedAt) })
+	return jobs, err
 }
 
 func (s *Store) ListDiagnoses() ([]model.DiagnosisJob, error) {
@@ -185,6 +328,9 @@ func (s *Store) DeleteDiagnosis(id string) error {
 		}
 		if err := b.Delete([]byte(id)); err != nil {
 			return err
+		}
+		if idx := tx.Bucket(diagnosisActiveIndexBucket); idx != nil {
+			_ = idx.Delete([]byte(id))
 		}
 		index := tx.Bucket([]byte("diagnosis_idempotency_v1"))
 		if index != nil {

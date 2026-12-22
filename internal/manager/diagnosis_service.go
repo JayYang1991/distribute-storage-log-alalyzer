@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -68,11 +67,11 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			return nil, errors.New("runtime approval revoked")
 		}
 	}
-	jobs, err := s.store.ListDiagnoses()
+	jobs, err := s.store.ListActiveDiagnoses()
 	if err != nil {
 		return nil, err
 	}
-	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Priority > jobs[j].Priority })
+	jobs = OrderJobsFairly(jobs, s.fairServeCursor)
 	now := time.Now().UTC()
 	globalAgentUsage := diagnosis.CountActiveAgentRuns(jobs, now)
 	for idx := range jobs {
@@ -130,6 +129,21 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	}
 	// Recompute ledger after reaping expired leases and maintaining queues.
 	globalAgentUsage = diagnosis.CountActiveAgentRuns(jobs, now)
+	activeAutopilotRuns := 0
+	for _, j := range jobs {
+		if j.AutopilotID == "" {
+			continue
+		}
+		for _, r := range j.Runs {
+			if r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) {
+				activeAutopilotRuns++
+			}
+		}
+	}
+	globalAutopilotCap := 0
+	if cfg, cErr := s.store.GetDiagnosisConfig(); cErr == nil {
+		globalAutopilotCap = cfg.GetMaxConcurrentAutopilotRuns()
+	}
 	var callingRT *model.DiagnosisRuntime
 	for _, rt := range runtimes {
 		if rt.ID == runtime {
@@ -159,6 +173,15 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	}
 	for idx := range jobs {
 		j := &jobs[idx]
+		if j.AutopilotID != "" {
+			apCap := globalAutopilotCap
+			if apCap <= 0 || j.Config.MaxConcurrentAutopilotRuns > 0 {
+				apCap = j.Config.GetMaxConcurrentAutopilotRuns()
+			}
+			if activeAutopilotRuns >= apCap {
+				continue
+			}
+		}
 		if j.Config.InferenceBudget != nil && callingRT != nil {
 			var supported []string
 			for _, cap := range callingRT.Agents {
@@ -239,6 +262,14 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		if claimedAgentID != "" {
 			globalAgentUsage[claimedAgentID]++
 		}
+		if j.AutopilotID != "" {
+			activeAutopilotRuns++
+		}
+		if s.fairServeCursor == nil {
+			s.fairServeCursor = make(map[string]uint64)
+		}
+		s.fairServeSeq++
+		s.fairServeCursor[FairQueueKey(*j)] = s.fairServeSeq
 		return task, nil
 	}
 	return nil, nil
@@ -253,11 +284,7 @@ func (s *Server) startDiagnosisScheduler(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-		}
+		notifyCh := s.waitTaskNotify()
 		for _, runtime := range []string{"builtin/0", "builtin/1", "builtin/2", "builtin/3"} {
 			task, err := s.claimDiagnosis(runtime)
 			if err != nil {
@@ -268,6 +295,12 @@ func (s *Server) startDiagnosisScheduler(ctx context.Context) {
 				t := *task
 				go s.executeDiagnosis(ctx, t)
 			}
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-notifyCh:
+		case <-ticker.C:
 		}
 	}
 }
@@ -474,6 +507,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			if updatedJob, e := s.store.GetDiagnosis(task.JobID); e == nil {
 				s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, diagnosis.Issue(updatedJob, task.Issue.ID))
 			}
+			s.notifyTaskAvailable()
 			break
 		}
 		if compErr == nil || correction == 2 {
@@ -571,6 +605,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if updatedJob, e := s.store.GetDiagnosis(task.JobID); e == nil {
 			s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, diagnosis.Issue(updatedJob, task.Issue.ID))
 		}
+		s.notifyTaskAvailable()
 	}
 }
 

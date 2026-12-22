@@ -311,6 +311,8 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			status := 201
 			if reused {
 				status = 200
+			} else {
+				s.notifyTaskAvailable()
 			}
 			diagnosisJSON(w, status, created)
 		default:
@@ -358,6 +360,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			return
 		}
 		updated, _ := s.store.GetDiagnosis(parts[1])
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "turn": createdTurn, "job": updated})
 		return
 	}
@@ -431,6 +434,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -452,6 +456,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -479,6 +484,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 201, escalated)
 		return
 	}
@@ -535,6 +541,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 201, map[string]interface{}{"ok": true, "stage": created})
 		return
 	}
@@ -557,6 +564,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -571,6 +579,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}

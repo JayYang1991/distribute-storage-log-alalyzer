@@ -55,14 +55,14 @@ func CountActiveAgentRuns(jobs []model.DiagnosisJob, now time.Time) map[string]i
 	return counts
 }
 
-// IsAgentGloballyBusy reports whether an agent has reached its global concurrency cap
-// across all jobs based on the supplied active run ledger.
+// IsAgentGloballyBusy reports whether an agent with an explicit MaxConcurrentRuns cap
+// has reached its cross-job concurrency limit in the supplied active run ledger.
+// Agents without an explicit MaxConcurrentRuns remain bounded by runtime slot capacity.
 func IsAgentGloballyBusy(a model.DiagnosisAgent, activeByAgent map[string]int) bool {
-	if activeByAgent == nil || a.ID == "" {
+	if activeByAgent == nil || a.ID == "" || a.MaxConcurrentRuns <= 0 {
 		return false
 	}
-	limit := EffectiveAgentConcurrencyLimit(a)
-	return limit > 0 && activeByAgent[a.ID] >= limit
+	return activeByAgent[a.ID] >= a.MaxConcurrentRuns
 }
 
 func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now time.Time) bool {

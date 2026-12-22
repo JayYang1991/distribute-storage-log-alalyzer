@@ -49,7 +49,9 @@ type Server struct {
 	serverCtx            context.Context
 	serverCancel         context.CancelFunc
 	diagnosisMu          sync.Mutex
-	runtimeDiagnosisNext map[string]bool // guarded by diagnosisMu
+	runtimeDiagnosisNext map[string]bool   // guarded by diagnosisMu
+	fairServeSeq         uint64            // guarded by diagnosisMu
+	fairServeCursor      map[string]uint64 // guarded by diagnosisMu
 	modelProxyMu         sync.Mutex
 	modelProxyRequests   map[string]*modelProxyRequest
 	taskNotifyMu         sync.Mutex

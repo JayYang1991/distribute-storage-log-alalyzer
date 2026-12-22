@@ -369,6 +369,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				status = 200
 			} else {
 				logDiagnosisProblems(job.ID, job.Problems)
+				s.notifyTaskAvailable()
 			}
 			diagnosisJSON(w, status, job)
 		default:
@@ -484,6 +485,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		if updated, e := s.store.GetDiagnosis(j.ID); e == nil && updated.Kind == "squad" {
 			s.notifyMentionsInDiscussion(updated, u.Username, req.IssueID, req.Content)
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -512,6 +514,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		diagnosisJSON(w, 200, map[string]bool{"ok": true})
 		return
 	}
@@ -1690,8 +1693,8 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		waitMs := 0
 		if v := r.Header.Get("X-Wait-MS"); v != "" {
 			if parsed, err := strconv.Atoi(v); err == nil && parsed > 0 {
-				if parsed > 3000 {
-					parsed = 3000
+				if parsed > 15000 {
+					parsed = 15000
 				}
 				waitMs = parsed
 			}
@@ -1999,6 +2002,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, compIssue)
 		}
+		s.notifyTaskAvailable()
 	}
 	terminal := false
 	if updatedJob, e := s.store.GetDiagnosis(body.JobID); e == nil && len(updatedJob.Issues) > 0 {
