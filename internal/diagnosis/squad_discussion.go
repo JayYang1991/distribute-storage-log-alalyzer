@@ -139,6 +139,13 @@ func spawnMentionInquiry(j *model.DiagnosisJob, author, sourceIssueID, content s
 		InjectedBy: author,
 	}
 	j.Issues = append(j.Issues, inquiry)
+	// Wire mention_inquiry into any waiting leader review barrier so the leader does not close early.
+	for idx := range j.Issues {
+		s := &j.Issues[idx]
+		if s.Kind == "squad_leader" && s.Status == "todo" && s.Phase == "waiting_members" && !containsString(s.Dependencies, inquiry.ID) {
+			s.Dependencies = append(s.Dependencies, inquiry.ID)
+		}
+	}
 	Event(j, inquiry.ID, "squad.mention_dispatched", fmt.Sprintf("%s 通过 @%s 触发定向核查", author, target.ID))
 	return &j.Issues[len(j.Issues)-1]
 }

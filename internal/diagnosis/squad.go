@@ -50,6 +50,12 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 				return fmt.Errorf("小队 %s 的时钟偏差容忍度必须在 0..300 秒之间", s.ID)
 			}
 		}
+		if s.MaxConcurrentMembers < 0 || s.MaxConcurrentMembers > 32 {
+			return fmt.Errorf("小队 %s max_concurrent_members 必须在 0..32 之间", s.ID)
+		}
+		if s.MaxConcurrentJobs < 0 || s.MaxConcurrentJobs > 32 {
+			return fmt.Errorf("小队 %s max_concurrent_jobs 必须在 0..32 之间", s.ID)
+		}
 		if _, err := NormalizeVisibility(s.Visibility); err != nil {
 			return fmt.Errorf("小队 %s: %w", s.ID, err)
 		}
@@ -359,6 +365,14 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 				CreatedAt: time.Now(),
 			}
 			t.HumanGuidance = append([]model.DiagnosisHumanGuidance{directiveGuidance}, t.HumanGuidance...)
+		}
+		if i.Phase == "incremental_review" || (j.Squad != nil && j.Squad.SchedulingPolicy != nil && (j.Squad.SchedulingPolicy.EnableIncrementalReview || j.Squad.SchedulingPolicy.EnableEarlyStop)) {
+			schedGuidance := model.DiagnosisHumanGuidance{
+				Author:    "System Scheduling Guidance",
+				Content:   "【增量复核与早停调度指南】当前小队已启用低延迟协同策略。你在复核已交付成员结果时可灵活使用：\n- workflow_action=\"wait\"：仍有关键在跑成员时，继续等待其余阶段完成；\n- cancel_issue_ids: [\"issue-...\"]：在本次决策中主动取消已无必要的冗余在跑成员阶段；\n- workflow_action=\"complete\"：若全部已固化验收标准均已满足，可直接结案并自动早停取消剩余在跑阶段。",
+				CreatedAt: time.Now(),
+			}
+			t.HumanGuidance = append([]model.DiagnosisHumanGuidance{schedGuidance}, t.HumanGuidance...)
 		}
 	}
 	var squadAcceptance *model.SquadAcceptance

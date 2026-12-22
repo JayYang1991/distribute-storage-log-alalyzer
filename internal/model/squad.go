@@ -46,19 +46,21 @@ type SquadPlanTemplate struct {
 
 // AgentSquad is administrator-owned routing configuration, not an access grant.
 type AgentSquad struct {
-	ID               string                 `json:"id"`
-	Name             string                 `json:"name"`
-	Description      string                 `json:"description,omitempty"`
-	Instructions     string                 `json:"instructions,omitempty"`
-	MemberIDs        []string               `json:"member_ids"`
-	LeaderAgentID    string                 `json:"leader_agent_id"`
-	SkillIDs         []string               `json:"skill_ids,omitempty"`
-	WorkflowType     string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
-	DiagnosticCfg    *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
-	SchedulingPolicy *SquadSchedulingPolicy `json:"scheduling_policy,omitempty"`
-	Visibility       string                 `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
-	AllowedUsers     []string               `json:"allowed_users,omitempty"`
-	Owner            string                 `json:"owner,omitempty"`
+	ID                   string                 `json:"id"`
+	Name                 string                 `json:"name"`
+	Description          string                 `json:"description,omitempty"`
+	Instructions         string                 `json:"instructions,omitempty"`
+	MemberIDs            []string               `json:"member_ids"`
+	LeaderAgentID        string                 `json:"leader_agent_id"`
+	SkillIDs             []string               `json:"skill_ids,omitempty"`
+	WorkflowType         string                 `json:"workflow_type,omitempty"` // "generic" (default) | "diagnostic"
+	DiagnosticCfg        *SquadDiagnosticConfig `json:"diagnostic_config,omitempty"`
+	SchedulingPolicy     *SquadSchedulingPolicy `json:"scheduling_policy,omitempty"`
+	MaxConcurrentMembers int                    `json:"max_concurrent_members,omitempty"`
+	MaxConcurrentJobs    int                    `json:"max_concurrent_jobs,omitempty"`
+	Visibility           string                 `json:"visibility,omitempty"` // "", "workspace", "private", "restricted"
+	AllowedUsers         []string               `json:"allowed_users,omitempty"`
+	Owner                string                 `json:"owner,omitempty"`
 }
 
 func (s *AgentSquad) EffectiveWorkflowType() string {

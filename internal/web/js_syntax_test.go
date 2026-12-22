@@ -1100,3 +1100,17 @@ func TestJavaScript_SchedulingAnalyticsUI(t *testing.T) {
 	}
 	t.Logf("✔ 调度可观测性前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SchedulingPolicyUI 看护小队智能调度策略开关、并发护栏与全局巡检配额表单读写
+func TestJavaScript_SchedulingPolicyUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_scheduling_policy_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 小队智能调度策略前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 小队智能调度策略前端回归测试 100%% 通过:\n%s", string(output))
+}

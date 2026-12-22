@@ -699,6 +699,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 			diagnosisError(w, err)
 			return
 		}
+		s.notifyTaskAvailable()
 		cfg, err = s.store.GetDiagnosisConfig()
 		if err != nil {
 			diagnosisError(w, err)
@@ -825,6 +826,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 					diagnosisError(w, err)
 					return
 				}
+				s.notifyTaskAvailable()
 				rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
 				rt = sanitizeRuntimeForAdmin(rt)
 				s.decorateClientVersions([]model.DiagnosisRuntime{rt})

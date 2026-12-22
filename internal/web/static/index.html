@@ -1393,6 +1393,11 @@
                             <input id="ma-queue-timeout" class="form-control" type="number" min="30" max="3600" value="600" onchange="app.markMultiAgentConfigDirty()" title="每级排队等待 Agent 可用环境的时限（默认 600 秒）">
                             <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">任务就绪后等待可用 Agent 执行环境的最大等待时间</span>
                           </label>
+                          <label class="ma-field" style="margin: 0;" title="全局自动巡检（Autopilot）同时运行的最大任务数，防止定期巡检占满全部执行器槽位。默认 4，范围 1..32。">
+                            <span>巡检全局并发配额<span class="field-help-tip" title="全局 Autopilot 同时运行的最大任务数（默认 4，范围 1..32）。">ℹ️</span></span>
+                            <input id="ma-max-concurrent-autopilot-runs" class="form-control" type="number" min="1" max="32" value="4" onchange="app.markMultiAgentConfigDirty()" title="Autopilot 最大并发运行数">
+                            <span style="font-size: 11px; color: var(--text-muted); margin-top: 2px; display: block;">保护手动排障任务不被定时巡检挤占（默认 4）</span>
+                          </label>
                           <label class="ma-field" style="margin: 0;" title="单次 Agent 运行（Run）的最大执行租约与硬性死线。默认 7200 秒（2小时），适用于大容量日志深度推演；超时强制终止。">
                             <span>单次 Agent 执行超时（秒）<span class="field-help-tip" title="单次 Agent 运行（Run）的最大执行租约与硬性死线。默认 7200 秒（2小时），适用于大容量日志深度推演；超时强制终止。">ℹ️</span></span>
                             <input id="ma-agent-timeout" class="form-control" type="number" min="7200" max="86400" value="7200" onchange="app.markMultiAgentConfigDirty()" title="单次 Agent 执行租约与超时死线（默认 7200 秒）">
@@ -8494,6 +8499,35 @@
           <select id="ma-squad-skills" multiple size="3" style="display: none;"></select>
           <span class="ma-hint">绑定到小队的技能将对小队所有成员按执行器兼容性自动下发。</span>
         </label>
+        <div class="mc-visibility-card" style="margin-bottom: 12px;">
+          <div style="font-size: 12.5px; font-weight: 600; color: var(--text-main);">⚡ 智能调度策略与并发护栏</div>
+          <div class="ma-checkbox-grid" style="grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));">
+            <label class="ma-checkbox-card" style="margin: 0;">
+              <input id="ma-squad-enable-incremental-review" type="checkbox">
+              <span><strong>增量复核</strong><small style="display:block;color:var(--text-muted);font-size:11px;">关键成员交付/阻塞即唤醒队长</small></span>
+            </label>
+            <label class="ma-checkbox-card" style="margin: 0;">
+              <input id="ma-squad-enable-early-stop" type="checkbox">
+              <span><strong>验收早停</strong><small style="display:block;color:var(--text-muted);font-size:11px;">标准满足后自动取消剩余阶段</small></span>
+            </label>
+            <label class="ma-checkbox-card" style="margin: 0;">
+              <input id="ma-squad-enable-fast-path-solo" type="checkbox">
+              <span><strong>单组件快速通道</strong><small style="display:block;color:var(--text-muted);font-size:11px;">明确单组件任务直降 Solo 执行</small></span>
+            </label>
+            <label class="ma-checkbox-card" style="margin: 0;">
+              <input id="ma-squad-enable-template-reuse" type="checkbox">
+              <span><strong>验收模板复用</strong><small style="display:block;color:var(--text-muted);font-size:11px;">同类任务跳过首轮规划回合</small></span>
+            </label>
+          </div>
+          <div class="mc-form-grid-2" style="margin-top: 8px;">
+            <label class="ma-field" style="margin: 0;">单任务最大并行成员数（0 = 不限）
+              <input id="ma-squad-max-concurrent-members" class="form-control" type="number" min="0" max="32" value="0" placeholder="0 = 不限">
+            </label>
+            <label class="ma-field" style="margin: 0;">小队最大并行任务数（0 = 不限）
+              <input id="ma-squad-max-concurrent-jobs" class="form-control" type="number" min="0" max="32" value="0" placeholder="0 = 不限">
+            </label>
+          </div>
+        </div>
         <div class="mc-visibility-card">
           <div style="font-size: 12.5px; font-weight: 600; color: var(--text-main);">🔒 访问可见性与权限隔离</div>
           <div class="mc-form-grid-2">

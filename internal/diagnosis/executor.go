@@ -2,6 +2,8 @@ package diagnosis
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -54,6 +56,8 @@ type Task struct {
 	SoloHistory             []SoloHistoryEntry                 `json:"solo_history,omitempty"`
 	NativeSessionActive     bool                               `json:"-"`
 	ResumeSessionID         string                             `json:"resume_session_id,omitempty"`
+	ResumeRuntimeID         string                             `json:"resume_runtime_id,omitempty"`
+	SessionFingerprint      string                             `json:"session_fingerprint,omitempty"`
 	Squad                   *SquadContext                      `json:"squad,omitempty"`
 	Skills                  []model.DiagnosisSkill             `json:"skills,omitempty"`
 	JobID                   string                             `json:"job_id"`
@@ -94,15 +98,42 @@ type IssueReport struct {
 	Error      string                  `json:"error,omitempty"`
 }
 
+// ComputeSessionFingerprint produces a deterministic hash over an agent's instructions,
+// resolved skills, and managed MCP server definitions so local CLI sessions invalidate
+// automatically when configuration drifts.
+func ComputeSessionFingerprint(agent model.DiagnosisAgent, skills []model.DiagnosisSkill) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(strings.TrimSpace(agent.Instructions)))
+	_, _ = h.Write([]byte{0})
+	if len(skills) > 0 {
+		items := make([]string, 0, len(skills))
+		for _, sk := range skills {
+			items = append(items, sk.ID+"="+sk.ContentSHA256+":"+sk.Content)
+		}
+		sort.Strings(items)
+		for _, item := range items {
+			_, _ = h.Write([]byte(item))
+			_, _ = h.Write([]byte{0})
+		}
+	}
+	if len(agent.MCPServers) > 0 {
+		if raw, err := json.Marshal(agent.MCPServers); err == nil {
+			_, _ = h.Write(raw)
+		}
+	}
+	return hex.EncodeToString(h.Sum(nil))[:24]
+}
+
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, ResumeSessionID: i.LastSessionID, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, ResumeSessionID: i.LastSessionID, ResumeRuntimeID: i.LastRuntimeID, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
 	t.InferenceBudgetPolicy = j.Config.InferenceBudget
 	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
 	reactPol := j.Config.EffectiveReActPolicy(&t.Agent)
 	t.ReActPolicy = &reactPol
 	t.Skills = ResolveTaskSkills(j, i, t.Agent)
+	t.SessionFingerprint = ComputeSessionFingerprint(t.Agent, t.Skills)
 	if j.IsSolo() {
 		return MakeSoloTask(j, r, t)
 	}

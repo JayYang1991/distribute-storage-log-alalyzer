@@ -22,24 +22,25 @@ import (
 )
 
 type nativeSession struct {
-	JobID      string   `json:"job_id"`
-	IssueID    string   `json:"issue_id"`
-	RunID      string   `json:"run_id,omitempty"`
-	Revision   int      `json:"revision,omitempty"`
-	InstanceID string   `json:"instance_id,omitempty"`
-	ExecutorID string   `json:"executor_id"`
-	Kind       string   `json:"kind"`
-	ID         string   `json:"session_id"`
-	RanOnce    bool     `json:"ran_once,omitempty"`
-	Retired    []string `json:"retired,omitempty"`
-	Broken     bool     `json:"broken,omitempty"`
-	Home       string   `json:"home"`
-	Project    string   `json:"project"`
-	dir        string
-	ws         *TaskWorkspace
-	activeCmd  *exec.Cmd
-	c          *Client
-	e          Executor
+	JobID       string   `json:"job_id"`
+	IssueID     string   `json:"issue_id"`
+	RunID       string   `json:"run_id,omitempty"`
+	Revision    int      `json:"revision,omitempty"`
+	InstanceID  string   `json:"instance_id,omitempty"`
+	ExecutorID  string   `json:"executor_id"`
+	Kind        string   `json:"kind"`
+	ID          string   `json:"session_id"`
+	RanOnce     bool     `json:"ran_once,omitempty"`
+	Retired     []string `json:"retired,omitempty"`
+	Broken      bool     `json:"broken,omitempty"`
+	Fingerprint string   `json:"fingerprint,omitempty"`
+	Home        string   `json:"home"`
+	Project     string   `json:"project"`
+	dir         string
+	ws          *TaskWorkspace
+	activeCmd   *exec.Cmd
+	c           *Client
+	e           Executor
 }
 
 var uuidSession = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
@@ -200,6 +201,7 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 			return nil, fmt.Errorf("invalid local task session state")
 		}
 		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		s.Fingerprint = saved.Fingerprint
 		s.RunID = t.Run.ID
 		s.Revision = t.Issue.MemoryRevision
 		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
@@ -207,15 +209,26 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 				return nil, fmt.Errorf("invalid native session ID")
 			}
 		}
+		if t.SessionFingerprint != "" && saved.Fingerprint != "" && saved.Fingerprint != t.SessionFingerprint {
+			if s.ID != "" {
+				s.Retired = append(s.Retired, s.ID)
+			}
+			s.ID, s.RanOnce, s.Broken = "", false, false
+		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	}
+	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
+	if t.SessionFingerprint != "" {
+		s.Fingerprint = t.SessionFingerprint
 	}
 	eff := resolveCommandExecutor(e)
 	isCaptureMode := e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
 	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
-	if s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+	sameHostResume := t.ResumeRuntimeID == "" || (c.clientID != "" && t.ResumeRuntimeID == c.clientID)
+	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
 		s.ID = t.ResumeSessionID
 		s.RanOnce = true
 	}
@@ -255,21 +268,33 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 			return nil, fmt.Errorf("invalid local issue session state")
 		}
 		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		s.Fingerprint = saved.Fingerprint
 		s.RunID = t.Run.ID
 		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
 			if id != "" && !validSessionID(s.Kind, id) {
 				return nil, fmt.Errorf("invalid native session ID")
 			}
 		}
+		if t.SessionFingerprint != "" && saved.Fingerprint != "" && saved.Fingerprint != t.SessionFingerprint {
+			if s.ID != "" {
+				s.Retired = append(s.Retired, s.ID)
+			}
+			s.ID, s.RanOnce, s.Broken = "", false, false
+		}
 	} else if !os.IsNotExist(err) {
 		return nil, err
+	}
+	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
+	if t.SessionFingerprint != "" {
+		s.Fingerprint = t.SessionFingerprint
 	}
 	eff := resolveCommandExecutor(e)
 	isCaptureMode := e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
 	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
-	if s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+	sameHostResume := t.ResumeRuntimeID == "" || (c.clientID != "" && t.ResumeRuntimeID == c.clientID)
+	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
 		s.ID = t.ResumeSessionID
 		s.RanOnce = true
 	}

@@ -5787,6 +5787,8 @@
       }
       const queueEl = el("ma-queue-timeout");
       if (queueEl && queueEl.value) cfg.queue_timeout_sec = Number(queueEl.value);
+      const apQuotaEl = el("ma-max-concurrent-autopilot-runs");
+      if (apQuotaEl && apQuotaEl.value) cfg.max_concurrent_autopilot_runs = Number(apQuotaEl.value);
       if (el("ma-budget-calls")) cfg.inference_budget = {
         max_calls: Number(el("ma-budget-calls").value || 512),
         max_input_tokens: Number(el("ma-budget-input").value || 16000000),
@@ -5985,6 +5987,7 @@
       el("ma-sre-agent").value = cfg.sre_agent_id || "";
       el("ma-general-agent").value = cfg.general_agent_id || "";
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
+      if (el("ma-max-concurrent-autopilot-runs")) el("ma-max-concurrent-autopilot-runs").value = cfg.max_concurrent_autopilot_runs || 4;
       const budget = cfg.inference_budget || {};
       if (el("ma-budget-calls")) {
         el("ma-budget-calls").value = budget.max_calls || 512;

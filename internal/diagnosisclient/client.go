@@ -318,13 +318,17 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 			req.Header.Set("X-Client-ID", c.clientID)
 		}
 		if op == "claim" {
-			req.Header.Set("X-Wait-MS", "3000")
+			req.Header.Set("X-Wait-MS", "15000")
 		}
 		req.Header.Set("Content-Type", "application/json")
 		client := c.httpClient()
 		if op == "materializations" || op == "tool" {
 			copyClient := *client
 			copyClient.Timeout = 0
+			client = &copyClient
+		} else if op == "claim" && client.Timeout > 0 && client.Timeout < 30*time.Second {
+			copyClient := *client
+			copyClient.Timeout = 30 * time.Second
 			client = &copyClient
 		}
 		resp, err := client.Do(req)

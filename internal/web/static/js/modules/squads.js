@@ -1376,6 +1376,13 @@
       if (el("ma-squad-description")) el("ma-squad-description").value = squad?.description || "";
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
+      const schedPol = squad?.scheduling_policy || {};
+      if (el("ma-squad-enable-incremental-review")) el("ma-squad-enable-incremental-review").checked = Boolean(schedPol.enable_incremental_review);
+      if (el("ma-squad-enable-early-stop")) el("ma-squad-enable-early-stop").checked = Boolean(schedPol.enable_early_stop);
+      if (el("ma-squad-enable-fast-path-solo")) el("ma-squad-enable-fast-path-solo").checked = Boolean(schedPol.enable_fast_path_solo);
+      if (el("ma-squad-enable-template-reuse")) el("ma-squad-enable-template-reuse").checked = Boolean(schedPol.enable_template_reuse);
+      if (el("ma-squad-max-concurrent-members")) el("ma-squad-max-concurrent-members").value = Number(squad?.max_concurrent_members || 0);
+      if (el("ma-squad-max-concurrent-jobs")) el("ma-squad-max-concurrent-jobs").value = Number(squad?.max_concurrent_jobs || 0);
       if (el("ma-squad-visibility")) el("ma-squad-visibility").value = squad?.visibility || "workspace";
       if (el("ma-squad-allowed-users")) el("ma-squad-allowed-users").value = Array.isArray(squad?.allowed_users) ? squad.allowed_users.join(", ") : "";
       if (typeof this.onVisibilitySelectChange === "function") this.onVisibilitySelectChange("ma-squad");
@@ -1546,7 +1553,15 @@
       const squadVisibility = el("ma-squad-visibility")?.value || "workspace";
       const squadAllowedRaw = el("ma-squad-allowed-users")?.value || "";
       const squadAllowedUsers = squadAllowedRaw.split(",").map(s => s.trim()).filter(Boolean);
-      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader, skill_ids: squadSkillIDs, visibility: squadVisibility, allowed_users: squadVisibility === "restricted" ? squadAllowedUsers : [] };
+      const schedulingPolicy = {
+        enable_incremental_review: Boolean(el("ma-squad-enable-incremental-review")?.checked),
+        enable_early_stop: Boolean(el("ma-squad-enable-early-stop")?.checked),
+        enable_fast_path_solo: Boolean(el("ma-squad-enable-fast-path-solo")?.checked),
+        enable_template_reuse: Boolean(el("ma-squad-enable-template-reuse")?.checked)
+      };
+      const maxConcurrentMembers = Math.max(0, Math.min(32, parseInt(el("ma-squad-max-concurrent-members")?.value || "0", 10) || 0));
+      const maxConcurrentJobs = Math.max(0, Math.min(32, parseInt(el("ma-squad-max-concurrent-jobs")?.value || "0", 10) || 0));
+      const squad = { id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`, name, description: el("ma-squad-description").value.trim(), workflow_type: workflowType, instructions: el("ma-squad-instructions").value, member_ids: ids, leader_agent_id: leader, skill_ids: squadSkillIDs, scheduling_policy: schedulingPolicy, max_concurrent_members: maxConcurrentMembers, max_concurrent_jobs: maxConcurrentJobs, visibility: squadVisibility, allowed_users: squadVisibility === "restricted" ? squadAllowedUsers : [] };
       cfg.squads ||= []; const index = cfg.squads.findIndex(item => item.id === squad.id);
       if (index >= 0) cfg.squads[index] = squad; else cfg.squads.push(squad);
       this.squadEditingID = squad.id;
