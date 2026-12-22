@@ -1026,6 +1026,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		currentRevision := revision
 		payload = map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": currentRevision, "memory": memory, "phase": phase}
+		if sessionID != "" {
+			payload["session_id"] = sessionID
+			payload["executor_kind"] = execKind
+		}
 		if len(logChunk) > 0 && logChunk[0] != "" {
 			payload["log_chunk"] = logChunk[0]
 		}
@@ -1795,7 +1799,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Ok       bool `json:"ok"`
 			Terminal bool `json:"terminal"`
 		}
-		err = c.call(ctx, "complete", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}, &completeResp)
+		completePayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}
+		if sessionID != "" {
+			completePayload["session_id"] = sessionID
+			completePayload["executor_kind"] = execKind
+		}
+		err = c.call(ctx, "complete", completePayload, &completeResp)
 		mu.Unlock()
 		if err == nil {
 			isTerminalComplete = completeResp.Terminal
@@ -1925,7 +1934,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Ok       bool `json:"ok"`
 			Terminal bool `json:"terminal"`
 		}
-		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}, &failResp)
+		failPayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}
+		if sessionID != "" {
+			failPayload["session_id"] = sessionID
+			failPayload["executor_kind"] = execKind
+		}
+		_ = c.call(failCtx, "fail", failPayload, &failResp)
 		if failResp.Terminal {
 			c.checkAndPurgeJobCache(t.JobID)
 		}

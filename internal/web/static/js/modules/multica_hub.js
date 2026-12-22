@@ -967,6 +967,41 @@
         `;
       }
 
+      const schedGrid = el("ma-analytics-scheduling-grid");
+      if (schedGrid) {
+        const sc = data.scheduling || {};
+        const depth = Number(sc.live_queue_depth) || 0;
+        const leases = Number(sc.lease_expirations) || 0;
+        const resumed = Number(sc.session_resumed_runs) || 0;
+        schedGrid.innerHTML = `
+          <div class="mc-kpi accent-info">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">实时排队深度</span><span>🚦</span></div>
+            <div class="mc-kpi-val">${depth}</div>
+            <div class="mc-kpi-sub">活跃待领阶段数</div>
+          </div>
+          <div class="mc-kpi accent-primary">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">排队等待 P50 / P95</span><span>⏳</span></div>
+            <div class="mc-kpi-val" style="font-size: 18px;">${formatDurationShort(sc.queue_wait_p50_ms)}</div>
+            <div class="mc-kpi-sub">P95: ${formatDurationShort(sc.queue_wait_p95_ms)} · 均 ${formatDurationShort(sc.queue_wait_avg_ms)}</div>
+          </div>
+          <div class="mc-kpi ${leases > 0 ? "accent-warning" : "accent-success"}">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">租约过期回收</span><span>♻️</span></div>
+            <div class="mc-kpi-val">${leases}</div>
+            <div class="mc-kpi-sub">超时重排 Run 次数</div>
+          </div>
+          <div class="mc-kpi accent-warning">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">屏障空等均耗 / P95</span><span>🧱</span></div>
+            <div class="mc-kpi-val" style="font-size: 18px;">${formatDurationShort(sc.barrier_wait_avg_ms)}</div>
+            <div class="mc-kpi-sub">P95: ${formatDurationShort(sc.barrier_wait_p95_ms)}</div>
+          </div>
+          <div class="mc-kpi accent-success">
+            <div class="mc-kpi-top"><span class="mc-kpi-label">会话续接命中</span><span>🔁</span></div>
+            <div class="mc-kpi-val">${resumed}</div>
+            <div class="mc-kpi-sub">跨 Run 复用 CLI Session</div>
+          </div>
+        `;
+      }
+
       const splitEl = el("ma-analytics-trigger-split");
       if (splitEl) {
         const manualPct = totalJobs > 0 ? Math.round((manualJobs / totalJobs) * 100) : 0;

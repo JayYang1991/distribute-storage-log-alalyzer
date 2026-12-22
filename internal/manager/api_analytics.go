@@ -43,6 +43,33 @@ type analyticsSummary struct {
 	CostBasis        string  `json:"cost_basis"`
 }
 
+type schedulingAnalytics struct {
+	LiveQueueDepth      int            `json:"live_queue_depth"`
+	QueueDepthByAgent   map[string]int `json:"queue_depth_by_agent"`
+	QueueDepthByRuntime map[string]int `json:"queue_depth_by_runtime"`
+	QueueWaitAvgMs      int64          `json:"queue_wait_avg_ms"`
+	QueueWaitP50Ms      int64          `json:"queue_wait_p50_ms"`
+	QueueWaitP95Ms      int64          `json:"queue_wait_p95_ms"`
+	LeaseExpirations    int            `json:"lease_expirations"`
+	BarrierWaitAvgMs    int64          `json:"barrier_wait_avg_ms"`
+	BarrierWaitP95Ms    int64          `json:"barrier_wait_p95_ms"`
+	SessionResumedRuns  int            `json:"session_resumed_runs"`
+}
+
+func percentileMs(sorted []int64, p float64) int64 {
+	if len(sorted) == 0 {
+		return 0
+	}
+	idx := int(math.Ceil(p*float64(len(sorted)))) - 1
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(sorted) {
+		idx = len(sorted) - 1
+	}
+	return sorted[idx]
+}
+
 type analyticsBucket struct {
 	Key              string  `json:"key"`
 	Label            string  `json:"label"`
@@ -119,6 +146,14 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 	}
 
 	summary := analyticsSummary{CostBasis: "estimated"}
+	sched := schedulingAnalytics{
+		QueueDepthByAgent:   make(map[string]int),
+		QueueDepthByRuntime: make(map[string]int),
+	}
+	var queueWaits []int64
+	var queueWaitSum int64
+	var barrierWaits []int64
+	var barrierWaitSum int64
 	dailyMap := make(map[string]*analyticsDailyPoint)
 	agentMap := make(map[string]*analyticsBucket)
 	squadMap := make(map[string]*analyticsBucket)
@@ -249,10 +284,54 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 		var jobPrompt, jobCompletion, jobTotal int64
 		var jobRuns, jobFailedRuns int
 
+		// Compute live queue depth and squad wave barrier wait times.
+		issueParent := make(map[string]string, len(j.Issues))
+		for _, iss := range j.Issues {
+			issueParent[iss.ID] = iss.ParentID
+			if rootStatus == "in_progress" && iss.Kind != "root" && iss.Status == "todo" {
+				sched.LiveQueueDepth++
+				if iss.AgentID != "" {
+					sched.QueueDepthByAgent[iss.AgentID]++
+				}
+				if iss.LastRuntimeID != "" {
+					sched.QueueDepthByRuntime[iss.LastRuntimeID]++
+				}
+			}
+		}
+		seenIssueSessions := make(map[string]string)
+		waveMin := make(map[string]time.Time)
+		waveMax := make(map[string]time.Time)
+		waveCount := make(map[string]int)
+
 		for _, run := range j.Runs {
 			agID := issueAgent[run.IssueID]
 			if agentFilter != "" && agID != agentFilter {
 				continue
+			}
+			if run.QueueWaitMs > 0 {
+				queueWaits = append(queueWaits, run.QueueWaitMs)
+				queueWaitSum += run.QueueWaitMs
+			}
+			if run.Status == "timed_out" {
+				sched.LeaseExpirations++
+			}
+			if run.ExecutorSessionID != "" {
+				if prev, ok := seenIssueSessions[run.IssueID]; ok && prev == run.ExecutorSessionID {
+					sched.SessionResumedRuns++
+				} else {
+					seenIssueSessions[run.IssueID] = run.ExecutorSessionID
+				}
+			}
+			if j.Kind == "squad" && !run.CompletedAt.IsZero() && (run.Status == "succeeded" || run.Status == "failed") {
+				if pid := issueParent[run.IssueID]; pid != "" {
+					waveCount[pid]++
+					if cur, ok := waveMin[pid]; !ok || run.CompletedAt.Before(cur) {
+						waveMin[pid] = run.CompletedAt
+					}
+					if cur, ok := waveMax[pid]; !ok || run.CompletedAt.After(cur) {
+						waveMax[pid] = run.CompletedAt
+					}
+				}
 			}
 			pt := int64(run.Usage.PromptTokens)
 			ct := int64(run.Usage.CompletionTokens)
@@ -357,6 +436,27 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 		daily.EstimatedCostUSD = estimateTokenCostUSD(
 			daily.promptTokens, daily.completionTokens,
 		)
+		for pid, cnt := range waveCount {
+			if cnt >= 2 {
+				waitMs := waveMax[pid].Sub(waveMin[pid]).Milliseconds()
+				if waitMs > 0 {
+					barrierWaits = append(barrierWaits, waitMs)
+					barrierWaitSum += waitMs
+				}
+			}
+		}
+	}
+
+	if len(queueWaits) > 0 {
+		sort.Slice(queueWaits, func(i, j int) bool { return queueWaits[i] < queueWaits[j] })
+		sched.QueueWaitAvgMs = queueWaitSum / int64(len(queueWaits))
+		sched.QueueWaitP50Ms = percentileMs(queueWaits, 0.50)
+		sched.QueueWaitP95Ms = percentileMs(queueWaits, 0.95)
+	}
+	if len(barrierWaits) > 0 {
+		sort.Slice(barrierWaits, func(i, j int) bool { return barrierWaits[i] < barrierWaits[j] })
+		sched.BarrierWaitAvgMs = barrierWaitSum / int64(len(barrierWaits))
+		sched.BarrierWaitP95Ms = percentileMs(barrierWaits, 0.95)
 	}
 
 	terminalCount := summary.DoneJobs + summary.FailedJobs
@@ -464,6 +564,7 @@ func (s *Server) handleAnalytics(w http.ResponseWriter, r *http.Request, u *mode
 		"generated_at": now,
 		"pricing_note": "估算成本基于默认单价（输入 $3.0/1M，输出 $15.0/1M tokens），仅供参考",
 		"summary":      summary,
+		"scheduling":   sched,
 		"daily_series": dailySeries,
 		"by_agent":     byAgent,
 		"by_squad":     bySquad,

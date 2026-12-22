@@ -484,9 +484,13 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 						continue
 					}
 				}
-				// 场景 2：如果上一次 Run 正常结束挂起 (如 waiting_verification 或 continuation_queued)，执行【原节点软亲和】
-				// 前 10 秒优先保留给上次成功执行的客户端，复用本地已下载的日志缓存；超时后才放开给同组其他节点
-				if lastRun.Status == "succeeded" && lastRun.RuntimeID != runtime {
+				// 场景 2：如果上一次 Run 正常结束挂起或已记录 CLI 会话，执行【原节点软亲和】
+				// 前 10 秒优先保留给上次执行/持有会话的客户端，复用本地日志缓存与原生会话；超时后才放开给同组其他节点
+				preferredRT := lastRun.RuntimeID
+				if issue.LastSessionID != "" && issue.LastRuntimeID != "" {
+					preferredRT = issue.LastRuntimeID
+				}
+				if (lastRun.Status == "succeeded" || issue.LastSessionID != "") && preferredRT != "" && preferredRT != runtime {
 					if !issue.QueuedAt.IsZero() && now.Sub(issue.QueuedAt) < 10*time.Second {
 						continue
 					}
@@ -494,6 +498,10 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 			}
 		}
 
+		var queueWaitMs int64
+		if !issue.QueuedAt.IsZero() && now.After(issue.QueuedAt) {
+			queueWaitMs = now.Sub(issue.QueuedAt).Milliseconds()
+		}
 		issue.Status, issue.Phase = "in_progress", "analyzing"
 		if !issue.Unverified {
 			issue.Error = ""
@@ -504,7 +512,7 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 		}
 		issue.Attempts++
 		agentTimeout := j.Config.GetAgentTimeout()
-		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout)}
+		r := model.DiagnosisRun{ID: ID("run-"), IssueID: issue.ID, RuntimeID: runtime, Status: "running", StartedAt: now, LeaseUntil: now.Add(3 * time.Minute), Deadline: now.Add(agentTimeout), QueueWaitMs: queueWaitMs}
 		r.SourceReportHashes = sourceReportSnapshot(j, issue)
 		r.MessageSequence = len(j.Messages)
 		j.Runs = append(j.Runs, r)
@@ -524,6 +532,36 @@ func ClaimWithConcurrency(j *model.DiagnosisJob, runtime string, now time.Time, 
 // Claim maintains backward compatibility for single-slot environments and legacy tests.
 func Claim(j *model.DiagnosisJob, runtime string, now time.Time, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	return ClaimWithConcurrency(j, runtime, now, 1, capabilities...)
+}
+
+// RecordRunSession persists the native CLI executor session ID on both the run and its
+// parent issue so future retries or follow-ups on the same runtime can resume seamlessly.
+func RecordRunSession(j *model.DiagnosisJob, runID, runtime, sessionID, executorKind string) {
+	if j == nil {
+		return
+	}
+	sessionID = strings.TrimSpace(sessionID)
+	executorKind = strings.TrimSpace(executorKind)
+	if sessionID == "" || len(sessionID) > 128 {
+		return
+	}
+	if len(executorKind) > 64 {
+		executorKind = executorKind[:64]
+	}
+	for i := range j.Runs {
+		r := &j.Runs[i]
+		if r.ID == runID && r.RuntimeID == runtime {
+			r.ExecutorSessionID = sessionID
+			if executorKind != "" {
+				r.ExecutorKind = executorKind
+			}
+			if iss := Issue(j, r.IssueID); iss != nil {
+				iss.LastSessionID = sessionID
+				iss.LastRuntimeID = runtime
+			}
+			return
+		}
+	}
 }
 
 func ActiveRun(j *model.DiagnosisJob, runID, runtime string, now time.Time) (*model.DiagnosisRun, error) {

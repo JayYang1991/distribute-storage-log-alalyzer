@@ -471,7 +471,8 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		}
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
 			if job.Kind == "squad" {
-				return diagnosis.PostSquadDiscussion(job, u.Username, req.IssueID, req.Content, time.Now())
+				_, e := diagnosis.PostSquadDiscussionWithMentions(job, u.Username, req.IssueID, req.Content, time.Now())
+				return e
 			}
 			if job.Issues[0].Status != "in_progress" {
 				return errors.New("任务不在运行中，无法注入指导建议")
@@ -1763,6 +1764,8 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		Inference    *model.InferenceReservation `json:"inference,omitempty"`
 		BudgetAction string                      `json:"budget_action,omitempty"`
 		ModelID      string                      `json:"model_id,omitempty"`
+		SessionID    string                      `json:"session_id,omitempty"`
+		ExecutorKind string                      `json:"executor_kind,omitempty"`
 		OperationKey string                      `json:"operation_key,omitempty"`
 		Result       model.DiagnosisFinding      `json:"result"`
 		Usage        model.DiagnosisUsage        `json:"usage"`
@@ -1893,8 +1896,14 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		}
 		switch parts[0] {
 		case "heartbeat":
+			if body.SessionID != "" {
+				diagnosis.RecordRunSession(j, body.RunID, rt.ID, body.SessionID, body.ExecutorKind)
+			}
 			return diagnosis.Checkpoint(j, body.RunID, rt.ID, body.Memory, body.Phase, body.LogChunk, body.Revision, time.Now())
 		case "complete":
+			if body.SessionID != "" {
+				diagnosis.RecordRunSession(j, body.RunID, rt.ID, body.SessionID, body.ExecutorKind)
+			}
 			if j.Kind != "squad" && !j.IsSolo() {
 				body.Result.Report = diagnosisReport(&body.Result)
 			}
@@ -1972,6 +1981,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			return nil
 		case "fail":
+			if body.SessionID != "" {
+				diagnosis.RecordRunSession(j, body.RunID, rt.ID, body.SessionID, body.ExecutorKind)
+			}
 			if len(body.Error) > 1000 {
 				return errors.New("error too long")
 			}

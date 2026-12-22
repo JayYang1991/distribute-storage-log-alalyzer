@@ -509,17 +509,23 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if jobID == "" || content == "" {
 			return nil, errors.New("job_id and content are required")
 		}
+		var spawnedMentions int
 		err := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
 			if !s.canViewDiagnosis(u, job) {
 				return errors.New("无任务访问权限")
 			}
 			if job.Kind == "squad" {
-				return diagnosis.PostSquadDiscussion(job, u.Username, issueID, content, time.Now().UTC())
+				spawned, e := diagnosis.PostSquadDiscussionWithMentions(job, u.Username, issueID, content, time.Now().UTC())
+				spawnedMentions = len(spawned)
+				return e
 			}
 			return diagnosis.PostHumanGuidance(job, u.Username, issueID, content, time.Now().UTC())
 		})
 		if err != nil {
 			return nil, err
+		}
+		if spawnedMentions > 0 {
+			s.notifyTaskAvailable()
 		}
 		if updated, e := s.store.GetDiagnosis(jobID); e == nil && updated.Kind == "squad" {
 			s.notifyMentionsInDiscussion(updated, u.Username, issueID, content)

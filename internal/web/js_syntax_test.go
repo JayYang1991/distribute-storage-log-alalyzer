@@ -1086,3 +1086,17 @@ func TestJavaScript_UIMentalModelRound2(t *testing.T) {
 	}
 	t.Logf("✔ Round 2 UI 心智模型优化前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SchedulingAnalyticsUI 看护调度可观测性 KPI 指标渲染
+func TestJavaScript_SchedulingAnalyticsUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_scheduling_analytics_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 调度可观测性前端回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 调度可观测性前端回归测试 100%% 通过:\n%s", string(output))
+}

@@ -215,6 +215,10 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
+	if s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+		s.ID = t.ResumeSessionID
+		s.RanOnce = true
+	}
 	if s.Broken {
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
@@ -264,6 +268,10 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	isCaptureMode := e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
 	if e.Kind == "command" && !isCaptureMode && s.ID == "" {
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
+	}
+	if s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+		s.ID = t.ResumeSessionID
+		s.RanOnce = true
 	}
 	if s.Broken {
 		if s.ID != "" {

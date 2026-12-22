@@ -528,6 +528,8 @@ type DiagnosisIssue struct {
 	Result               *DiagnosisFinding      `json:"result,omitempty"`
 	StartedAt            time.Time              `json:"started_at,omitempty"`
 	QueuedAt             time.Time              `json:"queued_at,omitempty"`
+	LastSessionID        string                 `json:"last_session_id,omitempty"`
+	LastRuntimeID        string                 `json:"last_runtime_id,omitempty"`
 	RoutingTried         []string               `json:"routing_tried,omitempty"`
 	Unverified           bool                   `json:"unverified,omitempty"`
 	RequestKey           string                 `json:"request_key,omitempty"`
@@ -561,6 +563,9 @@ type DiagnosisRun struct {
 	CleanedAt           time.Time         `json:"cleaned_at,omitempty"`
 	ResolvedModelID     string            `json:"resolved_model_id,omitempty"`
 	ResolvedModelName   string            `json:"resolved_model_name,omitempty"`
+	ExecutorSessionID   string            `json:"executor_session_id,omitempty"`
+	ExecutorKind        string            `json:"executor_kind,omitempty"`
+	QueueWaitMs         int64             `json:"queue_wait_ms,omitempty"`
 }
 
 type DiagnosisUsage struct {

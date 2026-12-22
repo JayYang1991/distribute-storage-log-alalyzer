@@ -53,6 +53,7 @@ type Task struct {
 	SoloSessionGen          int                                `json:"solo_session_gen,omitempty"`
 	SoloHistory             []SoloHistoryEntry                 `json:"solo_history,omitempty"`
 	NativeSessionActive     bool                               `json:"-"`
+	ResumeSessionID         string                             `json:"resume_session_id,omitempty"`
 	Squad                   *SquadContext                      `json:"squad,omitempty"`
 	Skills                  []model.DiagnosisSkill             `json:"skills,omitempty"`
 	JobID                   string                             `json:"job_id"`
@@ -95,7 +96,7 @@ type IssueReport struct {
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, ResumeSessionID: i.LastSessionID, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
 	t.InferenceBudgetPolicy = j.Config.InferenceBudget
 	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)

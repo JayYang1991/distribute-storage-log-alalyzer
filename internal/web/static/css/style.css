@@ -12159,3 +12159,7 @@ th.sortable-th.sorted-desc .sort-indicator {
     display: none;
   }
 }
+
+.mc-sched-kpi-grid {
+  margin-top: 10px;
+}
