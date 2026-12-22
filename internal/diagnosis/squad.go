@@ -1244,6 +1244,10 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 }
 
 func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	return MaintainSquadQueuesWithGlobalUsage(j, now, unavailable, nil)
+}
+
+func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string, globalAgentUsage map[string]int) bool {
 	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 		return false
 	}
@@ -1281,10 +1285,31 @@ func MaintainSquadQueues(j *model.DiagnosisJob, now time.Time, unavailable func(
 			if i.QueuedAt.IsZero() {
 				i.QueuedAt = now
 				changed = true
-			} else if !isAgentBusyInJob(j, i, now) && now.Sub(i.QueuedAt) >= QueueTimeout(j.Config) {
-				i.Status = "blocked"
-				i.Error = "等待执行环境超时：" + unavailable(Agent(j, i.AgentID))
-				changed = true
+			} else if isAgentBusyInJob(j, i, now) || IsAgentGloballyBusy(Agent(j, i.AgentID), globalAgentUsage) {
+				if now.Sub(i.QueuedAt) > 30*time.Second {
+					i.QueuedAt = now
+					changed = true
+				}
+			} else {
+				reason := unavailable(Agent(j, i.AgentID))
+				timeout := QueueTimeout(j.Config)
+				if reason != "" && timeout > 30*time.Second {
+					timeout = 30 * time.Second
+				}
+				if now.Sub(i.QueuedAt) >= timeout {
+					if reason == "" {
+						reason = "执行环境繁忙或未领取任务"
+					}
+					msg := "等待执行环境超时：" + reason
+					ReportProblem(j, i, "queue_timeout", "warning", msg, now)
+					if i.Kind == "squad_member" && advanceRoute(j, i, now) {
+						changed = true
+						continue
+					}
+					i.Status = "blocked"
+					i.Error = msg
+					changed = true
+				}
 			}
 		}
 		if i.Status == "blocked" {

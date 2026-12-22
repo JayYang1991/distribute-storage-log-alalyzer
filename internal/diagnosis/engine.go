@@ -388,9 +388,21 @@ func ClaimWithConcurrencyAndGroup(j *model.DiagnosisJob, runtime, runtimeGroup s
 	return ClaimWithConcurrencyAndGroups(j, runtime, groups, now, maxConcurrency, capabilities...)
 }
 
+// ClaimOptions supplies cross-job admission context to ClaimWithOptions.
+type ClaimOptions struct {
+	GlobalAgentUsage map[string]int
+	FencingEpoch     uint64
+}
+
 // ClaimWithConcurrencyAndGroups admits a ready issue for the specified runtime and multiple runtime groups,
 // honoring runtime capacity, multiple pool memberships, and retry affinity / anti-affinity policies.
 func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtimeGroups []string, now time.Time, maxConcurrency int, capabilities ...[]string) (*model.DiagnosisRun, error) {
+	return ClaimWithOptions(j, runtime, runtimeGroups, now, maxConcurrency, ClaimOptions{}, capabilities...)
+}
+
+// ClaimWithOptions admits a ready issue while enforcing runtime capacity, pool memberships,
+// cross-job agent concurrency caps, and retry affinity / anti-affinity policies.
+func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []string, now time.Time, maxConcurrency int, opts ClaimOptions, capabilities ...[]string) (*model.DiagnosisRun, error) {
 	Reap(j, now)
 	if maxConcurrency <= 0 {
 		maxConcurrency = 1
@@ -410,6 +422,9 @@ func ClaimWithConcurrencyAndGroups(j *model.DiagnosisJob, runtime string, runtim
 			continue
 		}
 		a := Agent(j, issue.AgentID)
+		if IsAgentGloballyBusy(a, opts.GlobalAgentUsage) {
+			continue
+		}
 		allowed := (runtime == "builtin" || strings.HasPrefix(runtime, "builtin/")) && a.Executor == "builtin"
 		if a.Executor == "remote" {
 			for _, id := range a.RuntimeIDs {

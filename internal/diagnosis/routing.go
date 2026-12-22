@@ -15,6 +15,56 @@ func QueueTimeout(cfg model.DiagnosisConfig) time.Duration {
 	return time.Duration(cfg.QueueTimeoutSec) * time.Second
 }
 
+// EffectiveAgentConcurrencyLimit returns the effective cross-job concurrency limit
+// for an agent. Returning 0 means pool-bounded (multiple runtimes/models without an
+// explicit max_concurrent_runs cap).
+func EffectiveAgentConcurrencyLimit(a model.DiagnosisAgent) int {
+	if a.ID == "" {
+		return 0
+	}
+	if a.MaxConcurrentRuns > 0 {
+		return a.MaxConcurrentRuns
+	}
+	if a.RuntimeGroup != "" || a.ModelGroup != "" || len(a.ModelIDs) > 1 {
+		return 0
+	}
+	if a.Executor == "remote" && len(a.RuntimeIDs) > 1 {
+		return len(a.RuntimeIDs)
+	}
+	return 1
+}
+
+// CountActiveAgentRuns counts all non-expired running runs per agent across all jobs.
+func CountActiveAgentRuns(jobs []model.DiagnosisJob, now time.Time) map[string]int {
+	counts := make(map[string]int)
+	for i := range jobs {
+		j := &jobs[i]
+		for _, r := range j.Runs {
+			if r.Status != "running" {
+				continue
+			}
+			if !now.Before(r.LeaseUntil) || !now.Before(r.Deadline) {
+				continue
+			}
+			iss := Issue(j, r.IssueID)
+			if iss != nil && iss.AgentID != "" {
+				counts[iss.AgentID]++
+			}
+		}
+	}
+	return counts
+}
+
+// IsAgentGloballyBusy reports whether an agent has reached its global concurrency cap
+// across all jobs based on the supplied active run ledger.
+func IsAgentGloballyBusy(a model.DiagnosisAgent, activeByAgent map[string]int) bool {
+	if activeByAgent == nil || a.ID == "" {
+		return false
+	}
+	limit := EffectiveAgentConcurrencyLimit(a)
+	return limit > 0 && activeByAgent[a.ID] >= limit
+}
+
 func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now time.Time) bool {
 	a := Agent(j, issue.AgentID)
 	if a.ID == "" {
@@ -34,23 +84,11 @@ func isAgentBusyInJob(j *model.DiagnosisJob, issue *model.DiagnosisIssue, now ti
 		}
 	}
 
-	// 1. 若配置了最大并行 Run 数，严格按配置执行
-	if a.MaxConcurrentRuns > 0 {
-		return runningRunsForAgent >= a.MaxConcurrentRuns
-	}
-
-	// 2. 若绑定了客户端分组或模型组，允许多任务并行调度
-	if a.RuntimeGroup != "" || a.ModelGroup != "" || len(a.ModelIDs) > 1 {
+	limit := EffectiveAgentConcurrencyLimit(a)
+	if limit <= 0 {
 		return false
 	}
-
-	// 3. 若配置了多个具体客户端，并发上限为具体客户端数
-	if a.Executor == "remote" && len(a.RuntimeIDs) > 1 {
-		return runningRunsForAgent >= len(a.RuntimeIDs)
-	}
-
-	// 4. 单客户端或缺省配置保持 1 个在跑即繁忙的原有互斥语义
-	return runningRunsForAgent >= 1
+	return runningRunsForAgent >= limit
 }
 
 func containsString(items []string, value string) bool {
@@ -79,8 +117,45 @@ func ReportProblem(j *model.DiagnosisJob, i *model.DiagnosisIssue, code, severit
 }
 
 func routeCandidates(j *model.DiagnosisJob, i *model.DiagnosisIssue) []string {
-	if j.Kind == "squad" || j.IsSolo() {
+	if j.IsSolo() {
 		return []string{i.AgentID}
+	}
+	if j.Kind == "squad" {
+		if i.Kind != "squad_member" || j.Squad == nil {
+			return []string{i.AgentID}
+		}
+		candidates := []string{i.AgentID}
+		leader := Agent(j, j.Squad.LeaderAgentID)
+		addFallback := func(fbID string) {
+			if fbID == "" || containsString(candidates, fbID) {
+				return
+			}
+			if !containsString(j.Squad.MemberIDs, fbID) {
+				return
+			}
+			fb := Agent(j, fbID)
+			if fb.ID == "" {
+				return
+			}
+			if ok, _ := CanAgentInvokeAgent(leader, fb, true); !ok {
+				return
+			}
+			candidates = append(candidates, fbID)
+		}
+		// Prefer exact component match first, then any binding owned by the same agent.
+		if strings.TrimSpace(i.Component) != "" {
+			for _, b := range j.Config.Bindings {
+				if b.Component == i.Component && (b.AgentID == i.AgentID || containsString(i.RoutingTried, b.AgentID)) && b.FallbackAgentID != "" {
+					addFallback(b.FallbackAgentID)
+				}
+			}
+		}
+		for _, b := range j.Config.Bindings {
+			if (b.AgentID == i.AgentID || containsString(i.RoutingTried, b.AgentID)) && b.FallbackAgentID != "" {
+				addFallback(b.FallbackAgentID)
+			}
+		}
+		return candidates
 	}
 	candidates := []string{}
 	add := func(id string) {
@@ -212,11 +287,17 @@ func applySchedulingGaps(j *model.DiagnosisJob, f *model.DiagnosisFinding) {
 // MaintainQueues runs even when no remote client polls and builtin slots are
 // busy. A waiting dependency does not spend the downstream issue's queue time.
 func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string) bool {
+	return MaintainQueuesWithGlobalUsage(j, now, unavailable, nil)
+}
+
+// MaintainQueuesWithGlobalUsage behaves like MaintainQueues while also honoring
+// a cross-job active run ledger so waiting for a busy agent slot does not burn queue timeout.
+func MaintainQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, unavailable func(model.DiagnosisAgent) string, globalAgentUsage map[string]int) bool {
 	if j.IsSolo() {
 		return MaintainSoloQueues(j, now, unavailable)
 	}
 	if j.Kind == "squad" {
-		return MaintainSquadQueues(j, now, unavailable)
+		return MaintainSquadQueuesWithGlobalUsage(j, now, unavailable, globalAgentUsage)
 	}
 	if len(j.Issues) == 0 || j.Issues[0].Status != "in_progress" {
 		return false
@@ -263,7 +344,7 @@ func MaintainQueues(j *model.DiagnosisJob, now time.Time, unavailable func(model
 				changed = true
 				continue
 			}
-			if isAgentBusyInJob(j, i, now) {
+			if isAgentBusyInJob(j, i, now) || IsAgentGloballyBusy(Agent(j, i.AgentID), globalAgentUsage) {
 				if now.Sub(i.QueuedAt) > 30*time.Second {
 					i.QueuedAt = now
 					changed = true

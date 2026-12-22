@@ -74,6 +74,7 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	}
 	sort.SliceStable(jobs, func(i, j int) bool { return jobs[i].Priority > jobs[j].Priority })
 	now := time.Now().UTC()
+	globalAgentUsage := diagnosis.CountActiveAgentRuns(jobs, now)
 	for idx := range jobs {
 		j := &jobs[idx]
 		if len(j.Issues) == 0 {
@@ -112,10 +113,10 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		if expired {
 			diagnosis.Reap(j, now)
 		}
-		if diagnosis.MaintainQueues(j, now, unavailable) || expired {
+		if diagnosis.MaintainQueuesWithGlobalUsage(j, now, unavailable, globalAgentUsage) || expired {
 			if err = s.updateDiagnosisWithProblems(j.ID, func(job *model.DiagnosisJob) error {
 				diagnosis.Reap(job, now)
-				diagnosis.MaintainQueues(job, now, unavailable)
+				diagnosis.MaintainQueuesWithGlobalUsage(job, now, unavailable, globalAgentUsage)
 				return nil
 			}); err != nil {
 				return nil, err
@@ -127,6 +128,8 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			jobs[idx] = *fresh
 		}
 	}
+	// Recompute ledger after reaping expired leases and maintaining queues.
+	globalAgentUsage = diagnosis.CountActiveAgentRuns(jobs, now)
 	var callingRT *model.DiagnosisRuntime
 	for _, rt := range runtimes {
 		if rt.ID == runtime {
@@ -184,8 +187,11 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 		if callingRT != nil {
 			callingRTGroups = callingRT.AllGroups()
 		}
+		claimOpts := diagnosis.ClaimOptions{
+			GlobalAgentUsage: globalAgentUsage,
+		}
 		// Probe on the detached snapshot to avoid writing idle jobs every poll.
-		r, e := diagnosis.ClaimWithConcurrencyAndGroups(j, runtime, callingRTGroups, now, maxConcurrency, jobCapabilities)
+		r, e := diagnosis.ClaimWithOptions(j, runtime, callingRTGroups, now, maxConcurrency, claimOpts, jobCapabilities)
 		if e != nil {
 			if e == diagnosis.ErrConflict {
 				continue
@@ -199,13 +205,17 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			continue
 		}
 		var task *diagnosis.Task
+		var claimedAgentID string
 		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-			r, e := diagnosis.ClaimWithConcurrencyAndGroups(job, runtime, callingRTGroups, now, maxConcurrency, jobCapabilities)
+			r, e := diagnosis.ClaimWithOptions(job, runtime, callingRTGroups, now, maxConcurrency, claimOpts, jobCapabilities)
 			if e != nil {
 				return e
 			}
 			if r == nil {
 				return diagnosis.ErrConflict
+			}
+			if iss := diagnosis.Issue(job, r.IssueID); iss != nil {
+				claimedAgentID = iss.AgentID
 			}
 			t := diagnosis.MakeTask(job, *r)
 			if job.ArchiveID != "" {
@@ -225,6 +235,9 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				continue
 			}
 			return nil, err
+		}
+		if claimedAgentID != "" {
+			globalAgentUsage[claimedAgentID]++
 		}
 		return task, nil
 	}
