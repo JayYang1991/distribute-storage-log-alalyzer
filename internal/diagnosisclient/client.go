@@ -120,6 +120,8 @@ type Client struct {
 	runCancels    map[string]context.CancelFunc
 	warmPoolMu    sync.Mutex
 	warmPool      *WarmSessionPool
+	rpcPoolMu     sync.Mutex
+	rpcPool       *PersistentRPCPool
 	healthCacheMu sync.Mutex
 	healthCache   map[string]healthProbeCacheEntry
 
@@ -680,6 +682,7 @@ func (c *Client) logf(format string, args ...interface{}) {
 }
 
 func (c *Client) Run(ctx context.Context) error {
+	defer c.CloseRPCPool()
 	if err := c.prepare(); err != nil {
 		return err
 	}

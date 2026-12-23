@@ -36,6 +36,8 @@ type Executor struct {
 	Name                    string                              `json:"name"`
 	Kind                    string                              `json:"kind"` // api, command, codex, claude, opencode, agy
 	Preset                  string                              `json:"preset,omitempty"`
+	Protocol                string                              `json:"protocol,omitempty"`     // "", "oneshot", "stdio_rpc_v1"
+	SandboxMode             string                              `json:"sandbox_mode,omitempty"` // "", "none", "workspace_ro_inputs", "workspace_strict"
 	Command                 string                              `json:"command,omitempty"`
 	InputMode               string                              `json:"input_mode,omitempty"`    // stdin (default JSON), prompt_stdin, stdin_prompt_only/raw_prompt, arg, agy_stream
 	OutputFormat            string                              `json:"output_format,omitempty"` // auto, text, json, claude_stream, codex_jsonl, opencode_json, agy_stream
@@ -216,7 +218,10 @@ func (c *Client) Discover(ctx context.Context) []model.DiagnosisCapability {
 					cancel()
 				}
 				if e.Kind == "command" {
-					if mv := strings.TrimSpace(eff.MinVersion); mv != "" && !meetsMinVersion(cap.Version, mv) {
+					if sb := strings.ToLower(strings.TrimSpace(eff.SandboxMode)); sb != "" && sb != "none" && !hasSandboxBinary() {
+						cap.Available = false
+						cap.HealthError = fmt.Sprintf("sandbox_mode %q requires bubblewrap (bwrap), which is unavailable on this host", sb)
+					} else if mv := strings.TrimSpace(eff.MinVersion); mv != "" && !meetsMinVersion(cap.Version, mv) {
 						cap.Available = false
 						if cap.Version == "" {
 							cap.HealthError = fmt.Sprintf("version unavailable; requires >= %s", mv)
@@ -820,71 +825,74 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 	}
 	execCtx, stopExecutable := context.WithCancelCause(ctx)
 	defer stopExecutable(nil)
-	cmd := executorCommand(execCtx, path, args...)
-	cmd.Dir = dir
-	cmd.Env = executorEnvironment(c.Token)
+
+	var wsForSandbox *TaskWorkspace
+	if meta := getTaskMeta(ctx); meta != nil {
+		wsForSandbox = meta.Workspace
+	}
+	execEnv := executorEnvironment(c.Token)
 	if e.Kind == "command" {
-		cmd.Env = replaceEnvironment(cmd.Env, "TASK_SESSION_ID", sessID)
-		cmd.Env = replaceEnvironment(cmd.Env, "TASK_IS_RESUME", isResumeStr)
+		execEnv = replaceEnvironment(execEnv, "TASK_SESSION_ID", sessID)
+		execEnv = replaceEnvironment(execEnv, "TASK_IS_RESUME", isResumeStr)
 		if mcpConfigFile != "" {
-			cmd.Env = replaceEnvironment(cmd.Env, "TASK_MCP_CONFIG_FILE", mcpConfigFile)
+			execEnv = replaceEnvironment(execEnv, "TASK_MCP_CONFIG_FILE", mcpConfigFile)
 		}
 		if soloTurnStr != "0" {
-			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_TURN", soloTurnStr)
+			execEnv = replaceEnvironment(execEnv, "TASK_SOLO_TURN", soloTurnStr)
 		}
 		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
-			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_SESSION_GEN", soloSessionGenStr)
+			execEnv = replaceEnvironment(execEnv, "TASK_SOLO_SESSION_GEN", soloSessionGenStr)
 		}
 		if strings.EqualFold(strings.TrimSpace(eff.Preset), "opencode") {
-			cmd.Env = openCodeEnvironment(cmd.Env)
+			execEnv = openCodeEnvironment(execEnv)
 		}
 		if strings.EqualFold(strings.TrimSpace(eff.MCPMode), "opencode_env") {
 			if ocMCP := openCodeMCPConfigJSON(mcpServers); ocMCP != "" {
-				cmd.Env = replaceEnvironment(cmd.Env, "OPENCODE_CONFIG_CONTENT", ocMCP)
+				execEnv = replaceEnvironment(execEnv, "OPENCODE_CONFIG_CONTENT", ocMCP)
 			}
 		}
 	} else if e.Kind == "opencode" {
 		if ocMCP := openCodeMCPConfigJSON(mcpServers); ocMCP != "" {
-			cmd.Env = replaceEnvironment(cmd.Env, "OPENCODE_CONFIG_CONTENT", ocMCP)
+			execEnv = replaceEnvironment(execEnv, "OPENCODE_CONFIG_CONTENT", ocMCP)
 		}
 	}
 	for k, v := range e.Env {
-		cmd.Env = replaceEnvironment(cmd.Env, k, placeholderReplacer.Replace(v))
+		execEnv = replaceEnvironment(execEnv, k, placeholderReplacer.Replace(v))
 	}
 	// In Linux container or when explicitly authorized under root, auto-inject IS_SANDBOX=1 if not already configured
 	if runtime.GOOS == "linux" && os.Geteuid() == 0 && (isContainerizedEnvironment() || os.Getenv("AGENT_CLI_ALLOW_ROOT_BYPASS") == "1") {
 		hasSandboxEnv := false
-		for _, kv := range cmd.Env {
+		for _, kv := range execEnv {
 			if strings.HasPrefix(kv, "IS_SANDBOX=") {
 				hasSandboxEnv = true
 				break
 			}
 		}
 		if !hasSandboxEnv {
-			cmd.Env = append(cmd.Env, "IS_SANDBOX=1")
+			execEnv = append(execEnv, "IS_SANDBOX=1")
 		}
 	}
 	if e.Kind == "opencode" {
-		cmd.Env = openCodeEnvironment(cmd.Env)
+		execEnv = openCodeEnvironment(execEnv)
 	}
 	if e.Kind == "command" && !e.DisableLiveTrace {
 		hasPythonUnbuffered := false
-		for _, kv := range cmd.Env {
+		for _, kv := range execEnv {
 			if strings.HasPrefix(kv, "PYTHONUNBUFFERED=") {
 				hasPythonUnbuffered = true
 				break
 			}
 		}
 		if !hasPythonUnbuffered {
-			cmd.Env = append(cmd.Env, "PYTHONUNBUFFERED=1")
+			execEnv = append(execEnv, "PYTHONUNBUFFERED=1")
 		}
 	}
 	if session != nil && e.Kind == "claude" {
-		cmd.Env = replaceEnvironment(cmd.Env, "CLAUDE_CONFIG_DIR", session.Home)
-		cmd.Env = replaceEnvironment(cmd.Env, "CLAUDE_CODE_PROJECT_DIR_NAME", session.Project)
+		execEnv = replaceEnvironment(execEnv, "CLAUDE_CONFIG_DIR", session.Home)
+		execEnv = replaceEnvironment(execEnv, "CLAUDE_CODE_PROJECT_DIR_NAME", session.Project)
 	}
 	if session != nil && e.Kind == "codex" {
-		cmd.Env = replaceEnvironment(cmd.Env, "CODEX_HOME", session.Home)
+		execEnv = replaceEnvironment(execEnv, "CODEX_HOME", session.Home)
 	}
 	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
 		ws := meta.Workspace
@@ -893,19 +901,17 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 			envVars["TASK_INPUTS"] = ws.InputsDir
 		}
 		for key, value := range envVars {
-			cmd.Env = replaceEnvironment(cmd.Env, key, value)
+			execEnv = replaceEnvironment(execEnv, key, value)
 		}
 		if meta.SkillRoot != "" {
-			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SKILLS", filepath.Join(ws.WorkspaceDir, filepath.FromSlash(meta.SkillRoot)))
+			execEnv = replaceEnvironment(execEnv, "TASK_SKILLS", filepath.Join(ws.WorkspaceDir, filepath.FromSlash(meta.SkillRoot)))
 		}
 		if meta.Kind != "solo" || meta.HasTools {
 			if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {
-				cmd.Env = replaceEnvironment(cmd.Env, "TASK_LOG_ANALYZER", executable)
+				execEnv = replaceEnvironment(execEnv, "TASK_LOG_ANALYZER", executable)
 			}
 		}
 	}
-	cmd.Stdin = strings.NewReader(input)
-	hideExecutor(cmd)
 
 	var taskRev int
 	if meta := getTaskMeta(ctx); meta != nil {
@@ -956,6 +962,50 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 			})
 		}
 	}
+
+	if e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.Protocol), "stdio_rpc_v1") {
+		if reporter != nil {
+			reporter.Append(fmt.Sprintf("\n%s\n[AGENT-CLI RPC] stdio_rpc_v1 执行器调用: %s (session_id=%s, is_resume=%s)\n", strings.Repeat("=", 80), e.ID, sessID, isResumeStr))
+			reporter.Flush()
+		}
+		rpcRes, rpcErr := c.executeRPCTurn(ctx, eff, path, args, execEnv, dir, session, rpcRequestFrame{
+			SessionID:  sessID,
+			System:     system,
+			Prompt:     prompt,
+			IsResume:   isResume,
+			Model:      e.Model.Model,
+			Workspace:  workspaceDir,
+			InputsDir:  inputsDir,
+			OutputsDir: outputsDir,
+			SkillsDir:  skillsDir,
+			MCPConfig:  mcpConfigFile,
+			TimeoutSec: timeoutSec,
+		}, reporter, onAction, onChunk)
+		if reporter != nil {
+			if rpcRes.UsageReported {
+				reporter.Append(fmt.Sprintf("\n[EXECUTOR OUTPUT END] (Tokens: Prompt=%d, Completion=%d, Total=%d)\n%s\n\n", rpcRes.Usage.PromptTokens, rpcRes.Usage.CompletionTokens, rpcRes.Usage.TotalTokens, strings.Repeat("=", 80)))
+			} else {
+				reporter.Append("\n[EXECUTOR OUTPUT END]\n" + strings.Repeat("=", 80) + "\n\n")
+			}
+			reporter.Flush()
+		}
+		return rpcRes, rpcErr
+	}
+
+	execPath := path
+	execArgs := args
+	if e.Kind == "command" && strings.TrimSpace(eff.SandboxMode) != "" && !strings.EqualFold(strings.TrimSpace(eff.SandboxMode), "none") {
+		var sbErr error
+		execPath, execArgs, sbErr = wrapCommandWithSandbox(eff.SandboxMode, wsForSandbox, dir, path, args)
+		if sbErr != nil {
+			return commandExecResult{}, sbErr
+		}
+	}
+	cmd := executorCommand(execCtx, execPath, execArgs...)
+	cmd.Dir = dir
+	cmd.Env = execEnv
+	cmd.Stdin = strings.NewReader(input)
+	hideExecutor(cmd)
 
 	isProxy, _ := ctx.Value(modelProxyContextKey{}).(bool)
 	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
@@ -1487,6 +1537,7 @@ type DoctorReport struct {
 	HasPython         bool                   `json:"has_python"`
 	HasNode           bool                   `json:"has_node"`
 	HasShell          bool                   `json:"has_shell"`
+	HasBwrap          bool                   `json:"has_bwrap"`
 	Executors         []DoctorExecutorStatus `json:"executors"`
 	Ready             bool                   `json:"ready"`
 }
@@ -1525,6 +1576,7 @@ func (c *Client) Doctor(ctx context.Context) DoctorReport {
 	}
 	_, shErr := resolveExecutable(shCmd)
 	report.HasShell = shErr == nil
+	report.HasBwrap = hasSandboxBinary()
 
 	// 3. Check configured executors
 	availCount := 0
@@ -1566,7 +1618,10 @@ func (c *Client) Doctor(ctx context.Context) DoctorReport {
 						}
 						cancel()
 					}
-					if mv := strings.TrimSpace(eff.MinVersion); mv != "" && !meetsMinVersion(verOut, mv) {
+					if sb := strings.ToLower(strings.TrimSpace(eff.SandboxMode)); sb != "" && sb != "none" && !report.HasBwrap {
+						status.Available = false
+						status.Error = fmt.Sprintf("sandbox_mode %q requires bubblewrap (bwrap), which is unavailable on this host", sb)
+					} else if mv := strings.TrimSpace(eff.MinVersion); mv != "" && !meetsMinVersion(verOut, mv) {
 						status.Available = false
 						if verOut == "" {
 							status.Error = fmt.Sprintf("version unavailable; requires >= %s", mv)

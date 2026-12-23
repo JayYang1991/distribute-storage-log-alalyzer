@@ -67,8 +67,30 @@ var (
 		"codex_toml_flags": true,
 		"opencode_env":     true,
 	}
+	allowedCommandProtocols = map[string]bool{
+		"":             true,
+		"oneshot":      true,
+		"stdio_rpc_v1": true,
+	}
+	allowedCommandSandboxModes = map[string]bool{
+		"":                    true,
+		"none":                true,
+		"workspace_ro_inputs": true,
+		"workspace_strict":    true,
+	}
 	safeJSONFieldSegment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 )
+
+func sandboxModeRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "workspace_strict":
+		return 2
+	case "workspace_ro_inputs":
+		return 1
+	default:
+		return 0
+	}
+}
 
 func commandPresetProfile(preset string) (Executor, bool) {
 	switch strings.ToLower(strings.TrimSpace(preset)) {
@@ -186,6 +208,12 @@ func resolveCommandExecutor(e Executor) Executor {
 	if strings.TrimSpace(eff.MCPMode) == "" {
 		eff.MCPMode = preset.MCPMode
 	}
+	if strings.TrimSpace(eff.Protocol) == "" {
+		eff.Protocol = preset.Protocol
+	}
+	if strings.TrimSpace(eff.SandboxMode) == "" {
+		eff.SandboxMode = preset.SandboxMode
+	}
 	if strings.TrimSpace(eff.DeltaField) == "" {
 		eff.DeltaField = preset.DeltaField
 	}
@@ -286,6 +314,8 @@ func cloneDeclaredCapabilities(src *model.ExecutorDeclaredCapabilities) *model.E
 
 func hasCommandOnlyExtensions(e Executor) bool {
 	return strings.TrimSpace(e.Preset) != "" ||
+		strings.TrimSpace(e.Protocol) != "" ||
+		strings.TrimSpace(e.SandboxMode) != "" ||
 		len(e.StatelessArgs) > 0 ||
 		len(e.ModelArgs) > 0 ||
 		len(e.MCPArgs) > 0 ||
@@ -404,6 +434,14 @@ func validateCommandExtensions(e Executor) error {
 	mm := strings.ToLower(strings.TrimSpace(e.MCPMode))
 	if !allowedCommandMCPModes[mm] {
 		return fmt.Errorf("unknown command mcp_mode %q", e.MCPMode)
+	}
+	proto := strings.ToLower(strings.TrimSpace(e.Protocol))
+	if !allowedCommandProtocols[proto] {
+		return fmt.Errorf("unknown command protocol %q", e.Protocol)
+	}
+	sb := strings.ToLower(strings.TrimSpace(e.SandboxMode))
+	if !allowedCommandSandboxModes[sb] {
+		return fmt.Errorf("unknown command sandbox_mode %q", e.SandboxMode)
 	}
 	for _, fp := range []struct {
 		name string
@@ -672,7 +710,7 @@ func isNonRetryableExecutorError(err error) bool {
 	if err == nil {
 		return false
 	}
-	if err == errProviderQuota {
+	if err == errProviderQuota || isRPCNonRetryable(err) {
 		return true
 	}
 	var fatalPat errFatalPatternMatched

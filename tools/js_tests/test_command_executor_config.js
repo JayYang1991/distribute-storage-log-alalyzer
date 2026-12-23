@@ -113,6 +113,8 @@ function setupApp() {
     config: {
       command: "/opt/bin/claude-wrap",
       preset: "claude",
+      protocol: "stdio_rpc_v1",
+      sandbox_mode: "workspace_ro_inputs",
       input_mode: "prompt_stdin",
       output_format: "claude_stream",
       result_field: "data.answer",
@@ -165,6 +167,8 @@ function setupApp() {
   for (const token of [
     "auth expired",
     "claude",
+    "stdio_rpc_v1",
+    "workspace_ro_inputs",
     "claude_stream",
     "data.answer",
     "delta.text",
@@ -192,6 +196,8 @@ function setupApp() {
   // 2. Draft populates all extension fields cleanly.
   const draft = app._buildExecutorEditDraft(agent, "full");
   assert.strictEqual(draft.preset, "claude");
+  assert.strictEqual(draft.protocol, "stdio_rpc_v1");
+  assert.strictEqual(draft.sandbox_mode, "workspace_ro_inputs");
   assert.strictEqual(draft.output_format, "claude_stream");
   assert.strictEqual(draft.result_field, "data.answer");
   assert.strictEqual(draft.delta_field, "delta.text");
@@ -223,6 +229,8 @@ function setupApp() {
 
   // 3. Patch & diffLines emit all modified extension fields.
   draft.preset = "codex";
+  draft.protocol = "oneshot";
+  draft.sandbox_mode = "workspace_strict";
   draft.input_mode = "agy_stream";
   draft.output_format = "codex_jsonl";
   draft.result_field = "item.text";
@@ -256,6 +264,8 @@ function setupApp() {
   const built = app.buildRuntimeExecutorPatch(agent, draft, "full");
   assert.strictEqual(built.isEmpty, false, "expected non-empty patch");
   assert.strictEqual(built.patch.preset, "codex");
+  assert.strictEqual(built.patch.protocol, "oneshot");
+  assert.strictEqual(built.patch.sandbox_mode, "workspace_strict");
   assert.strictEqual(built.patch.input_mode, "agy_stream");
   assert.strictEqual(built.patch.output_format, "codex_jsonl");
   assert.strictEqual(built.patch.result_field, "item.text");
@@ -285,7 +295,7 @@ function setupApp() {
   assert.strictEqual(JSON.stringify(built.patch.skill_dirs), JSON.stringify([".agents/skills", ".custom/skills"]));
   assert.strictEqual(JSON.stringify(built.patch.fatal_error_patterns), JSON.stringify(["quota exceeded", "rate limit"]));
   assert.strictEqual(JSON.stringify(built.patch.context_exceeded_patterns), JSON.stringify(["prompt too long"]));
-  assert(built.diffLines.length >= 28, `expected >=28 diff lines, got ${built.diffLines.length}`);
+  assert(built.diffLines.length >= 30, `expected >=30 diff lines, got ${built.diffLines.length}`);
 
   // 4. Edit form renders inputs/selects for command extension fields.
   app._executorDrawerState.editing = true;
@@ -298,16 +308,22 @@ function setupApp() {
   assert(editText.includes("json_lines"), "expected json_lines option in edit form");
   assert(editText.includes("codex_toml_flags"), "expected codex_toml_flags option in edit form");
   assert(editText.includes("opencode_env"), "expected opencode_env option in edit form");
+  assert(editText.includes("stdio_rpc_v1"), "expected stdio_rpc_v1 option in edit form");
+  assert(editText.includes("workspace_strict"), "expected workspace_strict option in edit form");
 
   // 5. Built-in executor patch omits command-only fields.
   const builtin = { id: "cx", name: "Codex", kind: "codex", available: true, config: { command: "codex" } };
   const builtinDraft = app._buildExecutorEditDraft(builtin, "full");
   builtinDraft.preset = "claude";
+  builtinDraft.protocol = "stdio_rpc_v1";
+  builtinDraft.sandbox_mode = "workspace_strict";
   builtinDraft.output_format = "text";
   builtinDraft.mcp_mode = "file_json";
   builtinDraft.delta_field = "d.text";
   const builtinBuilt = app.buildRuntimeExecutorPatch(builtin, builtinDraft, "full");
   assert.strictEqual(builtinBuilt.patch.preset, undefined, "non-command must not emit preset patch");
+  assert.strictEqual(builtinBuilt.patch.protocol, undefined, "non-command must not emit protocol patch");
+  assert.strictEqual(builtinBuilt.patch.sandbox_mode, undefined, "non-command must not emit sandbox_mode patch");
   assert.strictEqual(builtinBuilt.patch.output_format, undefined, "non-command must not emit output_format patch");
   assert.strictEqual(builtinBuilt.patch.mcp_mode, undefined, "non-command must not emit mcp_mode patch");
   assert.strictEqual(builtinBuilt.patch.delta_field, undefined, "non-command must not emit delta_field patch");

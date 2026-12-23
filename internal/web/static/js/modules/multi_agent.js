@@ -10362,6 +10362,8 @@
         clear_api_key: false,
         command: cfg.command || "",
         preset: cfg.preset || "",
+        protocol: cfg.protocol || "",
+        sandbox_mode: cfg.sandbox_mode || "",
         input_mode: cfg.input_mode || "",
         output_format: cfg.output_format || "",
         result_field: cfg.result_field || "",
@@ -10487,6 +10489,8 @@
           }
         };
         checkStr("preset", "预设 (preset)");
+        checkStr("protocol", "通信协议 (protocol)");
+        checkStr("sandbox_mode", "沙箱隔离模式 (sandbox_mode)");
         checkStr("output_format", "输出格式 (output_format)");
         checkStr("result_field", "结果字段路径 (result_field)");
         checkStr("delta_field", "流式增量字段路径 (delta_field)");
@@ -10878,6 +10882,8 @@
         if (agent.kind === "command") {
           procGrid.append(
             this._makeDrawerKV("适配器预设 (preset)", cfg?.preset || "无 (自定义)"),
+            this._makeDrawerKV("通信协议 (protocol)", cfg?.protocol || "oneshot"),
+            this._makeDrawerKV("沙箱隔离模式 (sandbox_mode)", cfg?.sandbox_mode || "none"),
             this._makeDrawerKV("输出解析格式 (output_format)", cfg?.output_format || "auto"),
             this._makeDrawerKV("结果字段路径 (result_field)", cfg?.result_field || "—"),
             this._makeDrawerKV("流式增量字段 (delta_field)", cfg?.delta_field || "—"),
@@ -11153,6 +11159,7 @@
           );
 
           const hasAdvancedCustom = Boolean(
+            draft.protocol || draft.sandbox_mode ||
             draft.input_mode || draft.output_format || draft.result_field ||
             draft.delta_field || draft.usage_input_field || draft.usage_output_field ||
             draft.usage_cache_read_field || draft.cost_field ||
@@ -11181,6 +11188,17 @@
           grpIOTitle.textContent = "① 输入、输出、条件参数与 MCP";
           grpIO.append(
             grpIOTitle,
+            makeSelectField("通信协议 (protocol)", "ma-exec-edit-protocol", draft.protocol, [
+              ["", "默认 (oneshot 单次进程)"],
+              ["oneshot", "oneshot (单次启动子进程)"],
+              ["stdio_rpc_v1", "stdio_rpc_v1 (常驻双向 NDJSON RPC)"]
+            ], v => { draft.protocol = v; }),
+            makeSelectField("沙箱隔离模式 (sandbox_mode，safe_only 禁降级)", "ma-exec-edit-sandboxmode", draft.sandbox_mode, [
+              ["", "默认 (none 无额外沙箱)"],
+              ["none", "none (不启用 bwrap)"],
+              ["workspace_ro_inputs", "workspace_ro_inputs (inputs 只读挂载)"],
+              ["workspace_strict", "workspace_strict (inputs 只读 + 禁外网)"]
+            ], v => { draft.sandbox_mode = v; }),
             makeSelectField("输入模式 (input_mode)", "ma-exec-edit-inputmode", draft.input_mode, [
               ["", "默认 (stdin JSON)"],
               ["stdin", "stdin (JSON {system,prompt})"],

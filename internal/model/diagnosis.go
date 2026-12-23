@@ -827,6 +827,8 @@ type ExecutorModelSnapshot struct {
 type ExecutorConfigSnapshot struct {
 	Command                 string                        `json:"command,omitempty"`
 	Preset                  string                        `json:"preset,omitempty"`
+	Protocol                string                        `json:"protocol,omitempty"`
+	SandboxMode             string                        `json:"sandbox_mode,omitempty"`
 	InputMode               string                        `json:"input_mode,omitempty"`
 	OutputFormat            string                        `json:"output_format,omitempty"`
 	ResultField             string                        `json:"result_field,omitempty"`
@@ -880,6 +882,8 @@ type RuntimeExecutorConfigPatch struct {
 	Name                    *string                       `json:"name,omitempty"`
 	Command                 *string                       `json:"command,omitempty"`
 	Preset                  *string                       `json:"preset,omitempty"`
+	Protocol                *string                       `json:"protocol,omitempty"`
+	SandboxMode             *string                       `json:"sandbox_mode,omitempty"`
 	InputMode               *string                       `json:"input_mode,omitempty"`
 	OutputFormat            *string                       `json:"output_format,omitempty"`
 	ResultField             *string                       `json:"result_field,omitempty"`

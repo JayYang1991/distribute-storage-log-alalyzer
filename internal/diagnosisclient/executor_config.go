@@ -67,6 +67,8 @@ func executorConfigHash(e Executor) string {
 		Name                    string                              `json:"name"`
 		Kind                    string                              `json:"kind"`
 		Preset                  string                              `json:"preset,omitempty"`
+		Protocol                string                              `json:"protocol,omitempty"`
+		SandboxMode             string                              `json:"sandbox_mode,omitempty"`
 		Command                 string                              `json:"command,omitempty"`
 		InputMode               string                              `json:"input_mode,omitempty"`
 		OutputFormat            string                              `json:"output_format,omitempty"`
@@ -122,6 +124,8 @@ func executorConfigHash(e Executor) string {
 		Name:                    e.Name,
 		Kind:                    e.Kind,
 		Preset:                  e.Preset,
+		Protocol:                e.Protocol,
+		SandboxMode:             e.SandboxMode,
 		Command:                 e.Command,
 		InputMode:               e.InputMode,
 		OutputFormat:            e.OutputFormat,
@@ -265,6 +269,12 @@ func buildExecutorCommandPreview(e Executor) string {
 		if eff.MCPMode != "" {
 			tags = append(tags, "mcp="+eff.MCPMode)
 		}
+		if eff.Protocol != "" {
+			tags = append(tags, "protocol="+eff.Protocol)
+		}
+		if eff.SandboxMode != "" && eff.SandboxMode != "none" {
+			tags = append(tags, "sandbox="+eff.SandboxMode)
+		}
 		if len(tags) > 0 {
 			preview += " [" + strings.Join(tags, ", ") + "]"
 		}
@@ -277,6 +287,8 @@ func buildExecutorConfigSnapshot(e Executor, policy string) *model.ExecutorConfi
 	snap := &model.ExecutorConfigSnapshot{
 		Command:             e.Command,
 		Preset:              e.Preset,
+		Protocol:            e.Protocol,
+		SandboxMode:         e.SandboxMode,
 		InputMode:           e.InputMode,
 		OutputFormat:        e.OutputFormat,
 		ResultField:         e.ResultField,
@@ -528,6 +540,9 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 
 	patch := req.Patch
 	if normalizedPolicy == RemoteConfigPolicySafeOnly {
+		if patch.SandboxMode != nil && sandboxModeRank(*patch.SandboxMode) < sandboxModeRank(target.SandboxMode) {
+			return nil, fmt.Errorf("安全策略 safe_only 不允许远程降级 sandbox_mode 沙箱隔离级别")
+		}
 		if patch.Command != nil && strings.TrimSpace(*patch.Command) != strings.TrimSpace(target.Command) {
 			return nil, fmt.Errorf("安全策略 safe_only 不允许远程修改 command 可执行文件路径")
 		}
@@ -559,6 +574,7 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 	}
 
 	hasCmdOnlyPatch := patch.Args != nil || patch.ResumeArgs != nil || patch.Preset != nil ||
+		patch.Protocol != nil || patch.SandboxMode != nil ||
 		patch.StatelessArgs != nil || patch.ModelArgs != nil || patch.MCPArgs != nil ||
 		patch.SystemArgs != nil || patch.LiveTraceArgs != nil || patch.QuietArgs != nil ||
 		patch.CleanupArgs != nil || patch.CleanupIgnorePatterns != nil || patch.VersionArgs != nil ||
@@ -602,6 +618,12 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 	}
 	if patch.Preset != nil {
 		target.Preset = strings.TrimSpace(*patch.Preset)
+	}
+	if patch.Protocol != nil {
+		target.Protocol = strings.TrimSpace(*patch.Protocol)
+	}
+	if patch.SandboxMode != nil {
+		target.SandboxMode = strings.TrimSpace(*patch.SandboxMode)
 	}
 	if patch.OutputFormat != nil {
 		target.OutputFormat = strings.TrimSpace(*patch.OutputFormat)

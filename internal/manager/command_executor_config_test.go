@@ -95,9 +95,11 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 		return w
 	}
 
-	// 1. Non-shell command executor accepts all P0/extension fields.
+	// 1. Non-shell command executor accepts all P0/P1/P2 extension fields.
 	okW := doPatch("custom-cli", "hash-custom-1", map[string]interface{}{
 		"preset":                    "claude",
+		"protocol":                  "stdio_rpc_v1",
+		"sandbox_mode":              "workspace_ro_inputs",
 		"input_mode":                "prompt_stdin",
 		"output_format":             "claude_stream",
 		"result_field":              "result.text",
@@ -134,7 +136,7 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 
 	// 2. Non-command executor rejects command extension fields (400).
 	for _, field := range []string{
-		"preset", "output_format", "result_field", "delta_field",
+		"preset", "protocol", "sandbox_mode", "output_format", "result_field", "delta_field",
 		"usage_input_field", "usage_output_field", "usage_cache_read_field", "cost_field",
 		"trace_format", "trace_type_field", "trace_tool_field", "trace_text_field",
 		"session_mode", "session_id_field", "mcp_mode", "min_version",
@@ -157,5 +159,19 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 		if w.Code != http.StatusForbidden {
 			t.Errorf("expected 403 blocking %s on generic shell under safe_only, got %d (%s)", field, w.Code, w.Body.String())
 		}
+	}
+
+	// 4. safe_only blocks downgrading sandbox_mode (403).
+	rt, err := st.GetDiagnosisRuntime(runtimeID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rt.Agents[0].Config.SandboxMode = "workspace_strict"
+	if err := st.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
+	downgradeW := doPatch("custom-cli", "hash-custom-1", map[string]interface{}{"sandbox_mode": "workspace_ro_inputs"})
+	if downgradeW.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 blocking sandbox_mode downgrade under safe_only, got %d (%s)", downgradeW.Code, downgradeW.Body.String())
 	}
 }

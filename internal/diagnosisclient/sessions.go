@@ -577,6 +577,9 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		switch s.Kind {
 		case "command":
 			eff := resolveCommandExecutor(s.e)
+			if strings.EqualFold(strings.TrimSpace(eff.Protocol), "stdio_rpc_v1") && s.c != nil {
+				s.c.ensureRPCPool().CloseSession(s.ExecutorID, s.warmScopeKey, id)
+			}
 			if len(eff.CleanupArgs) > 0 {
 				command := eff.Command
 				if command == "" {
@@ -727,6 +730,7 @@ func (c *Client) reapSessions(ctx context.Context) {
 	_, _ = ReapOrphanedWorkspaces(c.WorkDir, c.activeInstanceIDs(), 24*time.Hour)
 	c.reapJobCaches(ctx)
 	c.ensureWarmPool().ReapIdle()
+	c.ensureRPCPool().ReapIdle()
 
 	entries, err := os.ReadDir(c.sessionRoot())
 	if err != nil {

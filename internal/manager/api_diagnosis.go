@@ -1040,6 +1040,17 @@ func sanitizeRuntimeForAdmin(rt model.DiagnosisRuntime) model.DiagnosisRuntime {
 	return rt
 }
 
+func managerSandboxModeRank(mode string) int {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "workspace_strict":
+		return 2
+	case "workspace_ro_inputs":
+		return 1
+	default:
+		return 0
+	}
+}
+
 func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	var fields []string
 	if p.Name != nil {
@@ -1059,6 +1070,12 @@ func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	}
 	if p.Preset != nil {
 		fields = append(fields, "preset")
+	}
+	if p.Protocol != nil {
+		fields = append(fields, "protocol")
+	}
+	if p.SandboxMode != nil {
+		fields = append(fields, "sandbox_mode")
 	}
 	if p.OutputFormat != nil {
 		fields = append(fields, "output_format")
@@ -1283,6 +1300,7 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 	}
 
 	hasCmdOnlyPatch := body.Patch.Args != nil || body.Patch.ResumeArgs != nil || body.Patch.Preset != nil ||
+		body.Patch.Protocol != nil || body.Patch.SandboxMode != nil ||
 		body.Patch.StatelessArgs != nil || body.Patch.ModelArgs != nil || body.Patch.MCPArgs != nil ||
 		body.Patch.SystemArgs != nil || body.Patch.LiveTraceArgs != nil || body.Patch.QuietArgs != nil ||
 		body.Patch.CleanupArgs != nil || body.Patch.CleanupIgnorePatterns != nil || body.Patch.VersionArgs != nil ||
@@ -1308,8 +1326,14 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 
 	if policy == "safe_only" {
 		currentCmd := ""
+		currentSandbox := ""
 		if target.Config != nil {
 			currentCmd = strings.TrimSpace(target.Config.Command)
+			currentSandbox = strings.TrimSpace(target.Config.SandboxMode)
+		}
+		if body.Patch.SandboxMode != nil && managerSandboxModeRank(*body.Patch.SandboxMode) < managerSandboxModeRank(currentSandbox) {
+			http.Error(w, "安全策略 safe_only 不允许远程降级 sandbox_mode 沙箱隔离级别", http.StatusForbidden)
+			return
 		}
 		if body.Patch.Command != nil && strings.TrimSpace(*body.Patch.Command) != currentCmd {
 			http.Error(w, "安全策略 safe_only 不允许远程修改 command 可执行文件路径", http.StatusForbidden)
