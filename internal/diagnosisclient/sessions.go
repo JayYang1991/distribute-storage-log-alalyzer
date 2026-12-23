@@ -564,21 +564,42 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 				if command == "" {
 					command = s.Kind
 				}
-				if path, err := resolveExecutable(command); err == nil {
-					cleanupArgs := make([]string, len(eff.CleanupArgs))
-					for i, a := range eff.CleanupArgs {
-						cleanupArgs[i] = strings.ReplaceAll(a, "{session_id}", id)
+				path, err := resolveExecutable(command)
+				if err != nil {
+					return fmt.Errorf("command session cleanup pending: %w", err)
+				}
+				cleanupReplacer := strings.NewReplacer(
+					"{session_id}", id,
+					"{workspace_dir}", s.workDir(),
+					"{issue_id}", s.IssueID,
+					"{job_id}", s.JobID,
+					"{run_id}", s.RunID,
+				)
+				cleanupArgs := make([]string, len(eff.CleanupArgs))
+				for i, a := range eff.CleanupArgs {
+					cleanupArgs[i] = cleanupReplacer.Replace(a)
+				}
+				cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				cmd := executorCommand(cleanupCtx, path, cleanupArgs...)
+				cmd.Dir = s.workDir()
+				env := executorEnvironment(s.c.Token)
+				if strings.EqualFold(strings.TrimSpace(eff.Preset), "opencode") {
+					env = openCodeEnvironment(env)
+				}
+				for k, v := range s.e.Env {
+					env = replaceEnvironment(env, k, cleanupReplacer.Replace(v))
+				}
+				cmd.Env = env
+				var output limitedBuffer
+				output.limit = 4096
+				cmd.Stdout, cmd.Stderr = &output, &output
+				hideExecutor(cmd)
+				err = runExecutor(cmd)
+				cancel()
+				if err != nil {
+					if _, ignored := matchesAnyPattern(output.String(), eff.CleanupIgnorePatterns); !ignored {
+						return fmt.Errorf("command session cleanup pending: %w", err)
 					}
-					cleanupCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-					cmd := executorCommand(cleanupCtx, path, cleanupArgs...)
-					cmd.Dir = s.workDir()
-					cmd.Env = executorEnvironment(s.c.Token)
-					var output limitedBuffer
-					output.limit = 4096
-					cmd.Stdout, cmd.Stderr = &output, &output
-					hideExecutor(cmd)
-					_ = runExecutor(cmd)
-					cancel()
 				}
 			}
 		case "opencode":

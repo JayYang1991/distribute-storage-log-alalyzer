@@ -1,5 +1,7 @@
 package diagnosisclient
 
+import "strings"
+
 // restartForContext retires only this issue's transcript; cleanup remains owned
 // by the existing session lifecycle. The caller must supply a full checkpoint.
 func (s *nativeSession) restartForContext() error {
@@ -7,7 +9,9 @@ func (s *nativeSession) restartForContext() error {
 		s.Retired = append(s.Retired, s.ID)
 	}
 	s.ID, s.Broken, s.RanOnce = "", false, false
-	if s.Kind == "command" {
+	eff := resolveCommandExecutor(s.e)
+	isCaptureMode := s.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
+	if s.Kind == "command" && !isCaptureMode {
 		s.ID = issueSessionID(s.IssueID, s.Retired)
 	}
 	return s.save()

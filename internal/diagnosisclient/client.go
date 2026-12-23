@@ -1476,6 +1476,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return ans, nil
 			}
 			lastErr = err
+			if isNonRetryableExecutorError(err) {
+				c.logf("[AgentClient] non-retryable executor error detected: %v; aborting retries", err)
+				return "", err
+			}
 			if session != nil && (isSessionNotFoundError(err) || (session.RanOnce && isSessionCollisionError(err))) {
 				c.logf("[AgentClient] detected broken or unrecoverable session (%s): %v, rotating to fresh session", session.ID, err)
 				session.rotateMissingSession()

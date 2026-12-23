@@ -37,6 +37,31 @@ func TestContextRecoveryRetiresOnlyOwnedSession(t *testing.T) {
 	}
 }
 
+func TestContextRecoveryCaptureModeClearsSessionID(t *testing.T) {
+	dir := t.TempDir()
+	s := nativeSession{
+		Kind:    "command",
+		IssueID: "issue-capture",
+		ID:      "sess_real_1234",
+		RanOnce: true,
+		Broken:  true,
+		dir:     dir,
+		e:       Executor{Kind: "command", SessionMode: "capture"},
+	}
+	if err := s.restartForContext(); err != nil {
+		t.Fatal(err)
+	}
+	if s.ID != "" {
+		t.Fatalf("capture mode restartForContext must leave ID empty, got %q", s.ID)
+	}
+	if len(s.Retired) != 1 || s.Retired[0] != "sess_real_1234" {
+		t.Fatalf("expected previous captured ID retired, got %v", s.Retired)
+	}
+	if s.RanOnce || s.Broken {
+		t.Fatalf("expected RanOnce/Broken cleared, got %+v", s)
+	}
+}
+
 func TestNativeContextRecoveryResumesFromPersistedCheckpoint(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX synthetic executor")

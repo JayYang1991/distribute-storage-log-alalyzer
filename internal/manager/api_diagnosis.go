@@ -1075,11 +1075,32 @@ func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	if p.SessionIDField != nil {
 		fields = append(fields, "session_id_field")
 	}
+	if p.MCPMode != nil {
+		fields = append(fields, "mcp_mode")
+	}
 	if p.StatelessArgs != nil {
 		fields = append(fields, "stateless_args")
 	}
+	if p.ModelArgs != nil {
+		fields = append(fields, "model_args")
+	}
+	if p.MCPArgs != nil {
+		fields = append(fields, "mcp_args")
+	}
+	if p.SystemArgs != nil {
+		fields = append(fields, "system_args")
+	}
+	if p.LiveTraceArgs != nil {
+		fields = append(fields, "live_trace_args")
+	}
+	if p.QuietArgs != nil {
+		fields = append(fields, "quiet_args")
+	}
 	if p.CleanupArgs != nil {
 		fields = append(fields, "cleanup_args")
+	}
+	if p.CleanupIgnorePatterns != nil {
+		fields = append(fields, "cleanup_ignore_patterns")
 	}
 	if p.VersionArgs != nil {
 		fields = append(fields, "version_args")
@@ -1089,6 +1110,9 @@ func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	}
 	if p.FatalErrorPatterns != nil {
 		fields = append(fields, "fatal_error_patterns")
+	}
+	if p.ContextExceededPatterns != nil {
+		fields = append(fields, "context_exceeded_patterns")
 	}
 	if p.Env != nil {
 		fields = append(fields, "env")
@@ -1226,10 +1250,12 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 	}
 
 	hasCmdOnlyPatch := body.Patch.Args != nil || body.Patch.ResumeArgs != nil || body.Patch.Preset != nil ||
-		body.Patch.StatelessArgs != nil || body.Patch.CleanupArgs != nil || body.Patch.VersionArgs != nil ||
+		body.Patch.StatelessArgs != nil || body.Patch.ModelArgs != nil || body.Patch.MCPArgs != nil ||
+		body.Patch.SystemArgs != nil || body.Patch.LiveTraceArgs != nil || body.Patch.QuietArgs != nil ||
+		body.Patch.CleanupArgs != nil || body.Patch.CleanupIgnorePatterns != nil || body.Patch.VersionArgs != nil ||
 		body.Patch.OutputFormat != nil || body.Patch.ResultField != nil || body.Patch.TraceFormat != nil ||
-		body.Patch.SessionMode != nil || body.Patch.SessionIDField != nil || body.Patch.SkillDirs != nil ||
-		body.Patch.FatalErrorPatterns != nil
+		body.Patch.SessionMode != nil || body.Patch.SessionIDField != nil || body.Patch.MCPMode != nil ||
+		body.Patch.SkillDirs != nil || body.Patch.FatalErrorPatterns != nil || body.Patch.ContextExceededPatterns != nil
 	if hasCmdOnlyPatch && target.Kind != "command" {
 		http.Error(w, fmt.Sprintf("执行器类型 %q 使用内置固定协议参数，不支持自定义 command 扩展参数", target.Kind), http.StatusBadRequest)
 		return
@@ -1252,7 +1278,11 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "安全策略 safe_only 不允许远程修改 command 可执行文件路径", http.StatusForbidden)
 			return
 		}
-		if (body.Patch.Args != nil || body.Patch.ResumeArgs != nil || body.Patch.StatelessArgs != nil || body.Patch.CleanupArgs != nil || body.Patch.VersionArgs != nil) && target.Kind == "command" {
+		hasShellArgPatch := body.Patch.Args != nil || body.Patch.ResumeArgs != nil || body.Patch.StatelessArgs != nil ||
+			body.Patch.ModelArgs != nil || body.Patch.MCPArgs != nil || body.Patch.SystemArgs != nil ||
+			body.Patch.LiveTraceArgs != nil || body.Patch.QuietArgs != nil ||
+			body.Patch.CleanupArgs != nil || body.Patch.VersionArgs != nil
+		if hasShellArgPatch && target.Kind == "command" {
 			effCmd := currentCmd
 			if effCmd == "" {
 				effCmd = target.Kind

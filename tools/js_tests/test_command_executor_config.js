@@ -118,13 +118,21 @@ function setupApp() {
       trace_format: "claude",
       session_mode: "capture",
       session_id_field: "session_id",
+      mcp_mode: "file_json",
       args: ["-p"],
       resume_args: ["--resume", "{session_id}"],
       stateless_args: ["--no-session-persistence"],
+      model_args: ["--model", "{model}"],
+      mcp_args: ["--mcp-config", "{mcp_config_file}"],
+      system_args: ["--system-file", "{system_file}"],
+      live_trace_args: ["--output-format", "stream-json"],
+      quiet_args: ["--output-format", "json"],
       cleanup_args: ["delete", "{session_id}"],
+      cleanup_ignore_patterns: ["Session not found:"],
       version_args: ["--version"],
       skill_dirs: [".claude/skills"],
       fatal_error_patterns: ["usage limit"],
+      context_exceeded_patterns: ["context window exceeded"],
       config_hash: "cmdext001",
       remote_config_policy: "full"
     }
@@ -149,16 +157,21 @@ function setupApp() {
     "data.answer",
     "capture",
     "session_id",
+    "file_json",
     "--no-session-persistence",
+    "--mcp-config",
+    "--system-file",
+    "Session not found:",
     "delete",
     "--version",
     ".claude/skills",
-    "usage limit"
+    "usage limit",
+    "context window exceeded"
   ]) {
     assert(viewText.includes(token), `expected view mode to render ${token}`);
   }
 
-  // 2. Draft populates all 11 new fields cleanly.
+  // 2. Draft populates all extension fields cleanly.
   const draft = app._buildExecutorEditDraft(agent, "full");
   assert.strictEqual(draft.preset, "claude");
   assert.strictEqual(draft.output_format, "claude_stream");
@@ -166,13 +179,21 @@ function setupApp() {
   assert.strictEqual(draft.trace_format, "claude");
   assert.strictEqual(draft.session_mode, "capture");
   assert.strictEqual(draft.session_id_field, "session_id");
+  assert.strictEqual(draft.mcp_mode, "file_json");
   assert.strictEqual(draft.statelessArgsText, "--no-session-persistence");
+  assert.strictEqual(draft.modelArgsText, "--model\n{model}");
+  assert.strictEqual(draft.mcpArgsText, "--mcp-config\n{mcp_config_file}");
+  assert.strictEqual(draft.systemArgsText, "--system-file\n{system_file}");
+  assert.strictEqual(draft.liveTraceArgsText, "--output-format\nstream-json");
+  assert.strictEqual(draft.quietArgsText, "--output-format\njson");
   assert.strictEqual(draft.cleanupArgsText, "delete\n{session_id}");
+  assert.strictEqual(draft.cleanupIgnorePatternsText, "Session not found:");
   assert.strictEqual(draft.versionArgsText, "--version");
   assert.strictEqual(draft.skillDirsText, ".claude/skills");
   assert.strictEqual(draft.fatalPatternsText, "usage limit");
+  assert.strictEqual(draft.contextExceededPatternsText, "context window exceeded");
 
-  // 3. Patch & diffLines emit all 11 modified extension fields.
+  // 3. Patch & diffLines emit all modified extension fields.
   draft.preset = "codex";
   draft.input_mode = "agy_stream";
   draft.output_format = "codex_jsonl";
@@ -180,11 +201,19 @@ function setupApp() {
   draft.trace_format = "json_lines";
   draft.session_mode = "always";
   draft.session_id_field = "thread_id";
+  draft.mcp_mode = "codex_toml_flags";
   draft.statelessArgsText = "exec\n--ephemeral";
+  draft.modelArgsText = "-m\n{model}";
+  draft.mcpArgsText = "--mcp\n{mcp_config_file}";
+  draft.systemArgsText = "--sys\n{system_file}";
+  draft.liveTraceArgsText = "--verbose";
+  draft.quietArgsText = "--quiet";
   draft.cleanupArgsText = "rm\n{session_id}";
+  draft.cleanupIgnorePatternsText = "already deleted";
   draft.versionArgsText = "-V";
   draft.skillDirsText = ".agents/skills\n.custom/skills";
   draft.fatalPatternsText = "quota exceeded\nrate limit";
+  draft.contextExceededPatternsText = "prompt too long";
 
   const built = app.buildRuntimeExecutorPatch(agent, draft, "full");
   assert.strictEqual(built.isEmpty, false, "expected non-empty patch");
@@ -195,12 +224,20 @@ function setupApp() {
   assert.strictEqual(built.patch.trace_format, "json_lines");
   assert.strictEqual(built.patch.session_mode, "always");
   assert.strictEqual(built.patch.session_id_field, "thread_id");
+  assert.strictEqual(built.patch.mcp_mode, "codex_toml_flags");
   assert.strictEqual(JSON.stringify(built.patch.stateless_args), JSON.stringify(["exec", "--ephemeral"]));
+  assert.strictEqual(JSON.stringify(built.patch.model_args), JSON.stringify(["-m", "{model}"]));
+  assert.strictEqual(JSON.stringify(built.patch.mcp_args), JSON.stringify(["--mcp", "{mcp_config_file}"]));
+  assert.strictEqual(JSON.stringify(built.patch.system_args), JSON.stringify(["--sys", "{system_file}"]));
+  assert.strictEqual(JSON.stringify(built.patch.live_trace_args), JSON.stringify(["--verbose"]));
+  assert.strictEqual(JSON.stringify(built.patch.quiet_args), JSON.stringify(["--quiet"]));
   assert.strictEqual(JSON.stringify(built.patch.cleanup_args), JSON.stringify(["rm", "{session_id}"]));
+  assert.strictEqual(JSON.stringify(built.patch.cleanup_ignore_patterns), JSON.stringify(["already deleted"]));
   assert.strictEqual(JSON.stringify(built.patch.version_args), JSON.stringify(["-V"]));
   assert.strictEqual(JSON.stringify(built.patch.skill_dirs), JSON.stringify([".agents/skills", ".custom/skills"]));
   assert.strictEqual(JSON.stringify(built.patch.fatal_error_patterns), JSON.stringify(["quota exceeded", "rate limit"]));
-  assert(built.diffLines.length >= 12, `expected >=12 diff lines, got ${built.diffLines.length}`);
+  assert.strictEqual(JSON.stringify(built.patch.context_exceeded_patterns), JSON.stringify(["prompt too long"]));
+  assert(built.diffLines.length >= 20, `expected >=20 diff lines, got ${built.diffLines.length}`);
 
   // 4. Edit form renders inputs/selects for command extension fields.
   app._executorDrawerState.editing = true;
@@ -211,15 +248,19 @@ function setupApp() {
   assert(editText.includes("stdin_prompt_only"), "expected stdin_prompt_only option in edit form");
   assert(editText.includes("codex_jsonl"), "expected codex_jsonl option in edit form");
   assert(editText.includes("json_lines"), "expected json_lines option in edit form");
+  assert(editText.includes("codex_toml_flags"), "expected codex_toml_flags option in edit form");
+  assert(editText.includes("opencode_env"), "expected opencode_env option in edit form");
 
   // 5. Built-in executor patch omits command-only fields.
   const builtin = { id: "cx", name: "Codex", kind: "codex", available: true, config: { command: "codex" } };
   const builtinDraft = app._buildExecutorEditDraft(builtin, "full");
   builtinDraft.preset = "claude";
   builtinDraft.output_format = "text";
+  builtinDraft.mcp_mode = "file_json";
   const builtinBuilt = app.buildRuntimeExecutorPatch(builtin, builtinDraft, "full");
   assert.strictEqual(builtinBuilt.patch.preset, undefined, "non-command must not emit preset patch");
   assert.strictEqual(builtinBuilt.patch.output_format, undefined, "non-command must not emit output_format patch");
+  assert.strictEqual(builtinBuilt.patch.mcp_mode, undefined, "non-command must not emit mcp_mode patch");
 
   console.log("✔ test_command_executor_config.js passed");
 })();

@@ -10368,13 +10368,21 @@
         trace_format: cfg.trace_format || "",
         session_mode: cfg.session_mode || "",
         session_id_field: cfg.session_id_field || "",
+        mcp_mode: cfg.mcp_mode || "",
         argsText: Array.isArray(cfg.args) ? cfg.args.join("\n") : "",
         resumeArgsText: Array.isArray(cfg.resume_args) ? cfg.resume_args.join("\n") : "",
         statelessArgsText: Array.isArray(cfg.stateless_args) ? cfg.stateless_args.join("\n") : "",
+        modelArgsText: Array.isArray(cfg.model_args) ? cfg.model_args.join("\n") : "",
+        mcpArgsText: Array.isArray(cfg.mcp_args) ? cfg.mcp_args.join("\n") : "",
+        systemArgsText: Array.isArray(cfg.system_args) ? cfg.system_args.join("\n") : "",
+        liveTraceArgsText: Array.isArray(cfg.live_trace_args) ? cfg.live_trace_args.join("\n") : "",
+        quietArgsText: Array.isArray(cfg.quiet_args) ? cfg.quiet_args.join("\n") : "",
         cleanupArgsText: Array.isArray(cfg.cleanup_args) ? cfg.cleanup_args.join("\n") : "",
+        cleanupIgnorePatternsText: Array.isArray(cfg.cleanup_ignore_patterns) ? cfg.cleanup_ignore_patterns.join("\n") : "",
         versionArgsText: Array.isArray(cfg.version_args) ? cfg.version_args.join("\n") : "",
         skillDirsText: Array.isArray(cfg.skill_dirs) ? cfg.skill_dirs.join("\n") : "",
         fatalPatternsText: Array.isArray(cfg.fatal_error_patterns) ? cfg.fatal_error_patterns.join("\n") : "",
+        contextExceededPatternsText: Array.isArray(cfg.context_exceeded_patterns) ? cfg.context_exceeded_patterns.join("\n") : "",
         policy: policy || cfg.remote_config_policy || "safe_only",
         envRows: envEntries.map(entry => ({
           key: entry.key,
@@ -10474,6 +10482,7 @@
         checkStr("trace_format", "实时追踪格式 (trace_format)");
         checkStr("session_mode", "会话模式 (session_mode)");
         checkStr("session_id_field", "会话 ID 字段 (session_id_field)");
+        checkStr("mcp_mode", "MCP 注入模式 (mcp_mode)");
 
         const checkList = (patchKey, draftKey, label) => {
           const orig = Array.isArray(cfg[patchKey]) ? cfg[patchKey] : [];
@@ -10486,10 +10495,17 @@
         checkList("args", "argsText", "args");
         checkList("resume_args", "resumeArgsText", "resume_args");
         checkList("stateless_args", "statelessArgsText", "stateless_args");
+        checkList("model_args", "modelArgsText", "model_args");
+        checkList("mcp_args", "mcpArgsText", "mcp_args");
+        checkList("system_args", "systemArgsText", "system_args");
+        checkList("live_trace_args", "liveTraceArgsText", "live_trace_args");
+        checkList("quiet_args", "quietArgsText", "quiet_args");
         checkList("cleanup_args", "cleanupArgsText", "cleanup_args");
+        checkList("cleanup_ignore_patterns", "cleanupIgnorePatternsText", "cleanup_ignore_patterns");
         checkList("version_args", "versionArgsText", "version_args");
         checkList("skill_dirs", "skillDirsText", "skill_dirs");
         checkList("fatal_error_patterns", "fatalPatternsText", "fatal_error_patterns");
+        checkList("context_exceeded_patterns", "contextExceededPatternsText", "context_exceeded_patterns");
       }
 
       const origEnvMap = new Map();
@@ -10837,7 +10853,8 @@
             this._makeDrawerKV("结果字段路径 (result_field)", cfg?.result_field || "—"),
             this._makeDrawerKV("实时追踪格式 (trace_format)", cfg?.trace_format || "auto"),
             this._makeDrawerKV("会话模式 (session_mode)", cfg?.session_mode || "auto"),
-            this._makeDrawerKV("会话 ID 字段 (session_id_field)", cfg?.session_id_field || "—")
+            this._makeDrawerKV("会话 ID 字段 (session_id_field)", cfg?.session_id_field || "—"),
+            this._makeDrawerKV("MCP 注入模式 (mcp_mode)", cfg?.mcp_mode || "自动 / 预设")
           );
         }
         procSec.append(procTitle, procGrid);
@@ -10870,10 +10887,17 @@
         appendArgList("会话恢复参数 (resume_args)", cfg?.resume_args);
         if (agent.kind === "command") {
           appendArgList("无状态运行参数 (stateless_args)", cfg?.stateless_args);
+          appendArgList("模型条件参数 (model_args)", cfg?.model_args);
+          appendArgList("MCP 条件参数 (mcp_args)", cfg?.mcp_args);
+          appendArgList("System 条件参数 (system_args)", cfg?.system_args);
+          appendArgList("实时追踪参数 (live_trace_args)", cfg?.live_trace_args);
+          appendArgList("静默输出参数 (quiet_args)", cfg?.quiet_args);
           appendArgList("会话清理参数 (cleanup_args)", cfg?.cleanup_args);
+          appendArgList("清理忽略关键字 (cleanup_ignore_patterns)", cfg?.cleanup_ignore_patterns);
           appendArgList("版本探测参数 (version_args)", cfg?.version_args);
           appendArgList("技能发现目录 (skill_dirs)", cfg?.skill_dirs);
-          appendArgList("Stderr 熔断关键字 (fatal_error_patterns)", cfg?.fatal_error_patterns);
+          appendArgList("Stdout/Stderr 熔断关键字 (fatal_error_patterns)", cfg?.fatal_error_patterns);
+          appendArgList("上下文超限关键字 (context_exceeded_patterns)", cfg?.context_exceeded_patterns);
         }
         body.append(procSec);
       }
@@ -11092,8 +11116,12 @@
           const hasAdvancedCustom = Boolean(
             draft.input_mode || draft.output_format || draft.result_field ||
             draft.trace_format || draft.session_mode || draft.session_id_field ||
-            draft.resumeArgsText || draft.statelessArgsText || draft.cleanupArgsText ||
-            draft.versionArgsText || draft.skillDirsText || draft.fatalPatternsText
+            draft.mcp_mode || draft.resumeArgsText || draft.statelessArgsText ||
+            draft.modelArgsText || draft.mcpArgsText || draft.systemArgsText ||
+            draft.liveTraceArgsText || draft.quietArgsText ||
+            draft.cleanupArgsText || draft.cleanupIgnorePatternsText ||
+            draft.versionArgsText || draft.skillDirsText || draft.fatalPatternsText ||
+            draft.contextExceededPatternsText
           );
           const advDetails = document.createElement("details");
           advDetails.id = "ma-exec-edit-advanced-details";
@@ -11108,7 +11136,7 @@
           grpIO.className = "ma-drawer-subgroup";
           const grpIOTitle = document.createElement("div");
           grpIOTitle.className = "ma-drawer-subgroup-title";
-          grpIOTitle.textContent = "① 输入、输出与实时追踪";
+          grpIOTitle.textContent = "① 输入、输出、条件参数与 MCP";
           grpIO.append(
             grpIOTitle,
             makeSelectField("输入模式 (input_mode)", "ma-exec-edit-inputmode", draft.input_mode, [
@@ -11141,7 +11169,49 @@
               ["codex", "codex"],
               ["opencode", "opencode"],
               ["agy", "agy"]
-            ], v => { draft.trace_format = v; })
+            ], v => { draft.trace_format = v; }),
+            makeSelectField("MCP 注入模式 (mcp_mode)", "ma-exec-edit-mcpmode", draft.mcp_mode, [
+              ["", "自动 / 预设"],
+              ["none", "none (禁用自动注入)"],
+              ["file_json", "file_json (.mcp.json 文件 + mcp_args)"],
+              ["codex_toml_flags", "codex_toml_flags (-c mcp_servers.* TOML 覆写)"],
+              ["opencode_env", "opencode_env (OPENCODE_CONFIG_CONTENT 环境变量)"]
+            ], v => { draft.mcp_mode = v; }),
+            makeInputField("模型条件参数 (model_args，仅 model 非空时追加)", draft.modelArgsText, {
+              id: "ma-exec-edit-modelargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--model\n{model}",
+              onChange: v => { draft.modelArgsText = v; }
+            }),
+            makeInputField("MCP 条件参数 (mcp_args，仅 MCP 文件存在时追加)", draft.mcpArgsText, {
+              id: "ma-exec-edit-mcpargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--mcp-config\n{mcp_config_file}",
+              onChange: v => { draft.mcpArgsText = v; }
+            }),
+            makeInputField("System 条件参数 (system_args，仅首轮追加)", draft.systemArgsText, {
+              id: "ma-exec-edit-systemargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--append-system-prompt-file\n{system_file}",
+              onChange: v => { draft.systemArgsText = v; }
+            }),
+            makeInputField("实时追踪参数 (live_trace_args)", draft.liveTraceArgsText, {
+              id: "ma-exec-edit-livetraceargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--output-format\nstream-json",
+              onChange: v => { draft.liveTraceArgsText = v; }
+            }),
+            makeInputField("静默输出参数 (quiet_args)", draft.quietArgsText, {
+              id: "ma-exec-edit-quietargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "--output-format\njson",
+              onChange: v => { draft.quietArgsText = v; }
+            })
           );
 
           const grpSess = document.createElement("div");
@@ -11182,6 +11252,13 @@
               rows: 2,
               placeholder: "session\ndelete\n{session_id}",
               onChange: v => { draft.cleanupArgsText = v; }
+            }),
+            makeInputField("清理忽略关键字 (cleanup_ignore_patterns，每行一条)", draft.cleanupIgnorePatternsText, {
+              id: "ma-exec-edit-cleanupignorepatterns",
+              textarea: true,
+              rows: 2,
+              placeholder: "Session not found:",
+              onChange: v => { draft.cleanupIgnorePatternsText = v; }
             })
           );
 
@@ -11189,7 +11266,7 @@
           grpProbe.className = "ma-drawer-subgroup";
           const grpProbeTitle = document.createElement("div");
           grpProbeTitle.className = "ma-drawer-subgroup-title";
-          grpProbeTitle.textContent = "③ 版本探测、技能目录与熔断";
+          grpProbeTitle.textContent = "③ 版本探测、技能目录与错误分类";
           grpProbe.append(
             grpProbeTitle,
             makeInputField("版本探测参数 (version_args，每行一个参数)", draft.versionArgsText, {
@@ -11206,12 +11283,19 @@
               placeholder: ".myagent/skills",
               onChange: v => { draft.skillDirsText = v; }
             }),
-            makeInputField("Stderr 熔断关键字 (fatal_error_patterns，每行一条)", draft.fatalPatternsText, {
+            makeInputField("Stdout/Stderr 熔断关键字 (fatal_error_patterns，每行一条)", draft.fatalPatternsText, {
               id: "ma-exec-edit-fatalpatterns",
               textarea: true,
               rows: 2,
               placeholder: "free usage limit reached",
               onChange: v => { draft.fatalPatternsText = v; }
+            }),
+            makeInputField("上下文超限关键字 (context_exceeded_patterns，每行一条)", draft.contextExceededPatternsText, {
+              id: "ma-exec-edit-contextpatterns",
+              textarea: true,
+              rows: 2,
+              placeholder: "context window exceeded",
+              onChange: v => { draft.contextExceededPatternsText = v; }
             })
           );
 

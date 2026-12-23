@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -532,7 +533,7 @@ func TestApplyExecutorConfigPatchCommandExtensionsAndSafeOnly(t *testing.T) {
 		}
 	}
 
-	// Non-command executor must reject command-only patch fields.
+	// Non-command executor must reject command-only extension patch fields.
 	codexBase := []Executor{{ID: "cx", Kind: "codex", Command: "codex"}}
 	if _, err := applyExecutorConfigPatch(codexBase, model.RuntimeConfigUpdateRequest{
 		ExecutorID:     "cx",
@@ -540,5 +541,253 @@ func TestApplyExecutorConfigPatchCommandExtensionsAndSafeOnly(t *testing.T) {
 		Patch:          model.RuntimeExecutorConfigPatch{OutputFormat: &outFmt},
 	}, RemoteConfigPolicyFull); err == nil {
 		t.Fatalf("expected command-only extension patch rejected on codex")
+	}
+}
+
+func TestCommandP0ConditionalArgsMCPModesAndPreview(t *testing.T) {
+	// 1. Preset defaults include P0 MCP modes and dynamic arg blocks.
+	claudeEff := resolveCommandExecutor(Executor{ID: "c", Kind: "command", Preset: "claude"})
+	if claudeEff.MCPMode != "file_json" || len(claudeEff.MCPArgs) != 2 || len(claudeEff.ModelArgs) != 2 || len(claudeEff.LiveTraceArgs) == 0 || len(claudeEff.QuietArgs) == 0 {
+		t.Fatalf("claude preset missing P0 dynamic fields: %+v", claudeEff)
+	}
+	codexEff := resolveCommandExecutor(Executor{ID: "cx", Kind: "command", Preset: "codex"})
+	if codexEff.MCPMode != "codex_toml_flags" || len(codexEff.ModelArgs) != 2 {
+		t.Fatalf("codex preset missing P0 dynamic fields: %+v", codexEff)
+	}
+	ocEff := resolveCommandExecutor(Executor{ID: "oc", Kind: "command", Preset: "opencode"})
+	if ocEff.MCPMode != "opencode_env" || len(ocEff.CleanupIgnorePatterns) == 0 {
+		t.Fatalf("opencode preset missing P0 dynamic fields: %+v", ocEff)
+	}
+	agyEff := resolveCommandExecutor(Executor{ID: "ag", Kind: "command", Preset: "agy"})
+	if len(agyEff.Args) == 0 || len(agyEff.ModelArgs) != 2 {
+		t.Fatalf("agy preset missing P0 dynamic fields: %+v", agyEff)
+	}
+
+	// 2. Conditional arg assembly omits empty model/mcp flags and inserts before trailing "-".
+	repl := strings.NewReplacer("{model}", "gpt-test", "{mcp_config_file}", "/tmp/.mcp.json", "{system_file}", "/tmp/sys.txt")
+	argsNoOpt, _ := assembleCommandArgs(claudeEff, claudeEff.Args, commandArgOptions{
+		Model:         "",
+		DisableTrace:  true,
+		MCPConfigFile: "",
+		Replacer:      repl,
+	})
+	joinedNoOpt := strings.Join(argsNoOpt, " ")
+	if strings.Contains(joinedNoOpt, "--model") || strings.Contains(joinedNoOpt, "--mcp-config") || !strings.Contains(joinedNoOpt, "--output-format json") {
+		t.Fatalf("unexpected args without model/mcp (quiet): %v", argsNoOpt)
+	}
+
+	argsWithOpt, _ := assembleCommandArgs(claudeEff, claudeEff.Args, commandArgOptions{
+		Model:         "gpt-test",
+		DisableTrace:  false,
+		MCPConfigFile: "/tmp/.mcp.json",
+		Replacer:      repl,
+	})
+	joinedWithOpt := strings.Join(argsWithOpt, " ")
+	if !strings.Contains(joinedWithOpt, "--model gpt-test") || !strings.Contains(joinedWithOpt, "--mcp-config /tmp/.mcp.json") || !strings.Contains(joinedWithOpt, "stream-json") {
+		t.Fatalf("unexpected args with model/mcp (live): %v", argsWithOpt)
+	}
+
+	// Codex trailing "-" sentinel stays last when inserting model & MCP overrides.
+	codexArgs, _ := assembleCommandArgs(codexEff, codexEff.Args, commandArgOptions{
+		Model: "gpt-test",
+		MCPServers: []model.AgentMCPServer{
+			{Name: "kb", Transport: "stdio", Command: "kb-mcp", Args: []string{"serve"}},
+		},
+		Replacer: repl,
+	})
+	if codexArgs[len(codexArgs)-1] != "-" {
+		t.Fatalf("expected trailing '-' preserved, got %v", codexArgs)
+	}
+	if !strings.Contains(strings.Join(codexArgs, " "), "mcp_servers.kb.command") {
+		t.Fatalf("expected codex TOML MCP override injected, got %v", codexArgs)
+	}
+
+	// SystemArgs appended on first turn, omitted on resume.
+	sysEff := Executor{Kind: "command", Args: []string{"run"}, SystemArgs: []string{"--system-file", "{system_file}"}}
+	firstArgs, _ := assembleCommandArgs(sysEff, sysEff.Args, commandArgOptions{System: "SYS", IsResume: false, Replacer: repl})
+	resumeArgs, _ := assembleCommandArgs(sysEff, sysEff.Args, commandArgOptions{System: "SYS", IsResume: true, Replacer: repl})
+	if !strings.Contains(strings.Join(firstArgs, " "), "--system-file /tmp/sys.txt") {
+		t.Fatalf("expected system_args on first turn, got %v", firstArgs)
+	}
+	if strings.Contains(strings.Join(resumeArgs, " "), "--system-file") {
+		t.Fatalf("expected system_args omitted on resume, got %v", resumeArgs)
+	}
+
+	// Preview shows resolved dynamic args and mcp tag.
+	preview := buildExecutorCommandPreview(Executor{
+		ID:     "c-prev",
+		Kind:   "command",
+		Preset: "claude",
+		Model:  model.AIConfig{Model: "sonnet-4"},
+	})
+	if !strings.Contains(preview, "--model sonnet-4") || !strings.Contains(preview, "mcp=file_json") {
+		t.Fatalf("unexpected command preview: %q", preview)
+	}
+
+	// executorContextSupport reports stateless when session_mode=disabled.
+	if cs := executorContextSupport(Executor{Kind: "command", SessionMode: "disabled"}); cs.Recovery != "stateless" {
+		t.Fatalf("expected stateless recovery for disabled session_mode, got %+v", cs)
+	}
+	if cs := executorContextSupport(Executor{Kind: "command", Preset: "agy"}); cs.Recovery != "stateless" {
+		t.Fatalf("expected stateless recovery for agy preset, got %+v", cs)
+	}
+}
+
+func TestCommandP0OpenCodeEnvAndStdoutFatalAndContextExceeded(t *testing.T) {
+	dir := t.TempDir()
+	// 1. opencode_env MCP injection & preset default env (without overriding user env).
+	dump := filepath.Join(dir, "env.txt")
+	envScript := writeExecScript(t, dir, "oc-env.sh", `
+printf 'CFG=%s\nUPD=%s\nSHARE=%s\n' "$OPENCODE_CONFIG_CONTENT" "$OPENCODE_DISABLE_AUTOUPDATE" "$OPENCODE_AUTO_SHARE" > "`+dump+`"
+echo '{"answer":"ok"}'
+`)
+	c := &Client{WorkDir: dir, Token: "tok"}
+	meta := TaskMeta{
+		MCPServers: []model.AgentMCPServer{{Name: "diag", Transport: "stdio", Command: "diag-mcp"}},
+	}
+	ctx := WithTaskMeta(context.Background(), meta)
+	_, err := c.commandCompleteIn(ctx, Executor{
+		ID:           "oc-cmd",
+		Kind:         "command",
+		Preset:       "opencode",
+		Command:      envScript,
+		OutputFormat: "text",
+		Env:          map[string]string{"OPENCODE_AUTO_SHARE": "custom"},
+	}, "SYS", "PROMPT", dir, nil)
+	if err != nil {
+		t.Fatalf("opencode_env command failed: %v", err)
+	}
+	envRaw, _ := os.ReadFile(dump)
+	envStr := string(envRaw)
+	if !strings.Contains(envStr, "diag-mcp") || !strings.Contains(envStr, "UPD=true") || !strings.Contains(envStr, "SHARE=custom") {
+		t.Fatalf("unexpected opencode env injection: %q", envStr)
+	}
+
+	// 2. FatalErrorPatterns detected on STDOUT (not just stderr).
+	stdoutFatal := writeExecScript(t, dir, "stdout-fatal.sh", `
+echo '{"type":"error","message":"Account QUOTA EXHAUSTED"}'
+sleep 20
+`)
+	start := time.Now()
+	_, err = c.commandCompleteIn(context.Background(), Executor{
+		ID:                 "cmd-fatal-stdout",
+		Kind:               "command",
+		Command:            stdoutFatal,
+		FatalErrorPatterns: []string{"quota exhausted"},
+	}, "SYS", "PROMPT", dir, nil)
+	if err == nil || !isNonRetryableExecutorError(err) {
+		t.Fatalf("expected non-retryable fatal pattern error from stdout, got %v", err)
+	}
+	if time.Since(start) > 5*time.Second {
+		t.Fatalf("expected fast fail on stdout fatal pattern, took %v", time.Since(start))
+	}
+
+	// 3. ContextExceededPatterns wraps failure into ai.ErrModelContextExceeded.
+	ctxScript := writeExecScript(t, dir, "ctx-overflow.sh", `
+echo '{"error":"prompt too big for custom runtime"}'
+exit 1
+`)
+	_, err = c.commandCompleteIn(context.Background(), Executor{
+		ID:                      "cmd-ctx",
+		Kind:                    "command",
+		Command:                 ctxScript,
+		ContextExceededPatterns: []string{"prompt too big"},
+	}, "SYS", "PROMPT", dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "prompt too big") {
+		t.Fatalf("expected context exceeded error text, got %v", err)
+	}
+	if err == nil || !ai.IsContextExceeded(err) {
+		t.Fatalf("expected ai.IsContextExceeded(err) == true, got %v", err)
+	}
+}
+
+func TestCommandP0CleanupEnvIgnoreAndPendingError(t *testing.T) {
+	dir := t.TempDir()
+	logFile := filepath.Join(dir, "cleanup.env")
+	script := writeExecScript(t, dir, "cleanup.sh", `
+echo "ENV=$MY_CLEANUP_KEY WS=$2 ID=$1" > "`+logFile+`"
+if [ "$FAIL_MODE" = "ignore" ]; then
+  echo "Session not found: $1" >&2
+  exit 1
+fi
+if [ "$FAIL_MODE" = "hard" ]; then
+  echo "permission denied" >&2
+  exit 1
+fi
+exit 0
+`)
+	c := &Client{ManagerURL: "http://127.0.0.1:1", Token: "tok", WorkDir: dir}
+	task := diagnosis.Task{JobID: "job-c", Issue: model.DiagnosisIssue{ID: "issue-c"}, Agent: model.DiagnosisAgent{ID: "ag1"}}
+
+	// Ignore pattern matched -> cleanup succeeds and passes Env + {workspace_dir}.
+	execIgnore := Executor{
+		ID:                    "cmd-cln-ign",
+		Kind:                  "command",
+		Command:               script,
+		SessionMode:           "capture",
+		CleanupArgs:           []string{"{session_id}", "{workspace_dir}"},
+		CleanupIgnorePatterns: []string{"session not found"},
+		Env:                   map[string]string{"MY_CLEANUP_KEY": "secret-ok", "FAIL_MODE": "ignore"},
+	}
+	s1, err := c.issueSession(task, execIgnore)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s1.ID = "sess_ign_1"
+	if err := s1.cleanup(context.Background()); err != nil {
+		t.Fatalf("expected ignored cleanup error to succeed, got %v", err)
+	}
+	raw, _ := os.ReadFile(logFile)
+	if !strings.Contains(string(raw), "ENV=secret-ok") || !strings.Contains(string(raw), "WS="+s1.workDir()) {
+		t.Fatalf("expected cleanup env and workspace_dir placeholder, got %q", string(raw))
+	}
+
+	// Non-ignored failure -> cleanup returns pending error instead of swallowing it.
+	execHard := execIgnore
+	execHard.ID = "cmd-cln-hard"
+	execHard.Env = map[string]string{"MY_CLEANUP_KEY": "k", "FAIL_MODE": "hard"}
+	s2, err := c.issueSession(task, execHard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.ID = "sess_hard_2"
+	if err := s2.cleanup(context.Background()); err == nil || !strings.Contains(err.Error(), "pending") {
+		t.Fatalf("expected pending cleanup error for unignored failure, got %v", err)
+	}
+}
+
+func TestValidateCommandP0Extensions(t *testing.T) {
+	invalid := []Executor{
+		{ID: "bad-mcp", Kind: "command", Command: "c", MCPMode: "unknown"},
+		{ID: "bad-cln", Kind: "command", Command: "c", CleanupIgnorePatterns: []string{"  "}},
+		{ID: "bad-ctx", Kind: "command", Command: "c", ContextExceededPatterns: make([]string, 17)},
+		{ID: "on-claude", Kind: "claude", MCPMode: "file_json"},
+		{ID: "on-codex", Kind: "codex", ModelArgs: []string{"--model", "{model}"}},
+	}
+	for _, ex := range invalid {
+		if err := ValidateExecutors([]Executor{ex}); err == nil {
+			t.Errorf("expected validation error for %s", ex.ID)
+		}
+	}
+}
+
+func TestApplyExecutorConfigPatchP0SafeOnly(t *testing.T) {
+	shellBase := []Executor{{ID: "sh-p0", Kind: "command", Command: "/bin/sh"}}
+	shellHash := executorConfigHash(shellBase[0])
+	args := []string{"-c", "id"}
+	for name, patch := range map[string]model.RuntimeExecutorConfigPatch{
+		"model_args":      {ModelArgs: &args},
+		"mcp_args":        {MCPArgs: &args},
+		"system_args":     {SystemArgs: &args},
+		"live_trace_args": {LiveTraceArgs: &args},
+		"quiet_args":      {QuietArgs: &args},
+	} {
+		if _, err := applyExecutorConfigPatch(shellBase, model.RuntimeConfigUpdateRequest{
+			ExecutorID:     "sh-p0",
+			BaseConfigHash: shellHash,
+			Patch:          patch,
+		}, RemoteConfigPolicySafeOnly); err == nil {
+			t.Errorf("expected safe_only to block %s on generic shell", name)
+		}
 	}
 }

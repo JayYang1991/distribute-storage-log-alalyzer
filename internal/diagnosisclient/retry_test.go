@@ -107,6 +107,80 @@ echo '{"result":{"summary":"success after retry","verdict":"insufficient","unkno
 	}
 }
 
+func TestClientCompleteFatalPatternNoRetry(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping subprocess test in short mode")
+	}
+
+	tempDir := t.TempDir()
+	counterFile := filepath.Join(tempDir, "fatal_counter.txt")
+	scriptPath := filepath.Join(tempDir, "fatal_agent.sh")
+
+	script := fmt.Sprintf(`#!/bin/sh
+cnt=0
+if [ -f "%s" ]; then
+  cnt=$(cat "%s")
+fi
+cnt=$((cnt+1))
+echo "$cnt" > "%s"
+echo '{"error":"ACCOUNT QUOTA EXHAUSTED"}'
+sleep 10
+`, counterFile, counterFile, counterFile)
+
+	if err := os.WriteFile(scriptPath, []byte(script), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	var failCalled int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/fail") {
+			atomic.AddInt32(&failCalled, 1)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	c := &Client{
+		ManagerURL: srv.URL,
+		Token:      "mock-token",
+		WorkDir:    tempDir,
+		MaxRetries: 3,
+		Executors: []Executor{
+			{
+				ID:                 "fatal-exec",
+				Kind:               "command",
+				Command:            scriptPath,
+				FatalErrorPatterns: []string{"quota exhausted"},
+			},
+		},
+	}
+
+	task := diagnosis.Task{
+		JobID: "job-fatal",
+		Issue: model.DiagnosisIssue{ID: "issue-fatal", Title: "fatal issue"},
+		Run:   model.DiagnosisRun{ID: "run-fatal", Deadline: time.Now().Add(2 * time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "fatal-agent", Executor: "remote", ExecutorID: "fatal-exec"},
+	}
+
+	start := time.Now()
+	c.execute(context.Background(), task)
+	if time.Since(start) > 8*time.Second {
+		t.Fatalf("expected fail-fast execution without retries, took %v", time.Since(start))
+	}
+	if atomic.LoadInt32(&failCalled) != 1 {
+		t.Fatalf("expected 1 fail report, got %d", atomic.LoadInt32(&failCalled))
+	}
+	countBytes, err := os.ReadFile(counterFile)
+	if err != nil {
+		t.Fatalf("read counter: %v", err)
+	}
+	val, _ := strconv.Atoi(strings.TrimSpace(string(countBytes)))
+	if val != 1 {
+		t.Fatalf("expected exactly 1 attempt on fatal error pattern, got %d", val)
+	}
+}
+
 func TestClientCompleteRetryExhausted(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping subprocess test in short mode")

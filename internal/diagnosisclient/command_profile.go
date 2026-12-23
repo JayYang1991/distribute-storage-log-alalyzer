@@ -10,6 +10,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"dist-log-analyzer/internal/model"
 )
 
 var (
@@ -58,6 +60,13 @@ var (
 		"capture":  true,
 		"disabled": true,
 	}
+	allowedCommandMCPModes = map[string]bool{
+		"":                 true,
+		"none":             true,
+		"file_json":        true,
+		"codex_toml_flags": true,
+		"opencode_env":     true,
+	}
 	safeJSONFieldSegment = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_-]*$`)
 )
 
@@ -70,11 +79,16 @@ func commandPresetProfile(preset string) (Executor, bool) {
 			TraceFormat:    "claude",
 			SessionMode:    "capture",
 			SessionIDField: "session_id",
+			MCPMode:        "file_json",
 			SkillDirs:      []string{".claude/skills"},
 			VersionArgs:    []string{"--version"},
-			Args:           []string{"-p", "--output-format", "stream-json", "--verbose"},
-			ResumeArgs:     []string{"-p", "--output-format", "stream-json", "--verbose", "--resume", "{session_id}"},
-			StatelessArgs:  []string{"-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence"},
+			Args:           []string{"-p"},
+			ResumeArgs:     []string{"-p", "--resume", "{session_id}"},
+			StatelessArgs:  []string{"-p", "--no-session-persistence"},
+			ModelArgs:      []string{"--model", "{model}"},
+			MCPArgs:        []string{"--mcp-config", "{mcp_config_file}"},
+			LiveTraceArgs:  []string{"--output-format", "stream-json", "--verbose"},
+			QuietArgs:      []string{"--output-format", "json"},
 		}, true
 	case "codex":
 		return Executor{
@@ -83,25 +97,32 @@ func commandPresetProfile(preset string) (Executor, bool) {
 			TraceFormat:    "codex",
 			SessionMode:    "capture",
 			SessionIDField: "thread_id",
+			MCPMode:        "codex_toml_flags",
 			SkillDirs:      []string{".agents/skills"},
 			VersionArgs:    []string{"--version"},
 			Args:           []string{"exec", "--skip-git-repo-check", "--json", "-c", "features.memories=false", "-"},
 			ResumeArgs:     []string{"exec", "--skip-git-repo-check", "--json", "-c", "features.memories=false", "resume", "{session_id}", "-"},
 			StatelessArgs:  []string{"exec", "--skip-git-repo-check", "--json", "-c", "features.memories=false", "--ephemeral", "-"},
+			ModelArgs:      []string{"--model", "{model}"},
 		}, true
 	case "opencode":
 		return Executor{
-			InputMode:          "prompt_stdin",
-			OutputFormat:       "opencode_json",
-			TraceFormat:        "opencode",
-			SessionMode:        "capture",
-			SessionIDField:     "sessionID",
-			SkillDirs:          []string{".opencode/skills"},
-			VersionArgs:        []string{"--version"},
-			Args:               []string{"run", "--format", "json", "--print-logs", "--log-level", "INFO"},
-			ResumeArgs:         []string{"run", "--format", "json", "--print-logs", "--log-level", "INFO", "--session", "{session_id}"},
-			CleanupArgs:        []string{"session", "delete", "{session_id}"},
-			FatalErrorPatterns: []string{"free usage limit reached"},
+			InputMode:             "prompt_stdin",
+			OutputFormat:          "opencode_json",
+			TraceFormat:           "opencode",
+			SessionMode:           "capture",
+			SessionIDField:        "sessionID",
+			MCPMode:               "opencode_env",
+			SkillDirs:             []string{".opencode/skills"},
+			VersionArgs:           []string{"--version"},
+			Args:                  []string{"run", "--format", "json", "--print-logs"},
+			ResumeArgs:            []string{"run", "--format", "json", "--print-logs", "--session", "{session_id}"},
+			ModelArgs:             []string{"--model", "{model}"},
+			LiveTraceArgs:         []string{"--log-level", "INFO"},
+			QuietArgs:             []string{"--log-level", "ERROR"},
+			CleanupArgs:           []string{"session", "delete", "{session_id}"},
+			CleanupIgnorePatterns: []string{"Session not found:"},
+			FatalErrorPatterns:    []string{"free usage limit reached"},
 		}, true
 	case "agy":
 		return Executor{
@@ -110,6 +131,8 @@ func commandPresetProfile(preset string) (Executor, bool) {
 			TraceFormat:  "agy",
 			SessionMode:  "disabled",
 			SkillDirs:    []string{"none"},
+			Args:         []string{"--input-format", "stream-json", "--output-format", "stream-json", "--print=", "--print-timeout", "{print_timeout_sec}s", "--disable-slash-commands"},
+			ModelArgs:    []string{"--model", "{model}"},
 		}, true
 	case "gemini":
 		return Executor{
@@ -160,6 +183,9 @@ func resolveCommandExecutor(e Executor) Executor {
 	if strings.TrimSpace(eff.SessionIDField) == "" {
 		eff.SessionIDField = preset.SessionIDField
 	}
+	if strings.TrimSpace(eff.MCPMode) == "" {
+		eff.MCPMode = preset.MCPMode
+	}
 	if len(eff.Args) == 0 && len(preset.Args) > 0 {
 		eff.Args = append([]string(nil), preset.Args...)
 	}
@@ -169,8 +195,26 @@ func resolveCommandExecutor(e Executor) Executor {
 	if len(eff.StatelessArgs) == 0 && len(preset.StatelessArgs) > 0 {
 		eff.StatelessArgs = append([]string(nil), preset.StatelessArgs...)
 	}
+	if len(eff.ModelArgs) == 0 && len(preset.ModelArgs) > 0 {
+		eff.ModelArgs = append([]string(nil), preset.ModelArgs...)
+	}
+	if len(eff.MCPArgs) == 0 && len(preset.MCPArgs) > 0 {
+		eff.MCPArgs = append([]string(nil), preset.MCPArgs...)
+	}
+	if len(eff.SystemArgs) == 0 && len(preset.SystemArgs) > 0 {
+		eff.SystemArgs = append([]string(nil), preset.SystemArgs...)
+	}
+	if len(eff.LiveTraceArgs) == 0 && len(preset.LiveTraceArgs) > 0 {
+		eff.LiveTraceArgs = append([]string(nil), preset.LiveTraceArgs...)
+	}
+	if len(eff.QuietArgs) == 0 && len(preset.QuietArgs) > 0 {
+		eff.QuietArgs = append([]string(nil), preset.QuietArgs...)
+	}
 	if len(eff.CleanupArgs) == 0 && len(preset.CleanupArgs) > 0 {
 		eff.CleanupArgs = append([]string(nil), preset.CleanupArgs...)
+	}
+	if len(eff.CleanupIgnorePatterns) == 0 && len(preset.CleanupIgnorePatterns) > 0 {
+		eff.CleanupIgnorePatterns = append([]string(nil), preset.CleanupIgnorePatterns...)
 	}
 	if len(eff.VersionArgs) == 0 && len(preset.VersionArgs) > 0 {
 		eff.VersionArgs = append([]string(nil), preset.VersionArgs...)
@@ -181,21 +225,32 @@ func resolveCommandExecutor(e Executor) Executor {
 	if len(eff.FatalErrorPatterns) == 0 && len(preset.FatalErrorPatterns) > 0 {
 		eff.FatalErrorPatterns = append([]string(nil), preset.FatalErrorPatterns...)
 	}
+	if len(eff.ContextExceededPatterns) == 0 && len(preset.ContextExceededPatterns) > 0 {
+		eff.ContextExceededPatterns = append([]string(nil), preset.ContextExceededPatterns...)
+	}
 	return eff
 }
 
 func hasCommandOnlyExtensions(e Executor) bool {
 	return strings.TrimSpace(e.Preset) != "" ||
 		len(e.StatelessArgs) > 0 ||
+		len(e.ModelArgs) > 0 ||
+		len(e.MCPArgs) > 0 ||
+		len(e.SystemArgs) > 0 ||
+		len(e.LiveTraceArgs) > 0 ||
+		len(e.QuietArgs) > 0 ||
 		len(e.CleanupArgs) > 0 ||
+		len(e.CleanupIgnorePatterns) > 0 ||
 		len(e.VersionArgs) > 0 ||
 		strings.TrimSpace(e.OutputFormat) != "" ||
 		strings.TrimSpace(e.ResultField) != "" ||
 		strings.TrimSpace(e.TraceFormat) != "" ||
 		strings.TrimSpace(e.SessionMode) != "" ||
 		strings.TrimSpace(e.SessionIDField) != "" ||
+		strings.TrimSpace(e.MCPMode) != "" ||
 		len(e.SkillDirs) > 0 ||
-		len(e.FatalErrorPatterns) > 0
+		len(e.FatalErrorPatterns) > 0 ||
+		len(e.ContextExceededPatterns) > 0
 }
 
 func validateSafeFieldPath(name, path string) error {
@@ -242,6 +297,19 @@ func validateSkillDirs(dirs []string) error {
 	return nil
 }
 
+func validatePatternList(name string, patterns []string) error {
+	if len(patterns) > 16 {
+		return fmt.Errorf("%s supports at most 16 entries", name)
+	}
+	for _, pat := range patterns {
+		t := strings.TrimSpace(pat)
+		if t == "" || len(t) > 200 {
+			return fmt.Errorf("%s entries must be 1..200 characters", name)
+		}
+	}
+	return nil
+}
+
 func validateCommandExtensions(e Executor) error {
 	if e.Kind != "command" {
 		if hasCommandOnlyExtensions(e) {
@@ -269,6 +337,10 @@ func validateCommandExtensions(e Executor) error {
 	if !allowedCommandSessionModes[sm] {
 		return fmt.Errorf("unknown command session_mode %q", e.SessionMode)
 	}
+	mm := strings.ToLower(strings.TrimSpace(e.MCPMode))
+	if !allowedCommandMCPModes[mm] {
+		return fmt.Errorf("unknown command mcp_mode %q", e.MCPMode)
+	}
 	if err := validateSafeFieldPath("result_field", e.ResultField); err != nil {
 		return err
 	}
@@ -278,14 +350,14 @@ func validateCommandExtensions(e Executor) error {
 	if err := validateSkillDirs(e.SkillDirs); err != nil {
 		return err
 	}
-	if len(e.FatalErrorPatterns) > 16 {
-		return fmt.Errorf("fatal_error_patterns supports at most 16 entries")
+	if err := validatePatternList("fatal_error_patterns", e.FatalErrorPatterns); err != nil {
+		return err
 	}
-	for _, pat := range e.FatalErrorPatterns {
-		t := strings.TrimSpace(pat)
-		if t == "" || len(t) > 200 {
-			return fmt.Errorf("fatal_error_patterns entries must be 1..200 characters")
-		}
+	if err := validatePatternList("cleanup_ignore_patterns", e.CleanupIgnorePatterns); err != nil {
+		return err
+	}
+	if err := validatePatternList("context_exceeded_patterns", e.ContextExceededPatterns); err != nil {
+		return err
 	}
 	return nil
 }
@@ -499,30 +571,190 @@ func (e errFatalPatternMatched) Error() string {
 	return fmt.Sprintf("command executor aborted due to fatal error pattern %q", e.pattern)
 }
 
-// patternCancelWriter monitors stderr chunks for configured case-insensitive
-// fatal error substrings and cancels the subprocess tree promptly.
-type patternCancelWriter struct {
+func matchesAnyPattern(text string, patterns []string) (string, bool) {
+	if text == "" || len(patterns) == 0 {
+		return "", false
+	}
+	lowerText := strings.ToLower(text)
+	for _, pat := range patterns {
+		t := strings.ToLower(strings.TrimSpace(pat))
+		if t != "" && strings.Contains(lowerText, t) {
+			return t, true
+		}
+	}
+	return "", false
+}
+
+func isNonRetryableExecutorError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if err == errProviderQuota {
+		return true
+	}
+	var fatalPat errFatalPatternMatched
+	return errAsFatalPattern(err, &fatalPat) || strings.Contains(err.Error(), errProviderQuota.Error())
+}
+
+func errAsFatalPattern(err error, target *errFatalPatternMatched) bool {
+	type unwrapper interface{ Unwrap() error }
+	type multiUnwrapper interface{ Unwrap() []error }
+	for err != nil {
+		if fp, ok := err.(errFatalPatternMatched); ok {
+			*target = fp
+			return true
+		}
+		if mu, ok := err.(multiUnwrapper); ok {
+			for _, sub := range mu.Unwrap() {
+				if errAsFatalPattern(sub, target) {
+					return true
+				}
+			}
+			return false
+		}
+		u, ok := err.(unwrapper)
+		if !ok {
+			return false
+		}
+		err = u.Unwrap()
+	}
+	return false
+}
+
+func insertCommandArgsBeforeTrailingDash(base, extra []string) []string {
+	if len(extra) == 0 {
+		return append([]string(nil), base...)
+	}
+	if len(base) > 0 && base[len(base)-1] == "-" {
+		out := make([]string, 0, len(base)+len(extra))
+		out = append(out, base[:len(base)-1]...)
+		out = append(out, extra...)
+		out = append(out, "-")
+		return out
+	}
+	out := make([]string, 0, len(base)+len(extra))
+	out = append(out, base...)
+	out = append(out, extra...)
+	return out
+}
+
+type commandArgOptions struct {
+	Model         string
+	System        string
+	IsResume      bool
+	DisableTrace  bool
+	MCPConfigFile string
+	MCPServers    []model.AgentMCPServer
+	Replacer      *strings.Replacer
+}
+
+// assembleCommandArgs builds final CLI arguments for a "command" executor by
+// conditionally appending live-trace/quiet, model, system, and MCP arguments
+// (inserting before a trailing "-" stdin sentinel when present).
+func assembleCommandArgs(eff Executor, baseArgs []string, opts commandArgOptions) ([]string, bool) {
+	extra := []string{}
+	if opts.DisableTrace {
+		if len(eff.QuietArgs) > 0 {
+			extra = append(extra, eff.QuietArgs...)
+		}
+	} else if len(eff.LiveTraceArgs) > 0 {
+		extra = append(extra, eff.LiveTraceArgs...)
+	}
+	if strings.TrimSpace(opts.Model) != "" && len(eff.ModelArgs) > 0 {
+		extra = append(extra, eff.ModelArgs...)
+	}
+	if !opts.IsResume && strings.TrimSpace(opts.System) != "" && len(eff.SystemArgs) > 0 {
+		extra = append(extra, eff.SystemArgs...)
+	}
+	mcpMode := strings.ToLower(strings.TrimSpace(eff.MCPMode))
+	switch mcpMode {
+	case "none":
+		// Explicitly disabled.
+	case "codex_toml_flags":
+		if overrides := codexMCPConfigOverrides(opts.MCPServers); len(overrides) > 0 {
+			extra = append(extra, overrides...)
+		}
+	case "file_json":
+		if opts.MCPConfigFile != "" && len(eff.MCPArgs) > 0 {
+			extra = append(extra, eff.MCPArgs...)
+		}
+	case "opencode_env":
+		// Handled via OPENCODE_CONFIG_CONTENT environment variable.
+	case "":
+		if opts.MCPConfigFile != "" && len(eff.MCPArgs) > 0 {
+			extra = append(extra, eff.MCPArgs...)
+		}
+	}
+	args := insertCommandArgsBeforeTrailingDash(baseArgs, extra)
+	hasPromptArg := false
+	for i, arg := range args {
+		if strings.Contains(arg, "{prompt}") || strings.Contains(arg, "{prompt_file}") || strings.Contains(arg, "{combined_prompt}") || strings.Contains(arg, "{combined_prompt_file}") {
+			hasPromptArg = true
+		}
+		if opts.Replacer != nil {
+			args[i] = opts.Replacer.Replace(arg)
+		}
+	}
+	return args, hasPromptArg
+}
+
+type patternCancelGuard struct {
 	mu       sync.Mutex
-	target   io.Writer
 	cancel   context.CancelCauseFunc
 	patterns []string
-	tail     string
 	fired    bool
 }
 
-func newPatternCancelWriter(target io.Writer, cancel context.CancelCauseFunc, patterns []string) *patternCancelWriter {
+func newPatternCancelGuard(cancel context.CancelCauseFunc, patterns []string) *patternCancelGuard {
 	lower := make([]string, 0, len(patterns))
 	for _, p := range patterns {
 		if t := strings.ToLower(strings.TrimSpace(p)); t != "" {
 			lower = append(lower, t)
 		}
 	}
-	return &patternCancelWriter{target: target, cancel: cancel, patterns: lower}
+	return &patternCancelGuard{cancel: cancel, patterns: lower}
+}
+
+func (g *patternCancelGuard) check(tail string) {
+	if g == nil || len(g.patterns) == 0 || g.cancel == nil {
+		return
+	}
+	g.mu.Lock()
+	if g.fired {
+		g.mu.Unlock()
+		return
+	}
+	matched, ok := matchesAnyPattern(tail, g.patterns)
+	if !ok {
+		g.mu.Unlock()
+		return
+	}
+	g.fired = true
+	cancel := g.cancel
+	g.mu.Unlock()
+	cancel(errFatalPatternMatched{pattern: matched})
+}
+
+// patternCancelWriter monitors output chunks for configured case-insensitive
+// fatal error substrings and cancels the subprocess tree promptly.
+type patternCancelWriter struct {
+	mu     sync.Mutex
+	target io.Writer
+	guard  *patternCancelGuard
+	tail   string
+}
+
+func newPatternCancelWriter(target io.Writer, cancel context.CancelCauseFunc, patterns []string) *patternCancelWriter {
+	return &patternCancelWriter{target: target, guard: newPatternCancelGuard(cancel, patterns)}
+}
+
+func newSharedPatternCancelWriter(target io.Writer, guard *patternCancelGuard) *patternCancelWriter {
+	return &patternCancelWriter{target: target, guard: guard}
 }
 
 func (w *patternCancelWriter) Write(p []byte) (int, error) {
 	n, err := w.target.Write(p)
-	if len(w.patterns) == 0 || len(p) == 0 {
+	if w.guard == nil || len(w.guard.patterns) == 0 || len(p) == 0 {
 		return n, err
 	}
 	w.mu.Lock()
@@ -530,18 +762,8 @@ func (w *patternCancelWriter) Write(p []byte) (int, error) {
 	if len(w.tail) > 4096 {
 		w.tail = w.tail[len(w.tail)-4096:]
 	}
-	if !w.fired {
-		lowerTail := strings.ToLower(w.tail)
-		for _, pat := range w.patterns {
-			if strings.Contains(lowerTail, pat) {
-				w.fired = true
-				matched := pat
-				w.mu.Unlock()
-				w.cancel(errFatalPatternMatched{pattern: matched})
-				return n, err
-			}
-		}
-	}
+	tail := w.tail
 	w.mu.Unlock()
+	w.guard.check(tail)
 	return n, err
 }

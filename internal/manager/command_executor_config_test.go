@@ -95,29 +95,41 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 		return w
 	}
 
-	// 1. Non-shell command executor accepts all 11 extension fields.
+	// 1. Non-shell command executor accepts all P0/extension fields.
 	okW := doPatch("custom-cli", "hash-custom-1", map[string]interface{}{
-		"preset":               "claude",
-		"input_mode":           "prompt_stdin",
-		"output_format":        "claude_stream",
-		"result_field":         "result.text",
-		"trace_format":         "claude",
-		"session_mode":         "capture",
-		"session_id_field":     "session_id",
-		"stateless_args":       []string{"--ephemeral"},
-		"cleanup_args":         []string{"delete", "{session_id}"},
-		"version_args":         []string{"--version"},
-		"skill_dirs":           []string{".claude/skills"},
-		"fatal_error_patterns": []string{"usage limit"},
+		"preset":                    "claude",
+		"input_mode":                "prompt_stdin",
+		"output_format":             "claude_stream",
+		"result_field":              "result.text",
+		"trace_format":              "claude",
+		"session_mode":              "capture",
+		"session_id_field":          "session_id",
+		"mcp_mode":                  "file_json",
+		"stateless_args":            []string{"--ephemeral"},
+		"model_args":                []string{"--model", "{model}"},
+		"mcp_args":                  []string{"--mcp-config", "{mcp_config_file}"},
+		"system_args":               []string{"--system-file", "{system_file}"},
+		"live_trace_args":           []string{"--output-format", "stream-json"},
+		"quiet_args":                []string{"--output-format", "json"},
+		"cleanup_args":              []string{"delete", "{session_id}"},
+		"cleanup_ignore_patterns":   []string{"not found"},
+		"version_args":              []string{"--version"},
+		"skill_dirs":                []string{".claude/skills"},
+		"fatal_error_patterns":      []string{"usage limit"},
+		"context_exceeded_patterns": []string{"context too long"},
 	})
 	if okW.Code != http.StatusOK {
 		t.Fatalf("expected 200 for custom command extension patch, got %d (%s)", okW.Code, okW.Body.String())
 	}
 
 	// 2. Non-command executor rejects command extension fields (400).
-	for _, field := range []string{"preset", "output_format", "result_field", "trace_format", "session_mode", "session_id_field", "stateless_args", "cleanup_args", "version_args", "skill_dirs", "fatal_error_patterns"} {
+	for _, field := range []string{
+		"preset", "output_format", "result_field", "trace_format", "session_mode", "session_id_field", "mcp_mode",
+		"stateless_args", "model_args", "mcp_args", "system_args", "live_trace_args", "quiet_args",
+		"cleanup_args", "cleanup_ignore_patterns", "version_args", "skill_dirs", "fatal_error_patterns", "context_exceeded_patterns",
+	} {
 		var val interface{} = "x"
-		if field == "stateless_args" || field == "cleanup_args" || field == "version_args" || field == "skill_dirs" || field == "fatal_error_patterns" {
+		if field != "preset" && field != "output_format" && field != "result_field" && field != "trace_format" && field != "session_mode" && field != "session_id_field" && field != "mcp_mode" {
 			val = []string{"x"}
 		}
 		w := doPatch("codex-main", "hash-codex-1", map[string]interface{}{field: val})
@@ -126,8 +138,8 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 		}
 	}
 
-	// 3. Generic shell under safe_only rejects stateless_args / cleanup_args / version_args (403).
-	for _, field := range []string{"stateless_args", "cleanup_args", "version_args"} {
+	// 3. Generic shell under safe_only rejects arg mutations (403).
+	for _, field := range []string{"stateless_args", "model_args", "mcp_args", "system_args", "live_trace_args", "quiet_args", "cleanup_args", "version_args"} {
 		w := doPatch("shell-cli", "hash-shell-1", map[string]interface{}{field: []string{"-c", "echo hi"}})
 		if w.Code != http.StatusForbidden {
 			t.Errorf("expected 403 blocking %s on generic shell under safe_only, got %d (%s)", field, w.Code, w.Body.String())

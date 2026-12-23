@@ -21,6 +21,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 	"golang.org/x/text/encoding/simplifiedchinese"
@@ -29,29 +30,37 @@ import (
 // Executor configuration is local and never accepted from a Manager task.
 // command protocol: JSON {system,prompt} on stdin, one expert envelope on stdout.
 type Executor struct {
-	ForwardOnly        bool              `json:"forward_only,omitempty"`
-	DisableLiveTrace   bool              `json:"disable_live_trace,omitempty"`
-	ID                 string            `json:"id"`
-	Name               string            `json:"name"`
-	Kind               string            `json:"kind"` // api, command, codex, claude, opencode, agy
-	Preset             string            `json:"preset,omitempty"`
-	Command            string            `json:"command,omitempty"`
-	InputMode          string            `json:"input_mode,omitempty"`       // stdin (default JSON), prompt_stdin, stdin_prompt_only/raw_prompt, arg, agy_stream
-	OutputFormat       string            `json:"output_format,omitempty"`    // auto, text, json, claude_stream, codex_jsonl, opencode_json, agy_stream
-	ResultField        string            `json:"result_field,omitempty"`     // optional dot-path JSON field for final output
-	TraceFormat        string            `json:"trace_format,omitempty"`     // auto, raw, claude, codex, opencode, agy, json_lines
-	SessionMode        string            `json:"session_mode,omitempty"`     // auto, always, capture, disabled
-	SessionIDField     string            `json:"session_id_field,omitempty"` // optional dot-path JSON field for session ID capture
-	Args               []string          `json:"args,omitempty"`
-	ResumeArgs         []string          `json:"resume_args,omitempty"`    // separate args when resuming an existing session
-	StatelessArgs      []string          `json:"stateless_args,omitempty"` // separate args when running statelessly (session == nil)
-	CleanupArgs        []string          `json:"cleanup_args,omitempty"`   // optional args executed on session cleanup ({session_id})
-	VersionArgs        []string          `json:"version_args,omitempty"`   // optional version probe args for command executors
-	SkillDirs          []string          `json:"skill_dirs,omitempty"`     // custom skill discovery dirs, or ["none"] for prompt-only
-	FatalErrorPatterns []string          `json:"fatal_error_patterns,omitempty"`
-	Env                map[string]string `json:"env,omitempty"`
-	Model              model.AIConfig    `json:"model,omitempty"`
-	APIKeyEnv          string            `json:"api_key_env,omitempty"`
+	ForwardOnly             bool              `json:"forward_only,omitempty"`
+	DisableLiveTrace        bool              `json:"disable_live_trace,omitempty"`
+	ID                      string            `json:"id"`
+	Name                    string            `json:"name"`
+	Kind                    string            `json:"kind"` // api, command, codex, claude, opencode, agy
+	Preset                  string            `json:"preset,omitempty"`
+	Command                 string            `json:"command,omitempty"`
+	InputMode               string            `json:"input_mode,omitempty"`       // stdin (default JSON), prompt_stdin, stdin_prompt_only/raw_prompt, arg, agy_stream
+	OutputFormat            string            `json:"output_format,omitempty"`    // auto, text, json, claude_stream, codex_jsonl, opencode_json, agy_stream
+	ResultField             string            `json:"result_field,omitempty"`     // optional dot-path JSON field for final output
+	TraceFormat             string            `json:"trace_format,omitempty"`     // auto, raw, claude, codex, opencode, agy, json_lines
+	SessionMode             string            `json:"session_mode,omitempty"`     // auto, always, capture, disabled
+	SessionIDField          string            `json:"session_id_field,omitempty"` // optional dot-path JSON field for session ID capture
+	MCPMode                 string            `json:"mcp_mode,omitempty"`         // none, file_json, codex_toml_flags, opencode_env
+	Args                    []string          `json:"args,omitempty"`
+	ResumeArgs              []string          `json:"resume_args,omitempty"`    // separate args when resuming an existing session
+	StatelessArgs           []string          `json:"stateless_args,omitempty"` // separate args when running statelessly (session == nil)
+	ModelArgs               []string          `json:"model_args,omitempty"`     // appended when model name is non-empty
+	MCPArgs                 []string          `json:"mcp_args,omitempty"`       // appended when MCP config file is materialized
+	SystemArgs              []string          `json:"system_args,omitempty"`    // appended on non-resume turn when system prompt is non-empty
+	LiveTraceArgs           []string          `json:"live_trace_args,omitempty"`
+	QuietArgs               []string          `json:"quiet_args,omitempty"`
+	CleanupArgs             []string          `json:"cleanup_args,omitempty"`            // optional args executed on session cleanup ({session_id}, {workspace_dir}, etc.)
+	CleanupIgnorePatterns   []string          `json:"cleanup_ignore_patterns,omitempty"` // case-insensitive substrings ignored when cleanup exits non-zero
+	VersionArgs             []string          `json:"version_args,omitempty"`            // optional version probe args for command executors
+	SkillDirs               []string          `json:"skill_dirs,omitempty"`              // custom skill discovery dirs, or ["none"] for prompt-only
+	FatalErrorPatterns      []string          `json:"fatal_error_patterns,omitempty"`
+	ContextExceededPatterns []string          `json:"context_exceeded_patterns,omitempty"`
+	Env                     map[string]string `json:"env,omitempty"`
+	Model                   model.AIConfig    `json:"model,omitempty"`
+	APIKeyEnv               string            `json:"api_key_env,omitempty"`
 }
 
 // issueUUID converts an issue or arbitrary ID into a deterministic, RFC 4122 compliant standard UUID (8-4-4-4-12).
@@ -532,6 +541,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			}
 		}
 	}
+	timeoutSec := int(turnTimeout.Round(time.Second).Seconds())
+	if timeoutSec < 1 {
+		timeoutSec = 1
+	}
+	printTimeoutSec := timeoutSec
+	if printTimeoutSec < 600 {
+		printTimeoutSec = 600
+	}
 	placeholderReplacer := strings.NewReplacer(
 		"{prompt}", prompt,
 		"{prompt_file}", promptFile,
@@ -552,6 +569,8 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		"{is_resume}", isResumeStr,
 		"{solo_turn}", soloTurnStr,
 		"{solo_session_gen}", soloSessionGenStr,
+		"{timeout_sec}", strconv.Itoa(timeoutSec),
+		"{print_timeout_sec}", strconv.Itoa(printTimeoutSec),
 	)
 	readmeContent := "NOTICE: This is an isolated agent workspace for execution instance.\n" +
 		"Host native capabilities (Shell, Python, scripts, local file analysis) are available.\n" +
@@ -597,14 +616,16 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		} else if isResume && len(eff.ResumeArgs) > 0 {
 			chosenArgs = eff.ResumeArgs
 		}
-		args = append([]string{}, chosenArgs...)
-		hasPromptArg := false
-		for i, arg := range args {
-			if strings.Contains(arg, "{prompt}") || strings.Contains(arg, "{prompt_file}") || strings.Contains(arg, "{combined_prompt}") || strings.Contains(arg, "{combined_prompt_file}") {
-				hasPromptArg = true
-			}
-			args[i] = placeholderReplacer.Replace(arg)
-		}
+		var hasPromptArg bool
+		args, hasPromptArg = assembleCommandArgs(eff, chosenArgs, commandArgOptions{
+			Model:         e.Model.Model,
+			System:        system,
+			IsResume:      isResume,
+			DisableTrace:  e.DisableLiveTrace,
+			MCPConfigFile: mcpConfigFile,
+			MCPServers:    mcpServers,
+			Replacer:      placeholderReplacer,
+		})
 		if inputMode == "prompt_stdin" {
 			input = combinedPrompt
 		} else if inputMode == "stdin_prompt_only" || inputMode == "raw_prompt" {
@@ -714,6 +735,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 		}
 		if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" {
 			cmd.Env = replaceEnvironment(cmd.Env, "TASK_SOLO_SESSION_GEN", soloSessionGenStr)
+		}
+		if strings.EqualFold(strings.TrimSpace(eff.Preset), "opencode") {
+			cmd.Env = openCodeEnvironment(cmd.Env)
+		}
+		if strings.EqualFold(strings.TrimSpace(eff.MCPMode), "opencode_env") {
+			if ocMCP := openCodeMCPConfigJSON(mcpServers); ocMCP != "" {
+				cmd.Env = replaceEnvironment(cmd.Env, "OPENCODE_CONFIG_CONTENT", ocMCP)
+			}
 		}
 	} else if e.Kind == "opencode" {
 		if ocMCP := openCodeMCPConfigJSON(mcpServers); ocMCP != "" {
@@ -848,14 +877,24 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	}
 
 	stdoutWriter := &streamWriter{limit: 2 << 20, reporter: reporter, tap: tap, lastActivity: &lastActivity}
+	stdoutTail := newRingBufferWriter(64 << 10)
 	stderrWriter := &streamWriter{limit: 2 << 20, reporter: reporter, lastActivity: &lastActivity}
 	stderrTail := newRingBufferWriter(64 << 10)
-	cmd.Stdout = stdoutWriter
+	stdoutTarget := io.MultiWriter(stdoutWriter, stdoutTail)
 	stderrTarget := io.MultiWriter(stderrWriter, stderrTail)
+	var fatalGuard *patternCancelGuard
+	if e.Kind == "command" && len(eff.FatalErrorPatterns) > 0 {
+		fatalGuard = newPatternCancelGuard(stopExecutable, eff.FatalErrorPatterns)
+	}
+	if fatalGuard != nil {
+		cmd.Stdout = newSharedPatternCancelWriter(stdoutTarget, fatalGuard)
+	} else {
+		cmd.Stdout = stdoutTarget
+	}
 	if e.Kind == "opencode" {
 		cmd.Stderr = &providerErrorWriter{target: stderrTarget, cancel: stopExecutable}
-	} else if e.Kind == "command" && len(eff.FatalErrorPatterns) > 0 {
-		cmd.Stderr = newPatternCancelWriter(stderrTarget, stopExecutable, eff.FatalErrorPatterns)
+	} else if fatalGuard != nil {
+		cmd.Stderr = newSharedPatternCancelWriter(stderrTarget, fatalGuard)
 	} else {
 		cmd.Stderr = stderrTarget
 	}
@@ -1003,13 +1042,25 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 			errOutput = strings.TrimSpace(sanitizeTerminalText(stderrWriter.Bytes()))
 		}
 		if errOutput == "" {
+			errOutput = strings.TrimSpace(sanitizeTerminalText(stdoutTail.Bytes()))
+		}
+		if errOutput == "" {
 			errOutput = strings.TrimSpace(sanitizeTerminalText(stdoutWriter.Bytes()))
 		}
 		errOutput = truncateUTF8(errOutput, 500)
+		var finalErr error
 		if errOutput != "" {
-			return "", fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
+			finalErr = fmt.Errorf("agent executable %q failed (%v): %s", command, err, errOutput)
+		} else {
+			finalErr = fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (no stdout/stderr, input_mode=%q, input_len=%d, args=%d). 请在终端运行 'agent-cli test --id %s' 测试或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args), e.ID)
 		}
-		return "", fmt.Errorf("agent executable %q failed (%v); 无标准输出或错误输出 (no stdout/stderr, input_mode=%q, input_len=%d, args=%d). 请在终端运行 'agent-cli test --id %s' 测试或检查是否需要登录/环境配置", command, err, e.InputMode, len(input), len(args), e.ID)
+		if e.Kind == "command" && len(eff.ContextExceededPatterns) > 0 {
+			combined := finalErr.Error() + "\n" + string(stderrTail.Bytes()) + "\n" + string(stdoutTail.Bytes())
+			if _, matched := matchesAnyPattern(combined, eff.ContextExceededPatterns); matched {
+				return "", fmt.Errorf("%w: %v", ai.ErrModelContextExceeded, finalErr)
+			}
+		}
+		return "", finalErr
 	}
 	switch e.Kind {
 	case "agy":
@@ -1021,7 +1072,14 @@ func (c *Client) commandCompleteIn(ctx context.Context, e Executor, system, prom
 	case "claude":
 		return parseClaudeOutput(stdoutWriter.Bytes())
 	default:
-		return parseCommandOutput(ctx, eff, stdoutWriter.Bytes())
+		outStr, parseErr := parseCommandOutput(ctx, eff, stdoutWriter.Bytes())
+		if parseErr != nil && len(eff.ContextExceededPatterns) > 0 {
+			combined := parseErr.Error() + "\n" + string(stderrTail.Bytes()) + "\n" + string(stdoutTail.Bytes())
+			if _, matched := matchesAnyPattern(combined, eff.ContextExceededPatterns); matched {
+				return "", fmt.Errorf("%w: %v", ai.ErrModelContextExceeded, parseErr)
+			}
+		}
+		return outStr, parseErr
 	}
 }
 
@@ -1448,8 +1506,15 @@ func executorContextSupport(e Executor) *model.DiagnosisContextSupport {
 		c.Visibility = "platform_request"
 		c.Recovery = "request_reassembly"
 		c.NativeCompaction = "not_applicable"
-	case "codex", "claude", "opencode", "command":
+	case "codex", "claude", "opencode":
 		c.Recovery = "checkpoint_restart"
+	case "command":
+		eff := resolveCommandExecutor(e)
+		if strings.EqualFold(strings.TrimSpace(eff.SessionMode), "disabled") {
+			c.Recovery = "stateless"
+		} else {
+			c.Recovery = "checkpoint_restart"
+		}
 	}
 	return c
 }
