@@ -264,6 +264,9 @@
         this.nodes = Array.isArray(data) ? data : [];
         this.renderNodes();
         this.populateUploadNodes();
+        if (typeof this.loadSandboxImages === "function") {
+          this.loadSandboxImages();
+        }
       }
     } catch (e) {
       if (!silent) console.error("加载节点失败", e);
@@ -2432,6 +2435,127 @@
       }
       this.showToast(`API Token【${name}】已成功删除！`, "success");
       this.loadAPITokens();
+    } catch (e) {
+      alert("删除失败: " + e.message);
+    }
+  },
+
+  async loadSandboxImages() {
+    const tbody = document.querySelector("#table-sandbox-images tbody");
+    const statusEl = document.getElementById("sandbox-images-status");
+    if (!tbody) return;
+    try {
+      const res = await this.api("/api/sandbox/images");
+      if (!res.ok) {
+        if (res.status === 403) {
+          tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">仅管理员可查看和管理离线沙箱镜像</td></tr>';
+          return;
+        }
+        throw new Error(await res.text());
+      }
+      const data = await res.json();
+      const images = Array.isArray(data.images) ? data.images : [];
+      const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      if (statusEl) {
+        const readyNodes = nodes.filter(n => n.sandbox_status && n.sandbox_status.docker_available).length;
+        statusEl.textContent = `已登记镜像: ${images.length} 个 | Docker 可用节点: ${readyNodes}/${nodes.length}`;
+      }
+      if (images.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">暂无离线沙箱镜像，请点击右上角上传 .tar / .tar.gz 镜像包</td></tr>';
+        return;
+      }
+      tbody.innerHTML = images.map(img => {
+        const sizeMB = ((img.size_bytes || 0) / (1024 * 1024)).toFixed(1) + " MB";
+        const shaShort = (img.sha256 || "").slice(0, 12);
+        const statuses = img.node_statuses || {};
+        const nodeBadges = nodes.map(n => {
+          const st = statuses[n.id];
+          const label = st ? st.status : "未下发";
+          const color = label === "ready" ? "#22c55e" : label === "failed" ? "#ef4444" : "#94a3b8";
+          const title = st && st.error ? this.escape(st.error) : "";
+          return `<span title="${title}" style="display:inline-block;margin:2px 4px 2px 0;padding:1px 6px;border-radius:10px;font-size:11px;border:1px solid ${color};color:${color};">${this.escape(n.name || n.id)}: ${this.escape(label)}</span>`;
+        }).join("");
+        const defBadge = img.is_default ? ' <span class="badge badge-success" style="font-size:10px;">默认</span>' : "";
+        return `<tr>
+          <td><strong>${this.escape(img.repo_tag || img.filename)}</strong>${defBadge}</td>
+          <td>${this.escape(img.arch || "-")}</td>
+          <td>${sizeMB}</td>
+          <td>${this.escape(img.python_version || "-")}</td>
+          <td><code>${this.escape(shaShort)}</code></td>
+          <td>${nodeBadges || "-"}</td>
+          <td style="white-space:nowrap;">
+            <button class="btn btn-primary btn-xs" type="button" onclick="app.deploySandboxImage('${this.escape(img.id)}')">下发全部</button>
+            ${img.is_default ? "" : `<button class="btn btn-secondary btn-xs" type="button" onclick="app.setDefaultSandboxImage('${this.escape(img.id)}')">设为默认</button>`}
+            <button class="btn btn-danger btn-xs" type="button" onclick="app.deleteSandboxImage('${this.escape(img.id)}','${this.escape(img.repo_tag || img.filename)}')">删除</button>
+          </td>
+        </tr>`;
+      }).join("");
+    } catch (e) {
+      tbody.innerHTML = `<tr><td colspan="7" style="text-align:center;color:#ef4444;">加载失败: ${this.escape(e.message)}</td></tr>`;
+    }
+  },
+
+  async handleUploadSandboxImage(event) {
+    const file = event && event.target && event.target.files ? event.target.files[0] : null;
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const token = localStorage.getItem("token") || "";
+      const res = await fetch("/api/sandbox/images", {
+        method: "POST",
+        headers: token ? { Authorization: "Bearer " + token } : {},
+        body: fd
+      });
+      if (!res.ok) throw new Error(await res.text());
+      this.showToast(`沙箱镜像 ${file.name} 导入成功`, "success");
+      await this.loadSandboxImages();
+    } catch (e) {
+      alert("镜像导入失败: " + e.message);
+    } finally {
+      event.target.value = "";
+    }
+  },
+
+  async deploySandboxImage(id) {
+    try {
+      const res = await this.api(`/api/sandbox/images/${encodeURIComponent(id)}/deploy`, "POST", { all: true });
+      if (!res.ok) throw new Error(await res.text());
+      const data = await res.json();
+      const acc = (data.accepted || []).length;
+      const rej = Object.keys(data.rejected || {}).length;
+      this.showToast(`已启动下发: 接受 ${acc} 个节点, 拦截 ${rej} 个节点`, rej > 0 ? "warning" : "success");
+      setTimeout(() => this.loadSandboxImages(), 1500);
+    } catch (e) {
+      alert("下发失败: " + e.message);
+    }
+  },
+
+  async setDefaultSandboxImage(id) {
+    try {
+      const res = await this.api(`/api/sandbox/images/${encodeURIComponent(id)}/set-default`, "POST", {});
+      if (!res.ok) throw new Error(await res.text());
+      this.showToast("已切换默认沙箱镜像", "success");
+      await this.loadSandboxImages();
+    } catch (e) {
+      alert("设置默认镜像失败: " + e.message);
+    }
+  },
+
+  async deleteSandboxImage(id, label) {
+    const ok = await this.confirmModal({
+      title: "删除沙箱镜像",
+      message: `确定删除离线沙箱镜像【<strong>${this.escape(label)}</strong>】吗？`,
+      type: "danger",
+      confirmText: "确定删除",
+      cancelText: "取消"
+    });
+    if (!ok) return;
+    try {
+      const res = await this.api(`/api/sandbox/images/${encodeURIComponent(id)}`, "DELETE");
+      if (!res.ok) throw new Error(await res.text());
+      this.showToast("沙箱镜像已删除", "success");
+      await this.loadSandboxImages();
     } catch (e) {
       alert("删除失败: " + e.message);
     }

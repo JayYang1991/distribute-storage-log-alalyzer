@@ -29,6 +29,7 @@ type DiagnosisConfig struct {
 	MaxEvidencePerJob          int                    `json:"max_evidence_per_job,omitempty"`
 	MaxPrefetchSingleFileMB    int                    `json:"max_prefetch_single_file_mb,omitempty"`
 	MaxPrefetchTotalMB         int                    `json:"max_prefetch_total_mb,omitempty"`
+	DataAccessMode             string                 `json:"data_access_mode,omitempty"` // "", "auto", "remote_only", "prefetch"
 	MaxConcurrentAutopilotRuns int                    `json:"max_concurrent_autopilot_runs,omitempty"`
 }
 
@@ -238,6 +239,21 @@ func (c DiagnosisConfig) GetMaxPrefetchTotalMB() int {
 		return 500
 	}
 	return c.MaxPrefetchTotalMB
+}
+
+// UsesRemoteSandboxDefault returns true when jobs should prefer zero-download
+// Worker Docker sandbox execution and mount the authorized log directory read-only.
+// When DataAccessMode is "" or "auto", leaving both prefetch limits unset (0)
+// activates remote_sandbox mode automatically.
+func (c DiagnosisConfig) UsesRemoteSandboxDefault() bool {
+	switch strings.ToLower(strings.TrimSpace(c.DataAccessMode)) {
+	case "remote_only":
+		return true
+	case "prefetch":
+		return false
+	default:
+		return c.MaxPrefetchSingleFileMB <= 0 && c.MaxPrefetchTotalMB <= 0
+	}
 }
 
 func (c DiagnosisConfig) GetMaxConcurrentAutopilotRuns() int {

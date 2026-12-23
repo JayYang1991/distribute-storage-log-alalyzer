@@ -116,6 +116,11 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if cfg.GetMaxPrefetchSingleFileMB() > cfg.GetMaxPrefetchTotalMB() {
 		return errors.New("max_prefetch_single_file_mb cannot exceed max_prefetch_total_mb")
 	}
+	switch strings.ToLower(strings.TrimSpace(cfg.DataAccessMode)) {
+	case "", "auto", "remote_only", "prefetch":
+	default:
+		return errors.New("data_access_mode must be auto, remote_only, or prefetch")
+	}
 	if cfg.MaxConcurrentAutopilotRuns < 0 || cfg.MaxConcurrentAutopilotRuns > 32 {
 		return errors.New("max_concurrent_autopilot_runs must be 0 (default 4) or 1..32")
 	}

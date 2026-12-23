@@ -81,6 +81,9 @@ type Task struct {
 	MaxRetries              int                                `json:"max_retries,omitempty"`
 	MaxPrefetchSingleFileMB int                                `json:"max_prefetch_single_file_mb,omitempty"`
 	MaxPrefetchTotalMB      int                                `json:"max_prefetch_total_mb,omitempty"`
+	DataAccessMode          string                             `json:"data_access_mode,omitempty"`
+	RemoteSandbox           bool                               `json:"remote_sandbox,omitempty"`
+	RemoteSandboxImage      string                             `json:"remote_sandbox_image,omitempty"`
 	FileAccess              *model.ComponentFileAccess         `json:"file_access,omitempty"`
 	ConfiguredFiles         []string                           `json:"configured_files,omitempty"`
 	LocalInputs             []model.MaterializationManifest    `json:"local_inputs,omitempty"`
@@ -126,7 +129,7 @@ func ComputeSessionFingerprint(agent model.DiagnosisAgent, skills []model.Diagno
 
 func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	i := Issue(j, r.IssueID)
-	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, ResumeSessionID: i.LastSessionID, ResumeRuntimeID: i.LastRuntimeID, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB()}
+	t := Task{JobID: j.ID, Run: r, Issue: *i, Agent: Agent(j, i.AgentID), Symptom: j.Symptom, Workflow: j.Symptom, ResumeSessionID: i.LastSessionID, ResumeRuntimeID: i.LastRuntimeID, MaxRetries: j.Config.GetClientMaxRetries(), MaxPrefetchSingleFileMB: j.Config.GetMaxPrefetchSingleFileMB(), MaxPrefetchTotalMB: j.Config.GetMaxPrefetchTotalMB(), DataAccessMode: j.Config.DataAccessMode, RemoteSandbox: j.Config.UsesRemoteSandboxDefault()}
 	t.InferenceBudgetPolicy = j.Config.InferenceBudget
 	t.InferenceBudget = j.InferenceBudget
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
@@ -649,6 +652,18 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				"   • 引擎 A (初筛/索引): 使用 $TASK_LOG_ANALYZER analyze-log 或 rg/grep 快速定位关键词与错误聚集点；\n" +
 				"   • 引擎 B (通用编码推演): 复杂跨文件时序 Join、时延分位数统计或状态机回放，请自由编写 Python/Shell 脚本（保存在 ../outputs/）；\n" +
 				"3. 【直接登记证据】：支持传入上述对应的 MaterializationID（或 file 源文件相对路径）调用 register_local_evidence 登记平台证据。支持切片行号或原始日志物理行号，无需先调用 list_local_inputs！\n"
+		}
+		if t.RemoteSandbox {
+			p += "\n\n---\n## [远端 Docker 沙箱模式 / REMOTE SANDBOX READY (ZERO DOWNLOAD)]\n" +
+				"当前任务已启用零日志下载模式：授权日志目录已直接以只读方式挂载在日志所在节点的隔离 Docker 沙箱 `/inputs/` 下，本地源码仓库仍保留在当前执行器机器只读查阅。\n" +
+				"【双域高效工作流 (Batch Probe)】:\n" +
+				"1. 【本地源码域】：使用原生 Read/Grep 直接查阅本地代码，定位错误码、日志格式与状态机分支；严禁将源码仓库或 `.git/` 推送到远端沙箱！\n" +
+				"2. 【远端日志域】：将待验证的多个关键字/解析逻辑批量写入 `$TASK_REMOTE_SCRIPTS/probe.py`（或 `/workspace/`），通过以下零配置命令推送并在 Worker 沙箱内执行（`/workspace` 与 `/outputs` 跨轮持久，任意 Python3/Shell/rg/awk 均可）：\n" +
+				"   • 上传脚本: `$TASK_LOG_ANALYZER sandbox-push --file \"$TASK_REMOTE_SCRIPTS/probe.py\" --dest probe.py`\n" +
+				"   • 原地执行: `$TASK_LOG_ANALYZER sandbox-exec --cmd \"python3 probe.py /inputs/...\" --timeout 120`\n" +
+				"   • 拉取摘要: `$TASK_LOG_ANALYZER sandbox-pull --path summary.json --dest \"$TASK_OUTPUTS/summary.json\"`（严禁拉取 `/inputs`）\n" +
+				"   （无本地 Shell 的执行器可直接调用平台工具 `sandbox_push` / `sandbox_exec` / `sandbox_pull`。）\n" +
+				"3. 【防幻觉证据登记】：检查返回中的 `truncated` 标记（截断输出不得得出“未发现错误”的阴性结论），输出 1-based 原始物理行号，并调用 `register_remote_evidence` 完成服务端原文核验登记。\n"
 		}
 		if len(t.UnmaterializedFiles) > 0 {
 			p += "\n\n---\n## [未预下载候选日志 / UNMATERIALIZED LOGS (PLATFORM TOOLS NEEDED)]\n" +

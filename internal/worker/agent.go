@@ -20,6 +20,7 @@ import (
 	"dist-log-analyzer/internal/diskutil"
 	"dist-log-analyzer/internal/embeddingruntime"
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/sandbox"
 )
 
 // Agent Worker 计算节点守护服务
@@ -39,6 +40,9 @@ type Agent struct {
 	searchLatencySumMs uint64
 	processingArchives sync.Map // archiveID/extractDir -> bool 防并发解压覆盖
 	teiMgr             *embeddingruntime.Manager
+	sandboxMgr         *sandbox.Manager
+	sandboxStatusMu    sync.Mutex
+	sandboxStatusCache *model.SandboxStatus
 }
 
 func NewAgent(cfg *config.Config) *Agent {
@@ -88,6 +92,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/worker/tools/", a.handleWorkerToolItem)
 	mux.HandleFunc("/api/worker/tools", a.handleWorkerTools)
 	a.registerEmbeddingRoutes(mux)
+	a.registerSandboxRoutes(mux)
 
 	addr := fmt.Sprintf("%s:%d", a.cfg.ListenHost, a.cfg.Port)
 	a.server = &http.Server{
@@ -103,6 +108,11 @@ func (a *Agent) Start(ctx context.Context) error {
 	// 启动物理磁盘监控与动态就绪挂载协程
 	model.SafeGo("worker_disk_watcher", func() {
 		a.startDiskWatcher(ctx)
+	})
+
+	// 定时回收空闲 Docker 沙箱容器
+	model.SafeGo("worker_sandbox_reaper", func() {
+		a.startSandboxReaper(ctx)
 	})
 
 	// 后台定期向 Manager 注册并发送心跳

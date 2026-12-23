@@ -347,6 +347,38 @@
               </div>
             </div>
           </div>
+
+          <div class="card" id="card-sandbox-images" style="margin-top: 16px;">
+            <div class="card-header">
+              <span class="card-title">🐳 离线沙箱镜像管理（独立于升级包）</span>
+              <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                <input type="file" id="input-sandbox-image-file" accept=".tar,.tar.gz,.tgz" style="display: none;" onchange="app.handleUploadSandboxImage(event)">
+                <button class="btn btn-primary btn-sm" type="button" onclick="document.getElementById('input-sandbox-image-file').click();">📤 离线导入镜像 (.tar.gz)</button>
+                <button class="btn btn-secondary btn-sm" type="button" onclick="app.loadSandboxImages();">🔄 刷新状态</button>
+              </div>
+            </div>
+            <div class="card-body">
+              <div id="sandbox-images-status" style="font-size: 12px; color: var(--text-muted); margin-bottom: 10px;">
+                上传由 <code>tools/build_sandbox_image.sh</code> 导出的独立 <code>docker save</code> 镜像包，仅分发到匹配架构的 Worker 节点，用于零日志下载的只读隔离分析。
+              </div>
+              <div class="table-responsive">
+                <table id="table-sandbox-images" class="table-adaptive">
+                  <thead>
+                    <tr>
+                      <th>镜像标签 (RepoTag)</th>
+                      <th>架构</th>
+                      <th>大小</th>
+                      <th>Python3</th>
+                      <th>SHA256</th>
+                      <th>节点就绪状态</th>
+                      <th>操作</th>
+                    </tr>
+                  </thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+          </div>
         </section>
 
         <!-- 3. 用户与存储空间 Tab -->

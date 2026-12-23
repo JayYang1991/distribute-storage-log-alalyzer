@@ -69,6 +69,9 @@ Commands:
                                           Complete local scan with cached JSONL results
   read-log-context --input FILE --index-dir DIR --line N [--count 20]
                                           Reuse a physical-line index for bounded context
+  sandbox-push --file FILE [--dest REL]   Upload a small analysis script to remote Worker Docker sandbox
+  sandbox-exec --cmd CMD [--timeout SEC]  Run a command inside remote Worker Docker sandbox
+  sandbox-pull --path REL --dest FILE     Pull a small artifact from remote sandbox /outputs
   skill scan [--dir ROOT] [--json]        Scan local runtime skill directories (metadata only)
   skill list [--config FILE] [--manager-url URL] [--api-token TOKEN] [--json]
                                           List shared skills from Manager
@@ -112,6 +115,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "analyze-log" {
 		return analyzeLog(ctx, args[1:], rawOut)
+	}
+	if command == "sandbox-push" || command == "sandbox-exec" || command == "sandbox-pull" {
+		return runSandboxSubcommand(ctx, command, args[1:], rawOut)
 	}
 	if command == "skill" {
 		return runSkillCommand(ctx, args[1:], rawOut)

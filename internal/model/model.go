@@ -278,6 +278,7 @@ type Node struct {
 	MountPoint       string         `json:"mount_point,omitempty"` // 挂载路径，如 /data/dist-log-storage
 	FSType           string         `json:"fs_type,omitempty"`     // 文件系统类型 ext4/xfs
 	ActiveTasks      int            `json:"active_tasks"`
+	SandboxStatus    *SandboxStatus `json:"sandbox_status,omitempty"`
 	InstallLog       string         `json:"install_log,omitempty"`
 	LastHeartbeat    time.Time      `json:"last_heartbeat"`
 	JoinedAt         time.Time      `json:"joined_at"`

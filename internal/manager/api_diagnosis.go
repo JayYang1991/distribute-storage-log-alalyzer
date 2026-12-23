@@ -1761,8 +1761,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.handleDiagnosisMaterializations(w, r, parts[1:], rt)
 		return
 	}
+	if parts[0] == "sandbox" {
+		s.handleDiagnosisClientSandbox(w, r, parts[1:], rt)
+		return
+	}
 	if parts[0] == "evidence" && len(parts) >= 2 && parts[1] == "register-local" {
 		s.handleRegisterLocalEvidence(w, r, rt)
+		return
+	}
+	if parts[0] == "evidence" && len(parts) >= 2 && parts[1] == "register-remote" {
+		s.handleRegisterRemoteEvidence(w, r, rt)
 		return
 	}
 	if parts[0] == "artifacts" {
@@ -2134,6 +2142,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				s.pushCancelledRunsDiff(beforeRunsSnapshot, updatedJob, "stage cancelled or early-stopped")
 			}
 			s.recordJobRunSkillsOutcome(updatedJob, body.RunID, parts[0] == "complete")
+			archID, jID, rID := updatedJob.ArchiveID, body.JobID, body.RunID
+			model.SafeGo("sandbox_run_cleanup", func() {
+				s.cleanupRunSandbox(context.Background(), archID, jID, rID)
+			})
 			var compIssue *model.DiagnosisIssue
 			if completedIssueID != "" {
 				compIssue = diagnosis.Issue(updatedJob, completedIssueID)

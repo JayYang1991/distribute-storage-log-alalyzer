@@ -72,6 +72,7 @@ func (a *Agent) sendHeartbeat() {
 		Resource:      res,
 		MountPoint:    a.cfg.DataDir,
 		ActiveTasks:   tasks,
+		SandboxStatus: a.cachedSandboxStatus(context.Background()),
 		LastHeartbeat: time.Now(),
 	}
 

@@ -509,6 +509,7 @@ type TaskMeta struct {
 	SkillRoot      string
 	MCPConfigFile  string
 	MCPServers     []model.AgentMCPServer
+	SandboxSock    string
 	JobID          string
 	RunID          string
 	IssueID        string
@@ -905,6 +906,10 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 		}
 		if meta.SkillRoot != "" {
 			execEnv = replaceEnvironment(execEnv, "TASK_SKILLS", filepath.Join(ws.WorkspaceDir, filepath.FromSlash(meta.SkillRoot)))
+		}
+		if meta.SandboxSock != "" {
+			execEnv = replaceEnvironment(execEnv, "TASK_SANDBOX_SOCK", meta.SandboxSock)
+			execEnv = replaceEnvironment(execEnv, "TASK_REMOTE_SCRIPTS", filepath.Join(ws.OutputsDir, "remote"))
 		}
 		if meta.Kind != "solo" || meta.HasTools {
 			if executable, er := os.Executable(); er == nil && (filepath.Base(executable) == "agent-cli" || filepath.Base(executable) == "agent-cli.exe") {

@@ -190,7 +190,7 @@ func designAgentRoundWithOptions(ctx context.Context, round int, assistants []mo
 	execMode := normalizeDesignExecutor(opts.Executor)
 	executorGuidance := "1. 聚焦日志诊断逻辑：当前为 builtin 内置执行器，Agent 仅基于已归档日志通过平台只读工具进行离线分析，不需要也不得包含日志采集命令、宿主机检测工具（如 smartctl）或系统权限要求；若无特殊领域业务待确认项，assumptions 和 missing 保持为空数组 []。"
 	if execMode == "remote" {
-		executorGuidance = "1. 聚焦宿主机远程沙箱诊断逻辑：当前为 remote 远程客户端执行器，可利用预置在 $TASK_INPUTS 的授权日志、$TASK_LOG_ANALYZER 或本地只读脚本（配合 register_local_evidence 登记原始物理行号证据）进行分析，但严禁要求生产节点实时登录或无授权采集；若无特殊领域业务待确认项，assumptions 和 missing 保持为空数组 []。"
+		executorGuidance = "1. 聚焦双域与沙箱诊断逻辑：当前为 remote 远程客户端执行器，可通过 Worker 隔离 Docker 沙箱（$TASK_LOG_ANALYZER sandbox-push/exec/pull 配合 register_remote_evidence）零下载原地分析授权日志，或使用预置在 $TASK_INPUTS 的授权日志与 $TASK_LOG_ANALYZER；但严禁直连生产业务节点或无授权采集；若无特殊领域业务待确认项，assumptions 和 missing 保持为空数组 []。"
 	}
 	designerSystemPrompt := assistants[0].Instructions + ` 仅返回 JSON：{"name":"名称","instructions":"完整职责与能力描述","knowledge":"已确认参考知识","skill_ids":[],"assumptions":[],"missing":[],"suggested_new_skills":[]}。
 【生成与修订指引（仅用于指导本次生成，严禁将本段说明或审核批注抄入 instructions 字段）】：

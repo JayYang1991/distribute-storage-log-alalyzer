@@ -17,6 +17,7 @@ import (
 	"dist-log-analyzer/internal/embeddingruntime"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
+	"dist-log-analyzer/internal/sandbox"
 	"dist-log-analyzer/internal/store"
 )
 
@@ -61,6 +62,8 @@ type Server struct {
 	taskNotifyCh         chan struct{}
 	teiMu                sync.Mutex
 	teiMgr               *embeddingruntime.Manager
+	sandboxMu            sync.Mutex
+	sandboxMgr           *sandbox.Manager
 	listenMu             sync.RWMutex
 	listenAddr           string
 }
@@ -543,6 +546,10 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/worker/tools/sync", s.handleWorkerToolSyncProxy)
 	mux.HandleFunc("/api/worker/tools/", s.handleWorkerToolItemProxy)
 	mux.HandleFunc("/api/worker/tools", s.handleWorkerToolsProxy)
+
+	// 独立离线沙箱镜像管理与节点分发 (仅管理员可操作)
+	mux.HandleFunc("/api/sandbox/images", s.handleSandboxImages)
+	mux.HandleFunc("/api/sandbox/images/", s.handleSandboxImageItem)
 
 	// 运维监控度量与微服务标准探针
 	mux.HandleFunc("/healthz", s.handleHealthz)

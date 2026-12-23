@@ -241,6 +241,27 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 				if arc, aErr := s.store.GetArchive(job.ArchiveID); aErr == nil && arc != nil {
 					t.SoftwareVersion = arc.SoftwareVersion
 					t.DetectedVersions = arc.DetectedVersions
+					if t.RemoteSandbox {
+						if defImg, _ := s.store.GetDefaultSandboxImage(); defImg != nil {
+							t.RemoteSandboxImage = defImg.RepoTag
+						}
+						ready := false
+						if isRemoteWorkerArchive(arc) {
+							if n, nErr := s.store.GetNode(arc.StorageNodeID); nErr == nil && n != nil && n.SandboxStatus != nil && n.SandboxStatus.DockerAvailable {
+								if n.SandboxStatus.DefaultImage != "" || t.RemoteSandboxImage != "" {
+									ready = true
+								}
+							}
+						} else {
+							st := s.sandboxManager().Status(context.Background())
+							if st.DockerAvailable && (st.DefaultImage != "" || t.RemoteSandboxImage != "") {
+								ready = true
+							}
+						}
+						if !ready && strings.ToLower(strings.TrimSpace(job.Config.DataAccessMode)) != "remote_only" {
+							t.RemoteSandbox = false
+						}
+					}
 				}
 			}
 			if job.Kind != "squad" && job.Kind != "solo" {

@@ -1247,11 +1247,24 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
 	}
 
-	echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
-	skippedInputs := c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
-		echo(chunk)
-	})
-	echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+	var skippedInputs []string
+	var sandboxProxy *SandboxProxy
+	if t.RemoteSandbox {
+		echo("[STEP 5/5 日志准备] 已启用远端 Docker 沙箱模式 (remote_sandbox)：零日志下载，授权日志目录已在目标节点 /inputs 只读挂载。\n")
+		if sp, spErr := c.startSandboxProxy(ws, t.JobID, t.Run.ID); spErr == nil {
+			sandboxProxy = sp
+			defer sp.Close()
+			echo("  • 已启动本地沙箱 IPC 代理 (兼容 bwrap workspace_strict 断网隔离)\n")
+		} else {
+			echo(fmt.Sprintf("  • [WARN] 本地沙箱代理启动失败: %v\n", spErr))
+		}
+	} else {
+		echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
+		skippedInputs = c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
+			echo(chunk)
+		})
+		echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+	}
 
 	// Inject downloaded local inputs and unmaterialized files into Task execution context
 	if localManifests, err := broker.ListLocalInputs(); err == nil && len(localManifests) > 0 {
@@ -1334,6 +1347,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			SkillRoot:      skillRoot,
 			MCPConfigFile:  mcpConfigFile,
 			MCPServers:     activeMCPServers,
+			SandboxSock:    sandboxProxy.Addr(),
 			Revision:       revision,
 			SoloTurn:       t.SoloTurn,
 			SoloSessionGen: t.SoloSessionGen,
@@ -1675,6 +1689,42 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			return broker.readLocalContext(ctx, t, req)
 		case "run_log_analysis":
 			return broker.runLogAnalysis(ctx, t, req)
+		case "sandbox_push":
+			var pushReq model.SandboxPushRequest
+			if err := json.Unmarshal(reqBytes, &pushReq); err != nil {
+				return nil, fmt.Errorf("invalid sandbox_push arguments: %w", err)
+			}
+			pushReq.JobID, pushReq.RunID = t.JobID, t.Run.ID
+			var out json.RawMessage
+			e := c.call(ctx, "sandbox/push", pushReq, &out)
+			return out, e
+		case "sandbox_exec":
+			var execReq model.SandboxExecRequest
+			if err := json.Unmarshal(reqBytes, &execReq); err != nil {
+				return nil, fmt.Errorf("invalid sandbox_exec arguments: %w", err)
+			}
+			execReq.JobID, execReq.RunID = t.JobID, t.Run.ID
+			var out json.RawMessage
+			e := c.call(ctx, "sandbox/exec", execReq, &out)
+			return out, e
+		case "sandbox_pull":
+			var pullReq model.SandboxPullRequest
+			if err := json.Unmarshal(reqBytes, &pullReq); err != nil {
+				return nil, fmt.Errorf("invalid sandbox_pull arguments: %w", err)
+			}
+			pullReq.JobID, pullReq.RunID = t.JobID, t.Run.ID
+			var out json.RawMessage
+			e := c.call(ctx, "sandbox/pull", pullReq, &out)
+			return out, e
+		case "register_remote_evidence":
+			var evReq model.RemoteEvidenceRegisterRequest
+			if err := json.Unmarshal(reqBytes, &evReq); err != nil {
+				return nil, fmt.Errorf("invalid register_remote_evidence arguments: %w", err)
+			}
+			evReq.JobID, evReq.RunID = t.JobID, t.Run.ID
+			var out json.RawMessage
+			e := c.call(ctx, "evidence/register-remote", evReq, &out)
+			return out, e
 		case "export_match_results":
 			if data, e := broker.exportMatches(req.ID); e == nil {
 				return data, nil

@@ -126,7 +126,7 @@ func buildDesignRuntimeContext(targetKind, executor string) string {
 			"严禁虚构不存在的平台工具、权限或声称未经执行的脚本已完成测试；若缺少特定业务前置假设，请写入 assumptions 或 missing 并同步在正文中说明。"
 	default:
 		if execMode == "remote" {
-			return "平台契约：当前 Agent 运行于【宿主机远程客户端（remote）】模式。平台将授权归档日志按配额预先物化至本地沙箱 $TASK_INPUTS（../inputs/），提供确定性本地分析器 $TASK_LOG_ANALYZER（analyze-log / read-log-context）以及本地 Shell/Python 分析能力，同时也具备平台级只读工具（run_log_analysis、register_local_evidence、request_log_materialization 等）与标准判定状态枚举（supported/refuted/partial/insufficient）。Agent 专注于针对已归档/已物化输入进行深度诊断与因果推演，不负责生产节点实时登录或无授权采集；登记证据必须基于真实日志物理行号。"
+			return "平台契约：当前 Agent 运行于【宿主机远程客户端（remote）】模式。支持零日志下载的 Worker 隔离 Docker 沙箱（`/inputs` 只读挂载归档日志目录，通过 `$TASK_LOG_ANALYZER sandbox-push/exec/pull` 或平台工具 `sandbox_push/exec/pull` + `register_remote_evidence` 完成计算下推与证据核验），也兼容预物化到本地 `$TASK_INPUTS`（../inputs/）与 `$TASK_LOG_ANALYZER` 分析模式。Agent 专注于在本地源码与授权归档日志间进行双域深度诊断与因果推演，严禁直连生产业务节点或无授权采集；登记证据必须基于真实日志物理行号。"
 		}
 		return "平台契约：当前 Agent 运行于【Manager 内置执行（builtin）】模式，是面向已上传归档日志的事后诊断平台。平台在任务启动时自动提供只读日志检索工具（run_log_analysis、search_logs、read_log_context 等）、标准判定状态枚举（supported/refuted/partial/insufficient）、跨组件协作追问（followups）及结构化报告容器。Agent 专注于本组件的日志诊断逻辑与因果推演，不负责日志采集、宿主机检测命令（如 smartctl）或系统权限；若无特殊领域待确认项，skill_ids、assumptions 与 missing 均保持为空数组 []，严禁在其中声明日志采集、系统工具或权限等伪依赖。"
 	}

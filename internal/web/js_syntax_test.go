@@ -1128,3 +1128,17 @@ func TestJavaScript_QueueDrilldownAndHandoffFold(t *testing.T) {
 	}
 	t.Logf("✔ 排队明细下钻与阶段折叠前端回归测试 100%% 通过:\n%s", string(output))
 }
+
+// TestJavaScript_SandboxImagesUI 看护离线沙箱镜像管理 UI 面板与 cluster.js 方法绑定
+func TestJavaScript_SandboxImagesUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_sandbox_images_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 离线沙箱镜像 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 离线沙箱镜像 UI 回归测试通过:\n%s", string(output))
+}
