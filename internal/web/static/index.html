@@ -8567,7 +8567,28 @@
         <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3);">
           <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
           <div class="card-body">
-            <p class="ma-hint">Skill 创建专家生成适用场景、SKILL.md 正文和必要附属文件；Skill 审核专家按阻断/提醒/建议分级独立审核，存在阻断项时自动打回修改再审。最多 5 轮、10 分钟。</p>
+            <p class="ma-hint">可指定某位已绑定执行器的专家代为编写 Skill，审核通过并完成静态安全体检后自动放入共享技能库，供其他兼容智能体直接复用。最多 5 轮、10 分钟。</p>
+            <div class="ma-skill-meta-grid" style="margin-bottom: 6px;">
+              <label class="ma-field">指定创建专家（绑定执行器）
+                <select id="ma-skill-design-creator-agent" class="form-control" onchange="app.onSkillDesignCreatorChange()">
+                  <option value="">系统预置助手（Manager 默认模型）</option>
+                </select>
+              </label>
+              <label class="ma-field">发布后共享范围
+                <select id="ma-skill-design-share-mode" class="form-control">
+                  <option value="global">全员默认共享（所有兼容智能体直接可用）</option>
+                  <option value="recommended">创建专家 + AI 推荐的智能体</option>
+                  <option value="all">显式绑定全部现有兼容智能体</option>
+                  <option value="selected">仅绑定下方已勾选 Agent</option>
+                  <option value="library_only">仅放入共享技能库（按需分配）</option>
+                </select>
+              </label>
+            </div>
+            <p id="ma-skill-design-creator-hint" class="ma-hint" style="margin: 2px 0 8px;"></p>
+            <label class="ma-field ma-skill-checkbox-inline" style="margin: 4px 0 8px;">
+              <input type="checkbox" id="ma-skill-design-auto-publish" onchange="app.updateSkillDesignPublishUI(true)">
+              <span>审核通过后自动发布到共享技能库（其他智能体可直接共享使用）</span>
+            </label>
             <label class="ma-field">描述 Skill 的目标与要求<textarea id="ma-skill-design-description" class="form-control" rows="2" maxlength="2500" placeholder="例如：创建磁盘延迟排查技能，包含证据收集、反证步骤、检查清单和报告格式。"></textarea></label>
             <details class="ma-design-advanced" id="ma-skill-design-advanced">
               <summary>高级生成选项（异构审核模型、采样温度、日志样例锚定与边界干跑）</summary>
@@ -8673,6 +8694,10 @@
           <label class="ma-field ma-skill-checkbox-inline">
             <input type="checkbox" id="ma-skill-always-apply">
             <span>常驻内联 (Always Apply)</span>
+          </label>
+          <label class="ma-field ma-skill-checkbox-inline">
+            <input type="checkbox" id="ma-skill-global-shared">
+            <span>全员默认共享（所有兼容智能体自动可用）</span>
           </label>
         </div>
         <details id="ma-skill-advanced-meta" class="ma-skill-advanced-details">

@@ -115,6 +115,16 @@ func ResolveTaskSkills(j *model.DiagnosisJob, i *model.DiagnosisIssue, agent mod
 			add(id, true)
 		}
 	}
+	globalIDs := make([]string, 0)
+	for _, sk := range j.Config.Skills {
+		if model.NormalizeSkillStatus(sk.Status) == "published" && sk.GlobalShared {
+			globalIDs = append(globalIDs, sk.ID)
+		}
+	}
+	sort.Strings(globalIDs)
+	for _, id := range globalIDs {
+		add(id, true)
+	}
 	return out
 }
 
@@ -140,6 +150,11 @@ func PrepareJobSkillSnapshot(j *model.DiagnosisJob) {
 	}
 
 	referenced := make(map[string]bool)
+	for _, sk := range j.Config.Skills {
+		if model.NormalizeSkillStatus(sk.Status) == "published" && sk.GlobalShared {
+			referenced[sk.ID] = true
+		}
+	}
 	for _, a := range j.Config.Agents {
 		for _, id := range a.SkillIDs {
 			if _, ok := byID[id]; ok {

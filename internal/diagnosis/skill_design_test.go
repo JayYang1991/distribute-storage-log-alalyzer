@@ -190,3 +190,44 @@ func TestDesignSkillDeadlineAndBadReview(t *testing.T) {
 		}
 	}
 }
+
+func TestDesignSkillWithCreatorAgentContext(t *testing.T) {
+	creator := model.DiagnosisAgent{
+		ID:           "osd-expert",
+		Name:         "OSD 专家",
+		Executor:     "remote",
+		ExecutorID:   "claude-local",
+		Instructions: "专注 Ceph OSD 慢请求与 BlueStore WAL/DB 分析",
+		Knowledge:    "op_latency > 500ms 重点核查 nvme ioctl",
+	}
+	var seenMeta DesignStepMeta
+	var seenSystem, seenPrompt string
+	calls := 0
+	res, err := DesignSkillWithOptions(context.Background(), "沉淀慢盘排查技能", "", SkillDesignDraft{}, model.DiagnosisConfig{Agents: []model.DiagnosisAgent{creator}}, DesignOptions{
+		CreatorAgent: &creator,
+	}, func(ctx context.Context, system, prompt string) (string, error) {
+		calls++
+		if calls == 1 {
+			seenMeta, _ = DesignStepMetaFromContext(ctx)
+			seenSystem = system
+			seenPrompt = prompt
+			return skillDraftJSON("使用 references/checklist.md 检查慢盘"), nil
+		}
+		return `{"approved":true,"summary":"ok","issues":[]}`, nil
+	})
+	if err != nil {
+		t.Fatalf("DesignSkillWithOptions failed: %v", err)
+	}
+	if res.CreatorAgentID != "osd-expert" || res.CreatorAgentName != "OSD 专家" {
+		t.Fatalf("unexpected creator metadata: %+v", res)
+	}
+	if seenMeta.AssistantID != "skill-creator" || !strings.Contains(seenMeta.AssistantName, "OSD 专家") {
+		t.Fatalf("unexpected creator step meta: %+v", seenMeta)
+	}
+	if !strings.Contains(seenPrompt, "OSD 专家") || !strings.Contains(seenPrompt, "BlueStore") || !strings.Contains(seenPrompt, "claude-local") {
+		t.Fatalf("expected creator_expert context in prompt, got %s", seenPrompt)
+	}
+	if !strings.Contains(seenPrompt, "宿主机") || !strings.Contains(seenSystem, "指定专家代写与全员共享约束") {
+		t.Fatalf("expected remote runtime context and shared authoring guidance")
+	}
+}

@@ -25,13 +25,22 @@ type SkillDesignDraft struct {
 }
 
 type SkillDesignResult struct {
-	Draft             SkillDesignDraft     `json:"draft"`
-	Review            AgentDesignReview    `json:"review"`
-	Rounds            []AgentDesignRound   `json:"rounds"`
-	StopReason        string               `json:"stop_reason"`
-	PreflightWarnings []string             `json:"preflight_warnings,omitempty"`
-	TokenEstimate     *DesignTokenEstimate `json:"token_estimate,omitempty"`
-	RepairCount       int                  `json:"repair_count,omitempty"`
+	Draft             SkillDesignDraft      `json:"draft"`
+	Review            AgentDesignReview     `json:"review"`
+	Rounds            []AgentDesignRound    `json:"rounds"`
+	StopReason        string                `json:"stop_reason"`
+	PreflightWarnings []string              `json:"preflight_warnings,omitempty"`
+	TokenEstimate     *DesignTokenEstimate  `json:"token_estimate,omitempty"`
+	RepairCount       int                   `json:"repair_count,omitempty"`
+	CreatorAgentID    string                `json:"creator_agent_id,omitempty"`
+	CreatorAgentName  string                `json:"creator_agent_name,omitempty"`
+	CreatorExecutor   string                `json:"creator_executor,omitempty"`
+	Published         bool                  `json:"published,omitempty"`
+	SavedSkill        *model.DiagnosisSkill `json:"saved_skill,omitempty"`
+	SharedAgentIDs    []string              `json:"shared_agent_ids,omitempty"`
+	GlobalShared      bool                  `json:"global_shared,omitempty"`
+	PublishError      string                `json:"publish_error,omitempty"`
+	StaticCheck       *SkillCheckResult     `json:"static_check,omitempty"`
 }
 
 const MaxSkillDesignRounds = 5
@@ -98,6 +107,10 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 	for _, a := range cfg.Agents {
 		existingAgents = append(existingAgents, agentMeta{a.ID, a.Name, summarizePeerInstructions(a.Instructions, 200)})
 	}
+	execMode := opts.Executor
+	if opts.CreatorAgent != nil && strings.TrimSpace(execMode) == "" {
+		execMode = opts.CreatorAgent.Executor
+	}
 	remainingBudget := remainingSkillBudgetBytes(cfg, editingID)
 	payload := map[string]interface{}{
 		"description":            description,
@@ -107,8 +120,20 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 		"existing_agents":        existingAgents,
 		"existing_bindings":      summarizeBindingsForDesign(cfg.Bindings),
 		"platform_tools":         compactDesignToolCatalog(),
-		"runtime_context":        buildDesignRuntimeContext("skill", ""),
+		"runtime_context":        buildDesignRuntimeContext("skill", execMode),
 		"remaining_budget_bytes": remainingBudget,
+	}
+	if opts.CreatorAgent != nil {
+		result.CreatorAgentID = opts.CreatorAgent.ID
+		result.CreatorAgentName = opts.CreatorAgent.Name
+		payload["creator_expert"] = map[string]interface{}{
+			"id":           opts.CreatorAgent.ID,
+			"name":         opts.CreatorAgent.Name,
+			"executor":     opts.CreatorAgent.Executor,
+			"executor_id":  opts.CreatorAgent.ExecutorID,
+			"instructions": boundedText(opts.CreatorAgent.Instructions, 4000),
+			"knowledge":    boundedText(opts.CreatorAgent.Knowledge, 4000),
+		}
 	}
 	if note := strings.TrimSpace(opts.RefinementNote); note != "" {
 		payload["refinement_note"] = note
@@ -127,6 +152,13 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 		return result, errors.New("技能创建上下文超过限制，请缩短输入")
 	}
 	assistants := SkillDesignAssistants()
+	if opts.CreatorAgent != nil {
+		creatorLabel := strings.TrimSpace(opts.CreatorAgent.Name)
+		if creatorLabel == "" {
+			creatorLabel = opts.CreatorAgent.ID
+		}
+		assistants[0].Name = fmt.Sprintf("专家·%s（Skill 创建）", creatorLabel)
+	}
 	interrupted := func(err error) (SkillDesignResult, error) {
 		if errors.Is(err, context.DeadlineExceeded) && len(result.Rounds) > 0 {
 			result.StopReason = "timeout"
@@ -140,6 +172,10 @@ func DesignSkillWithOptions(ctx context.Context, description, editingID string, 
 2. 名称最多100字节，描述1000字节，正文32000字节（推荐<=8000字节，细节下沉至 references/）；附属文件最多32个，每个内容32000字节，当前单技能剩余共享总预算 %d 字节。
 3. 路径只能用相对路径和字母数字下划线点斜线连字符，不含 ..、绝对路径、Windows保留名称或 SKILL.md；正文中引用的附属文件路径必须在 files 中真实提供，且无 TODO/FIXME/TBD 占位符。
 4. 正文顶部禁止重复添加 name/description YAML frontmatter；假设和缺失依赖写入正文，可推荐匹配的 existing_agents ID 放入 recommended_agent_ids。`, remainingBudget)
+	if opts.CreatorAgent != nil {
+		creatorSystemPrompt += `
+5. 【指定专家代写与全员共享约束】：请结合 request.creator_expert 的专业职责与领域知识，产出一个高质量、自包含、可直接发布到共享技能库并供工作区内**其他智能体**直接复用的 Skill。除非该技能强依赖宿主机本地 Shell/脚本，否则保持 compatibility 为 "all" 以便 builtin 与 remote 智能体都能共享使用；可在 JSON 中按需附带可选字段 compatibility ("all"|"builtin"|"remote")、tags、components、requires_bins、requires_tools。`
+	}
 	reviewerSystemPrompt := assistants[1].Instructions + ` 仅返回 JSON：{"approved":false,"summary":"审核依据和结论","resolved_issue_ids":["ISS-R1-1"],"findings":[{"id":"ISS-R1-1","severity":"blocker","category":"consistency","issue":"具体缺陷","suggestion":"修改建议"}],"issues":["具体缺陷及修改要求"]}。
 【审核 Rubric 与收敛规则】：
 1. severity 分为 blocker（阻断）、warning（提醒）与 suggestion（建议）；仅 blocker 阻断通过，非 blocker 建议可在 approved=true 时保留在 findings 中，此时 issues 必须为空数组 []。

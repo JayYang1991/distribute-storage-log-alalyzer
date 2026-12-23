@@ -622,6 +622,9 @@ func formatSkillExportMarkdown(skill model.DiagnosisSkill) string {
 	if skill.AlwaysApply {
 		b.WriteString("always_apply: true\n")
 	}
+	if skill.GlobalShared {
+		b.WriteString("global_shared: true\n")
+	}
 	writeList := func(key string, items []string) {
 		if len(items) == 0 {
 			return
@@ -895,6 +898,9 @@ func parseSkillZipBytes(data []byte, overrideID string) (model.DiagnosisSkill, e
 	if strings.EqualFold(parseYAMLStringScalar(meta["always_apply"]), "true") {
 		skill.AlwaysApply = true
 	}
+	if strings.EqualFold(parseYAMLStringScalar(meta["global_shared"]), "true") {
+		skill.GlobalShared = true
+	}
 	skill.Tags = parseYAMLStringList(meta["tags"])
 	skill.Components = parseYAMLStringList(meta["components"])
 	skill.Keywords = parseYAMLStringList(meta["keywords"])
@@ -1134,6 +1140,9 @@ func (s *Server) handleImportSkillURL(w http.ResponseWriter, r *http.Request, u 
 		}
 		if skill.Name == "" {
 			skill.Name = skill.ID
+		}
+		if strings.EqualFold(parseYAMLStringScalar(meta["global_shared"]), "true") {
+			skill.GlobalShared = true
 		}
 	}
 	code, out, err := s.commitImportedSkill(r, u, skill, body.OnConflict, model.SkillSource{Kind: "url", URL: parsed.String()})

@@ -265,3 +265,95 @@ func TestSkillLocksAutoRoutingAndCompatibilityFiltering(t *testing.T) {
 		t.Fatalf("expected remote-only skill included for remote executor, got %v", remoteIDs)
 	}
 }
+
+func TestGlobalSharedSkillAutoAvailableToAllCompatibleAgents(t *testing.T) {
+	base := model.DiagnosisSkill{ID: "shared-base", Name: "Shared Base", Description: "d", Content: "steps", Status: "published", Compatibility: "all"}
+	hashFalse := model.ComputeSkillSHA256(base)
+	withGlobal := base
+	withGlobal.GlobalShared = true
+	hashTrue := model.ComputeSkillSHA256(withGlobal)
+	if hashFalse == hashTrue {
+		t.Fatal("expected ComputeSkillSHA256 to change when GlobalShared toggles true")
+	}
+
+	// Verify omitempty preserves hash identical to pre-GlobalShared canonical JSON.
+	legacyJSON, _ := json.Marshal(struct {
+		ID            string   `json:"id"`
+		Name          string   `json:"name"`
+		Description   string   `json:"description"`
+		Content       string   `json:"content"`
+		Status        string   `json:"status"`
+		AlwaysApply   bool     `json:"always_apply"`
+		Compatibility string   `json:"compatibility"`
+		Tags          []string `json:"tags,omitempty"`
+	}{
+		ID:            base.ID,
+		Name:          base.Name,
+		Description:   base.Description,
+		Content:       base.Content,
+		Status:        "published",
+		AlwaysApply:   false,
+		Compatibility: "all",
+	})
+	if len(legacyJSON) == 0 || strings.Contains(string(legacyJSON), "global_shared") {
+		t.Fatalf("unexpected legacy canonical json: %s", legacyJSON)
+	}
+
+	cfg := model.DiagnosisConfig{
+		Skills: []model.DiagnosisSkill{
+			withGlobal,
+			{ID: "shared-remote", Name: "Remote Global", Content: "run sh", Status: "published", Compatibility: "remote", GlobalShared: true},
+			{ID: "shared-draft", Name: "Draft Global", Content: "wip", Status: "draft", Compatibility: "all", GlobalShared: true},
+			{ID: "shared-deprecated", Name: "Deprecated Global", Content: "old", Status: "deprecated", Compatibility: "all", GlobalShared: true},
+			{ID: "private-skill", Name: "Private", Content: "only bound", Status: "published", Compatibility: "all", GlobalShared: false},
+		},
+		Agents: []model.DiagnosisAgent{
+			{ID: "builtin-a", Name: "Builtin A", Executor: "builtin", Instructions: "a"},
+			{ID: "remote-b", Name: "Remote B", Executor: "remote", RuntimeGroup: "g1", Instructions: "b"},
+		},
+		SREAgentID: "builtin-a",
+	}
+
+	job, err := NewJob("user1", "arc-1", "general issue", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if job.SkillLocks["shared-base"].ContentSHA256 != hashTrue {
+		t.Fatalf("expected shared-base snapshotted and locked, got %+v", job.SkillLocks)
+	}
+	if _, ok := job.SkillLocks["private-skill"]; ok {
+		t.Fatal("unbound non-global skill must not be snapshotted")
+	}
+
+	toSet := func(list []model.DiagnosisSkill) map[string]bool {
+		m := make(map[string]bool, len(list))
+		for _, sk := range list {
+			m[sk.ID] = true
+		}
+		return m
+	}
+
+	// nil issue (no component) must still resolve published global_shared skills.
+	builtinSet := toSet(ResolveTaskSkills(job, nil, cfg.Agents[0]))
+	if !builtinSet["shared-base"] {
+		t.Fatalf("expected shared-base available to builtin agent, got %v", builtinSet)
+	}
+	if builtinSet["shared-remote"] || builtinSet["shared-draft"] || builtinSet["shared-deprecated"] || builtinSet["private-skill"] {
+		t.Fatalf("unexpected skills for builtin agent: %v", builtinSet)
+	}
+
+	remoteSet := toSet(ResolveTaskSkills(job, nil, cfg.Agents[1]))
+	if !remoteSet["shared-base"] || !remoteSet["shared-remote"] {
+		t.Fatalf("expected shared-base and shared-remote available to remote agent, got %v", remoteSet)
+	}
+	if remoteSet["shared-draft"] || remoteSet["shared-deprecated"] || remoteSet["private-skill"] {
+		t.Fatalf("unexpected skills for remote agent: %v", remoteSet)
+	}
+
+	// Future unbound agent added later still receives published global_shared skills.
+	futureAgent := model.DiagnosisAgent{ID: "future-agent", Executor: "builtin"}
+	futureSet := toSet(ResolveTaskSkills(job, nil, futureAgent))
+	if !futureSet["shared-base"] {
+		t.Fatalf("expected future agent to receive shared-base automatically, got %v", futureSet)
+	}
+}

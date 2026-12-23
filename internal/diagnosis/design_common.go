@@ -16,12 +16,13 @@ import (
 
 // DesignOptions configures optional enhancements for Skill and Agent auto-generation.
 type DesignOptions struct {
-	MaxRepairAttempts int      `json:"max_repair_attempts,omitempty"`
-	Executor          string   `json:"executor,omitempty"`
-	RefinementNote    string   `json:"refinement_note,omitempty"`
-	SampleLog         string   `json:"sample_log,omitempty"`
-	ArchiveFiles      []string `json:"archive_files,omitempty"`
-	EnableDryRun      bool     `json:"enable_dry_run,omitempty"`
+	MaxRepairAttempts int                   `json:"max_repair_attempts,omitempty"`
+	Executor          string                `json:"executor,omitempty"`
+	CreatorAgent      *model.DiagnosisAgent `json:"creator_agent,omitempty"`
+	RefinementNote    string                `json:"refinement_note,omitempty"`
+	SampleLog         string                `json:"sample_log,omitempty"`
+	ArchiveFiles      []string              `json:"archive_files,omitempty"`
+	EnableDryRun      bool                  `json:"enable_dry_run,omitempty"`
 }
 
 // DesignTokenEstimate estimates prompt footprint when a draft is activated at runtime.

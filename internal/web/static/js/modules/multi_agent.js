@@ -1059,6 +1059,108 @@
         });
         if (currentArc) archiveSelect.value = currentArc;
       }
+      if (kind === "skill") {
+        const creatorSelect = el("ma-skill-design-creator-agent");
+        if (creatorSelect) {
+          const prevVal = creatorSelect.value;
+          creatorSelect.replaceChildren();
+          const defOpt = text("option", "系统预置助手（Manager 默认模型）");
+          defOpt.value = "";
+          creatorSelect.append(defOpt);
+          const agents = this.multiAgentConfig?.agents || [];
+          agents.forEach(agent => {
+            if (!agent || !agent.id) return;
+            const info = this._describeExpertExecutor(agent);
+            const opt = text("option", `${agent.name || agent.id}（${info.shortLabel}）`);
+            opt.value = agent.id;
+            creatorSelect.append(opt);
+          });
+          if (prevVal && agents.some(a => a && a.id === prevVal)) {
+            creatorSelect.value = prevVal;
+          }
+          this.onSkillDesignCreatorChange(true);
+        }
+      }
+    },
+
+    _describeExpertExecutor(agent) {
+      if (!agent) return { shortLabel: "默认模型", detail: "使用 Manager 默认配置模型生成并审核 Skill。" };
+      if (agent.executor !== "remote") {
+        const label = agent.model_group ? `内置模型组:${agent.model_group}` : "内置模型";
+        return {
+          shortLabel: label,
+          detail: `当前绑定${label}${agent.model_group ? "（动态负载均衡）" : "（Manager 默认模型）"}，审核通过后按共享范围写入共享技能库。`,
+        };
+      }
+      const runtimes = this.multiAgentRuntimes || [];
+      let matched = [];
+      if (agent.runtime_group) {
+        matched = runtimes.filter(rt => Array.isArray(rt?.groups) ? rt.groups.includes(agent.runtime_group) : (typeof this.getRuntimeGroups === "function" && this.getRuntimeGroups(rt).includes(agent.runtime_group)));
+      } else if (Array.isArray(agent.runtime_ids) && agent.runtime_ids.length) {
+        matched = runtimes.filter(rt => agent.runtime_ids.includes(rt?.id));
+      } else {
+        matched = runtimes.slice();
+      }
+      const onlineCount = matched.filter(rt => rt && rt.online !== false && rt.approved !== false && rt.model_proxy !== false).length;
+      const envDesc = agent.runtime_group
+        ? `组:${agent.runtime_group}`
+        : ((agent.runtime_ids || []).map(id => runtimes.find(rt => rt?.id === id)?.name || id).join("、") || "在线远程节点");
+      const execDesc = agent.executor_id || "默认执行器";
+      const statusText = matched.length ? (onlineCount > 0 ? `在线 ${onlineCount}/${matched.length}` : "当前无可用在线节点") : "待检测在线状态";
+      return {
+        shortLabel: `远程:${execDesc} · ${statusText}`,
+        detail: `将通过远程执行环境「${envDesc}」的执行器「${execDesc}」（${statusText}）代为编写 Skill，完成后自动放入共享技能库。`,
+      };
+    },
+
+    onSkillDesignCreatorChange(preserveAutoPublish = false) {
+      const creatorSelect = el("ma-skill-design-creator-agent");
+      const hintEl = el("ma-skill-design-creator-hint");
+      const autoEl = el("ma-skill-design-auto-publish");
+      const creatorID = creatorSelect?.value || "";
+      const agent = creatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === creatorID) : null;
+      if (hintEl) {
+        if (agent) {
+          hintEl.textContent = this._describeExpertExecutor(agent).detail;
+        } else {
+          hintEl.textContent = "未指定专家时使用系统预置 Skill 创建/审核助手；勾选下方开关可在审核通过后直接入库共享。";
+        }
+      }
+      if (!preserveAutoPublish && agent && !this.multiAgentEditingSkillID && !this._skillAutoPublishUserTouched && autoEl) {
+        autoEl.checked = true;
+      }
+      this.updateSkillDesignPublishUI(false);
+    },
+
+    updateSkillDesignPublishUI(fromUserToggle = false) {
+      if (fromUserToggle) this._skillAutoPublishUserTouched = true;
+      const autoEl = el("ma-skill-design-auto-publish");
+      const shareSel = el("ma-skill-design-share-mode");
+      const genBtn = el("ma-skill-design-generate");
+      const creatorID = el("ma-skill-design-creator-agent")?.value || "";
+      const autoPublish = Boolean(autoEl?.checked);
+      if (shareSel) shareSel.disabled = !autoPublish;
+      if (genBtn && !this.multiAgentSkillDesignRequest) {
+        if (autoPublish && creatorID) genBtn.textContent = "🚀 由专家生成并发布共享 Skill";
+        else if (autoPublish) genBtn.textContent = "🚀 AI 生成并发布共享 Skill";
+        else genBtn.textContent = "AI 生成 Skill";
+      }
+    },
+
+    openSkillCreationForAgent(agentID) {
+      this.editMultiAgentSkill("");
+      this._skillAutoPublishUserTouched = false;
+      const creatorSelect = el("ma-skill-design-creator-agent");
+      if (creatorSelect && agentID) creatorSelect.value = agentID;
+      const autoEl = el("ma-skill-design-auto-publish");
+      if (autoEl) autoEl.checked = true;
+      const shareSel = el("ma-skill-design-share-mode");
+      if (shareSel) shareSel.value = "global";
+      this.onSkillDesignCreatorChange(true);
+      setTimeout(() => {
+        const descEl = el("ma-skill-design-description");
+        if (descEl) descEl.focus?.();
+      }, 60);
     },
 
     collectMultiAgentDesignAdvancedOptions(kind) {
@@ -1078,6 +1180,18 @@
       if (sampleLog) payload.sample_log = sampleLog;
       const dryRunEl = el(`ma-${kind}-design-dry-run`);
       if (dryRunEl && dryRunEl.checked) payload.enable_dry_run = true;
+      if (kind === "skill") {
+        const creatorID = el("ma-skill-design-creator-agent")?.value;
+        if (creatorID) payload.creator_agent_id = creatorID;
+        if (el("ma-skill-design-auto-publish")?.checked) {
+          payload.auto_publish = true;
+          payload.share_mode = el("ma-skill-design-share-mode")?.value || "global";
+          if (payload.share_mode === "selected") {
+            const agentSel = el("ma-skill-agents");
+            payload.share_agent_ids = agentSel ? Array.from(agentSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
+          }
+        }
+      }
       return payload;
     },
 
@@ -6183,7 +6297,7 @@
         const boundA = (cfg.agents || []).some(a => (a.skill_ids || []).includes(sk.id));
         const boundS = (cfg.squads || []).some(sq => (sq.skill_ids || []).includes(sk.id));
         const boundB = (cfg.bindings || []).some(b => (b.skill_ids || []).includes(sk.id));
-        if (boundA || boundS || boundB) coveredCount++;
+        if (sk.global_shared || boundA || boundS || boundB) coveredCount++;
       });
       if (el("ma-skill-count")) el("ma-skill-count").textContent = String(allSkills.length);
       if (el("ma-skill-kpi-total")) el("ma-skill-kpi-total").textContent = String(allSkills.length);
@@ -6230,6 +6344,9 @@
         const stBadge = text("span", stLabels[st] || st);
         stBadge.className = `ma-skill-badge ma-skill-badge-${st}`;
         badges.append(stBadge);
+        if (skill.global_shared) {
+          const gb = text("span", "全员共享"); gb.className = "ma-skill-badge ma-skill-badge-always"; badges.append(gb);
+        }
         const compat = (skill.compatibility || "all").toLowerCase();
         if (compat !== "all") {
           const cb = text("span", `仅 ${compat}`); cb.className = "ma-skill-badge"; badges.append(cb);
@@ -6243,7 +6360,11 @@
         (skill.tags || []).forEach(t => {
           const b = text("span", `#${t}`); b.className = "ma-skill-badge"; badges.append(b);
         });
-        if (skill.source?.kind && skill.source.kind !== "manual") {
+        if (skill.source?.kind === "agent") {
+          const who = skill.source.agent_name || skill.source.agent_id || "未知专家";
+          const execSuffix = skill.source.executor_id ? `/${skill.source.executor_id}` : "";
+          const sb = text("span", `专家:${who}${execSuffix}`); sb.className = "ma-skill-badge"; badges.append(sb);
+        } else if (skill.source?.kind && skill.source.kind !== "manual") {
           const sb = text("span", `来源:${skill.source.kind}`); sb.className = "ma-skill-badge"; badges.append(sb);
         }
         const tel = telMap[skill.id];
@@ -6258,6 +6379,7 @@
         const squads = (cfg.squads || []).filter(sq => (sq.skill_ids || []).includes(skill.id));
         const bindings = (cfg.bindings || []).filter(b => (b.skill_ids || []).includes(skill.id));
         const shareParts = [];
+        if (skill.global_shared) shareParts.push("全员默认共享（所有兼容智能体可用）");
         if (members.length) shareParts.push(`Agent：${members.map(a => a.name || a.id).join("、")}`);
         if (squads.length) shareParts.push(`小队：${squads.map(s => s.name || s.id).join("、")}`);
         if (bindings.length) shareParts.push(`组件：${bindings.map(b => b.component).join("、")}`);
@@ -6330,6 +6452,11 @@
       if (el("ma-skill-status")) el("ma-skill-status").value = skill?.status || "published";
       if (el("ma-skill-compatibility")) el("ma-skill-compatibility").value = skill?.compatibility || "all";
       if (el("ma-skill-always-apply")) el("ma-skill-always-apply").checked = Boolean(skill?.always_apply);
+      if (el("ma-skill-global-shared")) el("ma-skill-global-shared").checked = Boolean(skill?.global_shared);
+      this._skillAutoPublishUserTouched = false;
+      if (el("ma-skill-design-creator-agent")) el("ma-skill-design-creator-agent").value = "";
+      if (el("ma-skill-design-auto-publish")) el("ma-skill-design-auto-publish").checked = false;
+      if (el("ma-skill-design-share-mode")) el("ma-skill-design-share-mode").value = "global";
       if (el("ma-skill-tags")) el("ma-skill-tags").value = (skill?.tags || []).join(", ");
       if (el("ma-skill-components")) el("ma-skill-components").value = (skill?.components || []).join(", ");
       if (el("ma-skill-keywords")) el("ma-skill-keywords").value = (skill?.keywords || []).join(", ");
@@ -7096,10 +7223,13 @@
       const conflictBar = el("ma-skill-design-conflict-bar");
       if (conflictBar) conflictBar.hidden = true;
       this.resetMultiAgentDesignProcess("skill", true);
-      this.renderMultiAgentDesignLiveProgress("skill", { round: 1, assistant_name: "Skill 创建专家", chars: 0, elapsed_ms: 0, status: "初始化请求…" });
+      const selectedCreatorID = el("ma-skill-design-creator-agent")?.value || "";
+      const selectedCreatorAgent = selectedCreatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === selectedCreatorID) : null;
+      const creatorLabel = selectedCreatorAgent ? `专家·${selectedCreatorAgent.name || selectedCreatorAgent.id}` : "Skill 创建专家";
+      this.renderMultiAgentDesignLiveProgress("skill", { round: 1, assistant_name: creatorLabel, chars: 0, elapsed_ms: 0, status: "初始化请求…" });
       el("ma-skill-design-status").textContent = options.refinementNote
         ? "正在基于当前草稿进行增量微调并重新审核，请稍候…"
-        : "Skill 创建专家正在生成，审核未通过将自动打回修改并再次审核，请稍候…";
+        : `${creatorLabel}正在生成，审核未通过将自动打回修改并再次审核，请稍候…`;
       try {
         const reqBody = {
           description,
@@ -7127,13 +7257,68 @@
         el("ma-skill-design-notes").textContent = `假设：\n${(draft.assumptions || []).join("\n") || "无"}\n待补充：\n${(draft.missing || []).join("\n") || "无"}`;
         this.renderSkillDesignPreviewPanels(result, formCurrent);
         el("ma-skill-design-preview").hidden = false;
-        el("ma-skill-design-apply").disabled = !result.review.approved;
-        if (forceBtn) forceBtn.hidden = Boolean(result.review.approved);
-        el("ma-skill-design-status").textContent = result.review.approved
-          ? `生成与审核完成，共 ${result.rounds.length} 轮，可回填草稿。`
-          : result.stop_reason === "timeout"
-            ? "自动修改审核已超时，展示最后已审核但未通过的草稿，不能回填。请补充需求或选择带风险回填后人工修订。"
-            : "自动修改审核达到轮次上限，仍未通过，不能回填。请根据审核意见补充需求或选择带风险回填后人工修订。";
+        if (result.published && result.saved_skill) {
+          const saved = result.saved_skill;
+          const cfg = this.multiAgentConfig;
+          if (cfg) {
+            cfg.skills ||= [];
+            const existIdx = cfg.skills.findIndex(item => item.id === saved.id);
+            if (existIdx >= 0) cfg.skills[existIdx] = saved;
+            else cfg.skills.push(saved);
+            if (Array.isArray(result.shared_agent_ids) && result.shared_agent_ids.length > 0) {
+              const sharedSet = new Set(result.shared_agent_ids);
+              (cfg.agents || []).forEach(ag => {
+                ag.skill_ids = (ag.skill_ids || []).filter(id => id !== saved.id);
+                if (sharedSet.has(ag.id)) ag.skill_ids.push(saved.id);
+              });
+            }
+          }
+          el("ma-skill-id").value = saved.id;
+          el("ma-skill-id").disabled = true;
+          el("ma-skill-name").value = saved.name;
+          el("ma-skill-description").value = saved.description || "";
+          el("ma-skill-content").value = saved.content || "";
+          el("ma-skill-files").value = JSON.stringify(saved.files || {}, null, 2);
+          if (saved.status && el("ma-skill-status")) el("ma-skill-status").value = saved.status;
+          if (saved.compatibility && el("ma-skill-compatibility")) el("ma-skill-compatibility").value = saved.compatibility;
+          if (el("ma-skill-always-apply")) el("ma-skill-always-apply").checked = Boolean(saved.always_apply);
+          if (el("ma-skill-global-shared")) el("ma-skill-global-shared").checked = Boolean(saved.global_shared);
+          if (el("ma-skill-tags")) el("ma-skill-tags").value = (saved.tags || []).join(", ");
+          if (el("ma-skill-components")) el("ma-skill-components").value = (saved.components || []).join(", ");
+          if (el("ma-skill-keywords")) el("ma-skill-keywords").value = (saved.keywords || []).join(", ");
+          if (el("ma-skill-requires-bins")) el("ma-skill-requires-bins").value = (saved.requires_bins || []).join(", ");
+          if (el("ma-skill-requires-tools")) el("ma-skill-requires-tools").value = (saved.requires_tools || []).join(", ");
+          this.multiAgentEditingSkillID = saved.id;
+          if (typeof this.renderSkillFileWorkbench === "function") this.renderSkillFileWorkbench();
+          if (typeof this.renderMultiAgentSkillAgentCheckboxes === "function") this.renderMultiAgentSkillAgentCheckboxes(saved.id);
+          if (typeof this.renderMultiAgentSkills === "function") this.renderMultiAgentSkills();
+          if (typeof this.renderMultiAgentExpertList === "function") this.renderMultiAgentExpertList();
+          el("ma-skill-design-apply").disabled = true;
+          if (forceBtn) forceBtn.hidden = true;
+          const byLabel = result.creator_agent_name || result.creator_agent_id || "AI 助手";
+          const shareSummary = saved.global_shared
+            ? "已设为全员默认共享（所有兼容智能体直接可用）"
+            : (Array.isArray(result.shared_agent_ids) && result.shared_agent_ids.length
+              ? `已共享给 ${result.shared_agent_ids.length} 个智能体`
+              : "已存入共享技能库");
+          const warnSuffix = result.publish_error ? `（提示：${result.publish_error}）` : "";
+          el("ma-skill-design-status").textContent = `✅ 已由「${byLabel}」生成并发布至共享技能库：${saved.name} (${saved.id} v${saved.version || 1})，${shareSummary}。${warnSuffix}`;
+          if (typeof this.showNotification === "function") {
+            this.showNotification(`已发布共享技能「${saved.name}」`, "success");
+          }
+        } else {
+          el("ma-skill-design-apply").disabled = !result.review.approved;
+          if (forceBtn) forceBtn.hidden = Boolean(result.review.approved);
+          if (result.publish_error) {
+            el("ma-skill-design-status").textContent = `⚠️ 生成与审核已完成，但自动发布未成功：${result.publish_error}。可在下方预览或手动回填修订。`;
+          } else {
+            el("ma-skill-design-status").textContent = result.review.approved
+              ? `生成与审核完成，共 ${result.rounds.length} 轮，可回填草稿。`
+              : result.stop_reason === "timeout"
+                ? "自动修改审核已超时，展示最后已审核但未通过的草稿，不能回填。请补充需求或选择带风险回填后人工修订。"
+                : "自动修改审核达到轮次上限，仍未通过，不能回填。请根据审核意见补充需求或选择带风险回填后人工修订。";
+          }
+        }
       } catch (error) {
         if (this.multiAgentSkillDesignRequest === controller && error.name !== "AbortError") el("ma-skill-design-status").textContent = "生成或审核失败：" + error.message;
       } finally {
@@ -7142,6 +7327,7 @@
           el("ma-skill-design-generate").disabled = false;
           if (stopBtn) stopBtn.hidden = true;
           this.renderMultiAgentDesignLiveProgress("skill", null);
+          this.updateSkillDesignPublishUI(false);
         }
       }
     },
@@ -7228,6 +7414,7 @@
         if (el("ma-skill-status")?.value) skill.status = el("ma-skill-status").value;
         if (el("ma-skill-compatibility")?.value) skill.compatibility = el("ma-skill-compatibility").value;
         if (el("ma-skill-always-apply")?.checked) skill.always_apply = true;
+        if (el("ma-skill-global-shared")?.checked) skill.global_shared = true;
         const tags = this.parseSkillCommaList(el("ma-skill-tags")?.value);
         if (tags.length) skill.tags = tags;
         const components = this.parseSkillCommaList(el("ma-skill-components")?.value);
@@ -7243,6 +7430,7 @@
         cfg.skills ||= [];
         const index = cfg.skills.findIndex(item => item.id === skill.id);
         if (index >= 0 && !el("ma-skill-id").disabled) throw new Error("技能 ID 已存在，请通过编辑更新。");
+        if (index >= 0 && cfg.skills[index]?.source) skill.source = cfg.skills[index].source;
         const selected = Array.from(el("ma-skill-agents").selectedOptions).map(option => option.value);
         this.multiAgentConfigDirty = true;
         if (index >= 0) cfg.skills[index] = skill; else cfg.skills.push(skill);
@@ -7316,7 +7504,11 @@
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
         if (canManageDiag) {
-          group.append(button("编辑", () => this.editMultiAgentExpert(agent.id)), button("移除", () => this.removeMultiAgentExpert(agent.id)));
+          group.append(
+            button("创建 Skill", () => this.openSkillCreationForAgent(agent.id)),
+            button("编辑", () => this.editMultiAgentExpert(agent.id)),
+            button("移除", () => this.removeMultiAgentExpert(agent.id))
+          );
         } else {
           group.append(button("查看", () => this.editMultiAgentExpert(agent.id)));
         }

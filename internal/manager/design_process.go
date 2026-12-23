@@ -207,11 +207,214 @@ func (s *Server) resolveDesignArchiveFiles(ctx context.Context, user *model.User
 }
 
 func (s *Server) buildDesignStreamExecutor(user *model.User, routing designRoutingOptions) func(context.Context, string, string, func(string) error) (string, string, error) {
+	return s.buildExpertDesignStreamExecutor(user, routing, nil)
+}
+
+type expertDesignTarget struct {
+	isRemote     bool
+	proxyCfg     model.AIConfig
+	runtimeID    string
+	executorID   string
+	modelIDs     []string
+	modelGroup   string
+	displayModel string
+}
+
+func firstAvailableExecutorID(rt model.DiagnosisRuntime, preferred string) (string, bool) {
+	pref := strings.TrimSpace(preferred)
+	for _, cap := range rt.Agents {
+		if pref != "" {
+			if cap.ID == pref && cap.Available {
+				return cap.ID, true
+			}
+		} else if cap.Available {
+			return cap.ID, true
+		}
+	}
+	return "", false
+}
+
+func isRuntimeOnlineForDesign(rt model.DiagnosisRuntime) bool {
+	return !rt.LastSeen.IsZero() && time.Since(rt.LastSeen) <= 90*time.Second
+}
+
+func (s *Server) resolveExpertDesignTarget(agent model.DiagnosisAgent) (*expertDesignTarget, error) {
+	if !strings.EqualFold(strings.TrimSpace(agent.Executor), "remote") {
+		display := "builtin"
+		if grp := strings.TrimSpace(agent.ModelGroup); grp != "" {
+			display = "builtin:" + grp
+		}
+		return &expertDesignTarget{
+			isRemote:     false,
+			modelIDs:     append([]string(nil), agent.ModelIDs...),
+			modelGroup:   strings.TrimSpace(agent.ModelGroup),
+			executorID:   "builtin",
+			displayModel: display,
+		}, nil
+	}
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		return nil, err
+	}
+	preferredExec := strings.TrimSpace(agent.ExecutorID)
+	pickFreshest := func(candidates []model.DiagnosisRuntime) (model.DiagnosisRuntime, string, bool) {
+		sort.Slice(candidates, func(i, j int) bool {
+			if !candidates[i].LastSeen.Equal(candidates[j].LastSeen) {
+				return candidates[i].LastSeen.After(candidates[j].LastSeen)
+			}
+			return candidates[i].ID < candidates[j].ID
+		})
+		for _, rt := range candidates {
+			if execID, ok := firstAvailableExecutorID(rt, preferredExec); ok {
+				return rt, execID, true
+			}
+		}
+		return model.DiagnosisRuntime{}, "", false
+	}
+
+	if grp := strings.TrimSpace(agent.RuntimeGroup); grp != "" {
+		hasGroup := false
+		var eligible []model.DiagnosisRuntime
+		for _, rt := range runtimes {
+			if !rt.HasGroup(grp) {
+				continue
+			}
+			hasGroup = true
+			if rt.Approved && rt.ModelProxy && isRuntimeOnlineForDesign(rt) {
+				eligible = append(eligible, rt)
+			}
+		}
+		if !hasGroup {
+			return nil, errors.New("专家绑定的执行环境分组不存在：" + grp)
+		}
+		best, execID, ok := pickFreshest(eligible)
+		if !ok {
+			return nil, errors.New("专家绑定的执行环境分组中当前没有支持模型代理且执行器可用的在线节点：" + grp)
+		}
+		proxyCfg := model.AIConfig{
+			Provider:   model.AIProviderExecutionClient,
+			ExecutorID: execID,
+		}
+		if preferredExec != "" {
+			proxyCfg.RuntimeGroup = grp
+		} else {
+			proxyCfg.RuntimeID = best.ID
+		}
+		return &expertDesignTarget{
+			isRemote:     true,
+			proxyCfg:     proxyCfg,
+			runtimeID:    best.ID,
+			executorID:   execID,
+			displayModel: "remote:" + grp + "/" + execID,
+		}, nil
+	}
+
+	if len(agent.RuntimeIDs) > 0 {
+		allowed := make(map[string]bool, len(agent.RuntimeIDs))
+		for _, id := range agent.RuntimeIDs {
+			trimmed := strings.TrimSpace(id)
+			if trimmed != "" {
+				allowed[trimmed] = true
+			}
+		}
+		var eligible []model.DiagnosisRuntime
+		var matchedAny, matchedApproved, matchedProxy, matchedOnline bool
+		for _, rt := range runtimes {
+			if !allowed[rt.ID] {
+				continue
+			}
+			matchedAny = true
+			if !rt.Approved {
+				continue
+			}
+			matchedApproved = true
+			if !rt.ModelProxy {
+				continue
+			}
+			matchedProxy = true
+			if !isRuntimeOnlineForDesign(rt) {
+				continue
+			}
+			matchedOnline = true
+			eligible = append(eligible, rt)
+		}
+		if !matchedAny {
+			return nil, errors.New("专家绑定的执行环境不存在")
+		}
+		if !matchedApproved {
+			return nil, errors.New("专家绑定的执行环境尚未批准或已停用")
+		}
+		if !matchedProxy {
+			return nil, errors.New("专家绑定的执行环境不支持模型代理，请升级并重新注册客户端")
+		}
+		if !matchedOnline {
+			return nil, errors.New("专家绑定的执行环境当前离线")
+		}
+		best, execID, ok := pickFreshest(eligible)
+		if !ok {
+			return nil, errors.New("专家绑定的执行器在在线执行环境中不可用")
+		}
+		label := best.Name
+		if strings.TrimSpace(label) == "" {
+			label = best.ID
+		}
+		return &expertDesignTarget{
+			isRemote: true,
+			proxyCfg: model.AIConfig{
+				Provider:   model.AIProviderExecutionClient,
+				RuntimeID:  best.ID,
+				ExecutorID: execID,
+			},
+			runtimeID:    best.ID,
+			executorID:   execID,
+			displayModel: "remote:" + label + "/" + execID,
+		}, nil
+	}
+
+	var eligible []model.DiagnosisRuntime
+	for _, rt := range runtimes {
+		if rt.Approved && rt.ModelProxy && isRuntimeOnlineForDesign(rt) {
+			eligible = append(eligible, rt)
+		}
+	}
+	best, execID, ok := pickFreshest(eligible)
+	if !ok {
+		return nil, errors.New("当前没有支持模型代理且执行器可用的在线远程执行环境")
+	}
+	label := best.Name
+	if strings.TrimSpace(label) == "" {
+		label = best.ID
+	}
+	return &expertDesignTarget{
+		isRemote: true,
+		proxyCfg: model.AIConfig{
+			Provider:   model.AIProviderExecutionClient,
+			RuntimeID:  best.ID,
+			ExecutorID: execID,
+		},
+		runtimeID:    best.ID,
+		executorID:   execID,
+		displayModel: "remote:" + label + "/" + execID,
+	}, nil
+}
+
+func (s *Server) buildExpertDesignStreamExecutor(user *model.User, routing designRoutingOptions, target *expertDesignTarget) func(context.Context, string, string, func(string) error) (string, string, error) {
 	return func(ctx context.Context, system, prompt string, onChunk func(string) error) (string, string, error) {
 		var selector ai.ModelSelector
 		isReviewer := false
 		if meta, ok := diagnosis.DesignStepMetaFromContext(ctx); ok {
 			isReviewer = meta.AssistantID == "agent-reviewer" || meta.AssistantID == "skill-reviewer"
+		}
+		reviewerOverride := isReviewer && (strings.TrimSpace(routing.ReviewerModelID) != "" || strings.TrimSpace(routing.ReviewerModelGroup) != "")
+		if !reviewerOverride && target != nil && target.isRemote {
+			answer, _, err := s.streamExecutionModel(ctx, target.proxyCfg, model.ExecutionModelRequest{
+				System: system,
+				Prompt: prompt,
+			}, onChunk)
+			return answer, target.displayModel, err
+		}
+		if s.aiSvc == nil {
+			return "", "", errors.New("请先配置并启用 AI 模型")
 		}
 		if isReviewer {
 			if id := strings.TrimSpace(routing.ReviewerModelID); id != "" {
@@ -222,6 +425,14 @@ func (s *Server) buildDesignStreamExecutor(user *model.User, routing designRouti
 			}
 			selector.Temperature = routing.ReviewerTemperature
 		} else {
+			if target != nil {
+				if len(target.modelIDs) > 0 {
+					selector.ModelIDs = append([]string(nil), target.modelIDs...)
+				}
+				if target.modelGroup != "" {
+					selector.ModelGroup = target.modelGroup
+				}
+			}
 			selector.Temperature = routing.DesignerTemperature
 		}
 		answer, resolvedCfg, _, err := s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, user.Username, selector, system, prompt, onChunk)

@@ -12,14 +12,17 @@ import (
 	"time"
 )
 
-// SkillSource records where a shared skill was imported from for re-sync traceability.
+// SkillSource records where a shared skill was imported from or authored by for traceability.
 type SkillSource struct {
-	Kind      string    `json:"kind"` // manual, zip, url, runtime, distill
-	RuntimeID string    `json:"runtime_id,omitempty"`
-	Path      string    `json:"path,omitempty"`
-	URL       string    `json:"url,omitempty"`
-	SHA256    string    `json:"sha256,omitempty"`
-	SyncedAt  time.Time `json:"synced_at,omitempty"`
+	Kind       string    `json:"kind"` // manual, zip, url, runtime, distill, agent
+	RuntimeID  string    `json:"runtime_id,omitempty"`
+	AgentID    string    `json:"agent_id,omitempty"`
+	AgentName  string    `json:"agent_name,omitempty"`
+	ExecutorID string    `json:"executor_id,omitempty"`
+	Path       string    `json:"path,omitempty"`
+	URL        string    `json:"url,omitempty"`
+	SHA256     string    `json:"sha256,omitempty"`
+	SyncedAt   time.Time `json:"synced_at,omitempty"`
 }
 
 // DiagnosisSkill is shared configuration; jobs retain an immutable locked snapshot.
@@ -33,6 +36,7 @@ type DiagnosisSkill struct {
 	ContentSHA256 string            `json:"content_sha256,omitempty"`
 	Status        string            `json:"status,omitempty"`        // "", "published", "draft", "deprecated"
 	AlwaysApply   bool              `json:"always_apply,omitempty"`  // true: inline full SKILL.md content in system prompt
+	GlobalShared  bool              `json:"global_shared,omitempty"` // true: published skill auto-available to all compatible agents
 	Compatibility string            `json:"compatibility,omitempty"` // "", "all", "builtin", "remote"
 	Tags          []string          `json:"tags,omitempty"`
 	Components    []string          `json:"components,omitempty"`
@@ -189,6 +193,7 @@ func ComputeSkillSHA256(s DiagnosisSkill) string {
 		Files         []fileEntry `json:"files,omitempty"`
 		Status        string      `json:"status"`
 		AlwaysApply   bool        `json:"always_apply"`
+		GlobalShared  bool        `json:"global_shared,omitempty"`
 		Compatibility string      `json:"compatibility"`
 		Tags          []string    `json:"tags,omitempty"`
 		Components    []string    `json:"components,omitempty"`
@@ -203,6 +208,7 @@ func ComputeSkillSHA256(s DiagnosisSkill) string {
 		Files:         files,
 		Status:        NormalizeSkillStatus(s.Status),
 		AlwaysApply:   s.AlwaysApply,
+		GlobalShared:  s.GlobalShared,
 		Compatibility: NormalizeSkillCompatibility(s.Compatibility),
 		Tags:          normalizedSkillStringSlice(s.Tags),
 		Components:    normalizedSkillStringSlice(s.Components),
