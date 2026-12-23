@@ -269,12 +269,7 @@ async function run() {
   get("ma-agent-name").value = "网络分析专家"; await app.saveMultiAgentExpert();
   assert.equal(app.multiAgentConfig.agents.length, 3);
   assert.equal(app.multiAgentConfig.agents[1].name, "网络分析专家");
-  get("ma-sre-agent").value = "sre";
-  get("ma-binding-component").value = "Storage"; get("ma-binding-agent").value = "storage"; get("ma-binding-fallback").value = "network"; await app.saveMultiAgentBinding();
   app.markMultiAgentConfigDirty();
-  await app.removeMultiAgentExpert("storage");
-  assert.equal(app.multiAgentConfig.agents.length, 3, "referenced experts cannot be removed silently");
-  assert(get("ma-admin-message").textContent.includes("仍被"));
   const getsBefore = b.calls.filter(call => call.endpoint === "config").length;
   await app.openMultiAgentAdmin();
   assert.equal(b.calls.filter(call => call.endpoint === "config").length, getsBefore, "reopening must preserve unpublished multi-agent draft");
@@ -304,7 +299,7 @@ async function run() {
   assert.equal(app.multiAgentConfig.agents[3].executor_id, "opencode");
   await app.publishMultiAgentConfig();
   const saved = b.calls.filter(call => call.method === "PUT").pop().body;
-  assert.equal(saved.agents.length, 4); assert.equal(saved.bindings[0].fallback_agent_id, "network"); assert.equal(saved.sre_agent_id, "sre");
+  assert.equal(saved.agents.length, 4);
   assert.equal(app.multiAgentConfigDirty, false);
   await app.openMultiAgentAdmin(); assert.equal(app.multiAgentConfig.agents.length, 4, "published experts must survive reload");
 

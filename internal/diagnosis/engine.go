@@ -74,8 +74,8 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if err := ValidateSquads(cfg); err != nil {
 		return err
 	}
-	if !agents[cfg.SREAgentID] && (len(cfg.Agents) > 0 || cfg.SREAgentID != "") {
-		return errors.New("SRE expert is required")
+	if cfg.SREAgentID != "" && !agents[cfg.SREAgentID] {
+		return errors.New("SRE expert must reference an administrator-defined expert")
 	}
 	if cfg.GeneralAgentID != "" && !agents[cfg.GeneralAgentID] {
 		return errors.New("general fallback must reference an administrator-defined expert")

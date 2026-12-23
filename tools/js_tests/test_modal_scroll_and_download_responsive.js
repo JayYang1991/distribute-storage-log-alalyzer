@@ -62,7 +62,7 @@ async function run() {
   assert.ok(html.includes('id="agent-cli-header-upload-btn"'), 'agent-cli-header-upload-btn must exist');
 
   const downloadModalIdx = html.indexOf('id="modal-agent-cli-download"');
-  const nextModalIdx = html.indexOf('id="modal-diagnosis-preflight"');
+  const nextModalIdx = html.indexOf('id="modal-diagnosis-evidence-peek"');
   const downloadModalSection = html.slice(downloadModalIdx, nextModalIdx > downloadModalIdx ? nextModalIdx : downloadModalIdx + 10000);
   assert.ok(downloadModalSection.includes('id="agent-cli-download-content"'), 'modal-agent-cli-download must have container agent-cli-download-content');
   assert.ok(downloadModalSection.includes('modal-agent-cli-content'), 'agent-cli-download-content must use .modal-agent-cli-content class');

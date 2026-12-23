@@ -443,3 +443,18 @@ func TestUseFallbackUnrecoverableMissingData(t *testing.T) {
 		t.Fatalf("expected issue to stay blocked on unrecoverable missing inputs, got status=%s phase=%s", issue.Status, issue.Phase)
 	}
 }
+
+func TestValidateConfigOptionalSREAgentID(t *testing.T) {
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "worker-1", Name: "Worker", Executor: "builtin", Instructions: "analyze logs"},
+		},
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		t.Fatalf("expected empty SREAgentID to be valid, got: %v", err)
+	}
+	cfg.SREAgentID = "missing-sre"
+	if err := ValidateConfig(cfg); err == nil {
+		t.Fatal("expected unknown non-empty SREAgentID to be rejected")
+	}
+}

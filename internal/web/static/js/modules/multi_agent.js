@@ -138,10 +138,6 @@
     multiAgentSkillRawVisible: true,
     multiAgentRuntimeSyncPollTimer: null,
     multiAgentRuntimeSyncPollCount: 0,
-    multiAgentEditingBindingIndex: -1,
-    multiAgentPreviewFilter: "all",
-    multiAgentPreviewPage: 1,
-    multiAgentPreviewLastData: null,
     multiAgentRuntimes: [],
     multiAgentInspectorTab: "thread",
     multiAgentUserTabSelected: false,
@@ -2857,7 +2853,7 @@
       return this.deleteMultiAgentJobByID(job.id, job.symptom || job.title);
     },
 
-    async createMultiAgentDiagnosis(force = false) {
+    async createMultiAgentDiagnosis() {
       if (!this.validateDiagnosisTimeWindow()) {
         const msg = "日志时间窗口起始时间不能大于结束时间，请调整后再启动诊断";
         if (this.showToast) this.showToast(msg, "danger");
@@ -2872,255 +2868,64 @@
         return;
       }
       const dispatchTarget = el("ma-dispatch-target")?.value || "";
-      const isSquadTarget = dispatchTarget && dispatchTarget !== "sre";
-
-      // 纯小队驱动调度模式
-      if (isSquadTarget || (!dispatchTarget && (this.multiAgentConfig?.squads || []).length > 0)) {
-        const squadId = (dispatchTarget || `squad_${this.multiAgentConfig.squads[0].id}`).replace(/^squad_/, "");
-        const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
-        const isDiag = squad?.workflow_type === "diagnostic";
-        const btnStart = el("btn-start-sre-diagnosis");
-        const origBtnText = btnStart ? btnStart.textContent : (isDiag ? "🚀 发起诊断任务" : "🚀 派发小队任务");
-        const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
-
-        if (isDiag && !archiveID) {
-          const msg = "专业日志诊断小队必须关联具体的日志归档，以便抓取物理证据通过门禁";
-          if (this.showToast) this.showToast(msg, "warning");
-          else alert(msg);
-          return;
-        }
-
-        if (this.multiAgentCreating) return;
-        this.multiAgentCreating = true;
-        if (btnStart) {
-          btnStart.disabled = true;
-          btnStart.textContent = "⏳ 派发任务中...";
-        }
-        try {
-          const body = {
-            squad_id: squadId,
-            archive_id: archiveID,
-            window_start: (el("ma-window-start")?.value || "").trim(),
-            window_end: (el("ma-window-end")?.value || "").trim(),
-            title: symptom.length > 50 ? symptom.slice(0, 50) + "..." : symptom,
-            description: symptom,
-            priority: Number(el("ma-priority")?.value || 0)
-          };
-          const extraSel = el("ma-diag-extra-skills");
-          const extraSkillIDs = extraSel ? Array.from(extraSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
-          if (extraSkillIDs.length) body.extra_skill_ids = extraSkillIDs;
-          const key = `squad-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-          const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": key } });
-          const successMsg = isDiag ? "诊断任务已成功派发至小队，队长正在执行分诊并建立门禁标准" : "任务已成功派发至小队，队长正在规划阶段与验收标准";
-          if (this.showToast) this.showToast(successMsg, "success");
-          else alert(successMsg);
-          this.toggleNewDiagnosisForm(false);
-          this.switchWorkbenchSubTab("active");
-          await this.openSquadWorkbench(job.id);
-          await this.loadArchiveMultiAgentHistory(archiveID);
-        } catch (error) {
-          if (this.showToast) this.showToast("派发小队任务失败: " + error.message, "danger");
-          else alert("派发小队任务失败: " + error.message);
-        } finally {
-          this.multiAgentCreating = false;
-          if (btnStart) {
-            btnStart.disabled = false;
-            btnStart.textContent = origBtnText;
-          }
-        }
-        return;
-      }
       if (!dispatchTarget && !(this.multiAgentConfig?.squads || []).length) {
-        const msg = "尚未创建执行小队，请先在下方小队与任务配置中创建小队";
+        const msg = "尚未创建执行小队，请先在 AI 任务中心创建小队";
         if (this.showToast) this.showToast(msg, "warning");
         else alert(msg);
         return;
       }
-      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID);
-      if (!archiveID || this.multiAgentCreating) return;
-
+      const squadId = (dispatchTarget || `squad_${this.multiAgentConfig.squads[0].id}`).replace(/^squad_/, "");
+      const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadId);
+      const isDiag = squad?.workflow_type === "diagnostic";
       const btnStart = el("btn-start-sre-diagnosis");
-      const origBtnText = btnStart ? btnStart.textContent : "🚀 开始诊断";
+      const origBtnText = btnStart ? btnStart.textContent : (isDiag ? "🚀 发起诊断任务" : "🚀 派发小队任务");
+      const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId || (this.sreDiagnosisContext && this.sreDiagnosisContext.archiveID) || (this.workflowAIContext && this.workflowAIContext.archiveID) || "";
 
-      // 1. 前置存活预检 (未强制时先做预检)
-      if (!force) {
-        if (btnStart) {
-          btnStart.disabled = true;
-          btnStart.textContent = "🔍 存活预检中...";
-        }
-        try {
-          const preflight = await this.multiAgentRequest("preflight", "POST", {
-            archive_id: archiveID,
-            symptom: symptom
-          });
-          if (preflight && preflight.has_offline) {
-            this.showPreflightModal(preflight, archiveID, symptom);
-            if (btnStart) {
-              btnStart.disabled = false;
-              btnStart.textContent = origBtnText;
-            }
-            return;
-          }
-        } catch (pfErr) {
-          console.warn("[Preflight] 预检异常，降级直连创建:", pfErr);
-        } finally {
-          if (btnStart) {
-            btnStart.disabled = false;
-            btnStart.textContent = origBtnText;
-          }
-        }
+      if (isDiag && !archiveID) {
+        const msg = "专业日志诊断小队必须关联具体的日志归档，以便抓取物理证据通过门禁";
+        if (this.showToast) this.showToast(msg, "warning");
+        else alert(msg);
+        return;
       }
 
+      if (this.multiAgentCreating) return;
       this.multiAgentCreating = true;
       if (btnStart) {
         btnStart.disabled = true;
-        btnStart.textContent = "⏳ 启动任务中...";
+        btnStart.textContent = "⏳ 派发任务中...";
       }
       try {
-        const request = {
+        const body = {
+          squad_id: squadId,
           archive_id: archiveID,
-          symptom: symptom,
-          window_start: el("ma-window-start")?.value.trim() || "",
-          window_end: el("ma-window-end")?.value.trim() || "",
-          priority: Number(el("ma-priority")?.value || 0),
-          force: Boolean(force)
+          window_start: (el("ma-window-start")?.value || "").trim(),
+          window_end: (el("ma-window-end")?.value || "").trim(),
+          title: symptom.length > 50 ? symptom.slice(0, 50) + "..." : symptom,
+          description: symptom,
+          priority: Number(el("ma-priority")?.value || 0)
         };
         const extraSel = el("ma-diag-extra-skills");
         const extraSkillIDs = extraSel ? Array.from(extraSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
-        if (extraSkillIDs.length) request.extra_skill_ids = extraSkillIDs;
-        const signature = JSON.stringify(request);
-        if (this.multiAgentCreation?.signature !== signature) this.multiAgentCreation = { signature, key: `diagnosis-${Date.now()}-${Math.random().toString(36).slice(2)}` };
-        const job = await this.multiAgentRequest("jobs", "POST", request, { headers: { "Idempotency-Key": this.multiAgentCreation.key } });
-        this.multiAgentCreation = null;
-        this.multiAgentJob = job;
-        this.closeModal("modal-diagnosis-preflight");
+        if (extraSkillIDs.length) body.extra_skill_ids = extraSkillIDs;
+        const key = `squad-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+        const job = await this.multiAgentRequest("squad-tasks", "POST", body, { headers: { "Idempotency-Key": key } });
+        const successMsg = isDiag ? "诊断任务已成功派发至小队，队长正在执行分诊并建立门禁标准" : "任务已成功派发至小队，队长正在规划阶段与验收标准";
+        if (this.showToast) this.showToast(successMsg, "success");
+        else alert(successMsg);
         this.toggleNewDiagnosisForm(false);
-        if (this.showToast) this.showToast("已成功启动多 Agent 协同诊断", "success");
+        this.switchWorkbenchSubTab("active");
+        await this.openSquadWorkbench(job.id);
         await this.loadArchiveMultiAgentHistory(archiveID);
-        await this.selectMultiAgentJob(job.id);
       } catch (error) {
-        if (this.showToast) this.showToast(error.message, "danger");
-        else alert(error.message);
-      }
-      finally {
+        if (this.showToast) this.showToast("派发小队任务失败: " + error.message, "danger");
+        else alert("派发小队任务失败: " + error.message);
+      } finally {
         this.multiAgentCreating = false;
         if (btnStart) {
           btnStart.disabled = false;
           btnStart.textContent = origBtnText;
         }
       }
-    },
-
-    showPreflightModal(preflight, archiveID, symptom) {
-      this.lastPreflightData = { preflight, archiveID, symptom };
-      const listEl = el("ma-preflight-agents-list");
-      const titleEl = el("ma-preflight-summary-title");
-      const descEl = el("ma-preflight-summary-desc");
-      const btnForce = el("btn-preflight-force");
-
-      if (titleEl) {
-        titleEl.textContent = preflight.ready 
-          ? `⚠️ 发现 ${preflight.offline_count} 个专职专家离线 (具备自动兜底路径)` 
-          : `🛑 发现 ${preflight.offline_count} 个必需专家离线且无可用兜底`;
-      }
-      if (descEl) {
-        descEl.textContent = preflight.summary;
-      }
-      if (btnForce) {
-        btnForce.textContent = preflight.ready ? "⚡ 启动诊断 (使用可用专家兜底)" : "⚠️ 仍然强制启动任务";
-      }
-
-      if (listEl) {
-        listEl.replaceChildren();
-        (preflight.required_agents || []).forEach(agent => {
-          const row = document.createElement("div");
-          row.style.cssText = "display: flex; justify-content: space-between; align-items: center; background: var(--bg-card); padding: 8px 12px; border-radius: var(--radius-sm); border: 1px solid var(--border-color);";
-
-          const left = document.createElement("div");
-          left.style.cssText = "display: flex; align-items: center; gap: 8px;";
-          const avatar = document.createElement("span");
-          avatar.style.fontSize = "16px";
-          avatar.textContent = this.getAgentAvatar(agent.agent_id, agent.agent_name);
-          left.append(avatar);
-
-          const info = document.createElement("div");
-          const nameLine = document.createElement("div");
-          nameLine.style.cssText = "font-size: 13px; font-weight: 600; color: var(--text-primary);";
-          nameLine.textContent = `${agent.agent_name || agent.agent_id} [${agent.component}]`;
-          info.append(nameLine);
-
-          if (agent.reason) {
-            const reasonLine = document.createElement("div");
-            reasonLine.style.cssText = "font-size: 11px; color: #f87171;";
-            reasonLine.textContent = `原因: ${agent.reason}`;
-            info.append(reasonLine);
-          } else if (agent.executor === "builtin") {
-            const reasonLine = document.createElement("div");
-            reasonLine.style.cssText = "font-size: 11px; color: var(--text-dim);";
-            reasonLine.textContent = "Manager 本地内置智能体引擎";
-            info.append(reasonLine);
-          }
-          left.append(info);
-          row.append(left);
-
-          const right = document.createElement("div");
-          right.style.cssText = "display: flex; align-items: center; gap: 6px;";
-          const pill = document.createElement("span");
-          pill.className = "ma-badge-pill";
-          pill.style.fontSize = "11px";
-
-          if (agent.status === "online") {
-            pill.style.background = "rgba(34, 197, 94, 0.15)";
-            pill.style.color = "#4ade80";
-            pill.textContent = "🟢 在线就绪";
-          } else {
-            pill.style.background = "rgba(239, 68, 68, 0.15)";
-            pill.style.color = "#f87171";
-            pill.textContent = "🔴 离线未就绪";
-          }
-          right.append(pill);
-
-          if (agent.can_fallback) {
-            const fbPill = document.createElement("span");
-            fbPill.className = "ma-badge-pill";
-            fbPill.style.cssText = "font-size: 10px; background: rgba(99, 102, 241, 0.1); color: #818cf8;";
-            fbPill.textContent = "可自动兜底";
-            right.append(fbPill);
-          }
-          row.append(right);
-
-          listEl.append(row);
-        });
-      }
-
-      this.openModal("modal-diagnosis-preflight");
-    },
-
-    async recheckPreflight() {
-      const btn = el("btn-preflight-recheck");
-      if (btn) btn.disabled = true;
-      try {
-        const symptom = (el("wf-ai-symptom-input")?.value || "").trim();
-        const archiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
-        const preflight = await this.multiAgentRequest("preflight", "POST", { archive_id: archiveID, symptom: symptom });
-        if (!preflight.has_offline) {
-          if (this.showToast) this.showToast("专家执行环境已全部上线！", "success");
-          this.closeModal("modal-diagnosis-preflight");
-          await this.createMultiAgentDiagnosis(true);
-        } else {
-          this.showPreflightModal(preflight, archiveID, symptom);
-          if (this.showToast) this.showToast(`仍有 ${preflight.offline_count} 个专家离线`, "warning");
-        }
-      } catch (err) {
-        if (this.showToast) this.showToast("预检失败: " + err.message, "danger");
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    },
-
-    confirmForceDiagnosis() {
-      this.closeModal("modal-diagnosis-preflight");
-      this.createMultiAgentDiagnosis(true);
     },
 
     async loadMultiAgentJobs() {
@@ -5936,14 +5741,6 @@
     captureMultiAgentPolicy() {
       const cfg = this.multiAgentConfig;
       if (!cfg) return;
-      const sreEl = el("ma-sre-agent");
-      if (sreEl && (sreEl.options ? sreEl.options.length > 0 : (sreEl.children && sreEl.children.length > 0) || sreEl.value)) {
-        cfg.sre_agent_id = sreEl.value;
-      }
-      const genEl = el("ma-general-agent");
-      if (genEl && (genEl.options ? genEl.options.length > 0 : (genEl.children && genEl.children.length > 0) || genEl.value)) {
-        cfg.general_agent_id = genEl.value;
-      }
       const queueEl = el("ma-queue-timeout");
       if (queueEl && queueEl.value) cfg.queue_timeout_sec = Number(queueEl.value);
       const apQuotaEl = el("ma-max-concurrent-autopilot-runs");
@@ -5956,7 +5753,6 @@
       };
       if (el("ma-agent-timeout")) cfg.agent_timeout_sec = Number(el("ma-agent-timeout").value || 7200);
       if (el("ma-job-timeout")) cfg.job_timeout_hours = Number(el("ma-job-timeout").value || 12);
-      if (el("ma-debate-rounds")) cfg.debate_rounds_limit = Number(el("ma-debate-rounds").value || 2);
       if (el("ma-tool-scanning-max")) cfg.tool_budget_scanning_max = Number(el("ma-tool-scanning-max").value || 30);
       if (el("ma-tool-metadata-max")) cfg.tool_budget_metadata_max = Number(el("ma-tool-metadata-max").value || 50);
       if (el("ma-tool-collab-max")) cfg.tool_budget_collaboration_max = Number(el("ma-tool-collab-max").value || 15);
@@ -5995,14 +5791,13 @@
       const stateEl = el("ma-config-state");
       if (stateEl) {
         if (isDirty) {
-          stateEl.innerHTML = `<span style="color: #fbbf24; font-weight: 600;">⚠️ 存在未同步的配置改动</span> · 当前版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项分工。新发起的任务需同步后方能生效。`;
+          stateEl.innerHTML = `<span style="color: #fbbf24; font-weight: 600;">⚠️ 存在未同步的配置改动</span> · 当前版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队。新发起的任务需同步后方能生效。`;
         } else {
-          stateEl.textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队 · ${cfg.bindings.length} 项组件分工。修改同步后持久化生效，仅影响新任务。`;
+          stateEl.textContent = `配置版本 ${cfg.revision || 0} · ${cfg.agents.length} 个 Agent · ${(cfg.squads || []).length} 个自建小队。修改同步后持久化生效，仅影响新任务。`;
         }
       }
       const actionButtons = [
         el("btn-save-governance-policy"),
-        el("btn-save-sre-policy"),
         el("ma-publish-config")
       ];
       actionButtons.forEach(btn => {
@@ -6136,15 +5931,6 @@
 
     renderMultiAgentConfig() {
       const cfg = this.multiAgentConfig;
-      ["ma-binding-agent", "ma-binding-fallback", "ma-sre-agent", "ma-general-agent"].forEach(id => {
-        const select = el(id); select.replaceChildren();
-        if (id === "ma-binding-agent" || id === "ma-sre-agent") { const option = text("option", "请选择 Agent"); option.value = ""; select.append(option); }
-        if (id === "ma-binding-fallback") { const option = text("option", "不使用备用专家"); option.value = ""; select.append(option); }
-        if (id === "ma-general-agent") { const option = text("option", "未配置通用专家（无法分发时上报验证缺口）"); option.value = ""; select.append(option); }
-        cfg.agents.forEach(agent => { const option = text("option", `${agent.name || agent.id} (${agent.id})`); option.value = agent.id; select.append(option); });
-      });
-      el("ma-sre-agent").value = cfg.sre_agent_id || "";
-      el("ma-general-agent").value = cfg.general_agent_id || "";
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
       if (el("ma-max-concurrent-autopilot-runs")) el("ma-max-concurrent-autopilot-runs").value = cfg.max_concurrent_autopilot_runs || 4;
       const budget = cfg.inference_budget || {};
@@ -6156,7 +5942,6 @@
       }
       if (el("ma-agent-timeout")) el("ma-agent-timeout").value = cfg.agent_timeout_sec || 7200;
       if (el("ma-job-timeout")) el("ma-job-timeout").value = cfg.job_timeout_hours || 12;
-      if (el("ma-debate-rounds")) el("ma-debate-rounds").value = cfg.debate_rounds_limit || 2;
       if (el("ma-tool-scanning-max")) el("ma-tool-scanning-max").value = cfg.tool_budget_scanning_max || 30;
       if (el("ma-tool-metadata-max")) el("ma-tool-metadata-max").value = cfg.tool_budget_metadata_max || 50;
       if (el("ma-tool-collab-max")) el("ma-tool-collab-max").value = cfg.tool_budget_collaboration_max || 15;
@@ -6177,79 +5962,12 @@
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
       if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
-      const agentName = id => cfg.agents.find(agent => agent.id === id)?.name || id || "未配置";
-      const bindings = el("ma-bindings"); bindings.replaceChildren();
-      cfg.bindings.forEach((binding, idx) => {
-        const row = document.createElement("tr");
-        const fa = binding.file_access;
-        const faCell = document.createElement("td");
-        const badge = document.createElement("span");
-        badge.className = "badge";
-        if (!fa || fa.mode === "legacy") {
-          badge.style.cssText = "background: #475569; color: #fff; padding: 2px 6px; font-size: 0.75rem;";
-          badge.textContent = "旧版自动匹配 (兼容)";
-        } else {
-          const incCount = fa.include ? fa.include.length : 0;
-          const excCount = fa.exclude ? fa.exclude.length : 0;
-          badge.style.cssText = "background: #0284c7; color: #fff; padding: 2px 6px; font-size: 0.75rem;";
-          badge.textContent = `自定义 (${incCount} 允许, ${excCount} 排除)`;
-        }
-        faCell.append(badge);
-
-        row.append(
-          text("td", binding.component),
-          text("td", agentName(binding.agent_id)),
-          text("td", binding.fallback_agent_id ? agentName(binding.fallback_agent_id) : "无"),
-          faCell
-        );
-        if (Array.isArray(binding.skill_ids) && binding.skill_ids.length) {
-          const skBadge = text("span", ` · ${binding.skill_ids.length} 个 Skill`);
-          skBadge.className = "ma-skill-badge";
-          faCell.append(skBadge);
-        }
-
-        const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
-        const actions = document.createElement("td");
-        const group = document.createElement("div");
-        group.className = "ma-actions";
-        if (canManageDiag) {
-          group.append(button("编辑", () => this.editMultiAgentBinding(idx)));
-          group.append(button("移除", async () => {
-            this.captureMultiAgentPolicy();
-            cfg.bindings = cfg.bindings.filter(item => item !== binding);
-            if (this.multiAgentEditingBindingIndex === idx) this.cancelMultiAgentBindingEdit();
-            this.renderMultiAgentConfig();
-            await this.publishMultiAgentConfig();
-          }));
-        } else {
-          group.append(button("查看", () => this.editMultiAgentBinding(idx)));
-        }
-        actions.append(group);
-        row.append(actions);
-        bindings.append(row);
-      });
-      this.populateMultiAgentPreviewArchives();
       if (el("ma-skill-count")) el("ma-skill-count").textContent = String((cfg.skills || []).length);
       this.renderExtraSkillChoices("ma-diag-extra-skills", "ma-diag-extra-skills-checkboxes", "ma-diag-extra-skills-count", []);
-      if (el("ma-kpi-binding-count")) el("ma-kpi-binding-count").textContent = `${cfg.bindings.length} 项`;
-      if (el("ma-binding-count-badge")) el("ma-binding-count-badge").textContent = `${cfg.bindings.length} 项分工`;
-      if (el("ma-kpi-sre-agent")) {
-        const sreAgent = cfg.agents.find(a => a.id === cfg.sre_agent_id);
-        el("ma-kpi-sre-agent").textContent = sreAgent ? (sreAgent.name || sreAgent.id) : "未配置";
-        el("ma-kpi-sre-agent").style.color = sreAgent ? "#10b981" : "var(--text-muted)";
-      }
-      if (el("ma-kpi-fallback-agent")) {
-        const fbAgent = cfg.agents.find(a => a.id === cfg.general_agent_id);
-        el("ma-kpi-fallback-agent").textContent = fbAgent ? (fbAgent.name || fbAgent.id) : "未配置";
-        el("ma-kpi-fallback-agent").style.color = fbAgent ? "#0284c7" : "var(--text-muted)";
-      }
       if (el("ma-kpi-governance-summary")) {
         const hours = cfg.job_timeout_hours || 12;
         const calls = (cfg.inference_budget || {}).max_calls || 512;
         el("ma-kpi-governance-summary").textContent = `全局 ${hours}h · ${calls}次`;
-      }
-      if (el("ma-bindings-empty")) {
-        el("ma-bindings-empty").style.display = cfg.bindings.length ? "none" : "block";
       }
       this.renderMultiAgentConfigState();
     },
@@ -7550,11 +7268,9 @@
           ? `🖥️ ${environments.join("、") || "未选择执行环境"}\n执行器：${agent.executor_id || "客户端默认"}${isHostNative ? " (独立执行目录/结束清理)" : ""}${agent.max_concurrent_runs > 1 ? ` · 并发: ${agent.max_concurrent_runs}` : ""}`
           : (agent.model_group ? `🧠 模型组：${agent.model_group} (动态负载均衡)` : "🧠 使用 Manager 模型配置");
         const executor = text("td", executorText); executor.className = "ma-multiline"; row.append(executor);
-        const assignments = cfg.bindings.filter(binding => binding.agent_id === agent.id || binding.fallback_agent_id === agent.id).map(binding => binding.component + (binding.fallback_agent_id === agent.id ? "（备用）" : ""));
-        if (cfg.sre_agent_id === agent.id) assignments.push("SRE 汇总");
-        if (cfg.general_agent_id === agent.id) assignments.push("通用兜底");
+        const assignments = (cfg.squads || []).filter(sq => (sq.member_ids || []).includes(agent.id) || sq.leader_agent_id === agent.id).map(sq => sq.name + (sq.leader_agent_id === agent.id ? "（队长）" : ""));
         const skillNames = (agent.skill_ids || []).map(id => cfg.skills?.find(skill => skill.id === id)?.name || id);
-        const assignCell = text("td", (assignments.join("、") || "待分配组件") + (skillNames.length ? " · 技能：" + skillNames.join("、") : ""));
+        const assignCell = text("td", (assignments.join("、") || "未加入小队") + (skillNames.length ? " · 技能：" + skillNames.join("、") : ""));
         if (agent.visibility === "private" || agent.visibility === "restricted") {
           const visBadge = text("span", agent.visibility === "private" ? "🔒 私有" : `🔐 受限 (${Array.isArray(agent.allowed_users) ? agent.allowed_users.length : 0}人)`);
           visBadge.className = `mc-vis-badge ${agent.visibility === "private" ? "is-private" : "is-restricted"}`;
@@ -8935,7 +8651,6 @@
       el("ma-agent-editor-message").textContent = "";
       const index = cfg.agents.findIndex(item => item.id === this.multiAgentEditingID);
       if (index >= 0) cfg.agents[index] = agent; else cfg.agents.push(agent);
-      if (!cfg.sre_agent_id) cfg.sre_agent_id = agent.id;
       this.closeMultiAgentExpertEditor();
       this.renderMultiAgentConfig();
       await this.publishMultiAgentConfig();
@@ -8944,383 +8659,13 @@
     async removeMultiAgentExpert(id) {
       this.captureMultiAgentPolicy();
       const cfg = this.multiAgentConfig;
-      if ((cfg.squads || []).some(squad => squad.member_ids.includes(id)) || cfg.sre_agent_id === id || cfg.general_agent_id === id || cfg.bindings.some(binding => binding.agent_id === id || binding.fallback_agent_id === id)) {
-        el("ma-admin-message").textContent = "此 Agent 仍被小队、组件分工、SRE 或兜底策略引用，请先调整相关分工再移除。"; return;
+      if ((cfg.squads || []).some(squad => (squad.member_ids || []).includes(id) || squad.leader_agent_id === id)) {
+        el("ma-admin-message").textContent = "此 Agent 仍被小队引用，请先调整相关小队成员再移除。"; return;
       }
       cfg.agents = cfg.agents.filter(agent => agent.id !== id);
       if (this.multiAgentEditingID === id) this.closeMultiAgentExpertEditor();
       this.renderMultiAgentConfig();
       await this.publishMultiAgentConfig();
-    },
-
-    onMultiAgentBindingModeChange() {
-      const mode = el("ma-binding-mode")?.value;
-      const customRules = el("ma-binding-custom-rules");
-      if (customRules) {
-        customRules.style.display = (mode === "legacy") ? "none" : "block";
-      }
-    },
-
-    addMultiAgentCommonPresets() {
-      const presets = [
-        "**/messages",
-        "**/messages.*",
-        "**/messages-*",
-        "**/syslog",
-        "**/syslog.*",
-        "**/syslog-*",
-        "**/dmesg",
-        "**/dmesg.*",
-        "**/*.conf",
-        "**/*.cfg",
-        "**/*.ini"
-      ];
-      const textarea = el("ma-binding-include");
-      if (!textarea) return;
-      const current = textarea.value.trim();
-      const lines = current ? current.split("\n").map(s => s.trim()).filter(Boolean) : [];
-      presets.forEach(p => {
-        if (!lines.includes(p)) lines.push(p);
-      });
-      textarea.value = lines.join("\n");
-      this.markMultiAgentConfigDirty();
-    },
-
-    openMultiAgentBindingEditor() {
-      this.cancelMultiAgentBindingEdit();
-      this.openModal("modal-binding-editor");
-      const container = el("ma-binding-editor-container");
-      if (container) container.style.display = "block";
-      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 新增组件分工配置";
-      const btnSave = el("btn-save-binding");
-      if (btnSave) btnSave.textContent = "添加组件分工";
-      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
-      setTimeout(() => {
-        const compInput = el("ma-binding-component");
-        if (compInput) compInput.focus();
-      }, 50);
-    },
-
-    closeMultiAgentBindingEditor() {
-      this.closeModal("modal-binding-editor");
-      this.cancelMultiAgentBindingEdit();
-    },
-
-    toggleMultiAgentBindingPreview() {
-      const container = el("ma-binding-preview-container");
-      if (!container) return;
-      const isHidden = container.style.display === "none";
-      container.style.display = isHidden ? "block" : "none";
-      const btn = el("btn-toggle-binding-preview");
-      if (btn) btn.classList.toggle("btn-primary", isHidden);
-    },
-
-    editMultiAgentBinding(index) {
-      const cfg = this.multiAgentConfig;
-      if (!cfg || !cfg.bindings || !cfg.bindings[index]) return;
-      const binding = cfg.bindings[index];
-      this.multiAgentEditingBindingIndex = index;
-
-      this.openModal("modal-binding-editor");
-      const container = el("ma-binding-editor-container");
-      if (container) container.style.display = "block";
-      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = `✏️ 编辑组件分工：${binding.component}`;
-
-      el("ma-binding-component").value = binding.component || "";
-      el("ma-binding-agent").value = binding.agent_id || "";
-      el("ma-binding-fallback").value = binding.fallback_agent_id || "";
-
-      const fa = binding.file_access;
-      if (fa && fa.mode === "legacy") {
-        el("ma-binding-mode").value = "legacy";
-        el("ma-binding-include").value = "";
-        el("ma-binding-exclude").value = "";
-      } else {
-        el("ma-binding-mode").value = "custom";
-        el("ma-binding-include").value = (fa?.include || []).join("\n");
-        el("ma-binding-exclude").value = (fa?.exclude || []).join("\n");
-      }
-      this.onMultiAgentBindingModeChange();
-      this.renderExtraSkillChoices("ma-binding-skills", "ma-binding-skills-checkboxes", "", binding.skill_ids || []);
-
-      const btnSave = el("btn-save-binding");
-      if (btnSave) btnSave.textContent = "保存分工修改";
-      const btnCancel = el("btn-cancel-binding-edit");
-      if (btnCancel) btnCancel.style.display = "inline-block";
-      const status = el("ma-binding-edit-status");
-      if (status) {
-        status.style.display = "inline-block";
-        status.textContent = `正在编辑分工：${binding.component}`;
-      }
-      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
-      setTimeout(() => {
-        const compInput = el("ma-binding-component");
-        if (compInput) compInput.focus();
-      }, 50);
-    },
-
-    cancelMultiAgentBindingEdit() {
-      this.multiAgentEditingBindingIndex = -1;
-      el("ma-binding-component").value = "";
-      el("ma-binding-agent").value = "";
-      el("ma-binding-fallback").value = "";
-      el("ma-binding-mode").value = "custom";
-      el("ma-binding-include").value = "";
-      el("ma-binding-exclude").value = "";
-      this.onMultiAgentBindingModeChange();
-      this.renderExtraSkillChoices("ma-binding-skills", "ma-binding-skills-checkboxes", "", []);
-
-      if (el("ma-binding-editor-title")) el("ma-binding-editor-title").textContent = "➕ 编辑组件分工配置";
-
-      const btnSave = el("btn-save-binding");
-      if (btnSave) btnSave.textContent = "添加 / 保存组件分工";
-      const btnCancel = el("btn-cancel-binding-edit");
-      if (btnCancel) btnCancel.style.display = "none";
-      const status = el("ma-binding-edit-status");
-      if (status) status.style.display = "none";
-      if (el("ma-binding-message")) el("ma-binding-message").textContent = "";
-    },
-
-    async saveMultiAgentBinding() {
-      const cfg = this.multiAgentConfig;
-      this.captureMultiAgentPolicy();
-      const component = el("ma-binding-component").value.trim();
-      const agentID = el("ma-binding-agent").value;
-      if (!component || !agentID) {
-        const msg = "请填写业务组件并选择主分析 Agent。";
-        if (el("ma-binding-message")) el("ma-binding-message").textContent = msg;
-        el("ma-admin-message").textContent = msg;
-        return;
-      }
-      if (el("ma-binding-fallback").value === agentID) {
-        const msg = "备用 Agent 应与主分析 Agent 不同。";
-        if (el("ma-binding-message")) el("ma-binding-message").textContent = msg;
-        el("ma-admin-message").textContent = msg;
-        return;
-      }
-
-      const mode = el("ma-binding-mode").value;
-      let fileAccess = null;
-      if (mode === "legacy") {
-        fileAccess = { mode: "legacy", include: [], exclude: [] };
-      } else {
-        const incText = el("ma-binding-include").value || "";
-        const excText = el("ma-binding-exclude").value || "";
-        const include = incText.split("\n").map(s => s.trim()).filter(Boolean);
-        const exclude = excText.split("\n").map(s => s.trim()).filter(Boolean);
-        fileAccess = { mode: "custom", include, exclude };
-      }
-
-      const bindingSkillSel = el("ma-binding-skills");
-      const bindingSkillIDs = bindingSkillSel ? Array.from(bindingSkillSel.selectedOptions || []).map(o => o.value).filter(Boolean) : [];
-      const newBinding = {
-        component,
-        agent_id: agentID,
-        fallback_agent_id: el("ma-binding-fallback").value,
-        file_access: fileAccess
-      };
-      if (bindingSkillIDs.length) newBinding.skill_ids = bindingSkillIDs;
-
-      if (this.multiAgentEditingBindingIndex >= 0 && this.multiAgentEditingBindingIndex < cfg.bindings.length) {
-        cfg.bindings[this.multiAgentEditingBindingIndex] = newBinding;
-      } else {
-        cfg.bindings = cfg.bindings.filter(b => b.component !== component);
-        cfg.bindings.push(newBinding);
-      }
-
-      this.closeMultiAgentBindingEditor();
-      this.renderMultiAgentConfig();
-      await this.publishMultiAgentConfig();
-    },
-
-    async populateMultiAgentPreviewArchives() {
-      const select = el("ma-preview-archive");
-      if (!select) return;
-      const currentSelected = select.value;
-      select.replaceChildren();
-      try {
-        let archives = this.archives;
-        if (!archives || archives.length === 0) {
-          const res = await this.api("/api/archives", "GET");
-          if (res.ok) {
-            const data = await res.json();
-            archives = data.list || data.archives || data || [];
-          }
-        }
-        if (!archives || archives.length === 0) {
-          const opt = text("option", "暂无可用归档");
-          opt.value = "";
-          select.append(opt);
-          return;
-        }
-        archives.forEach(a => {
-          const opt = text("option", `${a.filename || a.id} (${a.id})`);
-          opt.value = a.id;
-          select.append(opt);
-        });
-        if (currentSelected && archives.some(a => a.id === currentSelected)) {
-          select.value = currentSelected;
-        } else if (this.currentArchiveId) {
-          select.value = this.currentArchiveId;
-        }
-      } catch (e) {
-        const opt = text("option", "加载归档失败");
-        opt.value = "";
-        select.append(opt);
-      }
-    },
-
-    setMultiAgentPreviewFilter(filter) {
-      this.multiAgentPreviewFilter = filter;
-      ["all", "allowed", "denied"].forEach(f => {
-        const b = el(`btn-prev-filter-${f}`);
-        if (b) {
-          if (f === filter) b.classList.add("active");
-          else b.classList.remove("active");
-        }
-      });
-      return this.runMultiAgentFilePreview(1);
-    },
-
-    async runMultiAgentFilePreview(page = 1) {
-      const archiveID = el("ma-preview-archive")?.value;
-      if (!archiveID) {
-        el("ma-admin-message").textContent = "请先选择一个用于测试规则的日志归档。";
-        return;
-      }
-      const component = (el("ma-binding-component")?.value || "").trim() || "测试组件";
-      const mode = el("ma-binding-mode")?.value || "custom";
-
-      let fileAccess = null;
-      if (mode === "legacy") {
-        fileAccess = { mode: "legacy", include: [], exclude: [] };
-      } else {
-        const incText = el("ma-binding-include")?.value || "";
-        const excText = el("ma-binding-exclude")?.value || "";
-        const include = incText.split("\n").map(s => s.trim()).filter(Boolean);
-        const exclude = excText.split("\n").map(s => s.trim()).filter(Boolean);
-        fileAccess = { mode: "custom", include, exclude };
-      }
-
-      const panel = el("ma-preview-panel");
-      if (panel) panel.style.display = "block";
-      const btn = el("btn-ma-run-preview");
-      if (btn) btn.disabled = true;
-
-      try {
-        const payload = {
-          archive_id: archiveID,
-          component: component,
-          file_access: fileAccess,
-          compare_legacy: true,
-          filter: this.multiAgentPreviewFilter || "all",
-          page: page,
-          page_size: 50
-        };
-        const data = await this.multiAgentRequest("config/preview-file-access", "POST", payload);
-        this.multiAgentPreviewLastData = data;
-        this.multiAgentPreviewPage = page;
-        this.renderMultiAgentPreviewResult(data);
-      } catch (err) {
-        el("ma-admin-message").textContent = "预览失败：" + err.message;
-      } finally {
-        if (btn) btn.disabled = false;
-      }
-    },
-
-    renderMultiAgentPreviewResult(data) {
-      const summary = el("ma-preview-summary");
-      if (summary) {
-        summary.replaceChildren();
-        const makeBadge = (label, val, bg) => {
-          const b = document.createElement("span");
-          b.className = "badge";
-          b.style.cssText = `background: ${bg}; color: #fff; padding: 4px 8px; font-weight: 500;`;
-          b.textContent = `${label}：${val}`;
-          return b;
-        };
-        summary.append(
-          makeBadge("归档总文件", data.total_files, "#475569"),
-          makeBadge("新规则允许", data.allowed_count, "#16a34a"),
-          makeBadge("新规则拒绝", data.denied_count, "#dc2626"),
-          makeBadge("旧规则允许", data.legacy_allowed_count, "#64748b"),
-          makeBadge("迁移新增", `+${data.added_count}`, "#0284c7"),
-          makeBadge("迁移减少", `-${data.removed_count}`, "#ea580c")
-        );
-      }
-
-      const tbody = el("ma-preview-table-body");
-      if (!tbody) return;
-      tbody.replaceChildren();
-
-      if (!data.entries || data.entries.length === 0) {
-        const tr = document.createElement("tr");
-        const td = document.createElement("td");
-        td.colSpan = 4;
-        td.style.cssText = "text-align: center; color: #94a3b8; padding: 24px;";
-        td.textContent = (data.total_files === 0)
-          ? "当前归档未包含任何文件"
-          : (this.multiAgentPreviewFilter === "allowed"
-            ? "新规则下没有任何文件被允许访问（规则完全隔离）"
-            : "当前过滤条件下没有匹配的文件");
-        tr.append(td);
-        tbody.append(tr);
-      } else {
-        data.entries.forEach(item => {
-          const tr = document.createElement("tr");
-          const tdPath = text("td", item.path);
-          tdPath.style.cssText = "word-break: break-all; font-family: monospace;";
-
-          const tdStatus = document.createElement("td");
-          const statusBadge = document.createElement("span");
-          statusBadge.className = "badge";
-          if (item.allowed) {
-            statusBadge.style.cssText = "background: #16a34a; color: #fff; padding: 2px 6px;";
-            statusBadge.textContent = "✔ 允许";
-          } else {
-            statusBadge.style.cssText = "background: #dc2626; color: #fff; padding: 2px 6px;";
-            statusBadge.textContent = "✖ 拒绝";
-          }
-          tdStatus.append(statusBadge);
-
-          const tdReason = text("td", item.reason || "-");
-          tdReason.style.cssText = "color: #94a3b8; font-size: 0.8rem;";
-
-          const tdLegacy = document.createElement("td");
-          const legBadge = document.createElement("span");
-          legBadge.className = "badge";
-          if (item.legacy_allowed) {
-            legBadge.style.cssText = "background: #64748b; color: #fff; padding: 2px 6px;";
-            legBadge.textContent = "旧版允许";
-          } else {
-            legBadge.style.cssText = "background: #334155; color: #94a3b8; padding: 2px 6px;";
-            legBadge.textContent = "旧版拒绝";
-          }
-          tdLegacy.append(legBadge);
-
-          tr.append(tdPath, tdStatus, tdReason, tdLegacy);
-          tbody.append(tr);
-        });
-      }
-
-      const pagination = el("ma-preview-pagination");
-      if (pagination) {
-        pagination.replaceChildren();
-        const curPage = data.page || 1;
-        const pageSize = data.page_size || 50;
-        const totalPages = Math.ceil(data.total_matched / pageSize) || 1;
-
-        const info = text("span", `第 ${curPage} / ${totalPages} 页 (共 ${data.total_matched} 条)`);
-        info.style.cssText = "color: #94a3b8; margin-right: 8px;";
-        pagination.append(info);
-
-        const btnPrev = button("上一页", () => this.runMultiAgentFilePreview(curPage - 1));
-        btnPrev.disabled = (curPage <= 1);
-        const btnNext = button("下一页", () => this.runMultiAgentFilePreview(curPage + 1));
-        btnNext.disabled = (!data.has_more);
-
-        pagination.append(btnPrev, btnNext);
-      }
     },
 
     async publishMultiAgentConfig() {
@@ -9332,11 +8677,9 @@
         if (el("ma-admin-message")) el("ma-admin-message").textContent = "日志物化与下载配额配置有误：单文件上限不能大于累计总额，且需在有效范围内，请修正后重试。";
         return;
       }
-      if (this.multiAgentConfig.agents.length && !this.multiAgentConfig.sre_agent_id) { el("ma-admin-message").textContent = "请至少添加一个 Agent，并选择 SRE 汇总 Agent。"; return; }
       const syncButtons = [
         el("ma-publish-config"),
         el("btn-save-governance-policy"),
-        el("btn-save-sre-policy"),
         el("btn-banner-sync-config")
       ].filter(Boolean);
       this.multiAgentPublishing = true;

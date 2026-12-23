@@ -8645,15 +8645,8 @@ th.sortable-th.sorted-desc .sort-indicator {
 }
 
 /* ========================================================
-   组件分工与汇总优化布局 (参考小队与任务)
+   全局治理与配额布局
    ======================================================== */
-.ma-binding-kpi-ribbon {
-  display: flex;
-  gap: 12px;
-  margin-bottom: 14px;
-  flex-wrap: wrap;
-}
-
 .ma-sre-policy-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));

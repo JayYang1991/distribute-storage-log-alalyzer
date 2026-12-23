@@ -31,8 +31,6 @@ for (const id of [
   "ma-skill-zip-dropzone",
   "ma-skill-import-check-result",
   "ma-runtime-skill-sync-banner",
-  "ma-binding-skills-checkboxes",
-  "ma-binding-skills",
   "ma-squad-task-skills-wrap",
   "ma-squad-task-extra-skills",
   "ma-diag-extra-skills",
@@ -247,20 +245,7 @@ function createHarness() {
   assert.equal(get("ma-runtime-skill-sync-banner").hidden, false);
   assert.ok(get("ma-runtime-skill-sync-banner").textContent.includes("local-1"));
 
-  // 8. Binding editor skill_ids save/load
-  app.onMultiAgentBindingModeChange = () => {};
-  app.renderMultiAgentConfig = () => {};
-  app.editMultiAgentBinding(0);
-  assert.equal(get("ma-binding-skills").options.length, 3);
-  get("ma-binding-skills").options[0].selected = true;
-  get("ma-binding-component").value = "osd";
-  get("ma-binding-agent").value = "osd";
-  get("ma-binding-fallback").value = "sre";
-  get("ma-binding-mode").value = "legacy";
-  await app.saveMultiAgentBinding();
-  assert.deepEqual(Array.from(app.multiAgentConfig.bindings[0].skill_ids), ["s1", "s2"]);
-
-  // 9. Squad task create sends extra_skill_ids
+  // 8. Squad task create sends extra_skill_ids
   let sentBody = null;
   app.multiAgentConfigDirty = false;
   app.populateSquadTaskArchives = async () => {};

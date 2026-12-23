@@ -57,39 +57,29 @@ async function run() {
   assert.ok(!multiAgentAdminSection.includes('id="ma-tab-skills"'), 'must NOT include ma-tab-skills inside Agent 与协作');
   assert.ok(!multiAgentAdminSection.includes('id="ma-panel-skills"'), 'ma-panel-skills must be outside ma-config-fields');
   assert.ok(!multiAgentAdminSection.includes('id="ma-panel-runtimes"'), 'ma-panel-runtimes must be outside ai-center');
-  assert.ok(multiAgentAdminSection.includes('id="ma-tab-bindings"'), 'must include 组件分工与汇总 tab');
+  assert.ok(multiAgentAdminSection.includes('id="ma-tab-bindings"') && multiAgentAdminSection.includes('全局治理与配额'), 'must rename ma-tab-bindings to 全局治理与配额');
   assert.ok(!multiAgentAdminSection.includes('id="ma-tab-squads"'), 'must NOT include ma-tab-squads under Agent 与协作');
   assert.ok(!multiAgentAdminSection.includes('id="ma-squad-kpi-ribbon"'), 'squad KPI ribbon must not be duplicated in Agent 与协作');
 
-  // 4. Verify "组件分工和汇总" layout optimization (referencing squads layout)
-  assert.ok(html.includes('id="ma-binding-kpi-ribbon"'), 'must include binding KPI ribbon');
-  assert.ok(html.includes('id="ma-kpi-binding-count"'), 'must include covered components KPI');
-  assert.ok(html.includes('id="ma-kpi-sre-agent"'), 'must include SRE agent KPI');
-  assert.ok(html.includes('id="ma-kpi-fallback-agent"'), 'must include fallback agent KPI');
+  // 4. Verify legacy SRE & component binding cards/modals are removed, while Global Governance remains
+  assert.ok(!html.includes('id="ma-binding-kpi-ribbon"'), 'binding KPI ribbon must be removed');
+  assert.ok(!html.includes('id="ma-kpi-binding-count"'), 'binding count KPI must be removed');
+  assert.ok(!html.includes('id="ma-kpi-sre-agent"'), 'SRE agent KPI must be removed');
+  assert.ok(!html.includes('id="ma-kpi-fallback-agent"'), 'fallback agent KPI must be removed');
+  assert.ok(!html.includes('id="modal-binding-editor"'), 'modal-binding-editor must be removed');
+  assert.ok(!html.includes('id="modal-diagnosis-preflight"'), 'modal-diagnosis-preflight must be removed');
+  assert.ok(!html.includes('id="ma-binding-table"'), 'ma-binding-table must be removed');
+  assert.ok(!html.includes('id="btn-save-sre-policy"'), 'btn-save-sre-policy must be removed');
+  assert.ok(!html.includes('🛡️ SRE 诊断专有策略与辩论门禁'), 'SRE specific card must be removed');
+  assert.ok(!html.includes('🧩 业务组件与 Agent 责任链分工'), 'component binding card must be removed');
   assert.ok(html.includes('id="ma-kpi-governance-summary"'), 'must include governance summary KPI');
-
-  assert.ok(html.includes('id="ma-binding-count-badge"'), 'must include binding count badge');
-  assert.ok(html.includes('id="btn-open-binding-editor"'), 'must include open binding editor button');
-  assert.ok(html.includes('id="btn-toggle-binding-preview"'), 'must include toggle preview button');
-  assert.ok(html.includes('id="modal-binding-editor"'), 'must include modal binding editor');
-  assert.ok(html.includes('id="ma-binding-editor-container"'), 'must include binding editor content container');
-  assert.ok(html.includes('id="ma-binding-preview-container"'), 'must include collapsible preview container');
-  assert.ok(html.includes('id="ma-binding-table"'), 'must include modern binding data table');
-  assert.ok(html.includes('id="ma-bindings"'), 'must include ma-bindings tbody');
-  assert.ok(html.includes('id="ma-bindings-empty"'), 'must include empty placeholder');
-
-  // SRE policy decoupled into SRE-specific strategy and Global Governance
-  assert.ok(html.includes('class="ma-sre-policy-grid"'), 'must include SRE policy grid');
-  assert.ok(html.includes('🛡️ SRE 诊断专有策略与辩论门禁'), 'must include SRE specific card');
+  assert.ok(html.includes('class="ma-sre-policy-grid"'), 'must keep policy grid class for governance card');
   assert.ok(html.includes('⚡ 全平台运行时限与算力配额治理'), 'must include global governance card');
-  assert.ok(html.includes('id="btn-save-sre-policy"'), 'must include direct save button for SRE policy');
   assert.ok(html.includes('id="btn-save-governance-policy"'), 'must include direct save button for governance policy');
   assert.ok(html.includes('id="ma-unsaved-changes-banner"'), 'must include unsaved changes banner');
   assert.ok(html.includes('id="btn-banner-discard-config"'), 'must include discard button in banner');
   assert.ok(html.includes('id="btn-banner-sync-config"'), 'must include sync button in banner');
-  assert.ok(html.includes('🎯 核心指派 (Core Roles)'), 'must include Core Roles group');
   assert.ok(html.includes('⏱️ 执行时限控制 (Timeouts & SLAs)'), 'must include Timeouts & SLAs group');
-  assert.ok(html.includes('⚖️ 跨组件互证与辩论门禁 (Debate Guard)'), 'must include Debate Guard group');
   assert.ok(html.includes('💰 算力与成本预算 (Inference Budget)'), 'must include Budgets group');
 
   // 4.1 Hover tooltip cues and field titles
@@ -242,40 +232,7 @@ async function run() {
   };
 
   app.renderMultiAgentConfig();
-  assert.equal(getElementById('ma-kpi-binding-count').textContent, '1 项');
-  assert.equal(getElementById('ma-binding-count-badge').textContent, '1 项分工');
-  assert.equal(getElementById('ma-kpi-sre-agent').textContent, 'SRE专家');
-  assert.equal(getElementById('ma-kpi-fallback-agent').textContent, '兜底专家');
   assert.equal(getElementById('ma-kpi-governance-summary').textContent, '全局 16h · 1024次');
-  assert.equal(getElementById('ma-bindings-empty').style.display, 'none');
-
-  // Test openMultiAgentBindingEditor modal activation
-  app.openMultiAgentBindingEditor();
-  assert.equal(getElementById('modal-binding-editor').classList.has('active'), true, 'modal-binding-editor must be active on open');
-  assert.equal(getElementById('ma-binding-editor-container').style.display, 'block');
-  assert.equal(getElementById('ma-binding-editor-title').textContent, '➕ 新增组件分工配置');
-  assert.equal(getElementById('btn-save-binding').textContent, '添加组件分工');
-
-  // Test closeMultiAgentBindingEditor modal deactivation
-  app.closeMultiAgentBindingEditor();
-  assert.equal(getElementById('modal-binding-editor').classList.has('active'), false, 'modal-binding-editor must be closed');
-
-  // Test editMultiAgentBinding opens modal with populated data
-  app.editMultiAgentBinding(0);
-  assert.equal(getElementById('modal-binding-editor').classList.has('active'), true, 'modal-binding-editor must be active on edit');
-  assert.equal(getElementById('ma-binding-editor-title').textContent, '✏️ 编辑组件分工：OSD');
-  assert.equal(getElementById('btn-save-binding').textContent, '保存分工修改');
-  assert.equal(getElementById('ma-binding-component').value, 'OSD');
-  assert.equal(getElementById('ma-binding-agent').value, 'osd-1');
-  assert.equal(getElementById('ma-binding-fallback').value, 'fb-1');
-  app.closeMultiAgentBindingEditor();
-
-  // Test toggleMultiAgentBindingPreview
-  getElementById('ma-binding-preview-container').style.display = 'none';
-  app.toggleMultiAgentBindingPreview();
-  assert.equal(getElementById('ma-binding-preview-container').style.display, 'block');
-  app.toggleMultiAgentBindingPreview();
-  assert.equal(getElementById('ma-binding-preview-container').style.display, 'none');
 
   // Test Scheme A: Dirty state tracking, banner display, discard, and local save buttons
   assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'none', 'banner must be hidden initially');
@@ -283,7 +240,6 @@ async function run() {
   assert.equal(app.multiAgentConfigDirty, true, 'dirty flag must be true');
   assert.equal(getElementById('ma-unsaved-changes-banner').style.display, 'flex', 'banner must show flex when dirty');
   assert.equal(getElementById('btn-save-governance-policy').classList.has('btn-warning'), true, 'save governance button must have btn-warning class');
-  assert.equal(getElementById('btn-save-sre-policy').classList.has('btn-warning'), true, 'save sre button must have btn-warning class');
   assert.equal(getElementById('ma-publish-config').classList.has('btn-warning'), true, 'publish button must have btn-warning class');
 
   // Test discardMultiAgentConfigChanges
