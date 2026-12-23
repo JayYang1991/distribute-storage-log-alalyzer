@@ -63,37 +63,48 @@ func executorConfigHash(e Executor) string {
 		V string `json:"v"`
 	}
 	type canonicalExecutor struct {
-		ID                      string         `json:"id"`
-		Name                    string         `json:"name"`
-		Kind                    string         `json:"kind"`
-		Preset                  string         `json:"preset,omitempty"`
-		Command                 string         `json:"command,omitempty"`
-		InputMode               string         `json:"input_mode,omitempty"`
-		OutputFormat            string         `json:"output_format,omitempty"`
-		ResultField             string         `json:"result_field,omitempty"`
-		TraceFormat             string         `json:"trace_format,omitempty"`
-		SessionMode             string         `json:"session_mode,omitempty"`
-		SessionIDField          string         `json:"session_id_field,omitempty"`
-		MCPMode                 string         `json:"mcp_mode,omitempty"`
-		Args                    []string       `json:"args,omitempty"`
-		ResumeArgs              []string       `json:"resume_args,omitempty"`
-		StatelessArgs           []string       `json:"stateless_args,omitempty"`
-		ModelArgs               []string       `json:"model_args,omitempty"`
-		MCPArgs                 []string       `json:"mcp_args,omitempty"`
-		SystemArgs              []string       `json:"system_args,omitempty"`
-		LiveTraceArgs           []string       `json:"live_trace_args,omitempty"`
-		QuietArgs               []string       `json:"quiet_args,omitempty"`
-		CleanupArgs             []string       `json:"cleanup_args,omitempty"`
-		CleanupIgnorePatterns   []string       `json:"cleanup_ignore_patterns,omitempty"`
-		VersionArgs             []string       `json:"version_args,omitempty"`
-		SkillDirs               []string       `json:"skill_dirs,omitempty"`
-		FatalErrorPatterns      []string       `json:"fatal_error_patterns,omitempty"`
-		ContextExceededPatterns []string       `json:"context_exceeded_patterns,omitempty"`
-		Env                     []canonicalEnv `json:"env,omitempty"`
-		Model                   model.AIConfig `json:"model,omitempty"`
-		APIKeyEnv               string         `json:"api_key_env,omitempty"`
-		ForwardOnly             bool           `json:"forward_only,omitempty"`
-		DisableLiveTrace        bool           `json:"disable_live_trace,omitempty"`
+		ID                      string                              `json:"id"`
+		Name                    string                              `json:"name"`
+		Kind                    string                              `json:"kind"`
+		Preset                  string                              `json:"preset,omitempty"`
+		Command                 string                              `json:"command,omitempty"`
+		InputMode               string                              `json:"input_mode,omitempty"`
+		OutputFormat            string                              `json:"output_format,omitempty"`
+		ResultField             string                              `json:"result_field,omitempty"`
+		DeltaField              string                              `json:"delta_field,omitempty"`
+		UsageInputField         string                              `json:"usage_input_field,omitempty"`
+		UsageOutputField        string                              `json:"usage_output_field,omitempty"`
+		UsageCacheReadField     string                              `json:"usage_cache_read_field,omitempty"`
+		CostField               string                              `json:"cost_field,omitempty"`
+		TraceFormat             string                              `json:"trace_format,omitempty"`
+		TraceTypeField          string                              `json:"trace_type_field,omitempty"`
+		TraceToolField          string                              `json:"trace_tool_field,omitempty"`
+		TraceTextField          string                              `json:"trace_text_field,omitempty"`
+		SessionMode             string                              `json:"session_mode,omitempty"`
+		SessionIDField          string                              `json:"session_id_field,omitempty"`
+		MCPMode                 string                              `json:"mcp_mode,omitempty"`
+		Args                    []string                            `json:"args,omitempty"`
+		ResumeArgs              []string                            `json:"resume_args,omitempty"`
+		StatelessArgs           []string                            `json:"stateless_args,omitempty"`
+		ModelArgs               []string                            `json:"model_args,omitempty"`
+		MCPArgs                 []string                            `json:"mcp_args,omitempty"`
+		SystemArgs              []string                            `json:"system_args,omitempty"`
+		LiveTraceArgs           []string                            `json:"live_trace_args,omitempty"`
+		QuietArgs               []string                            `json:"quiet_args,omitempty"`
+		CleanupArgs             []string                            `json:"cleanup_args,omitempty"`
+		CleanupIgnorePatterns   []string                            `json:"cleanup_ignore_patterns,omitempty"`
+		VersionArgs             []string                            `json:"version_args,omitempty"`
+		MinVersion              string                              `json:"min_version,omitempty"`
+		HealthArgs              []string                            `json:"health_args,omitempty"`
+		Capabilities            *model.ExecutorDeclaredCapabilities `json:"capabilities,omitempty"`
+		SkillDirs               []string                            `json:"skill_dirs,omitempty"`
+		FatalErrorPatterns      []string                            `json:"fatal_error_patterns,omitempty"`
+		ContextExceededPatterns []string                            `json:"context_exceeded_patterns,omitempty"`
+		Env                     []canonicalEnv                      `json:"env,omitempty"`
+		Model                   model.AIConfig                      `json:"model,omitempty"`
+		APIKeyEnv               string                              `json:"api_key_env,omitempty"`
+		ForwardOnly             bool                                `json:"forward_only,omitempty"`
+		DisableLiveTrace        bool                                `json:"disable_live_trace,omitempty"`
 	}
 
 	keys := make([]string, 0, len(e.Env))
@@ -115,7 +126,15 @@ func executorConfigHash(e Executor) string {
 		InputMode:               e.InputMode,
 		OutputFormat:            e.OutputFormat,
 		ResultField:             e.ResultField,
+		DeltaField:              e.DeltaField,
+		UsageInputField:         e.UsageInputField,
+		UsageOutputField:        e.UsageOutputField,
+		UsageCacheReadField:     e.UsageCacheReadField,
+		CostField:               e.CostField,
 		TraceFormat:             e.TraceFormat,
+		TraceTypeField:          e.TraceTypeField,
+		TraceToolField:          e.TraceToolField,
+		TraceTextField:          e.TraceTextField,
 		SessionMode:             e.SessionMode,
 		SessionIDField:          e.SessionIDField,
 		MCPMode:                 e.MCPMode,
@@ -130,6 +149,9 @@ func executorConfigHash(e Executor) string {
 		CleanupArgs:             e.CleanupArgs,
 		CleanupIgnorePatterns:   e.CleanupIgnorePatterns,
 		VersionArgs:             e.VersionArgs,
+		MinVersion:              e.MinVersion,
+		HealthArgs:              e.HealthArgs,
+		Capabilities:            e.Capabilities,
 		SkillDirs:               e.SkillDirs,
 		FatalErrorPatterns:      e.FatalErrorPatterns,
 		ContextExceededPatterns: e.ContextExceededPatterns,
@@ -253,21 +275,31 @@ func buildExecutorCommandPreview(e Executor) string {
 func buildExecutorConfigSnapshot(e Executor, policy string) *model.ExecutorConfigSnapshot {
 	normalizedPolicy := normalizeRemoteConfigPolicy(policy)
 	snap := &model.ExecutorConfigSnapshot{
-		Command:            e.Command,
-		Preset:             e.Preset,
-		InputMode:          e.InputMode,
-		OutputFormat:       e.OutputFormat,
-		ResultField:        e.ResultField,
-		TraceFormat:        e.TraceFormat,
-		SessionMode:        e.SessionMode,
-		SessionIDField:     e.SessionIDField,
-		MCPMode:            e.MCPMode,
-		APIKeyEnv:          e.APIKeyEnv,
-		ForwardOnly:        e.ForwardOnly,
-		DisableLiveTrace:   e.DisableLiveTrace,
-		ConfigHash:         executorConfigHash(e),
-		RemoteConfigPolicy: normalizedPolicy,
-		CommandPreview:     buildExecutorCommandPreview(e),
+		Command:             e.Command,
+		Preset:              e.Preset,
+		InputMode:           e.InputMode,
+		OutputFormat:        e.OutputFormat,
+		ResultField:         e.ResultField,
+		DeltaField:          e.DeltaField,
+		UsageInputField:     e.UsageInputField,
+		UsageOutputField:    e.UsageOutputField,
+		UsageCacheReadField: e.UsageCacheReadField,
+		CostField:           e.CostField,
+		TraceFormat:         e.TraceFormat,
+		TraceTypeField:      e.TraceTypeField,
+		TraceToolField:      e.TraceToolField,
+		TraceTextField:      e.TraceTextField,
+		SessionMode:         e.SessionMode,
+		SessionIDField:      e.SessionIDField,
+		MCPMode:             e.MCPMode,
+		MinVersion:          e.MinVersion,
+		Capabilities:        cloneDeclaredCapabilities(e.Capabilities),
+		APIKeyEnv:           e.APIKeyEnv,
+		ForwardOnly:         e.ForwardOnly,
+		DisableLiveTrace:    e.DisableLiveTrace,
+		ConfigHash:          executorConfigHash(e),
+		RemoteConfigPolicy:  normalizedPolicy,
+		CommandPreview:      buildExecutorCommandPreview(e),
 	}
 	if len(e.Args) > 0 {
 		snap.Args = append([]string(nil), e.Args...)
@@ -301,6 +333,9 @@ func buildExecutorConfigSnapshot(e Executor, policy string) *model.ExecutorConfi
 	}
 	if len(e.VersionArgs) > 0 {
 		snap.VersionArgs = append([]string(nil), e.VersionArgs...)
+	}
+	if len(e.HealthArgs) > 0 {
+		snap.HealthArgs = append([]string(nil), e.HealthArgs...)
 	}
 	if len(e.SkillDirs) > 0 {
 		snap.SkillDirs = append([]string(nil), e.SkillDirs...)
@@ -429,6 +464,12 @@ func cloneExecutor(e Executor) Executor {
 	if len(e.VersionArgs) > 0 {
 		copyExec.VersionArgs = append([]string(nil), e.VersionArgs...)
 	}
+	if len(e.HealthArgs) > 0 {
+		copyExec.HealthArgs = append([]string(nil), e.HealthArgs...)
+	}
+	if e.Capabilities != nil {
+		copyExec.Capabilities = cloneDeclaredCapabilities(e.Capabilities)
+	}
 	if len(e.SkillDirs) > 0 {
 		copyExec.SkillDirs = append([]string(nil), e.SkillDirs...)
 	}
@@ -493,7 +534,7 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 		hasShellArgPatch := patch.Args != nil || patch.ResumeArgs != nil || patch.StatelessArgs != nil ||
 			patch.ModelArgs != nil || patch.MCPArgs != nil || patch.SystemArgs != nil ||
 			patch.LiveTraceArgs != nil || patch.QuietArgs != nil ||
-			patch.CleanupArgs != nil || patch.VersionArgs != nil
+			patch.CleanupArgs != nil || patch.VersionArgs != nil || patch.HealthArgs != nil
 		if hasShellArgPatch && target.Kind == "command" {
 			effectiveCmd := target.Command
 			if effectiveCmd == "" {
@@ -521,7 +562,11 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 		patch.StatelessArgs != nil || patch.ModelArgs != nil || patch.MCPArgs != nil ||
 		patch.SystemArgs != nil || patch.LiveTraceArgs != nil || patch.QuietArgs != nil ||
 		patch.CleanupArgs != nil || patch.CleanupIgnorePatterns != nil || patch.VersionArgs != nil ||
-		patch.OutputFormat != nil || patch.ResultField != nil || patch.TraceFormat != nil ||
+		patch.MinVersion != nil || patch.HealthArgs != nil || patch.Capabilities != nil ||
+		patch.OutputFormat != nil || patch.ResultField != nil || patch.DeltaField != nil ||
+		patch.UsageInputField != nil || patch.UsageOutputField != nil || patch.UsageCacheReadField != nil ||
+		patch.CostField != nil || patch.TraceFormat != nil || patch.TraceTypeField != nil ||
+		patch.TraceToolField != nil || patch.TraceTextField != nil ||
 		patch.SessionMode != nil || patch.SessionIDField != nil || patch.MCPMode != nil ||
 		patch.SkillDirs != nil || patch.FatalErrorPatterns != nil || patch.ContextExceededPatterns != nil
 	if hasCmdOnlyPatch && target.Kind != "command" {
@@ -564,8 +609,32 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 	if patch.ResultField != nil {
 		target.ResultField = strings.TrimSpace(*patch.ResultField)
 	}
+	if patch.DeltaField != nil {
+		target.DeltaField = strings.TrimSpace(*patch.DeltaField)
+	}
+	if patch.UsageInputField != nil {
+		target.UsageInputField = strings.TrimSpace(*patch.UsageInputField)
+	}
+	if patch.UsageOutputField != nil {
+		target.UsageOutputField = strings.TrimSpace(*patch.UsageOutputField)
+	}
+	if patch.UsageCacheReadField != nil {
+		target.UsageCacheReadField = strings.TrimSpace(*patch.UsageCacheReadField)
+	}
+	if patch.CostField != nil {
+		target.CostField = strings.TrimSpace(*patch.CostField)
+	}
 	if patch.TraceFormat != nil {
 		target.TraceFormat = strings.TrimSpace(*patch.TraceFormat)
+	}
+	if patch.TraceTypeField != nil {
+		target.TraceTypeField = strings.TrimSpace(*patch.TraceTypeField)
+	}
+	if patch.TraceToolField != nil {
+		target.TraceToolField = strings.TrimSpace(*patch.TraceToolField)
+	}
+	if patch.TraceTextField != nil {
+		target.TraceTextField = strings.TrimSpace(*patch.TraceTextField)
 	}
 	if patch.SessionMode != nil {
 		target.SessionMode = strings.TrimSpace(*patch.SessionMode)
@@ -602,6 +671,15 @@ func applyExecutorConfigPatch(executors []Executor, req model.RuntimeConfigUpdat
 	}
 	if patch.VersionArgs != nil {
 		target.VersionArgs = append([]string(nil), (*patch.VersionArgs)...)
+	}
+	if patch.MinVersion != nil {
+		target.MinVersion = strings.TrimSpace(*patch.MinVersion)
+	}
+	if patch.HealthArgs != nil {
+		target.HealthArgs = append([]string(nil), (*patch.HealthArgs)...)
+	}
+	if patch.Capabilities != nil {
+		target.Capabilities = cloneDeclaredCapabilities(patch.Capabilities)
 	}
 	if patch.SkillDirs != nil {
 		target.SkillDirs = append([]string(nil), (*patch.SkillDirs)...)

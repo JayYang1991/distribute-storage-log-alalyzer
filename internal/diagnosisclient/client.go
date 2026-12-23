@@ -114,12 +114,14 @@ type Client struct {
 	OnRegistrationError    func(error)
 	OnExecutorsUpdated     func([]Executor) error
 
-	executorsMu sync.RWMutex
-	tasksMu     sync.RWMutex
-	activeTasks map[string]*ActiveTask
-	runCancels  map[string]context.CancelFunc
-	warmPoolMu  sync.Mutex
-	warmPool    *WarmSessionPool
+	executorsMu   sync.RWMutex
+	tasksMu       sync.RWMutex
+	activeTasks   map[string]*ActiveTask
+	runCancels    map[string]context.CancelFunc
+	warmPoolMu    sync.Mutex
+	warmPool      *WarmSessionPool
+	healthCacheMu sync.Mutex
+	healthCache   map[string]healthProbeCacheEntry
 
 	clientID         string
 	relayEndpoints   []string
@@ -1255,6 +1257,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	t.UnmaterializedFiles = skippedInputs
 	if executor.Kind != "api" {
 		t.NativeLocalShell = true
+		if executor.Kind == "command" {
+			eff := resolveCommandExecutor(executor)
+			if eff.Capabilities != nil && eff.Capabilities.SupportsHostShell != nil {
+				t.NativeLocalShell = *eff.Capabilities.SupportsHostShell
+			}
+		}
 	}
 
 	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
@@ -1339,19 +1347,30 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				task.Phase = "reasoning"
 				task.CurrentAction = fmt.Sprintf("运行本地执行器 (%s) 推演", executor.Kind)
 			})
-			var outStr string
+			var res commandExecResult
 			var err error
 			if session != nil {
-				outStr, err = session.complete(ctx, system, prompt)
+				res, err = session.completeDetailed(ctx, system, prompt)
 			} else {
-				outStr, err = c.commandCompleteIn(ctx, executor, system, prompt, ws.WorkspaceDir, nil)
+				res, err = c.commandCompleteDetailedIn(ctx, executor, system, prompt, ws.WorkspaceDir, nil, nil)
 			}
-			if outStr != "" {
+			if res.UsageReported || res.Usage.TotalTokens > 0 || res.Usage.PromptTokens > 0 || res.Usage.CompletionTokens > 0 {
+				mu.Lock()
+				usage.PromptTokens += res.Usage.PromptTokens
+				usage.CompletionTokens += res.Usage.CompletionTokens
+				if res.Usage.TotalTokens > 0 {
+					usage.TotalTokens += res.Usage.TotalTokens
+				} else {
+					usage.TotalTokens += res.Usage.PromptTokens + res.Usage.CompletionTokens
+				}
+				mu.Unlock()
+			}
+			if res.Text != "" {
 				c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
-					task.LastOutput = tailSnippet(task.LastOutput, outStr, 300)
+					task.LastOutput = tailSnippet(task.LastOutput, res.Text, 300)
 				})
 			}
-			return outStr, err
+			return res.Text, err
 		}
 		var b strings.Builder
 		lastFlush := time.Now()

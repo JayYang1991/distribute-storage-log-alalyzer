@@ -186,6 +186,33 @@ func resolveCommandExecutor(e Executor) Executor {
 	if strings.TrimSpace(eff.MCPMode) == "" {
 		eff.MCPMode = preset.MCPMode
 	}
+	if strings.TrimSpace(eff.DeltaField) == "" {
+		eff.DeltaField = preset.DeltaField
+	}
+	if strings.TrimSpace(eff.UsageInputField) == "" {
+		eff.UsageInputField = preset.UsageInputField
+	}
+	if strings.TrimSpace(eff.UsageOutputField) == "" {
+		eff.UsageOutputField = preset.UsageOutputField
+	}
+	if strings.TrimSpace(eff.UsageCacheReadField) == "" {
+		eff.UsageCacheReadField = preset.UsageCacheReadField
+	}
+	if strings.TrimSpace(eff.CostField) == "" {
+		eff.CostField = preset.CostField
+	}
+	if strings.TrimSpace(eff.TraceTypeField) == "" {
+		eff.TraceTypeField = preset.TraceTypeField
+	}
+	if strings.TrimSpace(eff.TraceToolField) == "" {
+		eff.TraceToolField = preset.TraceToolField
+	}
+	if strings.TrimSpace(eff.TraceTextField) == "" {
+		eff.TraceTextField = preset.TraceTextField
+	}
+	if strings.TrimSpace(eff.MinVersion) == "" {
+		eff.MinVersion = preset.MinVersion
+	}
 	if len(eff.Args) == 0 && len(preset.Args) > 0 {
 		eff.Args = append([]string(nil), preset.Args...)
 	}
@@ -219,6 +246,12 @@ func resolveCommandExecutor(e Executor) Executor {
 	if len(eff.VersionArgs) == 0 && len(preset.VersionArgs) > 0 {
 		eff.VersionArgs = append([]string(nil), preset.VersionArgs...)
 	}
+	if len(eff.HealthArgs) == 0 && len(preset.HealthArgs) > 0 {
+		eff.HealthArgs = append([]string(nil), preset.HealthArgs...)
+	}
+	if eff.Capabilities == nil && preset.Capabilities != nil {
+		eff.Capabilities = cloneDeclaredCapabilities(preset.Capabilities)
+	}
 	if len(eff.SkillDirs) == 0 && len(preset.SkillDirs) > 0 {
 		eff.SkillDirs = append([]string(nil), preset.SkillDirs...)
 	}
@@ -229,6 +262,26 @@ func resolveCommandExecutor(e Executor) Executor {
 		eff.ContextExceededPatterns = append([]string(nil), preset.ContextExceededPatterns...)
 	}
 	return eff
+}
+
+func cloneDeclaredCapabilities(src *model.ExecutorDeclaredCapabilities) *model.ExecutorDeclaredCapabilities {
+	if src == nil {
+		return nil
+	}
+	out := &model.ExecutorDeclaredCapabilities{ContextWindow: src.ContextWindow}
+	if src.SupportsHostShell != nil {
+		v := *src.SupportsHostShell
+		out.SupportsHostShell = &v
+	}
+	if src.SupportsMCP != nil {
+		v := *src.SupportsMCP
+		out.SupportsMCP = &v
+	}
+	if src.SupportsStream != nil {
+		v := *src.SupportsStream
+		out.SupportsStream = &v
+	}
+	return out
 }
 
 func hasCommandOnlyExtensions(e Executor) bool {
@@ -242,9 +295,20 @@ func hasCommandOnlyExtensions(e Executor) bool {
 		len(e.CleanupArgs) > 0 ||
 		len(e.CleanupIgnorePatterns) > 0 ||
 		len(e.VersionArgs) > 0 ||
+		strings.TrimSpace(e.MinVersion) != "" ||
+		len(e.HealthArgs) > 0 ||
+		e.Capabilities != nil ||
 		strings.TrimSpace(e.OutputFormat) != "" ||
 		strings.TrimSpace(e.ResultField) != "" ||
+		strings.TrimSpace(e.DeltaField) != "" ||
+		strings.TrimSpace(e.UsageInputField) != "" ||
+		strings.TrimSpace(e.UsageOutputField) != "" ||
+		strings.TrimSpace(e.UsageCacheReadField) != "" ||
+		strings.TrimSpace(e.CostField) != "" ||
 		strings.TrimSpace(e.TraceFormat) != "" ||
+		strings.TrimSpace(e.TraceTypeField) != "" ||
+		strings.TrimSpace(e.TraceToolField) != "" ||
+		strings.TrimSpace(e.TraceTextField) != "" ||
 		strings.TrimSpace(e.SessionMode) != "" ||
 		strings.TrimSpace(e.SessionIDField) != "" ||
 		strings.TrimSpace(e.MCPMode) != "" ||
@@ -341,11 +405,30 @@ func validateCommandExtensions(e Executor) error {
 	if !allowedCommandMCPModes[mm] {
 		return fmt.Errorf("unknown command mcp_mode %q", e.MCPMode)
 	}
-	if err := validateSafeFieldPath("result_field", e.ResultField); err != nil {
-		return err
+	for _, fp := range []struct {
+		name string
+		val  string
+	}{
+		{"result_field", e.ResultField},
+		{"delta_field", e.DeltaField},
+		{"usage_input_field", e.UsageInputField},
+		{"usage_output_field", e.UsageOutputField},
+		{"usage_cache_read_field", e.UsageCacheReadField},
+		{"cost_field", e.CostField},
+		{"trace_type_field", e.TraceTypeField},
+		{"trace_tool_field", e.TraceToolField},
+		{"trace_text_field", e.TraceTextField},
+		{"session_id_field", e.SessionIDField},
+	} {
+		if err := validateSafeFieldPath(fp.name, fp.val); err != nil {
+			return err
+		}
 	}
-	if err := validateSafeFieldPath("session_id_field", e.SessionIDField); err != nil {
-		return err
+	if mv := strings.TrimSpace(e.MinVersion); mv != "" && !semverExtractRe.MatchString(mv) {
+		return fmt.Errorf("min_version %q must contain a major.minor.patch version", e.MinVersion)
+	}
+	if e.Capabilities != nil && e.Capabilities.ContextWindow < 0 {
+		return fmt.Errorf("capabilities.context_window must not be negative")
 	}
 	if err := validateSkillDirs(e.SkillDirs); err != nil {
 		return err

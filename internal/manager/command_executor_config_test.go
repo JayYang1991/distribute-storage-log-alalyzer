@@ -114,6 +114,16 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 		"cleanup_args":              []string{"delete", "{session_id}"},
 		"cleanup_ignore_patterns":   []string{"not found"},
 		"version_args":              []string{"--version"},
+		"min_version":               "2.0.0",
+		"health_args":               []string{"auth", "status"},
+		"delta_field":               "delta.text",
+		"usage_input_field":         "usage.in",
+		"usage_output_field":        "usage.out",
+		"usage_cache_read_field":    "usage.cache",
+		"cost_field":                "cost_usd",
+		"trace_type_field":          "evt.type",
+		"trace_tool_field":          "tool.name",
+		"trace_text_field":          "delta.content",
 		"skill_dirs":                []string{".claude/skills"},
 		"fatal_error_patterns":      []string{"usage limit"},
 		"context_exceeded_patterns": []string{"context too long"},
@@ -124,12 +134,15 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 
 	// 2. Non-command executor rejects command extension fields (400).
 	for _, field := range []string{
-		"preset", "output_format", "result_field", "trace_format", "session_mode", "session_id_field", "mcp_mode",
+		"preset", "output_format", "result_field", "delta_field",
+		"usage_input_field", "usage_output_field", "usage_cache_read_field", "cost_field",
+		"trace_format", "trace_type_field", "trace_tool_field", "trace_text_field",
+		"session_mode", "session_id_field", "mcp_mode", "min_version",
 		"stateless_args", "model_args", "mcp_args", "system_args", "live_trace_args", "quiet_args",
-		"cleanup_args", "cleanup_ignore_patterns", "version_args", "skill_dirs", "fatal_error_patterns", "context_exceeded_patterns",
+		"cleanup_args", "cleanup_ignore_patterns", "version_args", "health_args", "skill_dirs", "fatal_error_patterns", "context_exceeded_patterns",
 	} {
 		var val interface{} = "x"
-		if field != "preset" && field != "output_format" && field != "result_field" && field != "trace_format" && field != "session_mode" && field != "session_id_field" && field != "mcp_mode" {
+		if field == "stateless_args" || field == "model_args" || field == "mcp_args" || field == "system_args" || field == "live_trace_args" || field == "quiet_args" || field == "cleanup_args" || field == "cleanup_ignore_patterns" || field == "version_args" || field == "health_args" || field == "skill_dirs" || field == "fatal_error_patterns" || field == "context_exceeded_patterns" {
 			val = []string{"x"}
 		}
 		w := doPatch("codex-main", "hash-codex-1", map[string]interface{}{field: val})
@@ -139,7 +152,7 @@ func TestRuntimeCommandExecutorExtensionPatchPolicies(t *testing.T) {
 	}
 
 	// 3. Generic shell under safe_only rejects arg mutations (403).
-	for _, field := range []string{"stateless_args", "model_args", "mcp_args", "system_args", "live_trace_args", "quiet_args", "cleanup_args", "version_args"} {
+	for _, field := range []string{"stateless_args", "model_args", "mcp_args", "system_args", "live_trace_args", "quiet_args", "cleanup_args", "version_args", "health_args"} {
 		w := doPatch("shell-cli", "hash-shell-1", map[string]interface{}{field: []string{"-c", "echo hi"}})
 		if w.Code != http.StatusForbidden {
 			t.Errorf("expected 403 blocking %s on generic shell under safe_only, got %d (%s)", field, w.Code, w.Body.String())

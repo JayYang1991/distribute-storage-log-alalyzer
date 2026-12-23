@@ -1066,8 +1066,32 @@ func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	if p.ResultField != nil {
 		fields = append(fields, "result_field")
 	}
+	if p.DeltaField != nil {
+		fields = append(fields, "delta_field")
+	}
+	if p.UsageInputField != nil {
+		fields = append(fields, "usage_input_field")
+	}
+	if p.UsageOutputField != nil {
+		fields = append(fields, "usage_output_field")
+	}
+	if p.UsageCacheReadField != nil {
+		fields = append(fields, "usage_cache_read_field")
+	}
+	if p.CostField != nil {
+		fields = append(fields, "cost_field")
+	}
 	if p.TraceFormat != nil {
 		fields = append(fields, "trace_format")
+	}
+	if p.TraceTypeField != nil {
+		fields = append(fields, "trace_type_field")
+	}
+	if p.TraceToolField != nil {
+		fields = append(fields, "trace_tool_field")
+	}
+	if p.TraceTextField != nil {
+		fields = append(fields, "trace_text_field")
 	}
 	if p.SessionMode != nil {
 		fields = append(fields, "session_mode")
@@ -1104,6 +1128,15 @@ func changedPatchFields(p model.RuntimeExecutorConfigPatch) []string {
 	}
 	if p.VersionArgs != nil {
 		fields = append(fields, "version_args")
+	}
+	if p.MinVersion != nil {
+		fields = append(fields, "min_version")
+	}
+	if p.HealthArgs != nil {
+		fields = append(fields, "health_args")
+	}
+	if p.Capabilities != nil {
+		fields = append(fields, "capabilities")
 	}
 	if p.SkillDirs != nil {
 		fields = append(fields, "skill_dirs")
@@ -1253,7 +1286,11 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 		body.Patch.StatelessArgs != nil || body.Patch.ModelArgs != nil || body.Patch.MCPArgs != nil ||
 		body.Patch.SystemArgs != nil || body.Patch.LiveTraceArgs != nil || body.Patch.QuietArgs != nil ||
 		body.Patch.CleanupArgs != nil || body.Patch.CleanupIgnorePatterns != nil || body.Patch.VersionArgs != nil ||
-		body.Patch.OutputFormat != nil || body.Patch.ResultField != nil || body.Patch.TraceFormat != nil ||
+		body.Patch.MinVersion != nil || body.Patch.HealthArgs != nil || body.Patch.Capabilities != nil ||
+		body.Patch.OutputFormat != nil || body.Patch.ResultField != nil || body.Patch.DeltaField != nil ||
+		body.Patch.UsageInputField != nil || body.Patch.UsageOutputField != nil || body.Patch.UsageCacheReadField != nil ||
+		body.Patch.CostField != nil || body.Patch.TraceFormat != nil || body.Patch.TraceTypeField != nil ||
+		body.Patch.TraceToolField != nil || body.Patch.TraceTextField != nil ||
 		body.Patch.SessionMode != nil || body.Patch.SessionIDField != nil || body.Patch.MCPMode != nil ||
 		body.Patch.SkillDirs != nil || body.Patch.FatalErrorPatterns != nil || body.Patch.ContextExceededPatterns != nil
 	if hasCmdOnlyPatch && target.Kind != "command" {
@@ -1281,7 +1318,7 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 		hasShellArgPatch := body.Patch.Args != nil || body.Patch.ResumeArgs != nil || body.Patch.StatelessArgs != nil ||
 			body.Patch.ModelArgs != nil || body.Patch.MCPArgs != nil || body.Patch.SystemArgs != nil ||
 			body.Patch.LiveTraceArgs != nil || body.Patch.QuietArgs != nil ||
-			body.Patch.CleanupArgs != nil || body.Patch.VersionArgs != nil
+			body.Patch.CleanupArgs != nil || body.Patch.VersionArgs != nil || body.Patch.HealthArgs != nil
 		if hasShellArgPatch && target.Kind == "command" {
 			effCmd := currentCmd
 			if effCmd == "" {

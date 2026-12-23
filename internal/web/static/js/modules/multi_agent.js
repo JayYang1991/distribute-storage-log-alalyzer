@@ -10365,7 +10365,15 @@
         input_mode: cfg.input_mode || "",
         output_format: cfg.output_format || "",
         result_field: cfg.result_field || "",
+        delta_field: cfg.delta_field || "",
+        usage_input_field: cfg.usage_input_field || "",
+        usage_output_field: cfg.usage_output_field || "",
+        usage_cache_read_field: cfg.usage_cache_read_field || "",
+        cost_field: cfg.cost_field || "",
         trace_format: cfg.trace_format || "",
+        trace_type_field: cfg.trace_type_field || "",
+        trace_tool_field: cfg.trace_tool_field || "",
+        trace_text_field: cfg.trace_text_field || "",
         session_mode: cfg.session_mode || "",
         session_id_field: cfg.session_id_field || "",
         mcp_mode: cfg.mcp_mode || "",
@@ -10380,6 +10388,8 @@
         cleanupArgsText: Array.isArray(cfg.cleanup_args) ? cfg.cleanup_args.join("\n") : "",
         cleanupIgnorePatternsText: Array.isArray(cfg.cleanup_ignore_patterns) ? cfg.cleanup_ignore_patterns.join("\n") : "",
         versionArgsText: Array.isArray(cfg.version_args) ? cfg.version_args.join("\n") : "",
+        min_version: cfg.min_version || "",
+        healthArgsText: Array.isArray(cfg.health_args) ? cfg.health_args.join("\n") : "",
         skillDirsText: Array.isArray(cfg.skill_dirs) ? cfg.skill_dirs.join("\n") : "",
         fatalPatternsText: Array.isArray(cfg.fatal_error_patterns) ? cfg.fatal_error_patterns.join("\n") : "",
         contextExceededPatternsText: Array.isArray(cfg.context_exceeded_patterns) ? cfg.context_exceeded_patterns.join("\n") : "",
@@ -10479,10 +10489,19 @@
         checkStr("preset", "预设 (preset)");
         checkStr("output_format", "输出格式 (output_format)");
         checkStr("result_field", "结果字段路径 (result_field)");
+        checkStr("delta_field", "流式增量字段路径 (delta_field)");
+        checkStr("usage_input_field", "输入 Token 字段 (usage_input_field)");
+        checkStr("usage_output_field", "输出 Token 字段 (usage_output_field)");
+        checkStr("usage_cache_read_field", "缓存 Token 字段 (usage_cache_read_field)");
+        checkStr("cost_field", "成本字段 (cost_field)");
         checkStr("trace_format", "实时追踪格式 (trace_format)");
+        checkStr("trace_type_field", "Trace 类型字段 (trace_type_field)");
+        checkStr("trace_tool_field", "Trace 工具字段 (trace_tool_field)");
+        checkStr("trace_text_field", "Trace 文本字段 (trace_text_field)");
         checkStr("session_mode", "会话模式 (session_mode)");
         checkStr("session_id_field", "会话 ID 字段 (session_id_field)");
         checkStr("mcp_mode", "MCP 注入模式 (mcp_mode)");
+        checkStr("min_version", "最低版本要求 (min_version)");
 
         const checkList = (patchKey, draftKey, label) => {
           const orig = Array.isArray(cfg[patchKey]) ? cfg[patchKey] : [];
@@ -10503,6 +10522,7 @@
         checkList("cleanup_args", "cleanupArgsText", "cleanup_args");
         checkList("cleanup_ignore_patterns", "cleanupIgnorePatternsText", "cleanup_ignore_patterns");
         checkList("version_args", "versionArgsText", "version_args");
+        checkList("health_args", "healthArgsText", "health_args");
         checkList("skill_dirs", "skillDirsText", "skill_dirs");
         checkList("fatal_error_patterns", "fatalPatternsText", "fatal_error_patterns");
         checkList("context_exceeded_patterns", "contextExceededPatternsText", "context_exceeded_patterns");
@@ -10803,6 +10823,15 @@
       basicSec.append(basicTitle, basicGrid);
       body.append(basicSec);
 
+      if (agent.health_error) {
+        const healthWarn = document.createElement("div");
+        healthWarn.id = "ma-exec-view-health-error";
+        healthWarn.className = "ma-drawer-section";
+        healthWarn.style.cssText = "border-color: var(--danger, #ef4444); color: var(--danger, #ef4444); font-size: 12px;";
+        healthWarn.textContent = `⚠ 健康/版本探针异常: ${agent.health_error}`;
+        body.append(healthWarn);
+      }
+
       if (cfg?.command_preview) {
         const previewSec = document.createElement("div");
         previewSec.className = "ma-drawer-section";
@@ -10851,10 +10880,19 @@
             this._makeDrawerKV("适配器预设 (preset)", cfg?.preset || "无 (自定义)"),
             this._makeDrawerKV("输出解析格式 (output_format)", cfg?.output_format || "auto"),
             this._makeDrawerKV("结果字段路径 (result_field)", cfg?.result_field || "—"),
+            this._makeDrawerKV("流式增量字段 (delta_field)", cfg?.delta_field || "—"),
+            this._makeDrawerKV("输入 Token 字段 (usage_input_field)", cfg?.usage_input_field || "—"),
+            this._makeDrawerKV("输出 Token 字段 (usage_output_field)", cfg?.usage_output_field || "—"),
+            this._makeDrawerKV("缓存 Token 字段 (usage_cache_read_field)", cfg?.usage_cache_read_field || "—"),
+            this._makeDrawerKV("成本字段 (cost_field)", cfg?.cost_field || "—"),
             this._makeDrawerKV("实时追踪格式 (trace_format)", cfg?.trace_format || "auto"),
+            this._makeDrawerKV("Trace 类型字段 (trace_type_field)", cfg?.trace_type_field || "—"),
+            this._makeDrawerKV("Trace 工具字段 (trace_tool_field)", cfg?.trace_tool_field || "—"),
+            this._makeDrawerKV("Trace 文本字段 (trace_text_field)", cfg?.trace_text_field || "—"),
             this._makeDrawerKV("会话模式 (session_mode)", cfg?.session_mode || "auto"),
             this._makeDrawerKV("会话 ID 字段 (session_id_field)", cfg?.session_id_field || "—"),
-            this._makeDrawerKV("MCP 注入模式 (mcp_mode)", cfg?.mcp_mode || "自动 / 预设")
+            this._makeDrawerKV("MCP 注入模式 (mcp_mode)", cfg?.mcp_mode || "自动 / 预设"),
+            this._makeDrawerKV("最低版本要求 (min_version)", cfg?.min_version || "—")
           );
         }
         procSec.append(procTitle, procGrid);
@@ -10895,6 +10933,7 @@
           appendArgList("会话清理参数 (cleanup_args)", cfg?.cleanup_args);
           appendArgList("清理忽略关键字 (cleanup_ignore_patterns)", cfg?.cleanup_ignore_patterns);
           appendArgList("版本探测参数 (version_args)", cfg?.version_args);
+          appendArgList("健康探针参数 (health_args)", cfg?.health_args);
           appendArgList("技能发现目录 (skill_dirs)", cfg?.skill_dirs);
           appendArgList("Stdout/Stderr 熔断关键字 (fatal_error_patterns)", cfg?.fatal_error_patterns);
           appendArgList("上下文超限关键字 (context_exceeded_patterns)", cfg?.context_exceeded_patterns);
@@ -11115,13 +11154,16 @@
 
           const hasAdvancedCustom = Boolean(
             draft.input_mode || draft.output_format || draft.result_field ||
-            draft.trace_format || draft.session_mode || draft.session_id_field ||
+            draft.delta_field || draft.usage_input_field || draft.usage_output_field ||
+            draft.usage_cache_read_field || draft.cost_field ||
+            draft.trace_format || draft.trace_type_field || draft.trace_tool_field || draft.trace_text_field ||
+            draft.session_mode || draft.session_id_field ||
             draft.mcp_mode || draft.resumeArgsText || draft.statelessArgsText ||
             draft.modelArgsText || draft.mcpArgsText || draft.systemArgsText ||
             draft.liveTraceArgsText || draft.quietArgsText ||
             draft.cleanupArgsText || draft.cleanupIgnorePatternsText ||
-            draft.versionArgsText || draft.skillDirsText || draft.fatalPatternsText ||
-            draft.contextExceededPatternsText
+            draft.versionArgsText || draft.min_version || draft.healthArgsText ||
+            draft.skillDirsText || draft.fatalPatternsText || draft.contextExceededPatternsText
           );
           const advDetails = document.createElement("details");
           advDetails.id = "ma-exec-edit-advanced-details";
@@ -11161,6 +11203,31 @@
               placeholder: "例如：data.answer",
               onChange: v => { draft.result_field = v; }
             }),
+            makeInputField("流式增量字段路径 (delta_field，支持点路径)", draft.delta_field, {
+              id: "ma-exec-edit-deltafield",
+              placeholder: "例如：delta.text",
+              onChange: v => { draft.delta_field = v; }
+            }),
+            makeInputField("输入 Token 字段 (usage_input_field)", draft.usage_input_field, {
+              id: "ma-exec-edit-usageinputfield",
+              placeholder: "例如：usage.input_tokens",
+              onChange: v => { draft.usage_input_field = v; }
+            }),
+            makeInputField("输出 Token 字段 (usage_output_field)", draft.usage_output_field, {
+              id: "ma-exec-edit-usageoutputfield",
+              placeholder: "例如：usage.output_tokens",
+              onChange: v => { draft.usage_output_field = v; }
+            }),
+            makeInputField("缓存读取 Token 字段 (usage_cache_read_field)", draft.usage_cache_read_field, {
+              id: "ma-exec-edit-usagecachereadfield",
+              placeholder: "例如：usage.cache_read_input_tokens",
+              onChange: v => { draft.usage_cache_read_field = v; }
+            }),
+            makeInputField("成本字段 (cost_field)", draft.cost_field, {
+              id: "ma-exec-edit-costfield",
+              placeholder: "例如：total_cost_usd",
+              onChange: v => { draft.cost_field = v; }
+            }),
             makeSelectField("实时过程追踪格式 (trace_format)", "ma-exec-edit-traceformat", draft.trace_format, [
               ["", "自动 (auto，跟随 output_format)"],
               ["raw", "raw (不解析事件流)"],
@@ -11170,6 +11237,21 @@
               ["opencode", "opencode"],
               ["agy", "agy"]
             ], v => { draft.trace_format = v; }),
+            makeInputField("Trace 类型字段 (trace_type_field)", draft.trace_type_field, {
+              id: "ma-exec-edit-tracetypefield",
+              placeholder: "例如：event.kind",
+              onChange: v => { draft.trace_type_field = v; }
+            }),
+            makeInputField("Trace 工具字段 (trace_tool_field)", draft.trace_tool_field, {
+              id: "ma-exec-edit-tracetoolfield",
+              placeholder: "例如：tool_call.function.name",
+              onChange: v => { draft.trace_tool_field = v; }
+            }),
+            makeInputField("Trace 文本字段 (trace_text_field)", draft.trace_text_field, {
+              id: "ma-exec-edit-tracetextfield",
+              placeholder: "例如：delta.content",
+              onChange: v => { draft.trace_text_field = v; }
+            }),
             makeSelectField("MCP 注入模式 (mcp_mode)", "ma-exec-edit-mcpmode", draft.mcp_mode, [
               ["", "自动 / 预设"],
               ["none", "none (禁用自动注入)"],
@@ -11266,7 +11348,7 @@
           grpProbe.className = "ma-drawer-subgroup";
           const grpProbeTitle = document.createElement("div");
           grpProbeTitle.className = "ma-drawer-subgroup-title";
-          grpProbeTitle.textContent = "③ 版本探测、技能目录与错误分类";
+          grpProbeTitle.textContent = "③ 版本探测、健康检查、技能目录与错误分类";
           grpProbe.append(
             grpProbeTitle,
             makeInputField("版本探测参数 (version_args，每行一个参数)", draft.versionArgsText, {
@@ -11275,6 +11357,18 @@
               rows: 2,
               placeholder: "--version",
               onChange: v => { draft.versionArgsText = v; }
+            }),
+            makeInputField("最低版本要求 (min_version)", draft.min_version, {
+              id: "ma-exec-edit-minversion",
+              placeholder: "例如：2.1.0",
+              onChange: v => { draft.min_version = v; }
+            }),
+            makeInputField("健康探针参数 (health_args，每行一个参数)", draft.healthArgsText, {
+              id: "ma-exec-edit-healthargs",
+              textarea: true,
+              rows: 2,
+              placeholder: "auth\nstatus",
+              onChange: v => { draft.healthArgsText = v; }
             }),
             makeInputField("技能发现目录 (skill_dirs，相对路径或 none)", draft.skillDirsText, {
               id: "ma-exec-edit-skilldirs",

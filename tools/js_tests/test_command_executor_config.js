@@ -108,14 +108,23 @@ function setupApp() {
     id: "custom-claude",
     name: "Custom Claude Wrapper",
     kind: "command",
-    available: true,
+    available: false,
+    health_error: "auth expired",
     config: {
       command: "/opt/bin/claude-wrap",
       preset: "claude",
       input_mode: "prompt_stdin",
       output_format: "claude_stream",
       result_field: "data.answer",
+      delta_field: "delta.text",
+      usage_input_field: "usage.input_tokens",
+      usage_output_field: "usage.output_tokens",
+      usage_cache_read_field: "usage.cache_read_input_tokens",
+      cost_field: "total_cost_usd",
       trace_format: "claude",
+      trace_type_field: "evt.type",
+      trace_tool_field: "tool.name",
+      trace_text_field: "delta.content",
       session_mode: "capture",
       session_id_field: "session_id",
       mcp_mode: "file_json",
@@ -130,6 +139,8 @@ function setupApp() {
       cleanup_args: ["delete", "{session_id}"],
       cleanup_ignore_patterns: ["Session not found:"],
       version_args: ["--version"],
+      min_version: "2.1.0",
+      health_args: ["auth", "status"],
       skill_dirs: [".claude/skills"],
       fatal_error_patterns: ["usage limit"],
       context_exceeded_patterns: ["context window exceeded"],
@@ -148,16 +159,23 @@ function setupApp() {
     agents: [agent]
   }];
 
-  // 1. View mode renders command extension metadata and arg pills.
+  // 1. View mode renders command extension metadata, health_error alert, and arg pills.
   app.openRuntimeExecutorDrawer("rt-cmd-1", "custom-claude");
   const viewText = get("ma-executor-drawer-body").textContent;
   for (const token of [
+    "auth expired",
     "claude",
     "claude_stream",
     "data.answer",
+    "delta.text",
+    "usage.input_tokens",
+    "total_cost_usd",
+    "evt.type",
     "capture",
     "session_id",
     "file_json",
+    "2.1.0",
+    "status",
     "--no-session-persistence",
     "--mcp-config",
     "--system-file",
@@ -176,10 +194,20 @@ function setupApp() {
   assert.strictEqual(draft.preset, "claude");
   assert.strictEqual(draft.output_format, "claude_stream");
   assert.strictEqual(draft.result_field, "data.answer");
+  assert.strictEqual(draft.delta_field, "delta.text");
+  assert.strictEqual(draft.usage_input_field, "usage.input_tokens");
+  assert.strictEqual(draft.usage_output_field, "usage.output_tokens");
+  assert.strictEqual(draft.usage_cache_read_field, "usage.cache_read_input_tokens");
+  assert.strictEqual(draft.cost_field, "total_cost_usd");
   assert.strictEqual(draft.trace_format, "claude");
+  assert.strictEqual(draft.trace_type_field, "evt.type");
+  assert.strictEqual(draft.trace_tool_field, "tool.name");
+  assert.strictEqual(draft.trace_text_field, "delta.content");
   assert.strictEqual(draft.session_mode, "capture");
   assert.strictEqual(draft.session_id_field, "session_id");
   assert.strictEqual(draft.mcp_mode, "file_json");
+  assert.strictEqual(draft.min_version, "2.1.0");
+  assert.strictEqual(draft.healthArgsText, "auth\nstatus");
   assert.strictEqual(draft.statelessArgsText, "--no-session-persistence");
   assert.strictEqual(draft.modelArgsText, "--model\n{model}");
   assert.strictEqual(draft.mcpArgsText, "--mcp-config\n{mcp_config_file}");
@@ -198,10 +226,20 @@ function setupApp() {
   draft.input_mode = "agy_stream";
   draft.output_format = "codex_jsonl";
   draft.result_field = "item.text";
+  draft.delta_field = "chunk.text";
+  draft.usage_input_field = "tok.in";
+  draft.usage_output_field = "tok.out";
+  draft.usage_cache_read_field = "tok.cache";
+  draft.cost_field = "cost";
   draft.trace_format = "json_lines";
+  draft.trace_type_field = "t.type";
+  draft.trace_tool_field = "t.tool";
+  draft.trace_text_field = "t.text";
   draft.session_mode = "always";
   draft.session_id_field = "thread_id";
   draft.mcp_mode = "codex_toml_flags";
+  draft.min_version = "3.0.0";
+  draft.healthArgsText = "whoami";
   draft.statelessArgsText = "exec\n--ephemeral";
   draft.modelArgsText = "-m\n{model}";
   draft.mcpArgsText = "--mcp\n{mcp_config_file}";
@@ -221,10 +259,20 @@ function setupApp() {
   assert.strictEqual(built.patch.input_mode, "agy_stream");
   assert.strictEqual(built.patch.output_format, "codex_jsonl");
   assert.strictEqual(built.patch.result_field, "item.text");
+  assert.strictEqual(built.patch.delta_field, "chunk.text");
+  assert.strictEqual(built.patch.usage_input_field, "tok.in");
+  assert.strictEqual(built.patch.usage_output_field, "tok.out");
+  assert.strictEqual(built.patch.usage_cache_read_field, "tok.cache");
+  assert.strictEqual(built.patch.cost_field, "cost");
   assert.strictEqual(built.patch.trace_format, "json_lines");
+  assert.strictEqual(built.patch.trace_type_field, "t.type");
+  assert.strictEqual(built.patch.trace_tool_field, "t.tool");
+  assert.strictEqual(built.patch.trace_text_field, "t.text");
   assert.strictEqual(built.patch.session_mode, "always");
   assert.strictEqual(built.patch.session_id_field, "thread_id");
   assert.strictEqual(built.patch.mcp_mode, "codex_toml_flags");
+  assert.strictEqual(built.patch.min_version, "3.0.0");
+  assert.strictEqual(JSON.stringify(built.patch.health_args), JSON.stringify(["whoami"]));
   assert.strictEqual(JSON.stringify(built.patch.stateless_args), JSON.stringify(["exec", "--ephemeral"]));
   assert.strictEqual(JSON.stringify(built.patch.model_args), JSON.stringify(["-m", "{model}"]));
   assert.strictEqual(JSON.stringify(built.patch.mcp_args), JSON.stringify(["--mcp", "{mcp_config_file}"]));
@@ -237,7 +285,7 @@ function setupApp() {
   assert.strictEqual(JSON.stringify(built.patch.skill_dirs), JSON.stringify([".agents/skills", ".custom/skills"]));
   assert.strictEqual(JSON.stringify(built.patch.fatal_error_patterns), JSON.stringify(["quota exceeded", "rate limit"]));
   assert.strictEqual(JSON.stringify(built.patch.context_exceeded_patterns), JSON.stringify(["prompt too long"]));
-  assert(built.diffLines.length >= 20, `expected >=20 diff lines, got ${built.diffLines.length}`);
+  assert(built.diffLines.length >= 28, `expected >=28 diff lines, got ${built.diffLines.length}`);
 
   // 4. Edit form renders inputs/selects for command extension fields.
   app._executorDrawerState.editing = true;
@@ -257,10 +305,12 @@ function setupApp() {
   builtinDraft.preset = "claude";
   builtinDraft.output_format = "text";
   builtinDraft.mcp_mode = "file_json";
+  builtinDraft.delta_field = "d.text";
   const builtinBuilt = app.buildRuntimeExecutorPatch(builtin, builtinDraft, "full");
   assert.strictEqual(builtinBuilt.patch.preset, undefined, "non-command must not emit preset patch");
   assert.strictEqual(builtinBuilt.patch.output_format, undefined, "non-command must not emit output_format patch");
   assert.strictEqual(builtinBuilt.patch.mcp_mode, undefined, "non-command must not emit mcp_mode patch");
+  assert.strictEqual(builtinBuilt.patch.delta_field, undefined, "non-command must not emit delta_field patch");
 
   console.log("✔ test_command_executor_config.js passed");
 })();

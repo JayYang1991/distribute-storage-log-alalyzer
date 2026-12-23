@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -124,12 +125,39 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 				return "", ai.TokenUsage{}, err
 			}
 		}
-		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
-		answer, err := c.commandComplete(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt)
-		if len(answer) > model.MaxExecutionModelOutputBytes {
-			return "", ai.TokenUsage{}, errors.New("model proxy output exceeds limit")
+		workDir := c.WorkDir
+		if workDir != "" {
+			_ = os.MkdirAll(workDir, 0700)
 		}
-		return answer, ai.TokenUsage{}, err
+		dir, mkErr := os.MkdirTemp(workDir, "diagnosis-exec-")
+		if mkErr != nil {
+			return "", ai.TokenUsage{}, mkErr
+		}
+		defer os.RemoveAll(dir)
+		var streamedBytes int
+		var streamed bool
+		var guardedOnChunk ai.StreamCallback
+		if onChunk != nil {
+			guardedOnChunk = func(chunk string) error {
+				if streamedBytes+len(chunk) > model.MaxExecutionModelOutputBytes {
+					return errors.New("model proxy output exceeds limit")
+				}
+				streamedBytes += len(chunk)
+				streamed = true
+				return onChunk(chunk)
+			}
+		}
+		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
+		res, err := c.commandCompleteDetailedIn(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt, dir, nil, guardedOnChunk)
+		if len(res.Text) > model.MaxExecutionModelOutputBytes {
+			return "", res.Usage, errors.New("model proxy output exceeds limit")
+		}
+		if err == nil && onChunk != nil && !streamed && res.Text != "" {
+			if chunkErr := guardedOnChunk(res.Text); chunkErr != nil {
+				return "", res.Usage, chunkErr
+			}
+		}
+		return res.Text, res.Usage, err
 	}
 	if request.Target == nil && executor.ForwardOnly {
 		return "", ai.TokenUsage{}, errors.New("forward-only executor requires an API forwarding target")

@@ -784,17 +784,27 @@ func (r DiagnosisRuntime) AllGroups() []string {
 	return list
 }
 
+// ExecutorDeclaredCapabilities declares optional runtime capabilities reported by a command executor.
+type ExecutorDeclaredCapabilities struct {
+	SupportsHostShell *bool `json:"supports_host_shell,omitempty"`
+	SupportsMCP       *bool `json:"supports_mcp,omitempty"`
+	SupportsStream    *bool `json:"supports_stream,omitempty"`
+	ContextWindow     int   `json:"context_window,omitempty"`
+}
+
 type DiagnosisCapability struct {
-	ContextSupport         *DiagnosisContextSupport `json:"context_support,omitempty"`
-	ContextProtocolVersion int                      `json:"context_protocol_version,omitempty"`
-	APIStream              bool                     `json:"api_stream,omitempty"`
-	APIForward             bool                     `json:"api_forward,omitempty"`
-	ID                     string                   `json:"id"`
-	Name                   string                   `json:"name"`
-	Kind                   string                   `json:"kind"`
-	Available              bool                     `json:"available"`
-	Version                string                   `json:"version,omitempty"`
-	Config                 *ExecutorConfigSnapshot  `json:"config,omitempty"`
+	ContextSupport         *DiagnosisContextSupport      `json:"context_support,omitempty"`
+	ContextProtocolVersion int                           `json:"context_protocol_version,omitempty"`
+	APIStream              bool                          `json:"api_stream,omitempty"`
+	APIForward             bool                          `json:"api_forward,omitempty"`
+	ID                     string                        `json:"id"`
+	Name                   string                        `json:"name"`
+	Kind                   string                        `json:"kind"`
+	Available              bool                          `json:"available"`
+	Version                string                        `json:"version,omitempty"`
+	HealthError            string                        `json:"health_error,omitempty"`
+	DeclaredCapabilities   *ExecutorDeclaredCapabilities `json:"declared_capabilities,omitempty"`
+	Config                 *ExecutorConfigSnapshot       `json:"config,omitempty"`
 }
 
 // ExecutorEnvEntry represents a single environment variable entry with optional secret redaction.
@@ -815,37 +825,48 @@ type ExecutorModelSnapshot struct {
 
 // ExecutorConfigSnapshot captures a sanitized, read-only view of an executor's active configuration.
 type ExecutorConfigSnapshot struct {
-	Command                 string                 `json:"command,omitempty"`
-	Preset                  string                 `json:"preset,omitempty"`
-	InputMode               string                 `json:"input_mode,omitempty"`
-	OutputFormat            string                 `json:"output_format,omitempty"`
-	ResultField             string                 `json:"result_field,omitempty"`
-	TraceFormat             string                 `json:"trace_format,omitempty"`
-	SessionMode             string                 `json:"session_mode,omitempty"`
-	SessionIDField          string                 `json:"session_id_field,omitempty"`
-	MCPMode                 string                 `json:"mcp_mode,omitempty"`
-	Args                    []string               `json:"args,omitempty"`
-	ResumeArgs              []string               `json:"resume_args,omitempty"`
-	StatelessArgs           []string               `json:"stateless_args,omitempty"`
-	ModelArgs               []string               `json:"model_args,omitempty"`
-	MCPArgs                 []string               `json:"mcp_args,omitempty"`
-	SystemArgs              []string               `json:"system_args,omitempty"`
-	LiveTraceArgs           []string               `json:"live_trace_args,omitempty"`
-	QuietArgs               []string               `json:"quiet_args,omitempty"`
-	CleanupArgs             []string               `json:"cleanup_args,omitempty"`
-	CleanupIgnorePatterns   []string               `json:"cleanup_ignore_patterns,omitempty"`
-	VersionArgs             []string               `json:"version_args,omitempty"`
-	SkillDirs               []string               `json:"skill_dirs,omitempty"`
-	FatalErrorPatterns      []string               `json:"fatal_error_patterns,omitempty"`
-	ContextExceededPatterns []string               `json:"context_exceeded_patterns,omitempty"`
-	Env                     []ExecutorEnvEntry     `json:"env,omitempty"`
-	Model                   *ExecutorModelSnapshot `json:"model,omitempty"`
-	APIKeyEnv               string                 `json:"api_key_env,omitempty"`
-	ForwardOnly             bool                   `json:"forward_only,omitempty"`
-	DisableLiveTrace        bool                   `json:"disable_live_trace,omitempty"`
-	ConfigHash              string                 `json:"config_hash,omitempty"`
-	RemoteConfigPolicy      string                 `json:"remote_config_policy,omitempty"`
-	CommandPreview          string                 `json:"command_preview,omitempty"`
+	Command                 string                        `json:"command,omitempty"`
+	Preset                  string                        `json:"preset,omitempty"`
+	InputMode               string                        `json:"input_mode,omitempty"`
+	OutputFormat            string                        `json:"output_format,omitempty"`
+	ResultField             string                        `json:"result_field,omitempty"`
+	DeltaField              string                        `json:"delta_field,omitempty"`
+	UsageInputField         string                        `json:"usage_input_field,omitempty"`
+	UsageOutputField        string                        `json:"usage_output_field,omitempty"`
+	UsageCacheReadField     string                        `json:"usage_cache_read_field,omitempty"`
+	CostField               string                        `json:"cost_field,omitempty"`
+	TraceFormat             string                        `json:"trace_format,omitempty"`
+	TraceTypeField          string                        `json:"trace_type_field,omitempty"`
+	TraceToolField          string                        `json:"trace_tool_field,omitempty"`
+	TraceTextField          string                        `json:"trace_text_field,omitempty"`
+	SessionMode             string                        `json:"session_mode,omitempty"`
+	SessionIDField          string                        `json:"session_id_field,omitempty"`
+	MCPMode                 string                        `json:"mcp_mode,omitempty"`
+	Args                    []string                      `json:"args,omitempty"`
+	ResumeArgs              []string                      `json:"resume_args,omitempty"`
+	StatelessArgs           []string                      `json:"stateless_args,omitempty"`
+	ModelArgs               []string                      `json:"model_args,omitempty"`
+	MCPArgs                 []string                      `json:"mcp_args,omitempty"`
+	SystemArgs              []string                      `json:"system_args,omitempty"`
+	LiveTraceArgs           []string                      `json:"live_trace_args,omitempty"`
+	QuietArgs               []string                      `json:"quiet_args,omitempty"`
+	CleanupArgs             []string                      `json:"cleanup_args,omitempty"`
+	CleanupIgnorePatterns   []string                      `json:"cleanup_ignore_patterns,omitempty"`
+	VersionArgs             []string                      `json:"version_args,omitempty"`
+	MinVersion              string                        `json:"min_version,omitempty"`
+	HealthArgs              []string                      `json:"health_args,omitempty"`
+	Capabilities            *ExecutorDeclaredCapabilities `json:"capabilities,omitempty"`
+	SkillDirs               []string                      `json:"skill_dirs,omitempty"`
+	FatalErrorPatterns      []string                      `json:"fatal_error_patterns,omitempty"`
+	ContextExceededPatterns []string                      `json:"context_exceeded_patterns,omitempty"`
+	Env                     []ExecutorEnvEntry            `json:"env,omitempty"`
+	Model                   *ExecutorModelSnapshot        `json:"model,omitempty"`
+	APIKeyEnv               string                        `json:"api_key_env,omitempty"`
+	ForwardOnly             bool                          `json:"forward_only,omitempty"`
+	DisableLiveTrace        bool                          `json:"disable_live_trace,omitempty"`
+	ConfigHash              string                        `json:"config_hash,omitempty"`
+	RemoteConfigPolicy      string                        `json:"remote_config_policy,omitempty"`
+	CommandPreview          string                        `json:"command_preview,omitempty"`
 }
 
 // ExecutorEnvPatch describes targeted key updates and deletions for executor environment variables.
@@ -856,39 +877,50 @@ type ExecutorEnvPatch struct {
 
 // RuntimeExecutorConfigPatch carries partial remote configuration updates for a single executor.
 type RuntimeExecutorConfigPatch struct {
-	Name                    *string           `json:"name,omitempty"`
-	Command                 *string           `json:"command,omitempty"`
-	Preset                  *string           `json:"preset,omitempty"`
-	InputMode               *string           `json:"input_mode,omitempty"`
-	OutputFormat            *string           `json:"output_format,omitempty"`
-	ResultField             *string           `json:"result_field,omitempty"`
-	TraceFormat             *string           `json:"trace_format,omitempty"`
-	SessionMode             *string           `json:"session_mode,omitempty"`
-	SessionIDField          *string           `json:"session_id_field,omitempty"`
-	MCPMode                 *string           `json:"mcp_mode,omitempty"`
-	Args                    *[]string         `json:"args,omitempty"`
-	ResumeArgs              *[]string         `json:"resume_args,omitempty"`
-	StatelessArgs           *[]string         `json:"stateless_args,omitempty"`
-	ModelArgs               *[]string         `json:"model_args,omitempty"`
-	MCPArgs                 *[]string         `json:"mcp_args,omitempty"`
-	SystemArgs              *[]string         `json:"system_args,omitempty"`
-	LiveTraceArgs           *[]string         `json:"live_trace_args,omitempty"`
-	QuietArgs               *[]string         `json:"quiet_args,omitempty"`
-	CleanupArgs             *[]string         `json:"cleanup_args,omitempty"`
-	CleanupIgnorePatterns   *[]string         `json:"cleanup_ignore_patterns,omitempty"`
-	VersionArgs             *[]string         `json:"version_args,omitempty"`
-	SkillDirs               *[]string         `json:"skill_dirs,omitempty"`
-	FatalErrorPatterns      *[]string         `json:"fatal_error_patterns,omitempty"`
-	ContextExceededPatterns *[]string         `json:"context_exceeded_patterns,omitempty"`
-	Env                     *ExecutorEnvPatch `json:"env,omitempty"`
-	Model                   *string           `json:"model,omitempty"`
-	BaseURL                 *string           `json:"base_url,omitempty"`
-	MaxTokens               *int              `json:"max_tokens,omitempty"`
-	APIKey                  *string           `json:"api_key,omitempty"`
-	ClearAPIKey             *bool             `json:"clear_api_key,omitempty"`
-	APIKeyEnv               *string           `json:"api_key_env,omitempty"`
-	ForwardOnly             *bool             `json:"forward_only,omitempty"`
-	DisableLiveTrace        *bool             `json:"disable_live_trace,omitempty"`
+	Name                    *string                       `json:"name,omitempty"`
+	Command                 *string                       `json:"command,omitempty"`
+	Preset                  *string                       `json:"preset,omitempty"`
+	InputMode               *string                       `json:"input_mode,omitempty"`
+	OutputFormat            *string                       `json:"output_format,omitempty"`
+	ResultField             *string                       `json:"result_field,omitempty"`
+	DeltaField              *string                       `json:"delta_field,omitempty"`
+	UsageInputField         *string                       `json:"usage_input_field,omitempty"`
+	UsageOutputField        *string                       `json:"usage_output_field,omitempty"`
+	UsageCacheReadField     *string                       `json:"usage_cache_read_field,omitempty"`
+	CostField               *string                       `json:"cost_field,omitempty"`
+	TraceFormat             *string                       `json:"trace_format,omitempty"`
+	TraceTypeField          *string                       `json:"trace_type_field,omitempty"`
+	TraceToolField          *string                       `json:"trace_tool_field,omitempty"`
+	TraceTextField          *string                       `json:"trace_text_field,omitempty"`
+	SessionMode             *string                       `json:"session_mode,omitempty"`
+	SessionIDField          *string                       `json:"session_id_field,omitempty"`
+	MCPMode                 *string                       `json:"mcp_mode,omitempty"`
+	Args                    *[]string                     `json:"args,omitempty"`
+	ResumeArgs              *[]string                     `json:"resume_args,omitempty"`
+	StatelessArgs           *[]string                     `json:"stateless_args,omitempty"`
+	ModelArgs               *[]string                     `json:"model_args,omitempty"`
+	MCPArgs                 *[]string                     `json:"mcp_args,omitempty"`
+	SystemArgs              *[]string                     `json:"system_args,omitempty"`
+	LiveTraceArgs           *[]string                     `json:"live_trace_args,omitempty"`
+	QuietArgs               *[]string                     `json:"quiet_args,omitempty"`
+	CleanupArgs             *[]string                     `json:"cleanup_args,omitempty"`
+	CleanupIgnorePatterns   *[]string                     `json:"cleanup_ignore_patterns,omitempty"`
+	VersionArgs             *[]string                     `json:"version_args,omitempty"`
+	MinVersion              *string                       `json:"min_version,omitempty"`
+	HealthArgs              *[]string                     `json:"health_args,omitempty"`
+	Capabilities            *ExecutorDeclaredCapabilities `json:"capabilities,omitempty"`
+	SkillDirs               *[]string                     `json:"skill_dirs,omitempty"`
+	FatalErrorPatterns      *[]string                     `json:"fatal_error_patterns,omitempty"`
+	ContextExceededPatterns *[]string                     `json:"context_exceeded_patterns,omitempty"`
+	Env                     *ExecutorEnvPatch             `json:"env,omitempty"`
+	Model                   *string                       `json:"model,omitempty"`
+	BaseURL                 *string                       `json:"base_url,omitempty"`
+	MaxTokens               *int                          `json:"max_tokens,omitempty"`
+	APIKey                  *string                       `json:"api_key,omitempty"`
+	ClearAPIKey             *bool                         `json:"clear_api_key,omitempty"`
+	APIKeyEnv               *string                       `json:"api_key_env,omitempty"`
+	ForwardOnly             *bool                         `json:"forward_only,omitempty"`
+	DisableLiveTrace        *bool                         `json:"disable_live_trace,omitempty"`
 }
 
 // RuntimeConfigUpdateRequest encapsulates a Manager-queued executor config change for an agent-cli node.

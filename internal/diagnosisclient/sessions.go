@@ -380,11 +380,17 @@ func (s *nativeSession) save() error {
 }
 
 func (s *nativeSession) capture(output []byte) error {
+	return s.captureWithHint(output, "")
+}
+
+func (s *nativeSession) captureWithHint(output []byte, hintedID string) error {
 	if s.Kind == "command" {
 		eff := resolveCommandExecutor(s.e)
 		isCaptureMode := strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
 		captured := ""
-		if field := strings.TrimSpace(eff.SessionIDField); field != "" {
+		if h := strings.TrimSpace(hintedID); h != "" && validSessionID(s.Kind, h) {
+			captured = h
+		} else if field := strings.TrimSpace(eff.SessionIDField); field != "" {
 			if val, ok := extractJSONFieldPath(output, field); ok && validSessionID(s.Kind, val) {
 				captured = val
 			}
@@ -443,6 +449,13 @@ func (s *nativeSession) capture(output []byte) error {
 		s.RanOnce = true
 		return s.save()
 	}
+	if h := strings.TrimSpace(hintedID); h != "" && validSessionID(s.Kind, h) {
+		if s.ID != "" && s.ID != h {
+			return fmt.Errorf("executor returned an unexpected session ID")
+		}
+		s.ID = h
+		return s.save()
+	}
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
 		var event struct {
 			Type       string `json:"type"`
@@ -479,7 +492,12 @@ func (s *nativeSession) capture(output []byte) error {
 }
 
 func (s *nativeSession) complete(ctx context.Context, system, prompt string) (string, error) {
-	answer, err := s.c.commandCompleteIn(ctx, s.e, system, prompt, s.workDir(), s)
+	res, err := s.completeDetailed(ctx, system, prompt)
+	return res.Text, err
+}
+
+func (s *nativeSession) completeDetailed(ctx context.Context, system, prompt string) (commandExecResult, error) {
+	res, err := s.c.commandCompleteDetailedIn(ctx, s.e, system, prompt, s.workDir(), s, nil)
 	if err != nil {
 		s.Broken = true
 		_ = s.save()
@@ -487,7 +505,7 @@ func (s *nativeSession) complete(ctx context.Context, system, prompt string) (st
 		s.Broken = false
 		_ = s.save()
 	}
-	return answer, err
+	return res, err
 }
 
 func (s *nativeSession) resetAfterFailure() {
