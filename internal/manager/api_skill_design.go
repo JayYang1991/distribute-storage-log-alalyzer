@@ -231,6 +231,35 @@ func (s *Server) publishDesignedSkill(editingID string, user *model.User, creato
 	result.GlobalShared = saved.GlobalShared
 }
 
+func (s *Server) resolveRemoteSkillCreator(user *model.User, cfg model.DiagnosisConfig, creatorAgentID string) (*model.DiagnosisAgent, *expertDesignTarget, int, error) {
+	cid := strings.TrimSpace(creatorAgentID)
+	if cid == "" {
+		return nil, nil, http.StatusBadRequest, fmt.Errorf("已移除内置 Manager 创建 Skill 方式，请指定已绑定远程执行器的专家智能体")
+	}
+	var matched *model.DiagnosisAgent
+	for i := range cfg.Agents {
+		if cfg.Agents[i].ID == cid {
+			ag := cfg.Agents[i]
+			matched = &ag
+			break
+		}
+	}
+	if matched == nil {
+		return nil, nil, http.StatusBadRequest, fmt.Errorf("指定的创建专家 %q 不存在", cid)
+	}
+	if !diagnosis.CanUserUseAgent(user, *matched) {
+		return nil, nil, http.StatusForbidden, fmt.Errorf("无权使用指定的创建专家")
+	}
+	if !strings.EqualFold(strings.TrimSpace(matched.Executor), "remote") {
+		return nil, nil, http.StatusBadRequest, fmt.Errorf("已移除内置 Manager 创建 Skill 方式，仅支持绑定远程执行器的专家智能体")
+	}
+	target, err := s.resolveExpertDesignTarget(*matched)
+	if err != nil {
+		return nil, nil, http.StatusBadRequest, err
+	}
+	return matched, target, http.StatusOK, nil
+}
+
 func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user *model.User) {
 	if r.Method == http.MethodGet {
 		diagnosisJSON(w, 200, diagnosis.SkillDesignAssistants())
@@ -303,31 +332,9 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 		}
 	}
 
-	var creatorAgent *model.DiagnosisAgent
-	var target *expertDesignTarget
-	cid := strings.TrimSpace(body.CreatorAgentID)
-	if cid == "" {
-		http.Error(w, "已移除内置 Manager 创建 Skill 方式，请指定已绑定远程执行器的专家智能体", http.StatusBadRequest)
-		return
-	}
-	ag, ok := agentByID[cid]
-	if !ok {
-		http.Error(w, fmt.Sprintf("指定的创建专家 %q 不存在", cid), http.StatusBadRequest)
-		return
-	}
-	if !diagnosis.CanUserUseAgent(user, ag) {
-		http.Error(w, "无权使用指定的创建专家", http.StatusForbidden)
-		return
-	}
-	if !strings.EqualFold(strings.TrimSpace(ag.Executor), "remote") {
-		http.Error(w, "已移除内置 Manager 创建 Skill 方式，仅支持绑定远程执行器的专家智能体", http.StatusBadRequest)
-		return
-	}
-	agCopy := ag
-	creatorAgent = &agCopy
-	target, err = s.resolveExpertDesignTarget(*creatorAgent)
+	creatorAgent, target, code, err := s.resolveRemoteSkillCreator(user, cfg, body.CreatorAgentID)
 	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
+		http.Error(w, err.Error(), code)
 		return
 	}
 

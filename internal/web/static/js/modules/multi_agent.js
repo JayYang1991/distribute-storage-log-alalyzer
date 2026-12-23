@@ -7077,13 +7077,23 @@
       this.editMultiAgentSkill("");
       const descEl = el("ma-skill-design-description");
       if (descEl) descEl.value = `从已完成任务 ${targetJobID} 自动沉淀的共享诊断 Skill`;
-      el("ma-skill-design-status").textContent = "正在从诊断任务提取关键证据链并由 AI 创建/审核专家提炼 Skill…";
+      const selectedCreatorID = el("ma-skill-design-creator-agent")?.value || "";
+      const selectedCreatorAgent = selectedCreatorID
+        ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === selectedCreatorID && a.executor === "remote")
+        : null;
+      if (!selectedCreatorAgent) {
+        el("ma-skill-design-status").textContent = "已移除内置 Manager 方式沉淀 Skill，请先在「执行器与环境」接入客户端并配置绑定远程执行器的专家智能体。";
+        this.updateSkillDesignPublishUI?.(false);
+        return;
+      }
+      const creatorLabel = `专家·${selectedCreatorAgent.name || selectedCreatorAgent.id}`;
+      el("ma-skill-design-status").textContent = `正在从诊断任务提取关键证据链并由 ${creatorLabel} 通过远程执行器提炼与审核 Skill…`;
       this.resetMultiAgentDesignProcess("skill", true);
       if (this.multiAgentSkillDesignRequest) this.multiAgentSkillDesignRequest.abort();
       const controller = new AbortController();
       this.multiAgentSkillDesignRequest = controller;
       try {
-        const result = await this.multiAgentRequest(`jobs/${encodeURIComponent(targetJobID)}/distill-skill`, "POST", {}, {
+        const result = await this.multiAgentRequest(`jobs/${encodeURIComponent(targetJobID)}/distill-skill`, "POST", { creator_agent_id: selectedCreatorID }, {
           signal: controller.signal,
           onDesignEvent: step => {
             if (this.multiAgentSkillDesignRequest === controller) this.renderMultiAgentDesignStep("skill", step);

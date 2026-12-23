@@ -1163,8 +1163,9 @@ func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	var body struct {
-		GoalHint      string `json:"goal_hint,omitempty"`
-		TargetSkillID string `json:"target_skill_id,omitempty"`
+		GoalHint       string `json:"goal_hint,omitempty"`
+		TargetSkillID  string `json:"target_skill_id,omitempty"`
+		CreatorAgentID string `json:"creator_agent_id,omitempty"`
 		designRoutingOptions
 	}
 	if r.Body != nil && r.ContentLength != 0 {
@@ -1180,6 +1181,11 @@ func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Reques
 	cfg, err := s.store.GetDiagnosisConfig()
 	if err != nil {
 		diagnosisError(w, err)
+		return
+	}
+	creatorAgent, target, code, err := s.resolveRemoteSkillCreator(u, cfg, body.CreatorAgentID)
+	if err != nil {
+		http.Error(w, err.Error(), code)
 		return
 	}
 	description, sampleLog, suggestedComponents := diagnosis.BuildSkillDistillationRequest(j, body.GoalHint)
@@ -1198,10 +1204,18 @@ func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Reques
 		current.DiagnosisSkill = *sk
 	} else {
 		current.Components = suggestedComponents
-		current.Source = &model.SkillSource{Kind: "distill", Path: j.ID}
+		current.Source = &model.SkillSource{
+			Kind:       "distill",
+			Path:       j.ID,
+			AgentID:    creatorAgent.ID,
+			AgentName:  creatorAgent.Name,
+			RuntimeID:  target.runtimeID,
+			ExecutorID: target.executorID,
+		}
 	}
-	if s.aiSvc == nil {
-		http.Error(w, "请先配置并启用 AI 模型", http.StatusServiceUnavailable)
+	needsDirectAI := strings.TrimSpace(body.ReviewerModelID) != "" || strings.TrimSpace(body.ReviewerModelGroup) != ""
+	if needsDirectAI && s.aiSvc == nil {
+		http.Error(w, "独立审核模型需要配置并启用 AI 模型", http.StatusServiceUnavailable)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
@@ -1209,19 +1223,27 @@ func (s *Server) handleDistillSkillFromJob(w http.ResponseWriter, r *http.Reques
 	process := newDesignProcess(w, r)
 	opts := diagnosis.DesignOptions{
 		MaxRepairAttempts: 2,
+		CreatorAgent:      creatorAgent,
 		SampleLog:         sampleLog,
 		EnableDryRun:      body.EnableDryRun,
 	}
-	result, err := diagnosis.DesignSkillWithOptions(ctx, description, editingID, current, cfg, opts, process.streamCompletionWithModel(diagnosis.SkillDesignAssistants(), s.buildDesignStreamExecutor(u, body.designRoutingOptions)))
+	result, err := diagnosis.DesignSkillWithOptions(ctx, description, editingID, current, cfg, opts, process.streamCompletionWithModel(diagnosis.SkillDesignAssistants(), s.buildExpertDesignStreamExecutor(u, body.designRoutingOptions, target)))
 	if err != nil {
 		process.finish(result, err)
 		return
 	}
+	result.CreatorExecutor = target.displayModel
 	if len(result.Draft.Components) == 0 && len(suggestedComponents) > 0 {
 		result.Draft.Components = suggestedComponents
 	}
 	if result.Draft.Source == nil {
 		result.Draft.Source = &model.SkillSource{Kind: "distill", Path: j.ID}
+	}
+	if result.Draft.Source.AgentID == "" {
+		result.Draft.Source.AgentID = creatorAgent.ID
+		result.Draft.Source.AgentName = creatorAgent.Name
+		result.Draft.Source.RuntimeID = target.runtimeID
+		result.Draft.Source.ExecutorID = target.executorID
 	}
 	s.RecordAuditLog(r, u, "diagnosis", "distill_skill", j.ID, "从诊断沉淀 Skill", result.Draft.ID, "success", "", 0)
 	process.finish(result, nil)

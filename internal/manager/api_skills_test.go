@@ -265,9 +265,26 @@ func TestDiagnosisSkillToolsReadAndTelemetry(t *testing.T) {
 
 func TestDistillSkillFromJobPermissionAndGuard(t *testing.T) {
 	s, _ := diagnosisServer(t)
+	rt := model.DiagnosisRuntime{
+		ID:         "rt-distill-1",
+		Name:       "Distill Node",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now().UTC(),
+		Agents:     []model.DiagnosisCapability{{ID: "claude-local", Kind: "claude", Available: true}},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
+		t.Fatal(err)
+	}
 	cfg := model.DiagnosisConfig{
-		Agents:     []model.DiagnosisAgent{{ID: "sre", Name: "SRE", Executor: "builtin", Instructions: "inspect"}},
+		Agents: []model.DiagnosisAgent{
+			{ID: "sre", Name: "SRE", Executor: "builtin", Instructions: "inspect"},
+			{ID: "remote-sre", Name: "远程 SRE 专家", Executor: "remote", RuntimeIDs: []string{"rt-distill-1"}, ExecutorID: "claude-local", Instructions: "distill skills"},
+		},
 		SREAgentID: "sre",
+	}
+	if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
+		t.Fatal(err)
 	}
 	job, err := diagnosis.NewJob("admin", "arc-1", "OSD slow request on 10.0.0.5", cfg)
 	if err != nil {
@@ -283,13 +300,79 @@ func TestDistillSkillFromJobPermissionAndGuard(t *testing.T) {
 		t.Fatalf("expected forbidden/unauthorized for non-manager, got %d %s", wForbidden.Code, wForbidden.Body)
 	}
 
-	// Without configured AI service returns 503 cleanly.
+	// Empty creator_agent_id (built-in Manager mode) must be rejected.
+	wEmpty := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{"goal_hint": "test"})
+	if wEmpty.Code != http.StatusBadRequest || !strings.Contains(wEmpty.Body.String(), "远程执行器") {
+		t.Fatalf("expected 400 rejecting empty creator_agent_id, got %d %s", wEmpty.Code, wEmpty.Body)
+	}
+
+	// Builtin creator_agent_id must also be rejected.
+	wBuiltin := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{"goal_hint": "test", "creator_agent_id": "sre"})
+	if wBuiltin.Code != http.StatusBadRequest || !strings.Contains(wBuiltin.Body.String(), "远程执行器") {
+		t.Fatalf("expected 400 rejecting builtin creator_agent_id, got %d %s", wBuiltin.Code, wBuiltin.Body)
+	}
+
+	// Manager direct AI service is intentionally nil to prove distillation works solely via remote executor.
 	prevAI := s.aiSvc
 	s.aiSvc = nil
 	defer func() { s.aiSvc = prevAI }()
-	wNoAI := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{"goal_hint": "test"})
-	if wNoAI.Code != http.StatusServiceUnavailable {
-		t.Fatalf("expected 503 when AI service unconfigured, got %d %s", wNoAI.Code, wNoAI.Body)
+
+	// Explicit reviewer override without Manager AI service returns 503.
+	wReviewerNoAI := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{
+		"goal_hint":         "test",
+		"creator_agent_id":  "remote-sre",
+		"reviewer_model_id": "m-review",
+	})
+	if wReviewerNoAI.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when reviewer override needs unconfigured AI service, got %d %s", wReviewerNoAI.Code, wReviewerNoAI.Body)
+	}
+
+	stopWorker := make(chan struct{})
+	defer close(stopWorker)
+	go func() {
+		calls := 0
+		for {
+			select {
+			case <-stopWorker:
+				return
+			default:
+			}
+			task := s.claimExecutionModel(rt)
+			if task == nil {
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			calls++
+			respText := `{"id":"distilled-slow-op","name":"慢请求排查沉淀","description":"从任务沉淀","content":"核查 slow_op 日志与磁盘延迟","files":{}}`
+			if calls%2 == 0 {
+				respText = `{"approved":true,"summary":"审核通过","issues":[]}`
+			}
+			body, _ := json.Marshal(map[string]interface{}{"request_id": task.Run.ID, "text": respText})
+			req := httptest.NewRequest(http.MethodPost, "/api/diagnosis/client/model-complete", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			s.handleExecutionModelComplete(httptest.NewRecorder(), req, rt)
+		}
+	}()
+
+	wRemote := skillAPIRequest(s, "POST", "jobs/"+job.ID+"/distill-skill", "admin-token", map[string]string{
+		"goal_hint":        "沉淀 slow_op 排查流程",
+		"creator_agent_id": "remote-sre",
+	})
+	if wRemote.Code != http.StatusOK {
+		t.Fatalf("expected 200 via remote executor, got %d %s", wRemote.Code, wRemote.Body)
+	}
+	var res diagnosis.SkillDesignResult
+	if err := json.Unmarshal(wRemote.Body.Bytes(), &res); err != nil {
+		t.Fatalf("decode distill result: %v (%s)", err, wRemote.Body.String())
+	}
+	if !res.Review.Approved || res.Draft.ID != "distilled-slow-op" {
+		t.Fatalf("unexpected distill draft/review: %+v", res)
+	}
+	if res.CreatorAgentID != "remote-sre" || !strings.Contains(res.CreatorExecutor, "claude-local") {
+		t.Fatalf("unexpected creator metadata: %+v", res)
+	}
+	if res.Draft.Source == nil || res.Draft.Source.Kind != "distill" || res.Draft.Source.Path != job.ID || res.Draft.Source.AgentID != "remote-sre" || res.Draft.Source.ExecutorID != "claude-local" {
+		t.Fatalf("unexpected distill provenance source: %+v", res.Draft.Source)
 	}
 }
 

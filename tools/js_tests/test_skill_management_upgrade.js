@@ -251,6 +251,7 @@ function createHarness() {
       return { message: "queued sync" };
     }
     if (ep === "jobs/job-1/distill-skill" && method === "POST") {
+      distillBody = body;
       return {
         draft: { id: "distilled-osd", name: "Distilled OSD", description: "desc", content: "steps", files: {} },
         review: { approved: true, summary: "ok", issues: [] },
@@ -259,6 +260,7 @@ function createHarness() {
     }
     return {};
   };
+  let distillBody = null;
 
   await app.openSkillRevisionsModal("osd-lat");
   assert.equal(get("ma-skill-revisions-list").children.length, 2);
@@ -272,12 +274,23 @@ function createHarness() {
   await app.importRuntimeSkill("rt-1", "local-sk", "/home/u/.claude/skills");
   assert.ok(get("ma-runtime-skill-status").textContent.includes("queued sync"));
 
-  // 7. Distillation from job populates preview & enables apply
+  // 7. Distillation from job requires a remote expert and sends creator_agent_id
   app.renderSkillDesignPreviewPanels = () => {};
   app.resetMultiAgentDesignProcess = () => {};
   app.renderMultiAgentDesignLiveProgress = () => {};
   app.populateMultiAgentDesignAdvancedOptions = () => {};
+  get("ma-skill-design-creator-agent").value = "";
   await app.distillSkillFromJob("job-1");
+  assert.equal(distillBody, null, "must not call distill-skill API without remote expert");
+  assert.ok(get("ma-skill-design-status").textContent.includes("已移除内置 Manager"));
+
+  app.multiAgentConfig.agents.push({ id: "remote-sre", name: "Remote SRE", executor: "remote", runtime_ids: ["rt-1"], executor_id: "claude-local" });
+  get("ma-skill-design-creator-agent").value = "remote-sre";
+  app.populateMultiAgentDesignAdvancedOptions = () => {
+    get("ma-skill-design-creator-agent").value = "remote-sre";
+  };
+  await app.distillSkillFromJob("job-1");
+  assert.equal(distillBody?.creator_agent_id, "remote-sre", "distill-skill must send creator_agent_id");
   assert.equal(app.multiAgentSkillDesignResult?.draft?.id, "distilled-osd");
   assert.equal(get("ma-skill-design-preview").hidden, false);
   assert.equal(get("ma-skill-design-apply").disabled, false);
