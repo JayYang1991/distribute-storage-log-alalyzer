@@ -2,7 +2,6 @@ package manager
 
 import (
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -26,32 +25,78 @@ func TestSkillDesignAPI(t *testing.T) {
 	if w := diagnosisRequest(s, "DELETE", "config/skill-design", "admin-token", nil); w.Code != 405 {
 		t.Fatal(w.Code)
 	}
-	calls := 0
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			http.NotFound(w, r)
-			return
-		}
-		calls++
-		answer := `{"id":"disk-check","name":"检查技能","description":"检查磁盘","content":"初稿","files":{"references/check.md":"检查清单"}}`
-		if calls == 2 {
-			answer = `{"approved":false,"summary":"缺少引用","issues":["引用检查清单"]}`
-		}
-		if calls == 3 {
-			answer = `{"id":"disk-check","name":"检查技能","description":"检查磁盘","content":"修订稿：使用 references/check.md","files":{"references/check.md":"检查清单"}}`
-		}
-		if calls == 4 {
-			answer = `{"approved":true,"summary":"符合要求","issues":[]}`
-		}
-		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
-	}))
-	defer mock.Close()
-	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
+	// Empty creator_agent_id (built-in Manager creation) must be rejected.
+	if w := diagnosisRequest(s, "POST", "config/skill-design", "admin-token", map[string]interface{}{"description": "生成磁盘检查技能"}); w.Code != 400 || !strings.Contains(w.Body.String(), "远程执行器") {
+		t.Fatalf("expected 400 rejecting built-in manager skill creation, got %d: %s", w.Code, w.Body.String())
+	}
+
+	rt := model.DiagnosisRuntime{
+		ID:         "rt-trace-1",
+		Name:       "Trace Node",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now().UTC(),
+		Agents: []model.DiagnosisCapability{
+			{ID: "opencode", Kind: "opencode", Available: true},
+		},
+	}
+	if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
 		t.Fatal(err)
 	}
-	w = diagnosisRequest(s, "POST", "config/skill-design", "admin-token", map[string]interface{}{"description": "生成磁盘检查技能"})
+	if err := s.store.SaveDiagnosisConfig(model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "builtin-agent", Name: "内置专家", Executor: "builtin", Instructions: "builtin"},
+			{ID: "remote-designer", Name: "远程专家", Executor: "remote", RuntimeIDs: []string{"rt-trace-1"}, ExecutorID: "opencode", Instructions: "design skills"},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Builtin creator agent must also be rejected.
+	if w := diagnosisRequest(s, "POST", "config/skill-design", "admin-token", map[string]interface{}{
+		"description":      "生成磁盘检查技能",
+		"creator_agent_id": "builtin-agent",
+	}); w.Code != 400 || !strings.Contains(w.Body.String(), "远程执行器") {
+		t.Fatalf("expected 400 rejecting builtin creator agent, got %d: %s", w.Code, w.Body.String())
+	}
+
+	calls := 0
+	stopWorker := make(chan struct{})
+	defer close(stopWorker)
+	go func() {
+		for {
+			select {
+			case <-stopWorker:
+				return
+			default:
+			}
+			task := s.claimExecutionModel(rt)
+			if task == nil {
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			calls++
+			answer := `{"id":"disk-check","name":"检查技能","description":"检查磁盘","content":"初稿","files":{"references/check.md":"检查清单"}}`
+			if calls == 2 {
+				answer = `{"approved":false,"summary":"缺少引用","issues":["引用检查清单"]}`
+			}
+			if calls == 3 {
+				answer = `{"id":"disk-check","name":"检查技能","description":"检查磁盘","content":"修订稿：使用 references/check.md","files":{"references/check.md":"检查清单"}}`
+			}
+			if calls == 4 {
+				answer = `{"approved":true,"summary":"符合要求","issues":[]}`
+			}
+			body, _ := json.Marshal(map[string]interface{}{"request_id": task.Run.ID, "text": answer})
+			req := httptest.NewRequest(http.MethodPost, "/api/diagnosis/client/model-complete", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			s.handleExecutionModelComplete(httptest.NewRecorder(), req, rt)
+		}
+	}()
+	// Manager direct AI service is intentionally nil to prove skill creation requires no built-in Manager model.
+	s.aiSvc = nil
+	w = diagnosisRequest(s, "POST", "config/skill-design", "admin-token", map[string]interface{}{
+		"description":      "生成磁盘检查技能",
+		"creator_agent_id": "remote-designer",
+	})
 	var result diagnosis.SkillDesignResult
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || !result.Review.Approved || calls != 4 || len(result.Rounds) != 2 || result.Draft.Files["references/check.md"] != "检查清单" {
 		t.Fatalf("generate: %d %s calls=%d", w.Code, w.Body, calls)
@@ -68,7 +113,7 @@ func TestSkillDesignAPI(t *testing.T) {
 		}
 	}
 	cfg, err := s.store.GetDiagnosisConfig()
-	if err != nil || cfg.Revision != 0 || len(cfg.Skills) != 0 {
+	if err != nil || cfg.Revision != 1 || len(cfg.Skills) != 0 {
 		t.Fatalf("generation persisted skill: %+v %v", cfg, err)
 	}
 }
@@ -193,15 +238,16 @@ func TestSkillDesignByRemoteExpertAutoPublishAndSharedReuse(t *testing.T) {
 
 func TestSkillDesignAutoPublishShareModesAndSecurityGuard(t *testing.T) {
 	s, _ := diagnosisServer(t)
-	cfg := model.DiagnosisConfig{
-		Agents: []model.DiagnosisAgent{
-			{ID: "osd-expert", Name: "OSD 专家", Executor: "builtin", Instructions: "osd"},
-			{ID: "net-expert", Name: "网络专家", Executor: "builtin", Instructions: "net"},
-			{ID: "rem-expert", Name: "远程专家", Executor: "remote", RuntimeIDs: []string{"rt-offline"}, ExecutorID: "cli", Instructions: "rem"},
-		},
-		SREAgentID: "osd-expert",
+	s.aiSvc = nil
+	onlineRT := model.DiagnosisRuntime{
+		ID:         "rt-online",
+		Name:       "Online Node",
+		Approved:   true,
+		ModelProxy: true,
+		LastSeen:   time.Now().UTC(),
+		Agents:     []model.DiagnosisCapability{{ID: "cli", Kind: "command", Available: true}},
 	}
-	if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
+	if err := s.store.SaveDiagnosisRuntime(onlineRT); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.store.SaveDiagnosisRuntime(model.DiagnosisRuntime{
@@ -212,6 +258,17 @@ func TestSkillDesignAutoPublishShareModesAndSecurityGuard(t *testing.T) {
 		LastSeen:   time.Now().UTC().Add(-5 * time.Minute),
 		Agents:     []model.DiagnosisCapability{{ID: "cli", Kind: "command", Available: true}},
 	}); err != nil {
+		t.Fatal(err)
+	}
+	cfg := model.DiagnosisConfig{
+		Agents: []model.DiagnosisAgent{
+			{ID: "osd-expert", Name: "OSD 专家", Executor: "remote", RuntimeIDs: []string{"rt-online"}, ExecutorID: "cli", Instructions: "osd"},
+			{ID: "net-expert", Name: "网络专家", Executor: "builtin", Instructions: "net"},
+			{ID: "rem-expert", Name: "远程专家", Executor: "remote", RuntimeIDs: []string{"rt-offline"}, ExecutorID: "cli", Instructions: "rem"},
+		},
+		SREAgentID: "osd-expert",
+	}
+	if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
 		t.Fatal(err)
 	}
 
@@ -233,24 +290,31 @@ func TestSkillDesignAutoPublishShareModesAndSecurityGuard(t *testing.T) {
 
 	nextDraft := ""
 	calls := 0
-	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.HasSuffix(r.URL.Path, "/chat/completions") {
-			http.NotFound(w, r)
-			return
+	stopWorker := make(chan struct{})
+	defer close(stopWorker)
+	go func() {
+		for {
+			select {
+			case <-stopWorker:
+				return
+			default:
+			}
+			task := s.claimExecutionModel(onlineRT)
+			if task == nil {
+				time.Sleep(15 * time.Millisecond)
+				continue
+			}
+			calls++
+			answer := nextDraft
+			if calls%2 == 0 {
+				answer = `{"approved":true,"summary":"ok","issues":[]}`
+			}
+			body, _ := json.Marshal(map[string]interface{}{"request_id": task.Run.ID, "text": answer})
+			req := httptest.NewRequest(http.MethodPost, "/api/diagnosis/client/model-complete", strings.NewReader(string(body)))
+			req.Header.Set("Content-Type", "application/json")
+			s.handleExecutionModelComplete(httptest.NewRecorder(), req, onlineRT)
 		}
-		calls++
-		answer := nextDraft
-		if calls%2 == 0 {
-			answer = `{"approved":true,"summary":"ok","issues":[]}`
-		}
-		payload, _ := json.Marshal(map[string]interface{}{"choices": []map[string]interface{}{{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
-	}))
-	defer mock.Close()
-	if err := s.store.SaveUserAIConfig("admin", &model.AIConfig{Enabled: true, Provider: "ollama", BaseURL: mock.URL, Model: "mock", ContextWindow: 32768}); err != nil {
-		t.Fatal(err)
-	}
+	}()
 
 	// 1. Recommended share mode binds creator + recommended agent only.
 	nextDraft = `{"id":"rec-skill","name":"推荐共享技能","description":"d","content":"steps","files":{},"recommended_agent_ids":["net-expert"]}`
@@ -268,7 +332,7 @@ func TestSkillDesignAutoPublishShareModesAndSecurityGuard(t *testing.T) {
 		t.Fatalf("expected [net-expert osd-expert], got %v", recRes.SharedAgentIDs)
 	}
 
-	// 2. All share mode binds all compatible agents (compatibility="builtin" skips rem-expert).
+	// 2. All share mode binds all compatible agents (compatibility="builtin" skips remote experts).
 	nextDraft = `{"id":"all-builtin","name":"全员内置技能","description":"d","content":"steps","compatibility":"builtin","files":{}}`
 	w = diagnosisRequest(s, "POST", "config/skill-design", "admin-token", map[string]interface{}{
 		"description":      "创建内置共享技能",
@@ -280,8 +344,8 @@ func TestSkillDesignAutoPublishShareModesAndSecurityGuard(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &allRes) != nil || !allRes.Published {
 		t.Fatalf("all publish failed: code=%d body=%s", w.Code, w.Body.String())
 	}
-	if len(allRes.SharedAgentIDs) != 2 || allRes.SharedAgentIDs[0] != "net-expert" || allRes.SharedAgentIDs[1] != "osd-expert" {
-		t.Fatalf("expected only builtin agents bound, got %v", allRes.SharedAgentIDs)
+	if len(allRes.SharedAgentIDs) != 1 || allRes.SharedAgentIDs[0] != "net-expert" {
+		t.Fatalf("expected only builtin agent net-expert bound, got %v", allRes.SharedAgentIDs)
 	}
 
 	// 3a. Preflight lint blocks dangerous script during generation (HTTP 400) before publish.

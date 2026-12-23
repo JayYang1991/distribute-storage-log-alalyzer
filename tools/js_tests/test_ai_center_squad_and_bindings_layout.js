@@ -8,12 +8,16 @@ async function run() {
   const htmlPath = path.join(__dirname, '../../internal/web/static/index.html');
   const html = fs.readFileSync(htmlPath, 'utf8');
 
-  // 1. Verify renaming: AI 与 Agent 中心 -> AI 配置中心
+  // 1. Verify renaming & top-level promotion: 共享技能库 & 执行器与环境
   assert.ok(html.includes('<span>AI 配置中心</span>'), 'left sidebar must display "AI 配置中心"');
   assert.ok(!html.includes('<span>AI 与 Agent 中心</span>'), 'old "AI 与 Agent 中心" nav item text must be removed');
+  assert.ok(html.includes('data-tab="skills"') && html.includes('id="pane-skills"'), 'skills must be promoted to top-level tab');
+  assert.ok(html.includes('data-tab="runtimes"') && html.includes('id="pane-runtimes"'), 'runtimes must be promoted to top-level tab');
+  assert.ok(html.includes('id="ma-runtime-kpi-ribbon"'), 'runtimes pane must include KPI ribbon');
   assert.ok(html.includes('id="pane-ai-center"'), 'pane-ai-center must exist');
   assert.ok(html.includes('aria-label="AI 配置中心分类"'), 'ai-center subtab bar aria-label must match "AI 配置中心分类"');
-  assert.ok(html.includes('“AI 配置中心” -&gt; “执行环境”'), 'download modal text must reference "AI 配置中心"');
+  assert.ok(!html.includes('id="ai-subtab-btn-runtimes"'), 'runtimes subtab button must be removed from ai-center');
+  assert.ok(html.includes('<strong>“执行器与环境”</strong>'), 'download modal text must reference "执行器与环境"');
 
   // 2. Verify AI 小队任务 in left sidebar merged with squads workbench
   assert.ok(html.includes('data-tab="squad-tasks"'), 'sidebar must have squad-tasks navigation');
@@ -44,13 +48,15 @@ async function run() {
   assert.ok(squadPane.includes('id="ma-squad-tasks-page-size"'), 'squad pane must include task page size selector');
   assert.ok(!squadPane.includes('id="global-squad-list"'), 'squad pane must remove deprecated global-squad-list details');
 
-  // 3. Verify Agent 与协作 tabs: "小队与任务" removed from multi-agent-admin
-  const multiAgentAdminMatch = html.match(/<div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin"[\s\S]*?id="rules-view-runtimes"/);
+  // 3. Verify Agent 与协作 tabs: "共享技能库" & "小队与任务" removed from multi-agent-admin
+  const multiAgentAdminMatch = html.match(/<div class="ai-center-subview ma-workbench" id="rules-view-multi-agent-admin"[\s\S]*?<\/section>\s*<!-- 7\. 实时告警中心 Tab -->/);
   assert.ok(multiAgentAdminMatch, 'rules-view-multi-agent-admin found');
   const multiAgentAdminSection = multiAgentAdminMatch[0];
 
   assert.ok(multiAgentAdminSection.includes('id="ma-tab-agents"'), 'must include Agent 专家 tab');
-  assert.ok(multiAgentAdminSection.includes('id="ma-tab-skills"'), 'must include 共享技能库 tab');
+  assert.ok(!multiAgentAdminSection.includes('id="ma-tab-skills"'), 'must NOT include ma-tab-skills inside Agent 与协作');
+  assert.ok(!multiAgentAdminSection.includes('id="ma-panel-skills"'), 'ma-panel-skills must be outside ma-config-fields');
+  assert.ok(!multiAgentAdminSection.includes('id="ma-panel-runtimes"'), 'ma-panel-runtimes must be outside ai-center');
   assert.ok(multiAgentAdminSection.includes('id="ma-tab-bindings"'), 'must include 组件分工与汇总 tab');
   assert.ok(!multiAgentAdminSection.includes('id="ma-tab-squads"'), 'must NOT include ma-tab-squads under Agent 与协作');
   assert.ok(!multiAgentAdminSection.includes('id="ma-squad-kpi-ribbon"'), 'squad KPI ribbon must not be duplicated in Agent 与协作');
@@ -125,6 +131,7 @@ async function run() {
     setAttribute(k, v) { this.attributes[k] = String(v); },
     getAttribute(k) { return this.attributes[k]; },
     append(...nodes) { this.children.push(...nodes); },
+    appendChild(node) { this.children.push(node); return node; },
     replaceChildren(...nodes) { this.children = nodes; },
     querySelector: () => null,
     querySelectorAll: () => [],
@@ -144,7 +151,7 @@ async function run() {
       querySelector: selector => null,
       querySelectorAll: selector => {
         if (selector === '.tab-pane') {
-          return ['dashboard', 'ai-center', 'squad-tasks'].map(name => getElementById('pane-' + name));
+          return ['dashboard', 'skills', 'runtimes', 'ai-center', 'squad-tasks'].map(name => getElementById('pane-' + name));
         }
         return [];
       },
@@ -171,17 +178,40 @@ async function run() {
   const app = context.window.app;
   app.currentUser = { username: 'admin', role: 'admin' };
 
-  // Test switchTab("ai-center") page title
+  // Test switchTab("ai-center"), switchTab("skills"), switchTab("runtimes") page titles
   app.switchTab('ai-center');
   assert.equal(getElementById('page-title').innerText, 'AI 配置中心');
   assert.ok(getElementById('page-desc').innerText.includes('AI 配置中心') || getElementById('page-desc').innerText.includes('集中管理'));
 
-  // Test switchMultiAgentAdminTab("squads") redirects to switchTab("squad-tasks")
+  app.loadSkillsTab = () => {};
+  app.switchTab('skills');
+  assert.equal(getElementById('page-title').innerText, '共享技能库');
+
+  app.refreshMultiAgentRuntimes = () => {};
+  app.switchTab('runtimes');
+  assert.equal(getElementById('page-title').innerText, '执行器与环境');
+
+  // Verify runtime KPI ribbon calculation
+  app.multiAgentRuntimes = [
+    { id: 'rt-1', name: 'Node 1', approved: true, online: true, agents: [{ id: 'opencode', available: true }, { id: 'codex', available: false }] },
+    { id: 'rt-2', name: 'Node 2', approved: false, online: false, agents: [{ id: 'claude', available: true }] },
+  ];
+  app.filterMultiAgentRuntimes();
+  assert.equal(getElementById('ma-runtime-kpi-total').textContent, '2');
+  assert.equal(getElementById('ma-runtime-kpi-online').textContent, '1 / 1');
+  assert.equal(getElementById('ma-runtime-kpi-pending').textContent, '1');
+  assert.equal(getElementById('ma-runtime-kpi-executors').textContent, '2');
+
+  // Test switchMultiAgentAdminTab("squads" / "skills" / "runtimes") redirect to top-level tabs
   let redirectedTab = null;
   const originalSwitchTab = app.switchTab;
   app.switchTab = tab => { redirectedTab = tab; return originalSwitchTab.call(app, tab); };
   app.switchMultiAgentAdminTab('squads');
   assert.equal(redirectedTab, 'squad-tasks', 'switchMultiAgentAdminTab("squads") must redirect to "squad-tasks"');
+  app.switchMultiAgentAdminTab('skills');
+  assert.equal(redirectedTab, 'skills', 'switchMultiAgentAdminTab("skills") must redirect to "skills"');
+  app.switchMultiAgentAdminTab('runtimes');
+  assert.equal(redirectedTab, 'runtimes', 'switchMultiAgentAdminTab("runtimes") must redirect to "runtimes"');
 
   // Test switchTab("squad-tasks") activates squad loads
   let squadsRendered = false;

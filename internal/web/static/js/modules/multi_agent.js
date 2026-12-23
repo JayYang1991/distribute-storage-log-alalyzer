@@ -1064,19 +1064,29 @@
         if (creatorSelect) {
           const prevVal = creatorSelect.value;
           creatorSelect.replaceChildren();
-          const defOpt = text("option", "系统预置助手（Manager 默认模型）");
-          defOpt.value = "";
-          creatorSelect.append(defOpt);
-          const agents = this.multiAgentConfig?.agents || [];
-          agents.forEach(agent => {
-            if (!agent || !agent.id) return;
-            const info = this._describeExpertExecutor(agent);
-            const opt = text("option", `${agent.name || agent.id}（${info.shortLabel}）`);
-            opt.value = agent.id;
-            creatorSelect.append(opt);
-          });
-          if (prevVal && agents.some(a => a && a.id === prevVal)) {
-            creatorSelect.value = prevVal;
+          const remoteAgents = (this.multiAgentConfig?.agents || []).filter(
+            agent => agent && agent.id && agent.executor === "remote"
+          );
+          if (remoteAgents.length === 0) {
+            const emptyOpt = text("option", "暂无绑定远程执行器的专家");
+            emptyOpt.value = "";
+            creatorSelect.append(emptyOpt);
+            creatorSelect.value = "";
+            creatorSelect.disabled = true;
+          } else {
+            creatorSelect.disabled = false;
+            remoteAgents.forEach(agent => {
+              const info = this._describeExpertExecutor(agent);
+              const opt = text("option", `${agent.name || agent.id}（${info.shortLabel}）`);
+              opt.value = agent.id;
+              creatorSelect.append(opt);
+            });
+            if (prevVal && remoteAgents.some(a => a.id === prevVal)) {
+              creatorSelect.value = prevVal;
+            } else {
+              const firstOnline = remoteAgents.find(a => this._describeExpertExecutor(a).onlineCount > 0);
+              creatorSelect.value = (firstOnline || remoteAgents[0]).id;
+            }
           }
           this.onSkillDesignCreatorChange(true);
         }
@@ -1084,12 +1094,11 @@
     },
 
     _describeExpertExecutor(agent) {
-      if (!agent) return { shortLabel: "默认模型", detail: "使用 Manager 默认配置模型生成并审核 Skill。" };
-      if (agent.executor !== "remote") {
-        const label = agent.model_group ? `内置模型组:${agent.model_group}` : "内置模型";
+      if (!agent || agent.executor !== "remote") {
         return {
-          shortLabel: label,
-          detail: `当前绑定${label}${agent.model_group ? "（动态负载均衡）" : "（Manager 默认模型）"}，审核通过后按共享范围写入共享技能库。`,
+          shortLabel: "不可用（需远程执行器）",
+          onlineCount: 0,
+          detail: "已移除内置 Manager 创建 Skill 方式，请先创建并选择绑定远程执行器的专家智能体。",
         };
       }
       const runtimes = this.multiAgentRuntimes || [];
@@ -1109,7 +1118,8 @@
       const statusText = matched.length ? (onlineCount > 0 ? `在线 ${onlineCount}/${matched.length}` : "当前无可用在线节点") : "待检测在线状态";
       return {
         shortLabel: `远程:${execDesc} · ${statusText}`,
-        detail: `将通过远程执行环境「${envDesc}」的执行器「${execDesc}」（${statusText}）代为编写 Skill，完成后自动放入共享技能库。`,
+        onlineCount,
+        detail: `将通过远程执行环境「${envDesc}」的执行器「${execDesc}」（${statusText}）代为编写与审核 Skill，完成后按共享范围写入共享技能库。`,
       };
     },
 
@@ -1117,14 +1127,19 @@
       const creatorSelect = el("ma-skill-design-creator-agent");
       const hintEl = el("ma-skill-design-creator-hint");
       const autoEl = el("ma-skill-design-auto-publish");
+      const noRemoteBox = el("ma-skill-design-no-remote-actions");
       const creatorID = creatorSelect?.value || "";
-      const agent = creatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === creatorID) : null;
+      const agent = creatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === creatorID && a.executor === "remote") : null;
       if (hintEl) {
         if (agent) {
           hintEl.textContent = this._describeExpertExecutor(agent).detail;
         } else {
-          hintEl.textContent = "未指定专家时使用系统预置 Skill 创建/审核助手；勾选下方开关可在审核通过后直接入库共享。";
+          hintEl.textContent = "未检测到绑定远程执行器的专家。已移除内置 Manager 创建 Skill 方式，请先在「执行器与环境」接入客户端并绑定远程专家。";
         }
+      }
+      if (noRemoteBox) {
+        noRemoteBox.hidden = Boolean(agent);
+        if (noRemoteBox.style) noRemoteBox.style.display = agent ? "none" : "flex";
       }
       if (!preserveAutoPublish && agent && !this.multiAgentEditingSkillID && !this._skillAutoPublishUserTouched && autoEl) {
         autoEl.checked = true;
@@ -1138,16 +1153,24 @@
       const shareSel = el("ma-skill-design-share-mode");
       const genBtn = el("ma-skill-design-generate");
       const creatorID = el("ma-skill-design-creator-agent")?.value || "";
+      const hasValidRemote = Boolean(creatorID && (this.multiAgentConfig?.agents || []).some(a => a && a.id === creatorID && a.executor === "remote"));
       const autoPublish = Boolean(autoEl?.checked);
       if (shareSel) shareSel.disabled = !autoPublish;
       if (genBtn && !this.multiAgentSkillDesignRequest) {
-        if (autoPublish && creatorID) genBtn.textContent = "🚀 由专家生成并发布共享 Skill";
-        else if (autoPublish) genBtn.textContent = "🚀 AI 生成并发布共享 Skill";
-        else genBtn.textContent = "AI 生成 Skill";
+        genBtn.disabled = !hasValidRemote;
+        if (autoPublish) genBtn.textContent = "🚀 由专家生成并发布共享 Skill";
+        else genBtn.textContent = "由专家生成 Skill";
       }
     },
 
     openSkillCreationForAgent(agentID) {
+      const agent = (this.multiAgentConfig?.agents || []).find(a => a && a.id === agentID);
+      if (agent && agent.executor !== "remote") {
+        if (typeof this.showNotification === "function") {
+          this.showNotification("已移除内置 Manager 创建 Skill 方式，请选择绑定远程执行器的专家。", "warning");
+        }
+        return;
+      }
       this.editMultiAgentSkill("");
       this._skillAutoPublishUserTouched = false;
       const creatorSelect = el("ma-skill-design-creator-agent");
@@ -1306,6 +1329,9 @@
     navigateMultiAgentTab(tab) {
       // The workflow dialog must release the page when opening task progress.
       document.querySelectorAll(".modal-overlay.active").forEach(modal => this.closeModal(modal.id));
+      if (tab === "skills" || tab === "runtimes") {
+        return this.switchTab(tab);
+      }
       this.activeAICenterSubTab = tab;
       this.activeRulesSubTab = tab;
       return this.switchTab("ai-center");
@@ -5857,10 +5883,33 @@
       } catch (error) { this.showNotification(error.message, "danger"); }
     },
 
+    async loadSkillsTab() {
+      try {
+        const owner = this.currentUser ? this.currentUser.username : "";
+        if (!this.multiAgentConfigDirty || this.multiAgentConfigOwner !== owner) {
+          await this.ensureMultiAgentConfig(true);
+        } else {
+          await this.ensureMultiAgentConfig(false);
+        }
+        if (!this.currentUser || this.currentUser.username !== owner) return;
+        this.applyConfigurationPermissions?.();
+        this.renderMultiAgentSkills();
+        this.refreshSkillTelemetry();
+        await this.refreshMultiAgentRuntimes?.().catch?.(() => {});
+      } catch (error) {
+        if (typeof this.showNotification === "function") this.showNotification(error.message, "danger");
+      }
+    },
+
     switchMultiAgentAdminTab(tab) {
       if (tab === "runtimes") {
-        if (typeof this.switchAICenterSubTab === "function") {
-          return this.switchAICenterSubTab("runtimes");
+        if (typeof this.switchTab === "function") {
+          return this.switchTab("runtimes");
+        }
+      }
+      if (tab === "skills") {
+        if (typeof this.switchTab === "function") {
+          return this.switchTab("skills");
         }
       }
       if (tab === "squads") {
@@ -5868,15 +5917,11 @@
           return this.switchTab("squad-tasks");
         }
       }
-      if (!["agents", "skills", "bindings"].includes(tab)) tab = "agents";
+      if (!["agents", "bindings"].includes(tab)) tab = "agents";
       this.activeMultiAgentAdminTab = tab;
       clearTimeout(this.squadTaskTimer);
       if (tab === "agents" && this.multiAgentConfig) this.renderMultiAgentExpertList();
-      if (tab === "skills") {
-        if (this.multiAgentConfig) this.renderMultiAgentSkills();
-        this.refreshSkillTelemetry();
-      }
-      ["agents", "skills", "bindings"].forEach(name => {
+      ["agents", "bindings"].forEach(name => {
         const active = name === tab;
         const panel = el("ma-panel-" + name);
         if (panel) panel.hidden = !active;
@@ -7224,12 +7269,17 @@
       if (conflictBar) conflictBar.hidden = true;
       this.resetMultiAgentDesignProcess("skill", true);
       const selectedCreatorID = el("ma-skill-design-creator-agent")?.value || "";
-      const selectedCreatorAgent = selectedCreatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === selectedCreatorID) : null;
-      const creatorLabel = selectedCreatorAgent ? `专家·${selectedCreatorAgent.name || selectedCreatorAgent.id}` : "Skill 创建专家";
+      const selectedCreatorAgent = selectedCreatorID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === selectedCreatorID && a.executor === "remote") : null;
+      if (!selectedCreatorAgent) {
+        el("ma-skill-design-status").textContent = "已移除内置 Manager 创建 Skill 方式，请先选择绑定远程执行器的专家智能体。";
+        this.updateSkillDesignPublishUI(false);
+        return;
+      }
+      const creatorLabel = `专家·${selectedCreatorAgent.name || selectedCreatorAgent.id}`;
       this.renderMultiAgentDesignLiveProgress("skill", { round: 1, assistant_name: creatorLabel, chars: 0, elapsed_ms: 0, status: "初始化请求…" });
       el("ma-skill-design-status").textContent = options.refinementNote
         ? "正在基于当前草稿进行增量微调并重新审核，请稍候…"
-        : `${creatorLabel}正在生成，审核未通过将自动打回修改并再次审核，请稍候…`;
+        : `${creatorLabel}正在通过远程执行器生成与审核，未通过将自动打回修改并再次审核，请稍候…`;
       try {
         const reqBody = {
           description,
@@ -7504,8 +7554,10 @@
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));
         const actions = document.createElement("td"); const group = document.createElement("div"); group.className = "ma-actions";
         if (canManageDiag) {
+          if (isRemote) {
+            group.append(button("创建 Skill", () => this.openSkillCreationForAgent(agent.id)));
+          }
           group.append(
-            button("创建 Skill", () => this.openSkillCreationForAgent(agent.id)),
             button("编辑", () => this.editMultiAgentExpert(agent.id)),
             button("移除", () => this.removeMultiAgentExpert(agent.id))
           );
@@ -9366,8 +9418,8 @@
       this.filterMultiAgentRuntimes();
 
       clearTimeout(this.clientUpgradeRefreshTimer);
-      if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes" && runtimes.some(runtime => ["queued", "installing", "verifying"].includes(runtime.upgrade?.status))) {
-        this.clientUpgradeRefreshTimer = setTimeout(() => { if (this.activeTab === "ai-center" && this.activeAICenterSubTab === "runtimes") this.refreshMultiAgentRuntimes(); }, 10000);
+      if (this.activeTab === "runtimes" && runtimes.some(runtime => ["queued", "installing", "verifying"].includes(runtime.upgrade?.status))) {
+        this.clientUpgradeRefreshTimer = setTimeout(() => { if (this.activeTab === "runtimes") this.refreshMultiAgentRuntimes(); }, 10000);
       }
     },
 
@@ -9447,6 +9499,29 @@
       if (countEl) {
         countEl.textContent = `共 ${runtimes.length} 个执行环境 (当前显示 ${filtered.length})`;
       }
+
+      let onlineTotal = 0;
+      let offlineTotal = 0;
+      let pendingTotal = 0;
+      let availableExecutors = 0;
+      runtimes.forEach(rt => {
+        const seenMs = new Date(rt.last_seen).getTime();
+        const isOnline = typeof rt.online === "boolean" ? rt.online : (seenMs > 0 && Math.abs(Date.now() - seenMs) < 90000);
+        if (isOnline) onlineTotal++;
+        else offlineTotal++;
+        if (!rt.approved) pendingTotal++;
+        (rt.agents || []).forEach(ag => {
+          if (ag && ag.available) availableExecutors++;
+        });
+      });
+      if (el("ma-runtime-kpi-total")) el("ma-runtime-kpi-total").textContent = String(runtimes.length);
+      if (el("ma-runtime-kpi-online")) el("ma-runtime-kpi-online").textContent = `${onlineTotal} / ${offlineTotal}`;
+      if (el("ma-runtime-kpi-pending")) {
+        const pendingEl = el("ma-runtime-kpi-pending");
+        pendingEl.textContent = String(pendingTotal);
+        if (pendingEl.style) pendingEl.style.color = pendingTotal > 0 ? "#f59e0b" : "";
+      }
+      if (el("ma-runtime-kpi-executors")) el("ma-runtime-kpi-executors").textContent = String(availableExecutors);
 
       const container = el("ma-runtimes");
       if (!container) return;

@@ -874,12 +874,13 @@ const app = {
       { id: "act-mcp-connect", group: "AI 协同", icon: "🔌", title: "外部 MCP 接入中心", keywords: "mcp claude codex cursor token stdio", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("mcp"); } },
 
       // AI 基础资产
+      { id: "nav-skills", group: "AI 基础资产", icon: "🧩", title: "共享技能库", keywords: "skill skills 技能 共享 模板", action: () => this.switchTab("skills") },
+      { id: "nav-ai-center-runtimes", group: "AI 基础资产", icon: "🖥️", title: "执行器与环境", keywords: "runtime executor command codex claude opencode 执行器 客户端", action: () => this.switchTab("runtimes") },
       { id: "act-ai-config", group: "AI 基础资产", icon: "🤖", title: "配置 AI 推理模型", keywords: "llm model ollama deepseek openai 模型", action: () => { if (typeof this.openAIConfigModal === "function") this.openAIConfigModal(); } },
       { id: "act-tei-modal", group: "AI 基础资产", icon: "🧬", title: "TEI Embedding 向量模型部署", keywords: "embedding tei huggingface cpu 向量", action: () => { if (typeof this.openEmbeddingTEIModal === "function") this.openEmbeddingTEIModal(); } },
       { id: "act-logkb-modal", group: "AI 基础资产", icon: "📚", title: "LogKB 向量知识库管理", keywords: "logkb knowledge 知识库 检索 召回", action: () => { if (typeof this.openLogKBModal === "function") this.openLogKBModal(); } },
       { id: "nav-ai-center-knowledge", group: "AI 基础资产", icon: "🧠", title: "AI 模型与术语词典配置", keywords: "ai center glossary 词典 知识", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("ai-knowledge"); } },
-      { id: "nav-ai-center-agents", group: "AI 基础资产", icon: "⚙️", title: "Agent 与协作策略 (A2A)", keywords: "agent a2a skill 协作 权限", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("multi-agent-admin"); } },
-      { id: "nav-ai-center-runtimes", group: "AI 基础资产", icon: "🖥️", title: "执行环境与客户端节点", keywords: "runtime executor command codex claude 执行器", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("runtimes"); } },
+      { id: "nav-ai-center-agents", group: "AI 基础资产", icon: "⚙️", title: "Agent 与协作策略 (A2A)", keywords: "agent a2a 协作 权限 分工", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("multi-agent-admin"); } },
 
       // 规则引擎（按流水线顺序）
       { id: "rule-extract", group: "规则引擎", icon: "📦", title: "定制解压脚本 (阶段①)", keywords: "extract 解压 脚本", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("extract-scripts"); } },
@@ -1666,7 +1667,7 @@ const app = {
     this.initConfigurationPermissions?.();
 
     // 4. 路由隔离与默认着陆页：
-    const allowedUserTabs = ["dashboard", "archives", "search", "diff", "ai-center", "squad-tasks"];
+    const allowedUserTabs = ["dashboard", "archives", "search", "diff", "skills", "runtimes", "ai-center", "squad-tasks"];
     allowedUserTabs.push("rules"); // All users can view their diagnosis tasks; sub-tabs enforce configuration permissions.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(this.activeTab)) {
@@ -1712,7 +1713,7 @@ const app = {
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
     const hasRulePerm = this.hasPermission("rule:view");
     const hasAuditPerm = isAdmin;
-    const allowedUserTabs = ["dashboard", "archives", "diff", "squad-tasks", "ai-center"];
+    const allowedUserTabs = ["dashboard", "archives", "diff", "squad-tasks", "skills", "runtimes", "ai-center"];
     allowedUserTabs.push("rules"); // Task access does not grant access to rule or Agent configuration.
     if (hasAuditPerm) allowedUserTabs.push("audit");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
@@ -1735,6 +1736,8 @@ const app = {
       users: ["用户与存储空间", "多租户权限控制与用户独立存储空间沙箱配额管理"],
       archives: ["日志归档与文件", "常用格式压缩包上传、解包文件树目录与日志在线查看"],
       rules: ["规则与引擎中心", "统一配置分布式系统故障特征库、消噪白名单、预处理流水线及各类辅助分析脚本与工具库"],
+      skills: ["共享技能库", "集中管理可复用的诊断与分析技能，由绑定远程执行器的专家创建、审核并共享给兼容智能体"],
+      runtimes: ["执行器与环境", "统一管理宿主机 agent-cli 客户端、注册执行器（Codex/Claude/OpenCode/Command/API）、升级分发与分组标签"],
       "ai-center": ["AI 配置中心", "集中管理大语言模型推理配置、领域专有知识术语库、Agent 专家与组件分工策略"],
       "squad-tasks": ["AI 任务", "一站式 AI 任务中心：独立专家直达执行、多专家小队协同与结果交付"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
@@ -1771,6 +1774,18 @@ const app = {
       if (typeof this.loadVersionRules === "function") this.loadVersionRules();
       this.loadTools();
       return this.switchRulesSubTab(this.activeRulesSubTab || 'service-categories');
+    } else if (tabName === "skills") {
+      if (typeof this.loadSkillsTab === "function") {
+        return this.loadSkillsTab();
+      }
+      if (typeof this.renderMultiAgentSkills === "function") this.renderMultiAgentSkills();
+      if (typeof this.refreshSkillTelemetry === "function") this.refreshSkillTelemetry();
+      return;
+    } else if (tabName === "runtimes") {
+      if (typeof this.refreshMultiAgentRuntimes === "function") {
+        return this.refreshMultiAgentRuntimes();
+      }
+      return;
     } else if (tabName === "squad-tasks") {
       if (typeof this.loadSquadTasksTab === "function") {
         this.loadSquadTasksTab();

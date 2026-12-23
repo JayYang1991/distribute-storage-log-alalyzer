@@ -65,24 +65,17 @@ func (s *Server) publishDesignedSkill(editingID string, user *model.User, creato
 	}
 
 	now := time.Now().UTC()
-	if creatorAgent != nil {
-		src := &model.SkillSource{
-			Kind:      "agent",
-			AgentID:   creatorAgent.ID,
-			AgentName: creatorAgent.Name,
-			SyncedAt:  now,
-		}
-		if target != nil {
-			src.RuntimeID = target.runtimeID
-			src.ExecutorID = target.executorID
-		}
-		sk.Source = src
-	} else {
-		sk.Source = &model.SkillSource{
-			Kind:     "manual",
-			SyncedAt: now,
-		}
+	src := &model.SkillSource{
+		Kind:      "agent",
+		AgentID:   creatorAgent.ID,
+		AgentName: creatorAgent.Name,
+		SyncedAt:  now,
 	}
+	if target != nil {
+		src.RuntimeID = target.runtimeID
+		src.ExecutorID = target.executorID
+	}
+	sk.Source = src
 
 	if err := model.ValidateSingleDiagnosisSkill(sk); err != nil {
 		result.Published = false
@@ -175,15 +168,11 @@ func (s *Server) publishDesignedSkill(editingID string, user *model.User, creato
 	sk.Source.SHA256 = model.ComputeSkillSHA256(sk)
 	note := strings.TrimSpace(opts.ChangeNote)
 	if note == "" {
-		if creatorAgent != nil {
-			label := strings.TrimSpace(creatorAgent.Name)
-			if label == "" {
-				label = creatorAgent.ID
-			}
-			note = fmt.Sprintf("由专家「%s」创建并自动发布", label)
-		} else {
-			note = "AI 设计审核通过并自动发布"
+		label := strings.TrimSpace(creatorAgent.Name)
+		if label == "" {
+			label = creatorAgent.ID
 		}
+		note = fmt.Sprintf("由专家「%s」创建并自动发布", label)
 	}
 
 	saved, err := s.store.UpsertDiagnosisSkill(sk, user.Username, note)
@@ -316,28 +305,35 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 
 	var creatorAgent *model.DiagnosisAgent
 	var target *expertDesignTarget
-	if cid := strings.TrimSpace(body.CreatorAgentID); cid != "" {
-		ag, ok := agentByID[cid]
-		if !ok {
-			http.Error(w, fmt.Sprintf("指定的创建专家 %q 不存在", cid), http.StatusBadRequest)
-			return
-		}
-		if !diagnosis.CanUserUseAgent(user, ag) {
-			http.Error(w, "无权使用指定的创建专家", http.StatusForbidden)
-			return
-		}
-		agCopy := ag
-		creatorAgent = &agCopy
-		target, err = s.resolveExpertDesignTarget(*creatorAgent)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
+	cid := strings.TrimSpace(body.CreatorAgentID)
+	if cid == "" {
+		http.Error(w, "已移除内置 Manager 创建 Skill 方式，请指定已绑定远程执行器的专家智能体", http.StatusBadRequest)
+		return
+	}
+	ag, ok := agentByID[cid]
+	if !ok {
+		http.Error(w, fmt.Sprintf("指定的创建专家 %q 不存在", cid), http.StatusBadRequest)
+		return
+	}
+	if !diagnosis.CanUserUseAgent(user, ag) {
+		http.Error(w, "无权使用指定的创建专家", http.StatusForbidden)
+		return
+	}
+	if !strings.EqualFold(strings.TrimSpace(ag.Executor), "remote") {
+		http.Error(w, "已移除内置 Manager 创建 Skill 方式，仅支持绑定远程执行器的专家智能体", http.StatusBadRequest)
+		return
+	}
+	agCopy := ag
+	creatorAgent = &agCopy
+	target, err = s.resolveExpertDesignTarget(*creatorAgent)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
 	}
 
-	needsDirectAI := target == nil || !target.isRemote || strings.TrimSpace(body.ReviewerModelID) != "" || strings.TrimSpace(body.ReviewerModelGroup) != ""
+	needsDirectAI := strings.TrimSpace(body.ReviewerModelID) != "" || strings.TrimSpace(body.ReviewerModelGroup) != ""
 	if needsDirectAI && s.aiSvc == nil {
-		http.Error(w, "请先配置并启用 AI 模型", 503)
+		http.Error(w, "独立审核模型需要配置并启用 AI 模型", 503)
 		return
 	}
 
@@ -362,16 +358,7 @@ func (s *Server) handleSkillDesign(w http.ResponseWriter, r *http.Request, user 
 		process.finish(result, err)
 		return
 	}
-	if target != nil {
-		result.CreatorExecutor = target.displayModel
-	} else {
-		for _, step := range process.steps {
-			if step.AssistantID == "skill-creator" && step.Status == "completed" && step.Model != "" {
-				result.CreatorExecutor = step.Model
-				break
-			}
-		}
-	}
+	result.CreatorExecutor = target.displayModel
 	if body.AutoPublish && result.Review.Approved {
 		s.publishDesignedSkill(body.EditingID, user, creatorAgent, target, &result, skillDesignPublishOptions{
 			AutoPublish:   body.AutoPublish,

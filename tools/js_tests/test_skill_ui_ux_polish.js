@@ -169,11 +169,16 @@ function createHarness() {
   app.renderMultiAgentSkills();
   assert.equal(get("ma-skill-list").children.length, 1, "compat filter remote should leave s2 only");
 
-  // 3. Tab switch auto-refreshes telemetry
+  // 3. Top-level skills tab load auto-refreshes telemetry; legacy admin tab call forwards to switchTab("skills")
   let telCalled = false;
+  let switchedTab = "";
   app.refreshSkillTelemetry = () => { telCalled = true; };
+  app.ensureMultiAgentConfig = async () => app.multiAgentConfig;
+  app.switchTab = t => { switchedTab = t; };
   app.switchMultiAgentAdminTab("skills");
-  assert.equal(telCalled, true, "switching to skills tab should refresh telemetry");
+  assert.equal(switchedTab, "skills", "legacy switchMultiAgentAdminTab('skills') should redirect to top-level skills tab");
+  await app.loadSkillsTab();
+  assert.equal(telCalled, true, "loading top-level skills tab should refresh telemetry");
 
   // 4. Editor de-dup, advanced meta auto-open, template files, stats, requires_tools
   app.editMultiAgentSkill("s1");

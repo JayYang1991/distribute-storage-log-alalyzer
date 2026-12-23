@@ -6,7 +6,10 @@
   // ================= 规则与引擎中心 分段子导航切换 =================
 
   switchRulesSubTab(tabId) {
-    if (['ai-knowledge', 'multi-agent-admin', 'runtimes'].includes(tabId)) {
+    if (['skills', 'runtimes'].includes(tabId)) {
+      return this.switchTab(tabId);
+    }
+    if (['ai-knowledge', 'multi-agent-admin'].includes(tabId)) {
       this.switchTab('ai-center');
       return this.switchAICenterSubTab(tabId);
     }
@@ -68,7 +71,10 @@
   // ================= AI 配置中心 分段子导航切换 =================
 
   switchAICenterSubTab(tabId) {
-    const validTabs = ['ai-knowledge', 'multi-agent-admin', 'runtimes'];
+    if (tabId === 'skills' || tabId === 'runtimes') {
+      return this.switchTab(tabId);
+    }
+    const validTabs = ['ai-knowledge', 'multi-agent-admin'];
     if (!validTabs.includes(tabId)) tabId = 'ai-knowledge';
     this.closeMultiAgentCenter();
     this.activeAICenterSubTab = tabId;
@@ -88,10 +94,6 @@
 
     if (tabId === 'multi-agent-admin') {
       return this.loadMultiAgentAdmin();
-    } else if (tabId === 'runtimes') {
-      if (typeof this.refreshMultiAgentRuntimes === 'function') {
-        this.refreshMultiAgentRuntimes();
-      }
     } else if (tabId === 'ai-knowledge') {
       if (typeof this.loadAIKnowledgeInline === 'function') {
         this.loadAIKnowledgeInline();

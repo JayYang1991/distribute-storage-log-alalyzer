@@ -61,6 +61,14 @@
           <span>AI 任务中心</span>
           <span class="badge badge-warning" id="nav-squad-attention-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
+        <div class="nav-item" data-tab="skills" id="nav-skills" data-role="all">
+          <span class="icon">🧩</span>
+          <span>共享技能库</span>
+        </div>
+        <div class="nav-item" data-tab="runtimes" id="nav-runtimes" data-role="all">
+          <span class="icon">🖥️</span>
+          <span>执行器与环境</span>
+        </div>
         <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
           <span class="icon">🧠</span>
           <span>AI 配置中心</span>
@@ -1029,7 +1037,147 @@
 
       </section>
 
-        <!-- 6. AI 配置中心 Tab (原 AI 与 Agent 中心) -->
+        <!-- 共享技能库 (一级菜单独立工作台) -->
+        <section class="tab-pane ma-workbench" id="pane-skills" style="display: none;">
+              <section id="ma-panel-skills" aria-label="共享技能库">
+                <div id="ma-skill-kpi-ribbon" class="ma-skill-kpi-ribbon">
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">🧩</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">共享技能总数</div>
+                      <div id="ma-skill-kpi-total" class="ma-skill-kpi-value">0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">🚦</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">发布 / 草稿 / 废弃</div>
+                      <div id="ma-skill-kpi-status" class="ma-skill-kpi-value">0 / 0 / 0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">📊</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">累计下发 / 激活</div>
+                      <div id="ma-skill-kpi-telemetry" class="ma-skill-kpi-value">0 / 0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">🔗</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">已绑定覆盖</div>
+                      <div id="ma-skill-kpi-coverage" class="ma-skill-kpi-value">0 项</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="card">
+                  <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
+                    <h4 class="card-title">🧩 共享技能库 <span class="badge" id="ma-skill-count">0</span></h4>
+                    <div class="ma-skill-toolbar">
+                      <input id="ma-skill-search" class="form-control form-control-sm" type="search" placeholder="搜索 ID / 名称 / 标签 / 组件…" oninput="app.renderMultiAgentSkills()" style="width: 210px;">
+                      <select id="ma-skill-status-filter" class="form-control form-control-sm" onchange="app.renderMultiAgentSkills()" style="width: 112px;">
+                        <option value="all">全部状态</option>
+                        <option value="published">已发布</option>
+                        <option value="draft">草稿</option>
+                        <option value="deprecated">已废弃</option>
+                      </select>
+                      <select id="ma-skill-compat-filter" class="form-control form-control-sm" onchange="app.renderMultiAgentSkills()" style="width: 126px;">
+                        <option value="any">全部兼容范围</option>
+                        <option value="all">通用 (all)</option>
+                        <option value="builtin">仅 builtin</option>
+                        <option value="remote">仅 remote</option>
+                      </select>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openSkillImportModal()">📦 导入 Zip / URL</button>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openRuntimeSkillImportModal()">🔄 从 Runtime 扫描导入</button>
+                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button>
+                    </div>
+                  </div>
+                  <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent、小队或组件。独立存储并支持版本回滚、渐进式按需加载、静态安全体检与诊断沉淀。</p><div id="ma-skill-list" class="ma-skill-grid"></div></div>
+                </div>
+              </section>
+        </section>
+
+        <!-- 执行器与环境 (一级菜单独立工作台) -->
+        <section class="tab-pane ma-workbench" id="pane-runtimes" style="display: none;">
+        <!-- 远程执行环境与执行器管理 (一级菜单独立工作台) -->
+        <div id="rules-view-runtimes" style="display: block;">
+              <section id="ma-panel-runtimes" aria-label="远程执行环境与客户端">
+                <div id="ma-runtime-kpi-ribbon" class="ma-skill-kpi-ribbon">
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">🖥️</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">已注册环境</div>
+                      <div id="ma-runtime-kpi-total" class="ma-skill-kpi-value">0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">🟢</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">在线 / 离线</div>
+                      <div id="ma-runtime-kpi-online" class="ma-skill-kpi-value">0 / 0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">⏳</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">待审批节点</div>
+                      <div id="ma-runtime-kpi-pending" class="ma-skill-kpi-value">0</div>
+                    </div>
+                  </div>
+                  <div class="card card-body ma-skill-kpi-card">
+                    <span class="ma-skill-kpi-icon">⚡</span>
+                    <div>
+                      <div class="ma-skill-kpi-label">可用执行器</div>
+                      <div id="ma-runtime-kpi-executors" class="ma-skill-kpi-value">0</div>
+                    </div>
+                  </div>
+                </div>
+                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
+                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
+                  <div class="ma-toolbar" id="ma-upgrade-toolbar" aria-label="客户端升级操作">
+                    <button data-config-permission="admin" type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
+                    <button data-config-permission="admin" type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
+                    <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>
+                  </div>
+                  <!-- 环境多维分类与筛选工具栏 (便于管理员快速按分组/标签分别管理) -->
+                  <div class="ma-toolbar" id="ma-runtime-filter-toolbar" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; background: rgba(255, 255, 255, 0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <label for="ma-runtime-filter-group" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">📁 分组:</label>
+                      <select id="ma-runtime-filter-group" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
+                        <option value="">全部所属分组</option>
+                        <option value="__none__">未分配分组</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px;">
+                      <label for="ma-runtime-filter-tag" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">🏷️ 标签:</label>
+                      <select id="ma-runtime-filter-tag" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
+                        <option value="">全部标签</option>
+                      </select>
+                    </div>
+                    <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px;">
+                      <input type="text" id="ma-runtime-filter-search" class="form-control" style="font-size: 12px; padding: 4px 10px;" placeholder="🔍 搜索环境名称、ID、分组或标签..." oninput="app.filterMultiAgentRuntimes()">
+                      <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetRuntimeFilters()" title="重置筛选条件">重置</button>
+                    </div>
+                    <div style="font-size: 12px; color: var(--text-dim); margin-left: auto;" id="ma-runtime-filter-count">共 0 个执行环境</div>
+                  </div>
+                  <p id="ma-runtime-message" role="status"></p>
+                  <div class="table-responsive"><table><thead><tr><th>选择</th><th>环境名称 / ID</th><th>分组与标签</th><th>批准与连接状态</th><th>客户端版本 / 升级状态</th><th>已注册执行器</th><th>磁盘与任务空间</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
+                  <details class="ai-runtime-settings" id="agent-cli-template-settings">
+                    <summary>客户端下载配置（高级设置）</summary>
+                    <div class="card-body">
+                      <p class="ma-hint">管理员可编辑下载窗口展示的共享 config.json 模板，保存后对后续下载生效。manager_url 根据下载页面地址自动生成，无需填写。已有客户端配置不会随模板修改而更新。</p>
+                      <label for="agent-cli-config-editor">配置内容（JSON）</label>
+                      <textarea id="agent-cli-config-editor" class="form-control" rows="16" spellcheck="false" readonly style="font-family:monospace;" oninput="this.dataset.dirty='true'"></textarea>
+                      <button data-config-permission="runtime:manage" id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
+                      <p id="agent-cli-config-message" role="status"></p>
+                    </div>
+                  </details>
+                </div></div>
+              </section>
+        </div>
+        </section>
+
+        <!-- 6. AI 配置中心 Tab -->
         <section class="tab-pane" id="pane-ai-center" style="display: none;">
           <!-- AI 配置中心 顶部分段子导航 -->
           <div class="ai-center-subtab-bar" role="tablist" aria-label="AI 配置中心分类" style="display: flex; gap: 8px; margin-bottom: 16px; border-bottom: 1px solid var(--border-color); padding-bottom: 10px; flex-wrap: wrap; align-items: center;">
@@ -1038,9 +1186,6 @@
             </button>
             <button type="button" id="ai-subtab-btn-multi-agent-admin" role="tab" aria-selected="false" aria-controls="rules-view-multi-agent-admin" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('multi-agent-admin')">
               ⚙️ Agent 与协作
-            </button>
-            <button type="button" id="ai-subtab-btn-runtimes" role="tab" aria-selected="false" aria-controls="rules-view-runtimes" class="btn btn-sm btn-secondary ai-center-subtab-btn" onclick="app.switchAICenterSubTab('runtimes')">
-              🖥️ 执行环境
             </button>
           </div>
 
@@ -1139,73 +1284,16 @@
                   <button data-config-permission="diagnosis:manage" type="button" class="btn btn-primary btn-xs" id="btn-banner-sync-config" onclick="app.publishMultiAgentConfig()">立即同步生效</button>
                 </div>
               </div>
-              <p class="ma-hint">先创建 Agent，再为其添加技能、组建小队或分配日志组件。远程执行所需的客户端在“执行环境”中管理。</p>
+              <p class="ma-hint">先创建 Agent，再在左侧“共享技能库”分配复用技能、组建小队或配置日志组件分工。远程执行所需的客户端与执行器请在左侧“执行器与环境”中管理。</p>
               <fieldset id="ma-config-fields" class="ma-config-fields">
               <div class="ma-toolbar ai-admin-navigation" role="tablist" aria-label="Agent 与协作分类">
                 <button class="btn btn-primary btn-sm ma-admin-tab" id="ma-tab-agents" role="tab" aria-selected="true" aria-controls="ma-panel-agents" onclick="app.switchMultiAgentAdminTab('agents')">Agent 专家 <span id="ma-agent-count">0</span></button>
-                <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-skills" role="tab" aria-selected="false" aria-controls="ma-panel-skills" onclick="app.switchMultiAgentAdminTab('skills')">共享技能库 <span id="ma-skill-count">0</span></button>
                 <button class="btn btn-secondary btn-sm ma-admin-tab" id="ma-tab-bindings" role="tab" aria-selected="false" aria-controls="ma-panel-bindings" onclick="app.switchMultiAgentAdminTab('bindings')">组件分工与汇总</button>
               </div>
               <section id="ma-panel-agents" role="tabpanel" aria-labelledby="ma-tab-agents">
                 <div class="card">
                   <div class="card-header"><h4 class="card-title">已配置的 Agent 专家</h4><button class="btn btn-primary btn-sm" id="ma-add-agent" onclick="app.editMultiAgentExpert('')">＋ 新增 Agent</button></div>
                   <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，分别创建组件专家和 SRE 汇总专家。</p></div>
-                </div>
-              </section>
-              <section id="ma-panel-skills" role="tabpanel" aria-labelledby="ma-tab-skills" hidden>
-                <div id="ma-skill-kpi-ribbon" class="ma-skill-kpi-ribbon">
-                  <div class="card card-body ma-skill-kpi-card">
-                    <span class="ma-skill-kpi-icon">🧩</span>
-                    <div>
-                      <div class="ma-skill-kpi-label">共享技能总数</div>
-                      <div id="ma-skill-kpi-total" class="ma-skill-kpi-value">0</div>
-                    </div>
-                  </div>
-                  <div class="card card-body ma-skill-kpi-card">
-                    <span class="ma-skill-kpi-icon">🚦</span>
-                    <div>
-                      <div class="ma-skill-kpi-label">发布 / 草稿 / 废弃</div>
-                      <div id="ma-skill-kpi-status" class="ma-skill-kpi-value">0 / 0 / 0</div>
-                    </div>
-                  </div>
-                  <div class="card card-body ma-skill-kpi-card">
-                    <span class="ma-skill-kpi-icon">📊</span>
-                    <div>
-                      <div class="ma-skill-kpi-label">累计下发 / 激活</div>
-                      <div id="ma-skill-kpi-telemetry" class="ma-skill-kpi-value">0 / 0</div>
-                    </div>
-                  </div>
-                  <div class="card card-body ma-skill-kpi-card">
-                    <span class="ma-skill-kpi-icon">🔗</span>
-                    <div>
-                      <div class="ma-skill-kpi-label">已绑定覆盖</div>
-                      <div id="ma-skill-kpi-coverage" class="ma-skill-kpi-value">0 项</div>
-                    </div>
-                  </div>
-                </div>
-                <div class="card">
-                  <div class="card-header" style="flex-wrap: wrap; gap: 8px;">
-                    <h4 class="card-title">共享技能库</h4>
-                    <div class="ma-skill-toolbar">
-                      <input id="ma-skill-search" class="form-control form-control-sm" type="search" placeholder="搜索 ID / 名称 / 标签 / 组件…" oninput="app.renderMultiAgentSkills()" style="width: 210px;">
-                      <select id="ma-skill-status-filter" class="form-control form-control-sm" onchange="app.renderMultiAgentSkills()" style="width: 112px;">
-                        <option value="all">全部状态</option>
-                        <option value="published">已发布</option>
-                        <option value="draft">草稿</option>
-                        <option value="deprecated">已废弃</option>
-                      </select>
-                      <select id="ma-skill-compat-filter" class="form-control form-control-sm" onchange="app.renderMultiAgentSkills()" style="width: 126px;">
-                        <option value="any">全部兼容范围</option>
-                        <option value="all">通用 (all)</option>
-                        <option value="builtin">仅 builtin</option>
-                        <option value="remote">仅 remote</option>
-                      </select>
-                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openSkillImportModal()">📦 导入 Zip / URL</button>
-                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-secondary btn-sm" onclick="app.openRuntimeSkillImportModal()">🔄 从 Runtime 扫描导入</button>
-                      <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.editMultiAgentSkill('')">＋ 创建 Skill</button>
-                    </div>
-                  </div>
-                  <div class="card-body"><p class="ma-hint">创建可复用的技能，分享给多个 Agent、小队或组件。独立存储并支持版本回滚、渐进式按需加载、静态安全体检与诊断沉淀。</p><div id="ma-skill-list" class="ma-skill-grid"></div></div>
                 </div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
@@ -1567,52 +1655,6 @@
           </div>
         </div>
 
-        <!-- 子视图 3: 远程执行环境与客户端管理 -->
-        <div class="ai-center-subview ma-workbench" id="rules-view-runtimes" role="tabpanel" aria-labelledby="ai-subtab-btn-runtimes" style="display: none;">
-              <section id="ma-panel-runtimes" aria-label="远程执行环境与客户端">
-                <div class="card"><div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px;"><h4 class="card-title" style="margin: 0;">🖥️ 远程执行环境与客户端</h4><div style="display: flex; gap: 8px; align-items: center;"><button class="btn btn-primary btn-sm" onclick="app.openAgentCliDownloadModal()">📥 下载 Agent 客户端</button><button class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentRuntimes()">🔄 刷新环境</button></div></div><div class="card-body">
-                  <p class="ma-hint">一个 agent-cli 客户端对应一个执行环境，客户端上报 Codex、Claude Code、OpenCode 或 API 执行器。客户端直接连接 Manager 即可自动发起注册，管理员点击【批准】后系统自动签发 Token，并由客户端自动保存至配置文件。</p>
-                  <div class="ma-toolbar" id="ma-upgrade-toolbar" aria-label="客户端升级操作">
-                    <button data-config-permission="admin" type="button" class="btn btn-primary btn-sm" id="ma-upgrade-all" onclick="app.distributeClientUpgrade(true)">一键分发升级</button>
-                    <button data-config-permission="admin" type="button" class="btn btn-secondary btn-sm" id="ma-upgrade-selected" onclick="app.distributeClientUpgrade(false)">升级选中客户端</button>
-                    <span class="ma-hint">仅升级版本不一致且支持自动升级的客户端；离线客户端重连后执行，运行中任务结束后再切换。</span>
-                  </div>
-                  <!-- 环境多维分类与筛选工具栏 (便于管理员快速按分组/标签分别管理) -->
-                  <div class="ma-toolbar" id="ma-runtime-filter-toolbar" style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; background: rgba(255, 255, 255, 0.02); padding: 8px 12px; border-radius: 6px; border: 1px solid var(--border-color);">
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                      <label for="ma-runtime-filter-group" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">📁 分组:</label>
-                      <select id="ma-runtime-filter-group" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
-                        <option value="">全部所属分组</option>
-                        <option value="__none__">未分配分组</option>
-                      </select>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 6px;">
-                      <label for="ma-runtime-filter-tag" style="font-size: 12px; color: var(--text-dim); margin: 0; white-space: nowrap;">🏷️ 标签:</label>
-                      <select id="ma-runtime-filter-tag" class="form-control" style="font-size: 12px; padding: 4px 8px; width: auto; min-width: 130px;" onchange="app.filterMultiAgentRuntimes()">
-                        <option value="">全部标签</option>
-                      </select>
-                    </div>
-                    <div style="display: flex; align-items: center; gap: 6px; flex: 1; min-width: 220px;">
-                      <input type="text" id="ma-runtime-filter-search" class="form-control" style="font-size: 12px; padding: 4px 10px;" placeholder="🔍 搜索环境名称、ID、分组或标签..." oninput="app.filterMultiAgentRuntimes()">
-                      <button type="button" class="btn btn-secondary btn-xs" onclick="app.resetRuntimeFilters()" title="重置筛选条件">重置</button>
-                    </div>
-                    <div style="font-size: 12px; color: var(--text-dim); margin-left: auto;" id="ma-runtime-filter-count">共 0 个执行环境</div>
-                  </div>
-                  <p id="ma-runtime-message" role="status"></p>
-                  <div class="table-responsive"><table><thead><tr><th>选择</th><th>环境名称 / ID</th><th>分组与标签</th><th>批准与连接状态</th><th>客户端版本 / 升级状态</th><th>已注册执行器</th><th>磁盘与任务空间</th><th>操作</th></tr></thead><tbody id="ma-runtimes"></tbody></table></div>
-                  <details class="ai-runtime-settings" id="agent-cli-template-settings">
-                    <summary>客户端下载配置（高级设置）</summary>
-                    <div class="card-body">
-                      <p class="ma-hint">管理员可编辑下载窗口展示的共享 config.json 模板，保存后对后续下载生效。manager_url 根据下载页面地址自动生成，无需填写。已有客户端配置不会随模板修改而更新。</p>
-                      <label for="agent-cli-config-editor">配置内容（JSON）</label>
-                      <textarea id="agent-cli-config-editor" class="form-control" rows="16" spellcheck="false" readonly style="font-family:monospace;" oninput="this.dataset.dirty='true'"></textarea>
-                      <button data-config-permission="runtime:manage" id="agent-cli-config-save" class="btn btn-primary btn-sm" hidden onclick="app.saveAgentCliConfigSettings()">保存客户端下载配置</button>
-                      <p id="agent-cli-config-message" role="status"></p>
-                    </div>
-                  </details>
-                </div></div>
-              </section>
-        </div>
         </section>
 
         <!-- 7. 实时告警中心 Tab -->
@@ -4977,7 +5019,7 @@
                 🎉 步骤 5：在 Manager 界面确认连接
               </div>
               <div style="font-size: 12px; color: var(--text-primary);">
-                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“AI 配置中心” -&gt; “执行环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
+                客户端启动后会自动向 Manager 发起心跳注册。您可以在本系统的 <strong>“执行器与环境”</strong> 列表中看到该客户端，状态变为绿色 <span class="badge" style="background: #10b981; color: #fff;">已连接</span>，且会自动汇总其上报的全部本地 Agent 执行器。
               </div>
             </div>
 
@@ -8565,13 +8607,13 @@
       </div>
       <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
         <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3);">
-          <div class="card-header"><h4 class="card-title">AI 生成 Skill</h4><span class="badge">系统预置助手</span></div>
+          <div class="card-header"><h4 class="card-title">由远程专家创建 Skill</h4><span class="badge">远程执行器驱动</span></div>
           <div class="card-body">
-            <p class="ma-hint">可指定某位已绑定执行器的专家代为编写 Skill，审核通过并完成静态安全体检后自动放入共享技能库，供其他兼容智能体直接复用。最多 5 轮、10 分钟。</p>
+            <p class="ma-hint">指定一位已绑定远程执行器的专家智能体代为编写与审核 Skill；审核通过并完成静态安全体检后可自动发布至共享技能库。已移除内置 Manager 创建方式。最多 5 轮、10 分钟。</p>
             <div class="ma-skill-meta-grid" style="margin-bottom: 6px;">
-              <label class="ma-field">指定创建专家（绑定执行器）
+              <label class="ma-field">指定创建专家（仅远程执行器）
                 <select id="ma-skill-design-creator-agent" class="form-control" onchange="app.onSkillDesignCreatorChange()">
-                  <option value="">系统预置助手（Manager 默认模型）</option>
+                  <option value="">暂无绑定远程执行器的专家</option>
                 </select>
               </label>
               <label class="ma-field">发布后共享范围
@@ -8585,6 +8627,10 @@
               </label>
             </div>
             <p id="ma-skill-design-creator-hint" class="ma-hint" style="margin: 2px 0 8px;"></p>
+            <div id="ma-skill-design-no-remote-actions" hidden style="display: none; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; align-items: center;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.closeMultiAgentSkillEditor(); app.switchTab('runtimes');">🖥️ 前往执行器与环境</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.closeMultiAgentSkillEditor(); app.navigateMultiAgentTab('multi-agent-admin');">⚙️ 配置远程 Agent 专家</button>
+            </div>
             <label class="ma-field ma-skill-checkbox-inline" style="margin: 4px 0 8px;">
               <input type="checkbox" id="ma-skill-design-auto-publish" onchange="app.updateSkillDesignPublishUI(true)">
               <span>审核通过后自动发布到共享技能库（其他智能体可直接共享使用）</span>
@@ -8619,7 +8665,7 @@
               </label>
             </details>
             <div class="ma-design-toolbar">
-              <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">AI 生成 Skill</button>
+              <button type="button" class="btn btn-secondary btn-sm" id="ma-skill-design-generate" onclick="app.generateMultiAgentSkillDraft()">由专家生成 Skill</button>
               <button type="button" class="btn btn-danger btn-sm" id="ma-skill-design-stop" onclick="app.stopMultiAgentSkillDesign()" hidden>停止生成</button>
             </div>
             <p id="ma-skill-design-status" role="status" aria-live="polite"></p>
@@ -9065,7 +9111,7 @@
               <div id="ma-agent-runtimes-checkboxes" class="ma-checkbox-grid"></div>
               <!-- 隐藏的原生多选框，供既有测试与接口无缝兼容 -->
               <select id="ma-agent-runtimes" multiple size="3" style="display: none;" aria-describedby="ma-runtime-help"></select>
-              <span class="ma-hint" id="ma-runtime-help">勾选允许调度的宿主机/沙箱执行环境；先在“执行环境”注册并批准客户端。</span>
+              <span class="ma-hint" id="ma-runtime-help">勾选允许调度的宿主机/沙箱执行环境；先在左侧“执行器与环境”注册并批准客户端。</span>
             </label>
           </div>
 

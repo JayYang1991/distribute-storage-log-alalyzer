@@ -171,6 +171,12 @@ async function run() {
 
   // 2. Verify Stop button aborts in-flight generation
   {
+    app.multiAgentConfig = {
+      agents: [{ id: "osd", name: "OSD专家", executor: "remote", runtime_ids: ["rt-1"], executor_id: "opencode" }],
+      skills: [],
+    };
+    app.multiAgentRuntimes = [{ id: "rt-1", name: "Node 1", approved: true, model_proxy: true, online: true }];
+    getEl("ma-skill-design-creator-agent").value = "osd";
     getEl("ma-skill-design-description").value = "测试停止";
     let aborted = false;
     app.multiAgentRequest = (_path, _method, _body, opts) => new Promise((_resolve, reject) => {
@@ -193,9 +199,10 @@ async function run() {
   // 3. Verify Rubric pills, Token badge, Diff tab, Force Apply (while standard Apply stays disabled), Conflict resolution, and Refine
   {
     app.multiAgentConfig = {
-      agents: [{ id: "osd", name: "OSD专家" }],
+      agents: [{ id: "osd", name: "OSD专家", executor: "remote", runtime_ids: ["rt-1"], executor_id: "opencode" }],
       skills: [{ id: "disk-check", name: "磁盘检查", description: "旧描述", content: "第一行\n旧第二行", files: {} }],
     };
+    getEl("ma-skill-design-creator-agent").value = "osd";
     getEl("ma-skill-id").value = "disk-check";
     getEl("ma-skill-name").value = "磁盘检查";
     getEl("ma-skill-description").value = "旧描述";
@@ -276,7 +283,7 @@ async function run() {
     };
     app.archives = [{ id: "arc-1", filename: "ceph-cluster.tar.gz" }];
     app.multiAgentConfig = {
-      agents: [{ id: "osd", name: "OSD专家", skill_ids: [] }],
+      agents: [{ id: "osd", name: "OSD专家", executor: "remote", runtime_ids: ["rt-1"], executor_id: "opencode", skill_ids: [] }],
       skills: [{ id: "existing-skill", name: "已有技能", description: "desc", content: "c" }],
     };
 

@@ -104,28 +104,30 @@ async function run() {
   await navigation.app.openMultiAgentAdmin();
   navigation.app.loadSquadTasks = () => {};
   navigation.app.populateSquadTaskArchives = () => {};
-  for (const selected of ["skills", "bindings"]) {
+  for (const selected of ["bindings"]) {
     navigation.app.switchMultiAgentAdminTab(selected);
     navigation.app.switchAICenterSubTab("ai-knowledge");
     await navigation.app.switchAICenterSubTab("multi-agent-admin");
     assert.equal(navigation.app.activeMultiAgentAdminTab, selected);
-    for (const name of ["agents", "skills", "bindings"]) {
+    for (const name of ["agents", "bindings"]) {
       assert.equal(navigation.get("ma-panel-" + name).hidden, name !== selected);
       assert.equal(navigation.get("ma-tab-" + name).attributes["aria-selected"], String(name === selected));
     }
     assert.equal(navigation.get("ai-subtab-btn-multi-agent-admin").attributes["aria-selected"], "true");
     assert.equal(navigation.get("ai-subtab-btn-ai-knowledge").attributes["aria-selected"], "false");
   }
-  let switchedToSquadTasks = false;
-  navigation.app.switchTab = tab => { if (tab === "squad-tasks") switchedToSquadTasks = true; };
+  const forwardedTabs = [];
+  navigation.app.switchTab = tab => { forwardedTabs.push(tab); };
   navigation.app.switchMultiAgentAdminTab("squads");
-  assert.equal(switchedToSquadTasks, true, "switching to squads must forward to squad-tasks main tab");
+  navigation.app.switchMultiAgentAdminTab("skills");
+  navigation.app.switchMultiAgentAdminTab("runtimes");
+  assert.deepEqual(forwardedTabs, ["squad-tasks", "skills", "runtimes"], "squads/skills/runtimes must forward to top-level tabs");
   navigation.app.switchMultiAgentAdminTab("unknown");
   assert.equal(navigation.get("ma-panel-agents").hidden, false, "invalid category must not leave an empty page");
   assert(navigation.html.indexOf('id="ma-runtimes"') < navigation.html.indexOf('id="agent-cli-template-settings"'), "environment list takes precedence over advanced JSON settings");
   assert.match(navigation.html, /<details[^>]*id="agent-cli-template-settings"[^>]*>\s*<summary>/);
   assert(!navigation.html.match(/<details[^>]*id="agent-cli-template-settings"[^>]*\bopen\b/), "advanced settings are initially collapsed");
-  const agentSection = navigation.html.split('id="rules-view-multi-agent-admin"')[1].split('id="rules-view-runtimes"')[0];
+  const agentSection = navigation.html.split('id="rules-view-multi-agent-admin"')[1].split('<!-- 7. 实时告警中心 Tab -->')[0];
   assert(!agentSection.includes('openAgentCliDownloadModal'), "client deployment belongs to execution environments");
   assert(!navigation.html.includes('id="btn-know-tab-glossary"'), "a single glossary must not masquerade as a nested navigation tab");
   const upgrades = browser();
@@ -403,6 +405,9 @@ async function run() {
   assert.equal(designCalls, 4);
   const skillDesign = browser(); await skillDesign.app.openMultiAgentAdmin();
   await skillDesign.add("skill-owner");
+  skillDesign.app.multiAgentConfig.agents[0].executor = "remote";
+  skillDesign.app.multiAgentConfig.agents[0].runtime_ids = ["runtime-a"];
+  skillDesign.app.multiAgentConfig.agents[0].executor_id = "opencode";
   skillDesign.app.editMultiAgentSkill("");
   const skillGet = skillDesign.get;
   skillGet("ma-skill-agents").children[0].selected = true;

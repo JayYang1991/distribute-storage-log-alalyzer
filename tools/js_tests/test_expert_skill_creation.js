@@ -7,16 +7,20 @@ const root = path.resolve(__dirname, "../..");
 const html = fs.readFileSync(path.join(root, "internal/web/static/index.html"), "utf8");
 const multiAgentSrc = fs.readFileSync(path.join(root, "internal/web/static/js/modules/multi_agent.js"), "utf8");
 
-// 1. Verify required DOM IDs exist in index.html.
+// 1. Verify required DOM IDs exist in index.html and built-in Manager option is removed.
 for (const id of [
   "ma-skill-design-creator-agent",
   "ma-skill-design-share-mode",
   "ma-skill-design-creator-hint",
+  "ma-skill-design-no-remote-actions",
   "ma-skill-design-auto-publish",
   "ma-skill-global-shared",
 ]) {
   assert.ok(html.includes(`id="${id}"`), `index.html missing #${id}`);
 }
+assert.ok(!html.includes("系统预置助手（Manager 默认模型）"), "built-in Manager skill creation option must be removed");
+const skillModalSection = html.split('id="modal-skill-editor"')[1].split('id="modal-skill-import"')[0];
+assert.ok(!skillModalSection.includes("系统预置助手"), "skill modal must not claim 系统预置助手");
 
 function createHarness() {
   const elements = new Map();
@@ -153,24 +157,29 @@ function createHarness() {
 (async function run() {
   const { app, get, notifications } = createHarness();
 
-  // 2. Expert list renders quick "创建 Skill" button for admins.
+  // 2. Expert list renders quick "创建 Skill" button ONLY for remote experts.
   app.renderMultiAgentExpertList();
-  const agentRowText = JSON.stringify(get("ma-agent-list").children[0]);
-  assert.ok(agentRowText.includes("创建 Skill"), "admin expert row should include 创建 Skill action");
+  const osdRowText = JSON.stringify(get("ma-agent-list").children[0]);
+  const builtinRowText = JSON.stringify(get("ma-agent-list").children[1]);
+  assert.ok(osdRowText.includes("创建 Skill"), "remote expert row should include 创建 Skill action");
+  assert.ok(!builtinRowText.includes("创建 Skill"), "builtin expert row must NOT include 创建 Skill action");
 
-  // 3. openSkillCreationForAgent selects expert, checks auto-publish, sets share_mode=global, populates executor labels.
+  // 3. openSkillCreationForAgent selects expert, checks auto-publish, sets share_mode=global, populates ONLY remote executor labels.
   app.openSkillCreationForAgent("osd-expert");
-  assert.equal(get("ma-skill-design-creator-agent").options.length, 4, "default + 3 experts");
+  assert.equal(get("ma-skill-design-creator-agent").options.length, 2, "only 2 remote experts (no builtin, no Manager default)");
   const osdOpt = get("ma-skill-design-creator-agent").options.find(o => o.value === "osd-expert");
   assert.ok(osdOpt.textContent.includes("远程:claude-local") && osdOpt.textContent.includes("在线 1/1"), `unexpected osd opt label: ${osdOpt.textContent}`);
   const offOpt = get("ma-skill-design-creator-agent").options.find(o => o.value === "off-expert");
   assert.ok(offOpt.textContent.includes("当前无可用在线节点"), `unexpected offline opt label: ${offOpt.textContent}`);
+  assert.equal(get("ma-skill-design-creator-agent").options.some(o => o.value === "net-expert"), false, "builtin expert must be excluded");
   assert.equal(get("ma-skill-design-creator-agent").value, "osd-expert");
   assert.equal(get("ma-skill-design-auto-publish").checked, true);
   assert.equal(get("ma-skill-design-share-mode").value, "global");
   assert.equal(get("ma-skill-design-share-mode").disabled, false);
+  assert.equal(get("ma-skill-design-generate").disabled, false);
   assert.ok(get("ma-skill-design-generate").textContent.includes("由专家生成并发布共享 Skill"));
   assert.ok(get("ma-skill-design-creator-hint").textContent.includes("Storage Node"));
+  assert.equal(get("ma-skill-design-no-remote-actions").hidden, true);
 
   // 4. Payload construction for global and selected share modes.
   let payload = app.collectMultiAgentDesignAdvancedOptions("skill");
@@ -252,11 +261,30 @@ function createHarness() {
   assert.equal(savedAfterEdit.source.kind, "agent");
   assert.equal(savedAfterEdit.source.agent_id, "osd-expert");
 
-  // 7. Switching to blank editMultiAgentSkill resets creator & auto-publish to false (preserving legacy UX).
+  // 7. Switching to blank editMultiAgentSkill auto-selects online remote expert and resets auto-publish.
   app.editMultiAgentSkill("");
-  assert.equal(get("ma-skill-design-creator-agent").value, "");
+  assert.equal(get("ma-skill-design-creator-agent").value, "osd-expert", "blank create should auto-select first online remote expert");
   assert.equal(get("ma-skill-design-auto-publish").checked, false);
   assert.equal(get("ma-skill-global-shared").checked, false);
+
+  // 8. When only builtin experts exist, selector is disabled, generate button is disabled, and guidance actions are shown.
+  app.multiAgentConfig.agents = [
+    { id: "net-expert", name: "网络专家", executor: "builtin", model_group: "fast-group", skill_ids: [] },
+  ];
+  app.editMultiAgentSkill("");
+  assert.equal(get("ma-skill-design-creator-agent").value, "");
+  assert.equal(get("ma-skill-design-creator-agent").disabled, true);
+  assert.equal(get("ma-skill-design-generate").disabled, true);
+  assert.equal(get("ma-skill-design-no-remote-actions").hidden, false);
+  assert.ok(get("ma-skill-design-creator-hint").textContent.includes("已移除内置 Manager"));
+
+  // Fail-fast guard prevents calling config/skill-design without a remote expert.
+  let calledAPI = false;
+  app.multiAgentRequest = async () => { calledAPI = true; };
+  get("ma-skill-design-description").value = "测试拦截";
+  get("ma-skill-files").value = "{}";
+  await app.generateMultiAgentSkillDraft();
+  assert.equal(calledAPI, false, "must not call config/skill-design when no remote expert is selected");
 
   console.log("✔ test_expert_skill_creation.js passed");
 })();
