@@ -56,7 +56,8 @@ assert.strictEqual(lowPriorityThCount, 4, `ma-history-table 必须包含 4 个 c
 const nodesMatch = htmlContent.match(/<table id="table-nodes"[^>]*>([\s\S]*?)<\/thead>/);
 assert.ok(nodesMatch, 'index.html 必须包含 id="table-nodes"');
 const nodesThCount = (nodesMatch[1].match(/<th[\s>]/g) || []).length;
-assert.strictEqual(nodesThCount, 9, `table-nodes 表头必须为 9 列，实际为 ${nodesThCount}`);
+assert.strictEqual(nodesThCount, 10, `table-nodes 表头必须为 10 列（含运行中 Docker），实际为 ${nodesThCount}`);
+assert.ok(nodesMatch[1].includes('运行中 Docker'), 'table-nodes 必须包含 运行中 Docker 列');
 assert.ok(nodesMatch[1].includes('col-priority-low'), 'table-nodes 最后心跳列必须携带 col-priority-low');
 
 // (e) CSS 渐进式呈现与自适应类
@@ -405,9 +406,9 @@ console.log('  [5/5] 校验 table-nodes HTML 结构完整性与缺失 td 修复.
   mockApp.renderNodes();
   assert.strictEqual(tbodyMock.children.length, 1);
   const row = tbodyMock.children[0];
-  assert.strictEqual(row._tdCount, 9, `table-nodes 渲染行 <td> 必须正好为 9 列（与表头严格 1:1），实际为 ${row._tdCount}`);
+  assert.strictEqual(row._tdCount, 10, `table-nodes 渲染行 <td> 必须正好为 10 列（与表头严格 1:1），实际为 ${row._tdCount}`);
 
-  console.log('    ✔ table-nodes 9 列结构严格对齐，缺失 td 语法错误已修复！');
+  console.log('    ✔ table-nodes 10 列结构严格对齐（含运行中 Docker 列）！');
 }
 
 console.log('🎉 全部 5 项渐进式呈现与多维自适应回归看护测试全部通过 (PASS)！');
