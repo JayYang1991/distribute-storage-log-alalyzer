@@ -56,6 +56,18 @@ jobs:
           LOGKB_VERSION: ${{ github.ref_name }}
         run: bash tools/build_logkb.sh
 
+      - name: Set up QEMU for multi-arch Docker sandbox image build
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and Package Worker Docker Sandbox Images
+        env:
+          SANDBOX_VERSION: ${{ github.ref_name }}
+          SANDBOX_TARGETS: "linux-amd64 linux-arm64"
+        run: bash tools/build_sandbox_image.sh
+
       - name: Create or Update GitHub Release and Upload Assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -100,6 +112,10 @@ jobs:
           ### 🧠 LogKB 独立日志向量知识库工具
           从生产源码仓库扫描提取日志点，通过大模型构建结构化的“日志—触发条件—候选原因—排查证据”知识卡片，生成可移植的向量知识库包 (`logkb.bundle/v1`)。
           解压后使用 `logkb scan`、`logkb build`、`logkb export`、`logkb verify`、`logkb import` 与 `logkb query`。
+
+          ### 🐳 独立 Worker 离线 Docker 沙箱镜像
+          `dla-log-sandbox-<version>-amd64.tar.gz` 与 `arm64.tar.gz`（含 `.sha256`）为独立导出的只读断网日志分析镜像（内含 `python3`、`ripgrep`、`jq`、`gawk` 等），不与主升级包绑定。
+          可在 Web 控制台「集群节点 → 离线沙箱镜像管理」中直接上传导入并按架构一键分发到 Worker 节点。
           EOF
 
           ASSETS=(
@@ -114,6 +130,10 @@ jobs:
             dist/logkb/logkb-linux-arm64.tar.gz
             dist/logkb/logkb-windows-amd64.zip
             dist/logkb/logkb-SHA256SUMS.txt
+            "dist/sandbox/dla-log-sandbox-${{ github.ref_name }}-amd64.tar.gz"
+            "dist/sandbox/dla-log-sandbox-${{ github.ref_name }}-amd64.tar.gz.sha256"
+            "dist/sandbox/dla-log-sandbox-${{ github.ref_name }}-arm64.tar.gz"
+            "dist/sandbox/dla-log-sandbox-${{ github.ref_name }}-arm64.tar.gz.sha256"
           )
 
           if ! gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
