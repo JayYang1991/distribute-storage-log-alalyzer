@@ -198,6 +198,10 @@ func (s *Server) onDiagnosisJobStateUpdated(prevRootStatus string, job *model.Di
 
 	if root.Status != prevRootStatus {
 		switch root.Status {
+		case "done", "blocked", "failed", "cancelled":
+			s.dispatchJobCallbackAsync(job, root.Status)
+		}
+		switch root.Status {
 		case "done":
 			if job.Kind == "squad" && job.Squad != nil && job.Squad.SchedulingPolicy != nil && job.Squad.SchedulingPolicy.EnableTemplateReuse && job.Acceptance != nil && job.Acceptance.Status == "passed" && len(job.Acceptance.Criteria) > 0 {
 				tplKey := diagnosis.SquadTemplateKey(job.Squad.ID, job.EffectiveWorkflowType(), job.ArchiveTag)

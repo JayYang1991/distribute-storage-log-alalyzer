@@ -38,7 +38,7 @@ func runMCPStdio(ctx context.Context, args []string, in io.Reader, out io.Writer
 		return err
 	}
 	endpoint := strings.TrimRight(base, "/") + "/api/mcp"
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := &http.Client{Timeout: 120 * time.Second}
 
 	scanner := bufio.NewScanner(in)
 	scanner.Buffer(make([]byte, 64*1024), 4<<20)

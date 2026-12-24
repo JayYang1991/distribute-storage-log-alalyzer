@@ -377,6 +377,10 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/diagnosis/", s.handleDiagnosis)
 	mux.HandleFunc("/api/mcp", s.handleMCP)
+	mux.HandleFunc("/.well-known/agent.json", s.handleAgentCard)
+	mux.HandleFunc("/.well-known/agent-card.json", s.handleAgentCard)
+	mux.HandleFunc("/api/agent/openapi.json", s.handleAgentOpenAPI)
+	mux.HandleFunc("/api/agent/v1/", s.handleAgentV1)
 
 	// 静态前端文件托管
 	if s.staticFS != nil {
@@ -579,7 +583,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token, X-Share-Token, Mcp-Session-Id")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token, X-Share-Token, Mcp-Session-Id, Idempotency-Key")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

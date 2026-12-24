@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -60,6 +61,30 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "get_task_result",
+			Description: "Fetch structured, bounded deliverable (summary, verdict, root cause, final report, acceptance checks, evidence, stages, blocking questions) for a task.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id"},
+				"properties": map[string]interface{}{
+					"job_id":           map[string]interface{}{"type": "string"},
+					"max_report_chars": map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "wait_for_task",
+			Description: "Long-poll until a task reaches done, failed, cancelled, or blocked (1..55s timeout), returning its structured result.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id"},
+				"properties": map[string]interface{}{
+					"job_id":      map[string]interface{}{"type": "string"},
+					"timeout_sec": map[string]interface{}{"type": "integer", "minimum": 1, "maximum": 55},
+				},
+			},
+		},
+		{
 			Name:        "list_task_runs",
 			Description: "List flattened execution runs across all stages of a task.",
 			InputSchema: map[string]interface{}{
@@ -84,30 +109,59 @@ func mcpToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "create_squad_task",
-			Description: "Create and enqueue a new multi-agent squad task.",
+			Description: "Create and enqueue a new multi-agent squad task with optional idempotency key and HMAC webhook callback.",
 			InputSchema: map[string]interface{}{
 				"type":     "object",
 				"required": []string{"title", "squad_id"},
 				"properties": map[string]interface{}{
-					"title":       map[string]interface{}{"type": "string"},
-					"description": map[string]interface{}{"type": "string"},
-					"squad_id":    map[string]interface{}{"type": "string"},
-					"archive_id":  map[string]interface{}{"type": "string"},
-					"priority":    map[string]interface{}{"type": "string"},
+					"title":                   map[string]interface{}{"type": "string"},
+					"description":             map[string]interface{}{"type": "string"},
+					"squad_id":                map[string]interface{}{"type": "string"},
+					"archive_id":              map[string]interface{}{"type": "string"},
+					"workflow_type":           map[string]interface{}{"type": "string", "enum": []string{"generic", "diagnostic"}},
+					"priority":                map[string]interface{}{"description": "0..3 or low/normal/high/urgent"},
+					"window_start":            map[string]interface{}{"type": "string"},
+					"window_end":              map[string]interface{}{"type": "string"},
+					"enable_logkb_pre_triage": map[string]interface{}{"type": "boolean"},
+					"extra_skill_ids":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"idempotency_key":         map[string]interface{}{"type": "string"},
+					"callback_url":            map[string]interface{}{"type": "string"},
+					"callback_secret":         map[string]interface{}{"type": "string"},
 				},
 			},
 		},
 		{
 			Name:        "create_solo_task",
-			Description: "Create and enqueue a direct single-agent solo task.",
+			Description: "Create and enqueue a direct single-agent solo task with optional idempotency key and HMAC webhook callback.",
 			InputSchema: map[string]interface{}{
 				"type":     "object",
 				"required": []string{"title", "agent_id"},
 				"properties": map[string]interface{}{
-					"title":       map[string]interface{}{"type": "string"},
-					"description": map[string]interface{}{"type": "string"},
-					"agent_id":    map[string]interface{}{"type": "string"},
-					"archive_id":  map[string]interface{}{"type": "string"},
+					"title":                   map[string]interface{}{"type": "string"},
+					"description":             map[string]interface{}{"type": "string"},
+					"agent_id":                map[string]interface{}{"type": "string"},
+					"archive_id":              map[string]interface{}{"type": "string"},
+					"priority":                map[string]interface{}{"description": "0..3 or low/normal/high/urgent"},
+					"window_start":            map[string]interface{}{"type": "string"},
+					"window_end":              map[string]interface{}{"type": "string"},
+					"enable_logkb_pre_triage": map[string]interface{}{"type": "boolean"},
+					"extra_skill_ids":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"idempotency_key":         map[string]interface{}{"type": "string"},
+					"callback_url":            map[string]interface{}{"type": "string"},
+					"callback_secret":         map[string]interface{}{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "send_solo_turn",
+			Description: "Send a follow-up conversational turn to an existing single-agent solo task.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id", "message"},
+				"properties": map[string]interface{}{
+					"job_id":        map[string]interface{}{"type": "string"},
+					"message":       map[string]interface{}{"type": "string"},
+					"reset_session": map[string]interface{}{"type": "boolean"},
 				},
 			},
 		},
@@ -146,6 +200,144 @@ func mcpToolDefinitions() []mcpToolDef {
 			Name:        "list_agents_and_squads",
 			Description: "List agents and squads visible to the authenticated user (including A2A policies).",
 			InputSchema: map[string]interface{}{"type": "object"},
+		},
+		{
+			Name:        "get_system_health",
+			Description: "Inspect platform version, HA role/mode, online cluster nodes, diagnosis runtimes, executors, and active job counts.",
+			InputSchema: map[string]interface{}{"type": "object"},
+		},
+		{
+			Name:        "list_archives",
+			Description: "List accessible log archives with optional tag, keyword, status filters and pagination.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"tag":     map[string]interface{}{"type": "string"},
+					"keyword": map[string]interface{}{"type": "string"},
+					"status":  map[string]interface{}{"type": "string"},
+					"limit":   map[string]interface{}{"type": "integer"},
+					"offset":  map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "get_archive",
+			Description: "Get metadata, detected software versions, and compact rule report summary for an archive.",
+			InputSchema: map[string]interface{}{
+				"type":       "object",
+				"required":   []string{"archive_id"},
+				"properties": map[string]interface{}{"archive_id": map[string]interface{}{"type": "string"}},
+			},
+		},
+		{
+			Name:        "list_archive_files",
+			Description: "List files inside a ready log archive with optional substring/glob pattern filter.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id"},
+				"properties": map[string]interface{}{
+					"archive_id": map[string]interface{}{"type": "string"},
+					"pattern":    map[string]interface{}{"type": "string"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "get_archive_report",
+			Description: "Fetch the automated rule diagnosis report for an archive, optionally filtered by severity.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id"},
+				"properties": map[string]interface{}{
+					"archive_id": map[string]interface{}{"type": "string"},
+					"severity":   map[string]interface{}{"type": "string"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "search_logs",
+			Description: "Search logs inside an archive by keyword, terms, regex, level, file path, and time window.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id"},
+				"properties": map[string]interface{}{
+					"archive_id":     map[string]interface{}{"type": "string"},
+					"keyword":        map[string]interface{}{"type": "string"},
+					"terms":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"operator":       map[string]interface{}{"type": "string", "enum": []string{"AND", "OR"}},
+					"file_path":      map[string]interface{}{"type": "string"},
+					"file_paths":     map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"is_regex":       map[string]interface{}{"type": "boolean"},
+					"case_sensitive": map[string]interface{}{"type": "boolean"},
+					"whole_word":     map[string]interface{}{"type": "boolean"},
+					"level":          map[string]interface{}{"type": "string"},
+					"start_time":     map[string]interface{}{"type": "string"},
+					"end_time":       map[string]interface{}{"type": "string"},
+					"limit":          map[string]interface{}{"type": "integer"},
+					"offset":         map[string]interface{}{"type": "integer"},
+					"context_lines":  map[string]interface{}{"type": "integer"},
+					"group_by_file":  map[string]interface{}{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "read_log_lines",
+			Description: "Read a bounded slice of lines from a specific log file inside an archive.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id", "path"},
+				"properties": map[string]interface{}{
+					"archive_id": map[string]interface{}{"type": "string"},
+					"path":       map[string]interface{}{"type": "string"},
+					"start_line": map[string]interface{}{"type": "integer"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "read_log_by_time",
+			Description: "Read log lines centered on a target timestamp inside a specific file of an archive.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id", "path", "timestamp"},
+				"properties": map[string]interface{}{
+					"archive_id": map[string]interface{}{"type": "string"},
+					"path":       map[string]interface{}{"type": "string"},
+					"timestamp":  map[string]interface{}{"type": "string"},
+					"query":      map[string]interface{}{"type": "string"},
+					"window_sec": map[string]interface{}{"type": "integer"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "compare_archives",
+			Description: "Run baseline differential comparison between two archives (new errors, new/surging templates, file diffs).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id_a", "archive_id_b"},
+				"properties": map[string]interface{}{
+					"archive_id_a": map[string]interface{}{"type": "string"},
+					"sub_path_a":   map[string]interface{}{"type": "string"},
+					"archive_id_b": map[string]interface{}{"type": "string"},
+					"sub_path_b":   map[string]interface{}{"type": "string"},
+					"log_levels":   map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+				},
+			},
+		},
+		{
+			Name:        "search_logkb",
+			Description: "Hybrid template/lexical/vector search across loaded LogKB source knowledge bundles.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"query"},
+				"properties": map[string]interface{}{
+					"query":     map[string]interface{}{"type": "string"},
+					"component": map[string]interface{}{"type": "string"},
+					"top_k":     map[string]interface{}{"type": "integer"},
+				},
+			},
 		},
 		{
 			Name:        "list_autopilots",
@@ -195,6 +387,36 @@ func mcpToolDefinitions() []mcpToolDef {
 	}
 }
 
+func mcpPromptDefinitions() []map[string]interface{} {
+	return []map[string]interface{}{
+		{
+			"name":        "triage_archive",
+			"description": "Guided rapid triage workflow for a newly uploaded log archive.",
+			"arguments": []map[string]interface{}{
+				{"name": "archive_id", "description": "Target log archive ID", "required": true},
+				{"name": "symptom", "description": "Observed symptom or alert summary", "required": false},
+			},
+		},
+		{
+			"name":        "compare_with_baseline",
+			"description": "Guided baseline vs. fault archive differential analysis workflow.",
+			"arguments": []map[string]interface{}{
+				{"name": "archive_id_a", "description": "Healthy baseline archive ID", "required": true},
+				{"name": "archive_id_b", "description": "Faulty target archive ID", "required": true},
+			},
+		},
+		{
+			"name":        "deep_squad_diagnosis",
+			"description": "Dispatch a multi-agent squad diagnosis and monitor its structured deliverable.",
+			"arguments": []map[string]interface{}{
+				{"name": "squad_id", "description": "Squad ID to execute", "required": true},
+				{"name": "archive_id", "description": "Optional log archive ID", "required": false},
+				{"name": "symptom", "description": "Incident description", "required": true},
+			},
+		},
+	}
+}
+
 func mcpWriteResult(w http.ResponseWriter, id json.RawMessage, result interface{}) {
 	if len(id) == 0 {
 		id = json.RawMessage("null")
@@ -234,7 +456,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		tools := mcpToolDefinitions()
 		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
 			"name":            "dist-log-analyzer-mcp",
-			"version":         "1.1.6",
+			"version":         config.DisplayVersion(),
 			"protocolVersion": mcpProtocolVersion,
 			"transport":       "streamable-http",
 			"tools_count":     len(tools),
@@ -268,10 +490,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			"capabilities": map[string]interface{}{
 				"tools":     map[string]interface{}{},
 				"resources": map[string]interface{}{},
+				"prompts":   map[string]interface{}{},
 			},
 			"serverInfo": map[string]interface{}{
 				"name":    "dist-log-analyzer",
-				"version": "1.1.6",
+				"version": config.DisplayVersion(),
 			},
 		})
 	case "notifications/initialized":
@@ -310,6 +533,24 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				{"uri": "analyzer://agents", "name": "Visible Agents", "mimeType": "application/json"},
 				{"uri": "analyzer://squads", "name": "Visible Squads", "mimeType": "application/json"},
 				{"uri": "analyzer://skills", "name": "Shared Skills", "mimeType": "application/json"},
+				{"uri": "analyzer://archives", "name": "Accessible Log Archives", "mimeType": "application/json"},
+			},
+		})
+	case "resources/templates/list":
+		mcpWriteResult(w, req.ID, map[string]interface{}{
+			"resourceTemplates": []map[string]interface{}{
+				{
+					"uriTemplate": "analyzer://archives/{archive_id}/report",
+					"name":        "Archive Rule Diagnosis Report",
+					"description": "Bounded automated diagnosis report for a specific log archive.",
+					"mimeType":    "application/json",
+				},
+				{
+					"uriTemplate": "analyzer://tasks/{job_id}/result",
+					"name":        "Task Structured Result",
+					"description": "Structured deliverable for a squad, solo, or diagnosis job.",
+					"mimeType":    "application/json",
+				},
 			},
 		})
 	case "resources/read":
@@ -320,20 +561,46 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 			mcpWriteError(w, req.ID, -32602, "invalid resources/read params")
 			return
 		}
-		cfg, err := s.store.GetDiagnosisConfig()
-		if err != nil {
-			mcpWriteError(w, req.ID, -32603, err.Error())
-			return
-		}
-		filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
 		var payload interface{}
-		switch params.URI {
-		case "analyzer://agents":
-			payload = filtered.Agents
-		case "analyzer://squads":
-			payload = filtered.Squads
-		case "analyzer://skills":
-			payload = filtered.Skills
+		switch {
+		case params.URI == "analyzer://agents" || params.URI == "analyzer://squads" || params.URI == "analyzer://skills":
+			cfg, err := s.store.GetDiagnosisConfig()
+			if err != nil {
+				mcpWriteError(w, req.ID, -32603, err.Error())
+				return
+			}
+			filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
+			switch params.URI {
+			case "analyzer://agents":
+				payload = filtered.Agents
+			case "analyzer://squads":
+				payload = filtered.Squads
+			case "analyzer://skills":
+				payload = filtered.Skills
+			}
+		case params.URI == "analyzer://archives":
+			res, err := s.agentListArchives(u, "", "", "", 50, 0)
+			if err != nil {
+				mcpWriteError(w, req.ID, -32000, err.Error())
+				return
+			}
+			payload = res
+		case strings.HasPrefix(params.URI, "analyzer://archives/") && strings.HasSuffix(params.URI, "/report"):
+			id := strings.TrimSuffix(strings.TrimPrefix(params.URI, "analyzer://archives/"), "/report")
+			res, err := s.agentGetArchiveReport(u, id, "", 100)
+			if err != nil {
+				mcpWriteError(w, req.ID, -32000, err.Error())
+				return
+			}
+			payload = res
+		case strings.HasPrefix(params.URI, "analyzer://tasks/") && strings.HasSuffix(params.URI, "/result"):
+			id := strings.TrimSuffix(strings.TrimPrefix(params.URI, "analyzer://tasks/"), "/result")
+			res, err := s.agentGetTaskResult(u, id, 16000)
+			if err != nil {
+				mcpWriteError(w, req.ID, -32000, err.Error())
+				return
+			}
+			payload = res
 		default:
 			mcpWriteError(w, req.ID, -32602, "unknown resource URI: "+params.URI)
 			return
@@ -342,6 +609,50 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		mcpWriteResult(w, req.ID, map[string]interface{}{
 			"contents": []map[string]interface{}{
 				{"uri": params.URI, "mimeType": "application/json", "text": string(encoded)},
+			},
+		})
+	case "prompts/list":
+		mcpWriteResult(w, req.ID, map[string]interface{}{
+			"prompts": mcpPromptDefinitions(),
+		})
+	case "prompts/get":
+		var params struct {
+			Name      string                 `json:"name"`
+			Arguments map[string]interface{} `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil {
+			mcpWriteError(w, req.ID, -32602, "invalid prompts/get params")
+			return
+		}
+		var desc, promptText string
+		switch params.Name {
+		case "triage_archive":
+			arcID := mcpArgString(params.Arguments, "archive_id")
+			symptom := mcpArgString(params.Arguments, "symptom")
+			desc = "Rapid triage workflow for a log archive."
+			promptText = fmt.Sprintf("Perform rapid triage on archive %q (symptom: %q). Steps: 1) Call get_archive and get_archive_report. 2) Call list_archive_files to locate key logs. 3) Call search_logs / read_log_by_time around the earliest fatal/error events. 4) Query search_logkb for matching error templates. Summarize facts, likely root cause, and next actions.", arcID, symptom)
+		case "compare_with_baseline":
+			a := mcpArgString(params.Arguments, "archive_id_a")
+			b := mcpArgString(params.Arguments, "archive_id_b")
+			desc = "Baseline differential comparison workflow."
+			promptText = fmt.Sprintf("Compare healthy baseline archive %q against faulty archive %q. Call compare_archives, inspect new_fatal_events and surging_templates, then verify top anomalies with read_log_lines or read_log_by_time in archive %q.", a, b, b)
+		case "deep_squad_diagnosis":
+			sq := mcpArgString(params.Arguments, "squad_id")
+			arcID := mcpArgString(params.Arguments, "archive_id")
+			symptom := mcpArgString(params.Arguments, "symptom")
+			desc = "Multi-agent squad root-cause diagnosis workflow."
+			promptText = fmt.Sprintf("Dispatch squad %q for incident %q (archive_id=%q) using create_squad_task (with an idempotency_key). Then call wait_for_task (or poll get_task_result) until completed/blocked, and report the structured verdict, root cause, and evidence.", sq, symptom, arcID)
+		default:
+			mcpWriteError(w, req.ID, -32602, "unknown prompt: "+params.Name)
+			return
+		}
+		mcpWriteResult(w, req.ID, map[string]interface{}{
+			"description": desc,
+			"messages": []map[string]interface{}{
+				{
+					"role":    "user",
+					"content": map[string]interface{}{"type": "text", "text": promptText},
+				},
 			},
 		})
 	default:
@@ -359,6 +670,23 @@ func mcpArgString(args map[string]interface{}, key string) string {
 	}
 	s, _ := v.(string)
 	return strings.TrimSpace(s)
+}
+
+func mcpArgStringSlice(args map[string]interface{}, key string) []string {
+	if args == nil {
+		return nil
+	}
+	raw, ok := args[key].([]interface{})
+	if !ok {
+		return nil
+	}
+	var out []string
+	for _, it := range raw {
+		if s, ok2 := it.(string); ok2 && strings.TrimSpace(s) != "" {
+			out = append(out, strings.TrimSpace(s))
+		}
+	}
+	return out
 }
 
 func mcpArgInt(args map[string]interface{}, key string, fallback int) int {
@@ -387,17 +715,52 @@ func mcpArgBool(args map[string]interface{}, key string) bool {
 	return b
 }
 
+func mcpArgBoolPtr(args map[string]interface{}, key string) *bool {
+	if args == nil {
+		return nil
+	}
+	v, ok := args[key]
+	if !ok || v == nil {
+		return nil
+	}
+	b, ok := v.(bool)
+	if !ok {
+		return nil
+	}
+	return &b
+}
+
+func mcpArgPriority(args map[string]interface{}) int {
+	if args == nil {
+		return 0
+	}
+	v, ok := args["priority"]
+	if !ok || v == nil {
+		return 0
+	}
+	switch p := v.(type) {
+	case float64:
+		return int(p)
+	case int:
+		return p
+	case string:
+		switch strings.ToLower(strings.TrimSpace(p)) {
+		case "low", "p3":
+			return 0
+		case "normal", "medium", "p2":
+			return 1
+		case "high", "p1":
+			return 2
+		case "urgent", "critical", "p0":
+			return 3
+		}
+	}
+	return 0
+}
+
 func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string, args map[string]interface{}) (interface{}, error) {
 	switch name {
 	case "search_tasks":
-		var fields []string
-		if raw, ok := args["fields"].([]interface{}); ok {
-			for _, it := range raw {
-				if fs, ok2 := it.(string); ok2 && strings.TrimSpace(fs) != "" {
-					fields = append(fields, strings.TrimSpace(fs))
-				}
-			}
-		}
 		return s.searchDiagnosisTasks(u, taskSearchOptions{
 			Query:     mcpArgString(args, "q"),
 			Status:    mcpArgString(args, "status"),
@@ -406,7 +769,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			AgentID:   mcpArgString(args, "agent_id"),
 			ArchiveID: mcpArgString(args, "archive_id"),
 			Compact:   mcpArgBool(args, "compact"),
-			Fields:    fields,
+			Fields:    mcpArgStringSlice(args, "fields"),
 			Limit:     mcpArgInt(args, "limit", 50),
 			Offset:    mcpArgInt(args, "offset", 0),
 		})
@@ -436,7 +799,11 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 				"blocking_questions_count": bqCount,
 			}, nil
 		}
-		return job, nil
+		return sanitizeJobSecrets(job), nil
+	case "get_task_result":
+		return s.agentGetTaskResult(u, mcpArgString(args, "job_id"), mcpArgInt(args, "max_report_chars", 16000))
+	case "wait_for_task":
+		return s.agentWaitForTask(ctx, u, mcpArgString(args, "job_id"), mcpArgInt(args, "timeout_sec", 20))
 	case "list_task_runs":
 		jobID := mcpArgString(args, "job_id")
 		if jobID == "" {
@@ -450,58 +817,50 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}
 		return s.getDiagnosisRunMessages(u, jobID, mcpArgString(args, "issue_id"), mcpArgString(args, "run_id"), mcpArgInt(args, "limit", 50))
 	case "create_squad_task":
-		if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
-			return nil, errors.New("多 Agent 诊断当前仅支持 standalone Manager")
-		}
-		title := mcpArgString(args, "title")
-		squadID := mcpArgString(args, "squad_id")
-		desc := mcpArgString(args, "description")
-		archiveID := mcpArgString(args, "archive_id")
-		cfg, err := s.store.GetDiagnosisConfig()
+		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
+			Kind:                 "squad",
+			SquadID:              mcpArgString(args, "squad_id"),
+			ArchiveID:            mcpArgString(args, "archive_id"),
+			Title:                mcpArgString(args, "title"),
+			Description:          mcpArgString(args, "description"),
+			WorkflowType:         mcpArgString(args, "workflow_type"),
+			Priority:             mcpArgPriority(args),
+			WindowStart:          mcpArgString(args, "window_start"),
+			WindowEnd:            mcpArgString(args, "window_end"),
+			EnableLogKBPreTriage: mcpArgBoolPtr(args, "enable_logkb_pre_triage"),
+			ExtraSkillIDs:        mcpArgStringSlice(args, "extra_skill_ids"),
+			IdempotencyKey:       mcpArgString(args, "idempotency_key"),
+			CallbackURL:          mcpArgString(args, "callback_url"),
+			CallbackSecret:       mcpArgString(args, "callback_secret"),
+			TriggerSource:        "mcp",
+		})
 		if err != nil {
-			return nil, err
-		}
-		for _, sq := range cfg.Squads {
-			if sq.ID == squadID && !diagnosis.CanUserUseSquad(u, sq) {
-				return nil, errors.New("无权使用所选小队")
-			}
-		}
-		job, err := diagnosis.NewSquadJobWithOptions(u.Username, title, desc, squadID, archiveID, cfg, diagnosis.SquadJobOptions{})
-		if err != nil {
-			return nil, err
-		}
-		if p := mcpArgInt(args, "priority", 0); p != 0 {
-			job.Priority = p
-		}
-		if err := s.store.CreateDiagnosis(job); err != nil {
 			return nil, err
 		}
 		return job, nil
 	case "create_solo_task":
-		if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
-			return nil, errors.New("多 Agent 诊断当前仅支持 standalone Manager")
-		}
-		title := mcpArgString(args, "title")
-		agentID := mcpArgString(args, "agent_id")
-		desc := mcpArgString(args, "description")
-		archiveID := mcpArgString(args, "archive_id")
-		cfg, err := s.store.GetDiagnosisConfig()
+		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
+			Kind:                 "solo",
+			AgentID:              mcpArgString(args, "agent_id"),
+			ArchiveID:            mcpArgString(args, "archive_id"),
+			Title:                mcpArgString(args, "title"),
+			Description:          mcpArgString(args, "description"),
+			Priority:             mcpArgPriority(args),
+			WindowStart:          mcpArgString(args, "window_start"),
+			WindowEnd:            mcpArgString(args, "window_end"),
+			EnableLogKBPreTriage: mcpArgBoolPtr(args, "enable_logkb_pre_triage"),
+			ExtraSkillIDs:        mcpArgStringSlice(args, "extra_skill_ids"),
+			IdempotencyKey:       mcpArgString(args, "idempotency_key"),
+			CallbackURL:          mcpArgString(args, "callback_url"),
+			CallbackSecret:       mcpArgString(args, "callback_secret"),
+			TriggerSource:        "mcp",
+		})
 		if err != nil {
-			return nil, err
-		}
-		for _, ag := range cfg.Agents {
-			if ag.ID == agentID && !diagnosis.CanUserUseAgent(u, ag) {
-				return nil, errors.New("无权使用所选专家 Agent")
-			}
-		}
-		job, err := diagnosis.NewSoloJob(u.Username, title, desc, agentID, archiveID, cfg)
-		if err != nil {
-			return nil, err
-		}
-		if err := s.store.CreateDiagnosis(job); err != nil {
 			return nil, err
 		}
 		return job, nil
+	case "send_solo_turn":
+		return s.agentSendSoloTurn(u, mcpArgString(args, "job_id"), mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))
 	case "post_task_comment":
 		jobID := mcpArgString(args, "job_id")
 		issueID := mcpArgString(args, "issue_id")
@@ -545,6 +904,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}
 		if updated, e := s.store.GetDiagnosis(jobID); e == nil {
 			s.syncAutopilotRunForJob(updated)
+			s.dispatchJobCallbackAsync(updated, "cancelled")
 		}
 		return map[string]bool{"ok": true}, nil
 	case "rerun_task":
@@ -562,6 +922,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if err != nil {
 			return nil, err
 		}
+		s.notifyTaskAvailable()
 		return map[string]bool{"ok": true}, nil
 	case "list_agents_and_squads":
 		cfg, err := s.store.GetDiagnosisConfig()
@@ -573,6 +934,56 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			"agents": filtered.Agents,
 			"squads": filtered.Squads,
 		}, nil
+	case "get_system_health":
+		return s.agentGetSystemHealth(u)
+	case "list_archives":
+		return s.agentListArchives(u, mcpArgString(args, "tag"), mcpArgString(args, "keyword"), mcpArgString(args, "status"), mcpArgInt(args, "limit", 30), mcpArgInt(args, "offset", 0))
+	case "get_archive":
+		return s.agentGetArchive(u, mcpArgString(args, "archive_id"))
+	case "list_archive_files":
+		return s.agentListArchiveFiles(ctx, u, mcpArgString(args, "archive_id"), mcpArgString(args, "pattern"), mcpArgInt(args, "limit", 100))
+	case "get_archive_report":
+		return s.agentGetArchiveReport(u, mcpArgString(args, "archive_id"), mcpArgString(args, "severity"), mcpArgInt(args, "limit", 50))
+	case "search_logs":
+		return s.agentSearchLogs(ctx, u, agentSearchLogsRequest{
+			ArchiveID:     mcpArgString(args, "archive_id"),
+			Keyword:       mcpArgString(args, "keyword"),
+			Terms:         mcpArgStringSlice(args, "terms"),
+			Operator:      mcpArgString(args, "operator"),
+			FilePath:      mcpArgString(args, "file_path"),
+			FilePaths:     mcpArgStringSlice(args, "file_paths"),
+			IsRegex:       mcpArgBool(args, "is_regex"),
+			CaseSensitive: mcpArgBool(args, "case_sensitive"),
+			WholeWord:     mcpArgBool(args, "whole_word"),
+			Level:         mcpArgString(args, "level"),
+			StartTime:     mcpArgString(args, "start_time"),
+			EndTime:       mcpArgString(args, "end_time"),
+			Limit:         mcpArgInt(args, "limit", 50),
+			Offset:        mcpArgInt(args, "offset", 0),
+			ContextLines:  mcpArgInt(args, "context_lines", 0),
+			GroupByFile:   mcpArgBool(args, "group_by_file"),
+		})
+	case "read_log_lines":
+		return s.agentReadLogLines(ctx, u, mcpArgString(args, "archive_id"), mcpArgString(args, "path"), mcpArgInt(args, "start_line", 1), mcpArgInt(args, "limit", 100))
+	case "read_log_by_time":
+		return s.agentReadLogByTime(ctx, u, agentReadLogByTimeRequest{
+			ArchiveID: mcpArgString(args, "archive_id"),
+			Path:      mcpArgString(args, "path"),
+			Timestamp: mcpArgString(args, "timestamp"),
+			Query:     mcpArgString(args, "query"),
+			WindowSec: mcpArgInt(args, "window_sec", 60),
+			Limit:     mcpArgInt(args, "limit", 100),
+		})
+	case "compare_archives":
+		return s.agentCompareArchives(ctx, u, agentCompareArchivesRequest{
+			ArchiveIDA: mcpArgString(args, "archive_id_a"),
+			SubPathA:   mcpArgString(args, "sub_path_a"),
+			ArchiveIDB: mcpArgString(args, "archive_id_b"),
+			SubPathB:   mcpArgString(args, "sub_path_b"),
+			LogLevels:  mcpArgStringSlice(args, "log_levels"),
+		})
+	case "search_logkb":
+		return s.agentSearchLogKB(ctx, u, mcpArgString(args, "query"), mcpArgString(args, "component"), mcpArgInt(args, "top_k", 5))
 	case "list_autopilots":
 		aps, err := s.store.ListAutopilots()
 		if err != nil {
@@ -665,6 +1076,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if err != nil {
 			return nil, err
 		}
+		s.notifyTaskAvailable()
 		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown MCP tool: %s", name)
