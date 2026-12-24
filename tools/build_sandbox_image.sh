@@ -49,9 +49,10 @@ for target in $targets; do
         docker run --rm --network=none --read-only --user 65534:65534 \
             --cap-drop=ALL --security-opt no-new-privileges \
             "$tag" python3 -c "import sys; print('python3 ok:', sys.version.split()[0])"
-        docker run --rm --network=none --read-only --user 65534:65534 \
+        rg_ver="$(docker run --rm --network=none --read-only --user 65534:65534 \
             --cap-drop=ALL --security-opt no-new-privileges \
-            "$tag" rg --version | head -n 1
+            "$tag" rg --version)"
+        printf '%s\n' "${rg_ver%%$'\n'*}"
     fi
 
     log_message "==> Exporting offline archive to $archive_path..."
