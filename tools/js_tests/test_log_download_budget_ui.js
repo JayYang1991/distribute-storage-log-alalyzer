@@ -176,7 +176,40 @@ function runTests() {
   assert.strictEqual(singleInput.style.borderColor, "", "合法状态下输入框边框应恢复");
   console.log("✔ 5. 跨字段动态校验与约束防呆校验通过");
 
-  console.log("🎉 前端日志物化与下载配额配置所有用例 100% 通过！");
+  // 6. 日志分析模式 (data_access_mode) 三态联动与零下载预设校验
+  const modeSelect = get("ma-data-access-mode");
+  const modeBadge = get("ma-data-access-mode-badge");
+  assert.ok(modeSelect, "index.html 缺少 ma-data-access-mode 选择器");
+  assert.ok(modeBadge, "index.html 缺少 ma-data-access-mode-badge 状态徽章");
+
+  app.applyLogPrefetchPreset("zero");
+  assert.strictEqual(modeSelect.value, "auto", "zero 预设应切回 auto 模式");
+  assert.strictEqual(singleInput.value, "0", "zero 预设单文件应为 0");
+  assert.strictEqual(totalInput.value, "0", "zero 预设累计总额应为 0");
+  assert.strictEqual(app.validateLogPrefetchBudgets(), true, "auto + 0/0 应合法");
+  assert.ok(hintEl.innerHTML.includes("远端沙箱"), "auto + 0/0 提示应说明远端沙箱策略");
+  app.captureMultiAgentPolicy();
+  assert.strictEqual(app.multiAgentConfig.data_access_mode, "auto");
+  assert.strictEqual(app.multiAgentConfig.max_prefetch_single_file_mb, 0, "captureMultiAgentPolicy 不得把 0 强改回 100");
+  assert.strictEqual(app.multiAgentConfig.max_prefetch_total_mb, 0, "captureMultiAgentPolicy 不得把 0 强改回 500");
+
+  app.setDataAccessMode("remote_only", true);
+  assert.strictEqual(singleInput.disabled, true, "remote_only 模式应禁用单文件输入框");
+  assert.strictEqual(totalInput.disabled, true, "remote_only 模式应禁用累计总额输入框");
+  assert.strictEqual(app.validateLogPrefetchBudgets(), true, "remote_only 模式始终合法");
+  assert.ok(hintEl.innerHTML.includes("强制零日志下载"), "remote_only 提示文案不匹配");
+  app.captureMultiAgentPolicy();
+  assert.strictEqual(app.multiAgentConfig.data_access_mode, "remote_only");
+
+  singleInput.value = "0";
+  totalInput.value = "0";
+  app.setDataAccessMode("prefetch", true);
+  assert.strictEqual(singleInput.disabled, false, "prefetch 模式应启用单文件输入框");
+  assert.strictEqual(singleInput.value, "100", "0/0 切到 prefetch 应自动填充默认单文件 100");
+  assert.strictEqual(totalInput.value, "500", "0/0 切到 prefetch 应自动填充默认累计 500");
+  console.log("✔ 6. 日志分析模式三态联动与零下载预设校验通过");
+
+  console.log("🎉 前端日志分析模式与下载配额配置所有用例 100% 通过！");
 }
 
 runTests();

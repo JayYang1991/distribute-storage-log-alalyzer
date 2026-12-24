@@ -5757,8 +5757,18 @@
       if (el("ma-tool-metadata-max")) cfg.tool_budget_metadata_max = Number(el("ma-tool-metadata-max").value || 50);
       if (el("ma-tool-collab-max")) cfg.tool_budget_collaboration_max = Number(el("ma-tool-collab-max").value || 15);
       if (el("ma-max-evidence")) cfg.max_evidence_per_job = Number(el("ma-max-evidence").value || 1000);
-      if (el("ma-log-prefetch-single-file-mb")) cfg.max_prefetch_single_file_mb = Number(el("ma-log-prefetch-single-file-mb").value || 100);
-      if (el("ma-log-prefetch-total-mb")) cfg.max_prefetch_total_mb = Number(el("ma-log-prefetch-total-mb").value || 500);
+      if (el("ma-data-access-mode")) {
+        const modeVal = String(el("ma-data-access-mode").value || "auto").trim().toLowerCase();
+        cfg.data_access_mode = (modeVal === "remote_only" || modeVal === "prefetch") ? modeVal : "auto";
+      }
+      if (el("ma-log-prefetch-single-file-mb")) {
+        const rawSingle = String(el("ma-log-prefetch-single-file-mb").value ?? "").trim();
+        cfg.max_prefetch_single_file_mb = rawSingle === "" ? 0 : Math.max(0, Number(rawSingle) || 0);
+      }
+      if (el("ma-log-prefetch-total-mb")) {
+        const rawTotal = String(el("ma-log-prefetch-total-mb").value ?? "").trim();
+        cfg.max_prefetch_total_mb = rawTotal === "" ? 0 : Math.max(0, Number(rawTotal) || 0);
+      }
       if (el("ma-react-max-steps")) {
         cfg.react_policy = {
           max_steps_per_slice: Number(el("ma-react-max-steps").value || 20),
@@ -5860,13 +5870,75 @@
       }
     },
 
+    setDataAccessMode(mode, markDirty = false) {
+      const normalized = (mode === "remote_only" || mode === "prefetch") ? mode : "auto";
+      const modeEl = el("ma-data-access-mode");
+      if (modeEl) modeEl.value = normalized;
+      const singleEl = el("ma-log-prefetch-single-file-mb");
+      const totalEl = el("ma-log-prefetch-total-mb");
+      if (normalized === "prefetch" && singleEl && totalEl) {
+        const s = Number(singleEl.value || 0);
+        const t = Number(totalEl.value || 0);
+        if (s <= 0 && t <= 0) {
+          singleEl.value = "100";
+          totalEl.value = "500";
+        }
+      }
+      this.syncDataAccessModeUI(normalized);
+      this.validateLogPrefetchBudgets();
+      if (markDirty) this.markMultiAgentConfigDirty();
+    },
+
+    syncDataAccessModeUI(mode) {
+      const normalized = (mode === "remote_only" || mode === "prefetch") ? mode : "auto";
+      const badgeEl = el("ma-data-access-mode-badge");
+      if (badgeEl) {
+        const meta = {
+          auto: { text: "自动 · 优先远端沙箱", bg: "rgba(6, 182, 212, 0.15)", color: "#22d3ee" },
+          remote_only: { text: "强制零下载 · Docker 沙箱", bg: "rgba(34, 197, 94, 0.15)", color: "#4ade80" },
+          prefetch: { text: "本地预下载 · inputs/", bg: "rgba(139, 92, 246, 0.15)", color: "#c4b5fd" }
+        }[normalized];
+        badgeEl.textContent = meta.text;
+        badgeEl.style.background = meta.bg;
+        badgeEl.style.color = meta.color;
+      }
+      for (const k of ["auto", "remote_only", "prefetch"]) {
+        const btn = el(`ma-mode-btn-${k}`);
+        if (!btn) continue;
+        const active = k === normalized;
+        btn.style.borderColor = active ? "#06b6d4" : "";
+        btn.style.background = active ? "rgba(6, 182, 212, 0.18)" : "";
+        btn.style.color = active ? "#67e8f9" : "";
+        btn.style.fontWeight = active ? "600" : "";
+        btn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+      const fieldsWrap = el("ma-log-prefetch-fields");
+      const singleEl = el("ma-log-prefetch-single-file-mb");
+      const totalEl = el("ma-log-prefetch-total-mb");
+      const isRemoteOnly = normalized === "remote_only";
+      if (fieldsWrap) {
+        fieldsWrap.style.opacity = isRemoteOnly ? "0.48" : "1";
+      }
+      if (singleEl) singleEl.disabled = isRemoteOnly;
+      if (totalEl) totalEl.disabled = isRemoteOnly;
+    },
+
     applyLogPrefetchPreset(presetKey) {
       const presets = {
+        zero: { single: 0, total: 0, mode: "auto" },
         light: { single: 50, total: 200 },
         standard: { single: 100, total: 500 },
         heavy: { single: 256, total: 1500 }
       };
       const p = presets[presetKey] || presets.standard;
+      const modeEl = el("ma-data-access-mode");
+      if (p.mode) {
+        if (modeEl) modeEl.value = p.mode;
+        this.syncDataAccessModeUI(p.mode);
+      } else if (modeEl && modeEl.value === "remote_only") {
+        modeEl.value = "auto";
+        this.syncDataAccessModeUI("auto");
+      }
       const singleEl = el("ma-log-prefetch-single-file-mb");
       const totalEl = el("ma-log-prefetch-total-mb");
       if (singleEl) singleEl.value = p.single;
@@ -5874,19 +5946,40 @@
       this.validateLogPrefetchBudgets();
       this.markMultiAgentConfigDirty();
       if (typeof this.showNotification === "function") {
-        const labels = { light: "轻量节能 (50M/200M)", standard: "推荐标准 (100M/500M)", heavy: "深度海量 (256M/1.5G)" };
+        const labels = {
+          zero: "零下载 (0/0，自动优先远端沙箱)",
+          light: "轻量节能 (50M/200M)",
+          standard: "推荐标准 (100M/500M)",
+          heavy: "深度海量 (256M/1.5G)"
+        };
         this.showNotification(`已应用日志下载配额预设：${labels[presetKey] || presetKey}`, "success");
       }
     },
 
     validateLogPrefetchBudgets() {
+      const modeEl = el("ma-data-access-mode");
+      const mode = modeEl ? String(modeEl.value || "auto").trim().toLowerCase() : "auto";
       const singleEl = el("ma-log-prefetch-single-file-mb");
       const totalEl = el("ma-log-prefetch-total-mb");
       const hintEl = el("ma-log-prefetch-hint");
       if (!singleEl || !totalEl || !hintEl) return true;
-      const single = Number(singleEl.value || 100);
-      const total = Number(totalEl.value || 500);
+      if (mode === "remote_only") {
+        singleEl.style.borderColor = "";
+        totalEl.style.borderColor = "";
+        hintEl.innerHTML = `当前策略：<strong>强制零日志下载</strong>；授权日志以只读方式挂载在目标节点 Docker 沙箱 <code>/inputs/</code>，本地仍可直接查阅源码。`;
+        return true;
+      }
+      const rawSingle = String(singleEl.value ?? "").trim();
+      const rawTotal = String(totalEl.value ?? "").trim();
+      const single = rawSingle === "" ? 0 : Number(rawSingle);
+      const total = rawTotal === "" ? 0 : Number(rawTotal);
       let isValid = true;
+      if (mode === "auto" && single === 0 && total === 0) {
+        singleEl.style.borderColor = "";
+        totalEl.style.borderColor = "";
+        hintEl.innerHTML = `当前策略：<strong>未设下载上限 (0/0)</strong>，目标节点 Docker 与镜像就绪时自动走远端沙箱（零下载），否则回退本地预下载。`;
+        return true;
+      }
       if (single > total) {
         isValid = false;
         singleEl.style.borderColor = "#ef4444";
@@ -5894,13 +5987,14 @@
         hintEl.innerHTML = `<span style="color: #f87171; font-weight: 600;">⚠️ 约束冲突：单文件上限 (${single} MiB) 不能超过累计总上限 (${total} MiB)</span>`;
       } else if (single < 10 || total < 50) {
         isValid = false;
-        if (single < 10) singleEl.style.borderColor = "#f59e0b";
-        if (total < 50) totalEl.style.borderColor = "#f59e0b";
-        hintEl.innerHTML = `<span style="color: #fbbf24;">⚠️ 配额过小：单文件至少 10 MiB，累计总额至少 50 MiB</span>`;
+        singleEl.style.borderColor = single < 10 ? "#f59e0b" : "";
+        totalEl.style.borderColor = total < 50 ? "#f59e0b" : "";
+        hintEl.innerHTML = `<span style="color: #fbbf24;">⚠️ 配额过小：启用预下载时单文件至少 10 MiB，累计总额至少 50 MiB（自动模式下均填 0 可启用零下载）</span>`;
       } else {
         singleEl.style.borderColor = "";
         totalEl.style.borderColor = "";
-        hintEl.innerHTML = `单文件上限 <strong>${single} MiB</strong> ≤ 累计总额 <strong>${total} MiB</strong>；超限自动降级为平台检索 (mode=platform)。`;
+        const prefix = mode === "prefetch" ? "强制本地预下载" : "按上限本地预下载";
+        hintEl.innerHTML = `当前策略：<strong>${prefix}</strong>，单文件上限 <strong>${single} MiB</strong> ≤ 累计总额 <strong>${total} MiB</strong>；超限自动降级为平台检索 (mode=platform)。`;
       }
       return isValid;
     },
@@ -5946,8 +6040,15 @@
       if (el("ma-tool-metadata-max")) el("ma-tool-metadata-max").value = cfg.tool_budget_metadata_max || 50;
       if (el("ma-tool-collab-max")) el("ma-tool-collab-max").value = cfg.tool_budget_collaboration_max || 15;
       if (el("ma-max-evidence")) el("ma-max-evidence").value = cfg.max_evidence_per_job || 1000;
-      if (el("ma-log-prefetch-single-file-mb")) el("ma-log-prefetch-single-file-mb").value = cfg.max_prefetch_single_file_mb || 100;
-      if (el("ma-log-prefetch-total-mb")) el("ma-log-prefetch-total-mb").value = cfg.max_prefetch_total_mb || 500;
+      const modeVal = (cfg.data_access_mode === "remote_only" || cfg.data_access_mode === "prefetch") ? cfg.data_access_mode : "auto";
+      if (el("ma-data-access-mode")) el("ma-data-access-mode").value = modeVal;
+      if (el("ma-log-prefetch-single-file-mb")) {
+        el("ma-log-prefetch-single-file-mb").value = (typeof cfg.max_prefetch_single_file_mb === "number") ? cfg.max_prefetch_single_file_mb : 0;
+      }
+      if (el("ma-log-prefetch-total-mb")) {
+        el("ma-log-prefetch-total-mb").value = (typeof cfg.max_prefetch_total_mb === "number") ? cfg.max_prefetch_total_mb : 0;
+      }
+      this.syncDataAccessModeUI(modeVal);
       this.validateLogPrefetchBudgets();
       const reactPol = cfg.react_policy || {};
       if (el("ma-react-max-steps")) el("ma-react-max-steps").value = reactPol.max_steps_per_slice || 20;
