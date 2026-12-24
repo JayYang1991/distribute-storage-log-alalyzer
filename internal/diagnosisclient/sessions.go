@@ -39,7 +39,7 @@ type nativeSession struct {
 	dir          string
 	ws           *TaskWorkspace
 	activeCmd    *exec.Cmd
-	warmScopeKey string
+	WarmScopeKey string `json:"warm_scope_key,omitempty"`
 	c            *Client
 	e            Executor
 }
@@ -149,6 +149,37 @@ func nativeHome(kind string) (string, error) {
 	return filepath.Abs(home)
 }
 
+func nativeSessionHomeKind(e Executor) string {
+	if e.Kind == "claude" || e.Kind == "codex" {
+		return e.Kind
+	}
+	if e.Kind == "command" && strings.EqualFold(strings.TrimSpace(resolveCommandExecutor(e).Preset), "claude") {
+		return "claude"
+	}
+	return ""
+}
+
+func containsSessionID(ids []string, target string) bool {
+	if target == "" {
+		return false
+	}
+	for _, id := range ids {
+		if id == target {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnvKey(env map[string]string, target string) bool {
+	for k := range env {
+		if strings.EqualFold(k, target) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *nativeSession) workDir() string {
 	if s.ws != nil && s.ws.WorkspaceDir != "" {
 		return s.ws.WorkspaceDir
@@ -186,12 +217,12 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		Project:      "diagnosis-" + key,
 		dir:          dir,
 		ws:           ws,
-		warmScopeKey: taskWarmScopeKey(t),
+		WarmScopeKey: taskWarmScopeKey(t),
 		c:            c,
 		e:            e,
 	}
-	if e.Kind == "claude" || e.Kind == "codex" {
-		s.Home, err = nativeHome(e.Kind)
+	if homeKind := nativeSessionHomeKind(e); homeKind != "" {
+		s.Home, err = nativeHome(homeKind)
 		if err != nil {
 			return nil, err
 		}
@@ -199,10 +230,21 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 	data, err := os.ReadFile(filepath.Join(dir, "session.json"))
 	if err == nil {
 		var saved nativeSession
-		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Home != s.Home || saved.Project != s.Project {
+		legacyCommandHome := false
+		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Project != s.Project {
 			return nil, fmt.Errorf("invalid local task session state")
 		}
+		if saved.Home != s.Home {
+			if s.Kind == "command" && saved.Home == "" && s.Home != "" {
+				legacyCommandHome = true
+			} else {
+				return nil, fmt.Errorf("invalid local task session state")
+			}
+		}
 		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		if legacyCommandHome {
+			s.ID, s.RanOnce, s.Broken = "", false, false
+		}
 		s.Fingerprint = saved.Fingerprint
 		s.RunID = t.Run.ID
 		s.Revision = t.Issue.MemoryRevision
@@ -222,7 +264,7 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 	}
 	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
 	if !freshnessInvalidated && s.ID == "" && c.warmPool != nil {
-		if pooled, ok := c.warmPool.Acquire(e.ID, s.warmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) {
+		if pooled, ok := c.warmPool.Acquire(e.ID, s.WarmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) && !containsSessionID(s.Retired, pooled.SessionID) {
 			s.ID = pooled.SessionID
 			s.RanOnce = true
 			if pooled.Fingerprint != "" {
@@ -239,13 +281,13 @@ func (c *Client) runSession(t diagnosis.Task, e Executor, ws *TaskWorkspace) (*n
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
 	sameHostResume := t.ResumeRuntimeID == "" || (c.clientID != "" && t.ResumeRuntimeID == c.clientID)
-	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) && !containsSessionID(s.Retired, t.ResumeSessionID) {
 		s.ID = t.ResumeSessionID
 		s.RanOnce = true
 	}
 	if s.Broken {
 		if c.warmPool != nil {
-			c.warmPool.Invalidate(e.ID, s.warmScopeKey)
+			c.warmPool.Invalidate(e.ID, s.WarmScopeKey)
 		}
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
@@ -268,9 +310,9 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	if err = os.MkdirAll(filepath.Join(dir, "work"), 0700); err != nil {
 		return nil, err
 	}
-	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, RunID: t.Run.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, warmScopeKey: taskWarmScopeKey(t), c: c, e: e}
-	if e.Kind == "claude" || e.Kind == "codex" {
-		s.Home, err = nativeHome(e.Kind)
+	s := &nativeSession{JobID: t.JobID, IssueID: t.Issue.ID, RunID: t.Run.ID, ExecutorID: e.ID, Kind: e.Kind, Project: "diagnosis-" + key, dir: dir, WarmScopeKey: taskWarmScopeKey(t), c: c, e: e}
+	if homeKind := nativeSessionHomeKind(e); homeKind != "" {
+		s.Home, err = nativeHome(homeKind)
 		if err != nil {
 			return nil, err
 		}
@@ -278,10 +320,21 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	data, err := os.ReadFile(filepath.Join(dir, "session.json"))
 	if err == nil {
 		var saved nativeSession
-		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.IssueID != s.IssueID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Home != s.Home || saved.Project != s.Project {
+		legacyCommandHome := false
+		if len(data) > 64000 || json.Unmarshal(data, &saved) != nil || saved.JobID != s.JobID || saved.IssueID != s.IssueID || saved.ExecutorID != s.ExecutorID || saved.Kind != s.Kind || saved.Project != s.Project {
 			return nil, fmt.Errorf("invalid local issue session state")
 		}
+		if saved.Home != s.Home {
+			if s.Kind == "command" && saved.Home == "" && s.Home != "" {
+				legacyCommandHome = true
+			} else {
+				return nil, fmt.Errorf("invalid local issue session state")
+			}
+		}
 		s.ID, s.Retired, s.Broken, s.RanOnce = saved.ID, saved.Retired, saved.Broken, saved.RanOnce
+		if legacyCommandHome {
+			s.ID, s.RanOnce, s.Broken = "", false, false
+		}
 		s.Fingerprint = saved.Fingerprint
 		s.RunID = t.Run.ID
 		for _, id := range append(append([]string{}, s.Retired...), s.ID) {
@@ -300,7 +353,7 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 	}
 	freshnessInvalidated := t.SessionFingerprint != "" && s.Fingerprint != "" && s.Fingerprint != t.SessionFingerprint
 	if !freshnessInvalidated && s.ID == "" && c.warmPool != nil {
-		if pooled, ok := c.warmPool.Acquire(e.ID, s.warmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) {
+		if pooled, ok := c.warmPool.Acquire(e.ID, s.WarmScopeKey, t.SessionFingerprint); ok && validSessionID(s.Kind, pooled.SessionID) && !containsSessionID(s.Retired, pooled.SessionID) {
 			s.ID = pooled.SessionID
 			s.RanOnce = true
 			if pooled.Fingerprint != "" {
@@ -317,13 +370,13 @@ func (c *Client) issueSession(t diagnosis.Task, e Executor) (*nativeSession, err
 		s.ID = issueSessionID(t.Issue.ID, s.Retired)
 	}
 	sameHostResume := t.ResumeRuntimeID == "" || (c.clientID != "" && t.ResumeRuntimeID == c.clientID)
-	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) {
+	if !freshnessInvalidated && sameHostResume && s.ID == "" && t.ResumeSessionID != "" && validSessionID(s.Kind, t.ResumeSessionID) && !containsSessionID(s.Retired, t.ResumeSessionID) {
 		s.ID = t.ResumeSessionID
 		s.RanOnce = true
 	}
 	if s.Broken {
 		if c.warmPool != nil {
-			c.warmPool.Invalidate(e.ID, s.warmScopeKey)
+			c.warmPool.Invalidate(e.ID, s.WarmScopeKey)
 		}
 		if s.ID != "" {
 			s.Retired = append(s.Retired, s.ID)
@@ -454,6 +507,7 @@ func (s *nativeSession) captureWithHint(output []byte, hintedID string) error {
 			return fmt.Errorf("executor returned an unexpected session ID")
 		}
 		s.ID = h
+		s.RanOnce = true
 		return s.save()
 	}
 	for _, line := range bytes.Split(output, []byte{'\n'}) {
@@ -488,6 +542,7 @@ func (s *nativeSession) captureWithHint(output []byte, hintedID string) error {
 	if s.ID == "" {
 		return fmt.Errorf("executor did not return a reusable session ID")
 	}
+	s.RanOnce = true
 	return s.save()
 }
 
@@ -520,10 +575,24 @@ func (s *nativeSession) rotateMissingSession() {
 	if s == nil {
 		return
 	}
+	oldID := s.ID
+	eff := resolveCommandExecutor(s.e)
+	if s.c != nil {
+		if s.c.warmPool != nil {
+			if s.WarmScopeKey != "" {
+				s.c.warmPool.Invalidate(s.ExecutorID, s.WarmScopeKey)
+			}
+			if oldID != "" {
+				s.c.warmPool.InvalidateBySessionID(s.ExecutorID, oldID)
+			}
+		}
+		if s.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.Protocol), "stdio_rpc_v1") {
+			s.c.ensureRPCPool().CloseSession(s.ExecutorID, s.WarmScopeKey, oldID)
+		}
+	}
 	if s.ID != "" {
 		s.Retired = append(s.Retired, s.ID)
 	}
-	eff := resolveCommandExecutor(s.e)
 	isCaptureMode := s.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.SessionMode), "capture")
 	if s.Kind == "command" && !isCaptureMode {
 		s.ID = issueSessionID(s.IssueID, s.Retired)
@@ -567,7 +636,18 @@ func replaceEnvironment(env []string, key, value string) []string {
 // Cleanup only transcripts owned by this issue. Authentication and unrelated
 // native sessions remain in the CLI's original home.
 func (s *nativeSession) cleanup(ctx context.Context) error {
-	for _, id := range append(append([]string{}, s.Retired...), s.ID) {
+	allIDs := append(append([]string{}, s.Retired...), s.ID)
+	if s.c != nil && s.c.warmPool != nil {
+		if s.WarmScopeKey != "" {
+			s.c.warmPool.Invalidate(s.ExecutorID, s.WarmScopeKey)
+		}
+		for _, id := range allIDs {
+			if id != "" {
+				s.c.warmPool.InvalidateBySessionID(s.ExecutorID, id)
+			}
+		}
+	}
+	for _, id := range allIDs {
 		if id == "" {
 			continue
 		}
@@ -578,7 +658,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 		case "command":
 			eff := resolveCommandExecutor(s.e)
 			if strings.EqualFold(strings.TrimSpace(eff.Protocol), "stdio_rpc_v1") && s.c != nil {
-				s.c.ensureRPCPool().CloseSession(s.ExecutorID, s.warmScopeKey, id)
+				s.c.ensureRPCPool().CloseSession(s.ExecutorID, s.WarmScopeKey, id)
 			}
 			if len(eff.CleanupArgs) > 0 {
 				command := eff.Command
@@ -667,7 +747,7 @@ func (s *nativeSession) cleanup(ctx context.Context) error {
 			return err
 		}
 	}
-	if s.Kind == "claude" {
+	if (s.Kind == "claude" || (s.Kind == "command" && strings.EqualFold(strings.TrimSpace(resolveCommandExecutor(s.e).Preset), "claude"))) && s.Home != "" && s.Project != "" {
 		if err := os.RemoveAll(filepath.Join(s.Home, "projects", s.Project)); err != nil {
 			return err
 		}
@@ -761,8 +841,8 @@ func (c *Client) reapSessions(ctx context.Context) {
 		}
 		// Validate home and directory ownership again before any native cleanup.
 		home := ""
-		if e.Kind == "claude" || e.Kind == "codex" {
-			home, err = nativeHome(e.Kind)
+		if homeKind := nativeSessionHomeKind(e); homeKind != "" {
+			home, err = nativeHome(homeKind)
 		}
 		if err != nil || saved.Home != home || saved.Project != "diagnosis-"+entry.Name() {
 			continue

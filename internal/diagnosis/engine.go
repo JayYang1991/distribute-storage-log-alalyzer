@@ -367,6 +367,8 @@ func Reap(j *model.DiagnosisJob, now time.Time) {
 			r.Output += console.TimestampText("[TIMEOUT] 任务执行租约到期 (3分钟无心跳)，已被服务端回收并自动重新排队。\n", now, true)
 		}
 		issue := Issue(j, r.IssueID)
+		issue.LastSessionID = ""
+		issue.LastRuntimeID = ""
 		pauseRecovery(issue, "execution lease expired", now)
 		issue.Status, issue.Phase = "todo", "retry_queued"
 		issue.QueuedAt = now
@@ -994,6 +996,8 @@ func Fail(j *model.DiagnosisJob, runID, runtime, message string, now time.Time) 
 	if resumeWorkSlice(j, i, message, now) {
 		return nil
 	}
+	i.LastSessionID = ""
+	i.LastRuntimeID = ""
 	i.Status, i.Phase, i.Error = "blocked", "execution_failed", message
 	if model.IsInferenceBudgetError(errors.New(message)) {
 		i.Phase = "inference_budget_exhausted"

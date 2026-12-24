@@ -239,3 +239,86 @@ func TestSquadResumeRefreshesClock(t *testing.T) {
 		t.Fatalf("expected job to remain in_progress after resume, got %s: %s", j.Issues[0].Status, j.Issues[0].Error)
 	}
 }
+
+func TestSquadFailureReapAndRetryClearLastSessionID(t *testing.T) {
+	now := time.Date(2026, 12, 24, 12, 0, 0, 0, time.UTC)
+	sessID := "11111111-2222-3333-4444-555555555555"
+
+	// 1. Fail() clears issue LastSessionID/LastRuntimeID while preserving run.ExecutorSessionID for audit.
+	j := newSquadFixture(t)
+	leadRun := squadClaim(t, j)
+	RecordRunSession(j, leadRun.ID, leadRun.RuntimeID, sessID, "codex")
+	if err := Fail(j, leadRun.ID, leadRun.RuntimeID, "resume crashed", now); err != nil {
+		t.Fatalf("Fail failed: %v", err)
+	}
+	leadIssue := Issue(j, leadRun.IssueID)
+	if leadIssue.LastSessionID != "" || leadIssue.LastRuntimeID != "" {
+		t.Fatalf("expected Fail to clear issue LastSessionID/LastRuntimeID, got id=%q rt=%q", leadIssue.LastSessionID, leadIssue.LastRuntimeID)
+	}
+	if j.Runs[len(j.Runs)-1].ExecutorSessionID != sessID {
+		t.Fatalf("expected Fail to preserve run ExecutorSessionID for audit, got %q", j.Runs[len(j.Runs)-1].ExecutorSessionID)
+	}
+	retryTask := MakeTask(j, model.DiagnosisRun{ID: "run-next", IssueID: leadIssue.ID, RuntimeID: leadRun.RuntimeID})
+	if retryTask.ResumeSessionID != "" || retryTask.ResumeRuntimeID != "" {
+		t.Fatalf("expected MakeTask after Fail not to carry stale ResumeSessionID, got %q / %q", retryTask.ResumeSessionID, retryTask.ResumeRuntimeID)
+	}
+
+	// 2. Reap() clears issue LastSessionID/LastRuntimeID on timeout.
+	j2 := newSquadFixture(t)
+	r2 := squadClaim(t, j2)
+	RecordRunSession(j2, r2.ID, r2.RuntimeID, sessID, "claude")
+	Reap(j2, r2.LeaseUntil.Add(time.Second))
+	iss2 := Issue(j2, r2.IssueID)
+	if iss2.LastSessionID != "" || iss2.LastRuntimeID != "" {
+		t.Fatalf("expected Reap to clear issue LastSessionID/LastRuntimeID, got id=%q rt=%q", iss2.LastSessionID, iss2.LastRuntimeID)
+	}
+
+	// 3. RetrySquadStage() clears stale LastSessionID/LastRuntimeID on failed/blocked stage.
+	j3 := newSquadFixture(t)
+	r3 := squadClaim(t, j3)
+	iss3 := Issue(j3, r3.IssueID)
+	iss3.Status = "failed"
+	iss3.LastSessionID = sessID
+	iss3.LastRuntimeID = r3.RuntimeID
+	if err := RetrySquadStage(j3, iss3.ID, now); err != nil {
+		t.Fatalf("RetrySquadStage failed: %v", err)
+	}
+	if iss3.LastSessionID != "" || iss3.LastRuntimeID != "" {
+		t.Fatalf("expected RetrySquadStage to clear LastSessionID/LastRuntimeID, got id=%q rt=%q", iss3.LastSessionID, iss3.LastRuntimeID)
+	}
+
+	// 4. RetrySquadJob() clears stale LastSessionID/LastRuntimeID on both failed leader and failed member stages.
+	j4 := newSquadFixture(t)
+	r4 := squadClaim(t, j4)
+	iss4 := Issue(j4, r4.IssueID)
+	iss4.Status = "failed"
+	iss4.LastSessionID = sessID
+	iss4.LastRuntimeID = r4.RuntimeID
+	j4.Issues[0].Status = "failed"
+	if err := RetrySquadJob(j4, "retry leader", now); err != nil {
+		t.Fatalf("RetrySquadJob leader failed: %v", err)
+	}
+	if iss4.LastSessionID != "" || iss4.LastRuntimeID != "" {
+		t.Fatalf("expected RetrySquadJob to clear leader LastSessionID/LastRuntimeID, got id=%q rt=%q", iss4.LastSessionID, iss4.LastRuntimeID)
+	}
+
+	j5 := newSquadFixture(t)
+	r5 := squadClaim(t, j5)
+	f := squadResult("dispatch")
+	f.Assignments = []model.SquadAssignment{
+		{RequestID: "m1", AgentID: "worker", Title: "Member 1", Instructions: "Investigate"},
+	}
+	finishSquad(t, j5, r5, f)
+	mRun := squadClaim(t, j5)
+	mIss := Issue(j5, mRun.IssueID)
+	mIss.Status = "failed"
+	mIss.LastSessionID = sessID
+	mIss.LastRuntimeID = mRun.RuntimeID
+	j5.Issues[0].Status = "failed"
+	if err := RetrySquadJob(j5, "retry member", now); err != nil {
+		t.Fatalf("RetrySquadJob member failed: %v", err)
+	}
+	if mIss.LastSessionID != "" || mIss.LastRuntimeID != "" {
+		t.Fatalf("expected RetrySquadJob to clear member LastSessionID/LastRuntimeID, got id=%q rt=%q", mIss.LastSessionID, mIss.LastRuntimeID)
+	}
+}

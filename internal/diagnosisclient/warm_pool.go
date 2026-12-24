@@ -142,6 +142,20 @@ func (p *WarmSessionPool) Invalidate(executorID, scopeKey string) {
 	delete(p.active, key)
 }
 
+// InvalidateBySessionID drops any pooled entry whose cached SessionID matches.
+func (p *WarmSessionPool) InvalidateBySessionID(executorID, sessionID string) {
+	if p == nil || sessionID == "" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	for k, v := range p.entries {
+		if v.SessionID == sessionID && (executorID == "" || v.ExecutorID == executorID) {
+			delete(p.entries, k)
+		}
+	}
+}
+
 // ReapIdle removes all idle entries whose age reached or exceeded idleTTL.
 func (p *WarmSessionPool) ReapIdle() int {
 	if p == nil {

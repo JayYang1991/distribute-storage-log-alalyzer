@@ -1908,6 +1908,8 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		terminal := issue.Status == "done" || issue.Status == "cancelled" || issue.Status == "failed" || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed"
 		if j.IsSolo() {
 			terminal = soloSessionTerminal(j, issue, time.Now().UTC())
+		} else if j.Kind == "squad" && issue.Kind == "squad_leader" {
+			terminal = len(j.Issues) == 0 || j.Issues[0].Status == "done" || j.Issues[0].Status == "cancelled" || j.Issues[0].Status == "failed"
 		}
 		diagnosisJSON(w, 200, map[string]interface{}{"status": issue.Status, "terminal": terminal})
 		return

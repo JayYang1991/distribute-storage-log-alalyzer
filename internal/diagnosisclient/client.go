@@ -1035,6 +1035,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	defer c.trackTaskEnd(t.Run.ID)
 
 	var mu sync.Mutex
+	var session *nativeSession
+	reportedSessionID := func() string {
+		if session != nil && session.RanOnce && !session.Broken && session.ID != "" {
+			return session.ID
+		}
+		return ""
+	}
 	revision := t.Issue.MemoryRevision
 	checkpointMemory := t.Issue.Memory
 	checkpoint := func(memory, phase string, logChunk ...string) error {
@@ -1053,8 +1060,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		currentRevision := revision
 		payload = map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": currentRevision, "memory": memory, "phase": phase}
-		if sessionID != "" {
-			payload["session_id"] = sessionID
+		if rep := reportedSessionID(); rep != "" {
+			payload["session_id"] = rep
 			payload["executor_kind"] = execKind
 		}
 		if len(logChunk) > 0 && logChunk[0] != "" {
@@ -1283,10 +1290,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
-	var session *nativeSession
+	var unverifiedInheritedResume bool
 	if selectErr == nil && supportsNativeSessionForTask(t, executor) {
 		session, selectErr = c.runSession(t, executor, ws)
 		if selectErr == nil && session != nil {
+			unverifiedInheritedResume = session.RanOnce
 			sessIDToLog := session.ID
 			if sessIDToLog == "" {
 				sessIDToLog = issueUUID(session.IssueID)
@@ -1306,15 +1314,16 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 	})
 
 	var isTerminalComplete bool
+	var runSucceeded bool
 	// Guarantee workspace cleanup and host process termination on all exit branches
 	defer func() {
 		if session != nil {
 			pool := c.ensureWarmPool()
-			if isTerminalComplete || !session.RanOnce || session.Broken {
-				pool.Invalidate(session.ExecutorID, session.warmScopeKey)
+			if isTerminalComplete || !runSucceeded || !session.RanOnce || session.Broken {
+				pool.Invalidate(session.ExecutorID, session.WarmScopeKey)
 				_ = session.cleanup(context.Background())
 			} else {
-				pool.Release(session.ExecutorID, session.warmScopeKey, session.ID, session.Fingerprint)
+				pool.Release(session.ExecutorID, session.WarmScopeKey, session.ID, session.Fingerprint)
 			}
 		}
 		var activeCmd *exec.Cmd
@@ -1478,6 +1487,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 		var lastErr error
 		rotatedMissingSolo := false
+		rotatedFromResume := false
 		for attempt := 1; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
 				if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
@@ -1504,22 +1514,26 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			if rotatedMissingSolo && t.Kind == "solo" && len(t.SoloHistory) > 0 {
 				promptToSend = diagnosis.FormatSoloConversationPrompt(t.SoloHistory, t.SoloTurn, t.Issue.Question)
 			}
-			if attempt > 1 && lastErr != nil {
+			if attempt > 1 && lastErr != nil && !rotatedFromResume {
 				promptToSend += fmt.Sprintf("\n\n[PLATFORM RETRY NOTICE]: Previous execution attempt failed with error: %v. Please ensure you output strictly plain text JSON (do not invoke native function calls) following the platform protocol.", lastErr)
 			}
+			rotatedFromResume = false
+			wasResume := session != nil && session.RanOnce
 			ans, err := singleComplete(ctx, system, promptToSend)
 			if err == nil {
+				unverifiedInheritedResume = false
+				if session != nil && session.ID != "" {
+					sessionID = session.ID
+					c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+						task.SessionID = session.ID
+					})
+				}
 				return ans, nil
 			}
 			lastErr = err
 			if isNonRetryableExecutorError(err) {
 				c.logf("[AgentClient] non-retryable executor error detected: %v; aborting retries", err)
 				return "", err
-			}
-			if session != nil && (isSessionNotFoundError(err) || (session.RanOnce && isSessionCollisionError(err))) {
-				c.logf("[AgentClient] detected broken or unrecoverable session (%s): %v, rotating to fresh session", session.ID, err)
-				session.rotateMissingSession()
-				rotatedMissingSolo = true
 			}
 			if ai.IsContextExceeded(err) {
 				if session != nil && nativeRecoveries < 1 {
@@ -1539,6 +1553,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 						if resetErr := session.restartForContext(); resetErr != nil {
 							return "", resetErr
 						}
+						unverifiedInheritedResume = false
 						nativeRecoveries++
 						if e := checkpoint("", "context_resuming"); e != nil {
 							return "", e
@@ -1575,9 +1590,23 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					task.CurrentAction = fmt.Sprintf("执行异常 (%v)，等待 %v 后重试 (%d/%d)", err, backoff, attempt+1, maxRetries)
 				})
 				if session != nil {
-					if !session.RanOnce && isSessionCollisionError(err) {
+					if isSessionNotFoundError(err) || (wasResume && isSessionCollisionError(err)) || (wasResume && (unverifiedInheritedResume || attempt >= 2)) {
+						c.logf("[AgentClient] resume session (%s) failed (inherited=%t, attempt=%d/%d): %v; rotating to fresh session", session.ID, unverifiedInheritedResume, attempt, maxRetries, err)
+						session.rotateMissingSession()
+						unverifiedInheritedResume = false
+						rotatedMissingSolo = true
+						rotatedFromResume = true
+						if session.ID != "" {
+							sessionID = session.ID
+						} else {
+							sessionID = issueUUID(session.IssueID)
+						}
+						c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
+							task.SessionID = session.ID
+						})
+					} else if !session.RanOnce && isSessionCollisionError(err) {
 						session.rotateCollidingID()
-					} else if !isSessionNotFoundError(err) {
+					} else {
 						session.resetAfterFailure()
 					}
 				}
@@ -1904,13 +1933,14 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Terminal bool `json:"terminal"`
 		}
 		completePayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}
-		if sessionID != "" {
-			completePayload["session_id"] = sessionID
+		if reported := reportedSessionID(); reported != "" {
+			completePayload["session_id"] = reported
 			completePayload["executor_kind"] = execKind
 		}
 		err = c.call(ctx, "complete", completePayload, &completeResp)
 		mu.Unlock()
 		if err == nil {
+			runSucceeded = true
 			isTerminalComplete = completeResp.Terminal
 			c.logf("[AgentClient] run %s session_id %s completed successfully (terminal=%t)", t.Run.ID, sessionID, completeResp.Terminal)
 			if completeResp.Terminal {
@@ -2039,8 +2069,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Terminal bool `json:"terminal"`
 		}
 		failPayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}
-		if sessionID != "" {
-			failPayload["session_id"] = sessionID
+		if session != nil && session.ID != "" {
+			failPayload["session_id"] = session.ID
 			failPayload["executor_kind"] = execKind
 		}
 		_ = c.call(failCtx, "fail", failPayload, &failResp)
@@ -2460,16 +2490,26 @@ func isSessionNotFoundError(err error) bool {
 		strings.Contains(msg, "session not found") ||
 		strings.Contains(msg, "conversation not found") ||
 		strings.Contains(msg, "no session found") ||
+		strings.Contains(msg, "no such session") ||
+		strings.Contains(msg, "thread not found") ||
+		strings.Contains(msg, "rollout not found") ||
+		strings.Contains(msg, "no rollout found") ||
+		strings.Contains(msg, "failed to load rollout") ||
+		strings.Contains(msg, "state db missing rollout") ||
 		strings.Contains(msg, "session does not exist") ||
 		strings.Contains(msg, "session expired") ||
 		strings.Contains(msg, "unknown session") ||
 		strings.Contains(msg, "invalid session") ||
 		strings.Contains(msg, "could not resume session") ||
 		strings.Contains(msg, "unable to resume session") ||
-		strings.Contains(msg, "failed to resume") {
+		strings.Contains(msg, "failed to resume") ||
+		strings.Contains(msg, "cannot resume") ||
+		strings.Contains(msg, "resume failed") ||
+		strings.Contains(msg, "会话不存在") ||
+		strings.Contains(msg, "无法恢复会话") {
 		return true
 	}
-	if (strings.Contains(msg, "session") || strings.Contains(msg, "conversation")) &&
+	if (strings.Contains(msg, "session") || strings.Contains(msg, "conversation") || strings.Contains(msg, "thread")) &&
 		(strings.Contains(msg, "not found") || strings.Contains(msg, "missing") || strings.Contains(msg, "does not exist")) {
 		return true
 	}

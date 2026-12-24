@@ -284,8 +284,8 @@ func (c *Client) executeRPCTurn(
 ) (commandExecResult, error) {
 	scopeKey := dir
 	if session != nil {
-		if session.warmScopeKey != "" {
-			scopeKey = session.warmScopeKey
+		if session.WarmScopeKey != "" {
+			scopeKey = session.WarmScopeKey
 		} else if session.IssueID != "" {
 			scopeKey = session.IssueID
 		}

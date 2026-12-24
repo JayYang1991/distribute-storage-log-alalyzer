@@ -892,6 +892,14 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 		execEnv = replaceEnvironment(execEnv, "CLAUDE_CONFIG_DIR", session.Home)
 		execEnv = replaceEnvironment(execEnv, "CLAUDE_CODE_PROJECT_DIR_NAME", session.Project)
 	}
+	if session != nil && e.Kind == "command" && strings.EqualFold(strings.TrimSpace(eff.Preset), "claude") {
+		if !hasEnvKey(e.Env, "CLAUDE_CONFIG_DIR") && session.Home != "" {
+			execEnv = replaceEnvironment(execEnv, "CLAUDE_CONFIG_DIR", session.Home)
+		}
+		if !hasEnvKey(e.Env, "CLAUDE_CODE_PROJECT_DIR_NAME") && session.Project != "" {
+			execEnv = replaceEnvironment(execEnv, "CLAUDE_CODE_PROJECT_DIR_NAME", session.Project)
+		}
+	}
 	if session != nil && e.Kind == "codex" {
 		execEnv = replaceEnvironment(execEnv, "CODEX_HOME", session.Home)
 	}
