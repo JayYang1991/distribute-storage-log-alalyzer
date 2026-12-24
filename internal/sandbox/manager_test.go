@@ -224,7 +224,7 @@ func TestSandboxPushPullExecAndGuards(t *testing.T) {
 		t.Fatal("expected oversized push rejection")
 	}
 
-	// Valid push
+	// Valid push (not yet created container, so ActiveContainers must stay 0)
 	pushRes, err := mgr.Push(ctx, model.SandboxPushRequest{
 		JobID: "j1", RunID: "r1", Dest: "analyze.py", Content: []byte("print('ok')\n"),
 	})
@@ -233,6 +233,9 @@ func TestSandboxPushPullExecAndGuards(t *testing.T) {
 	}
 	if pushRes.Path != "analyze.py" || pushRes.SizeBytes == 0 || pushRes.SHA256 == "" {
 		t.Fatalf("unexpected push response: %+v", pushRes)
+	}
+	if st := mgr.Status(ctx); st.ActiveContainers != 0 {
+		t.Fatalf("expected 0 created containers after push-only, got %d", st.ActiveContainers)
 	}
 
 	// Exec lazily creates container once, reuses on second call, truncates output
@@ -245,6 +248,9 @@ func TestSandboxPushPullExecAndGuards(t *testing.T) {
 	}
 	if !execRes.Truncated || len(execRes.Stdout) != 64 || execRes.TotalOut != 120 {
 		t.Fatalf("unexpected truncation metadata: %+v", execRes)
+	}
+	if st := mgr.Status(ctx); st.ActiveContainers != 1 {
+		t.Fatalf("expected 1 running container after exec, got %d", st.ActiveContainers)
 	}
 
 	// Verify FileAccess view excluded secret.log

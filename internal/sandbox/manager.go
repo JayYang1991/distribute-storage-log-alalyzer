@@ -244,7 +244,13 @@ func (m *Manager) Status(ctx context.Context) model.SandboxStatus {
 	}
 
 	m.mu.Lock()
-	st.ActiveContainers = len(m.runs)
+	active := 0
+	for _, rs := range m.runs {
+		if rs.Created {
+			active++
+		}
+	}
+	st.ActiveContainers = active
 	def := m.defImage
 	img := def.RepoTag
 	if img == "" {

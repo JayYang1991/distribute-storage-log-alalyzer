@@ -363,12 +363,17 @@
         ? `<span class="badge" style="font-size: 10px; font-family: monospace; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); margin-left: 6px;" title="节点运行版本">${this.escape(n.version)}</span>`
         : '';
 
+      const sb = n.sandbox_status;
+      const dockerCell = sb && sb.docker_available
+        ? `<span class="badge ${sb.active_containers > 0 ? 'badge-primary' : 'badge-muted'}" title="${this.escape(sb.default_image || 'Docker 可用')}">🐳 ${sb.active_containers || 0}</span>`
+        : `<span style="color: var(--text-dim); font-size: 11px;" title="${sb && sb.error ? this.escape(sb.error) : 'Docker 未上报或不可用'}">-</span>`;
       tr.innerHTML = `
         <td><strong>${this.escape(n.name)}</strong>${verBadge}${diskBadge}</td>
         <td><span class="badge ${n.role === "manager" ? "badge-info" : "badge-muted"}">${n.role}</span></td>
         <td><code>${this.escape(n.ip)}:${n.port}</code></td>
         <td>${statusBadge}</td>
         <td>${n.active_tasks || 0}</td>
+        <td>${dockerCell}</td>
         <td>${memStr}</td>
         <td>${diskHtml}</td>
         <td class="col-priority-low">${lastHb}</td>
@@ -2456,9 +2461,22 @@
       const data = await res.json();
       const images = Array.isArray(data.images) ? data.images : [];
       const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+      const totalContainers = nodes.reduce((sum, n) => sum + ((n.sandbox_status && n.sandbox_status.active_containers) ? n.sandbox_status.active_containers : 0), 0);
       if (statusEl) {
         const readyNodes = nodes.filter(n => n.sandbox_status && n.sandbox_status.docker_available).length;
-        statusEl.textContent = `已登记镜像: ${images.length} 个 | Docker 可用节点: ${readyNodes}/${nodes.length}`;
+        statusEl.textContent = `已登记镜像: ${images.length} 个 | Docker 可用节点: ${readyNodes}/${nodes.length} | 运行中 Docker 容器: ${totalContainers} 个`;
+      }
+      const nodesEl = document.getElementById("sandbox-images-nodes");
+      if (nodesEl) {
+        nodesEl.innerHTML = nodes.map(n => {
+          const sb = n.sandbox_status;
+          const avail = sb && sb.docker_available;
+          const cnt = avail ? (sb.active_containers || 0) : 0;
+          const color = !avail ? "#94a3b8" : cnt > 0 ? "#3b82f6" : "#22c55e";
+          const title = avail ? `镜像: ${sb.default_image || '未设置'} | Python: ${sb.python_version || '-'}` : ((sb && sb.error) || "Docker 不可用");
+          const label = avail ? `🐳 运行中 ${cnt}` : "Docker 不可用";
+          return `<span title="${this.escape(title)}" style="display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:12px;font-size:11px;border:1px solid ${color};color:${color};background:rgba(148,163,184,0.06);"><strong>${this.escape(n.name || n.id)}</strong> · ${label}</span>`;
+        }).join("");
       }
       if (images.length === 0) {
         tbody.innerHTML = '<tr><td colspan="7" style="text-align:center;color:var(--text-muted);">暂无离线沙箱镜像，请点击右上角上传 .tar / .tar.gz 镜像包</td></tr>';

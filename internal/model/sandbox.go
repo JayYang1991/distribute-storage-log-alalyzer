@@ -10,7 +10,7 @@ type SandboxStatus struct {
 	ImageID          string    `json:"image_id,omitempty"`
 	ImageSHA256      string    `json:"image_sha256,omitempty"`
 	PythonVersion    string    `json:"python_version,omitempty"`
-	ActiveContainers int       `json:"active_containers,omitempty"`
+	ActiveContainers int       `json:"active_containers"`
 	Error            string    `json:"error,omitempty"`
 	UpdatedAt        time.Time `json:"updated_at"`
 }
