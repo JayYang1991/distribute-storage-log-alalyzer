@@ -3,13 +3,15 @@ package ai
 import (
 	"context"
 	"fmt"
+	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/model"
 )
 
-func searchToolArchive(ctx context.Context, env *ToolEnvironment, q model.SearchQuery) (string, []model.CopilotEvidenceItem, error) {
+func searchToolArchive(ctx context.Context, env *ToolEnvironment, q model.SearchQuery) (string, []model.ToolEvidenceItem, error) {
 	if env.SearchService == nil {
 		return SearchArchiveLogsWithQuery(ctx, env.ExtractDir, q)
 	}
@@ -38,7 +40,7 @@ func searchToolArchive(ctx context.Context, env *ToolEnvironment, q model.Search
 	if resp.TotalHits == 0 {
 		text.WriteString("未检索到符合条件的日志\n")
 	}
-	var evidence []model.CopilotEvidenceItem
+	var evidence []model.ToolEvidenceItem
 	for i, hit := range resp.Hits {
 		if i >= q.PageSize {
 			break
@@ -48,7 +50,7 @@ func searchToolArchive(ctx context.Context, env *ToolEnvironment, q model.Search
 			content = append(content[:200], []rune("...")...)
 		}
 		fmt.Fprintf(&text, "[出处: %s#L%d] [%s] %s: %s\n", hit.FilePath, hit.LineNumber, hit.Level, hit.Timestamp, string(content))
-		evidence = append(evidence, model.CopilotEvidenceItem{
+		evidence = append(evidence, model.ToolEvidenceItem{
 			EvidenceID: fmt.Sprintf("ev_search_%d_%d", time.Now().UnixNano(), i),
 			FilePath:   hit.FilePath, LineStart: hit.LineNumber, LineEnd: hit.LineNumber,
 			RawText: []string{hit.Content}, Timestamp: hit.Timestamp, Confidence: "verified_fact",
@@ -58,4 +60,42 @@ func searchToolArchive(ctx context.Context, env *ToolEnvironment, q model.Search
 		}
 	}
 	return text.String(), evidence, nil
+}
+
+// resolveArchiveFiles matches names against authoritative archive-relative paths,
+// never accepting a model-supplied absolute path or traversal sequence.
+func resolveArchiveFiles(index *ArchiveNodeIndex, names []string) []string {
+	if index == nil {
+		return nil
+	}
+	found := make(map[string]bool)
+	for _, name := range names {
+		name = strings.ToLower(strings.TrimSpace(strings.ReplaceAll(name, "\\", "/")))
+		if name == "" || strings.HasPrefix(name, "/") || strings.Contains(name, "../") {
+			continue
+		}
+		var exact []string
+		for _, path := range index.AllFiles {
+			if strings.ToLower(path) == name {
+				exact = append(exact, path)
+			}
+		}
+		if len(exact) > 0 {
+			for _, path := range exact {
+				found[path] = true
+			}
+			continue
+		}
+		for _, path := range index.AllFiles {
+			if strings.Contains(strings.ToLower(path), name) || strings.EqualFold(filepath.Base(path), name) {
+				found[path] = true
+			}
+		}
+	}
+	result := make([]string, 0, len(found))
+	for path := range found {
+		result = append(result, path)
+	}
+	sort.Strings(result)
+	return result
 }

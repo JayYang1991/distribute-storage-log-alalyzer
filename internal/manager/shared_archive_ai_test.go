@@ -148,16 +148,6 @@ func TestSingleFileSharedArchiveGlobalModel(t *testing.T) {
 			t.Fatalf("another member accessed AI task %s: %d", action.suffix, w.Code)
 		}
 	}
-	// Bob's analysis session must never become Alice's history or export.
-	for _, action := range []struct {
-		handler http.HandlerFunc
-		path    string
-	}{{srv.handleAISingleFileChat, "/api/reports/ai-stream-file/chat?archive_id=arc-alice-1&file_path=storage.log"}, {srv.handleAICopilotExport, "/api/reports/ai-copilot/export?archive_id=arc-alice-1&file_path=storage.log"}} {
-		w = request(action.handler, http.MethodGet, action.path, "", "token-alice")
-		if w.Code != http.StatusOK || strings.Contains(w.Body.String(), "shared archive diagnosis") {
-			t.Fatalf("session isolation failed: %d %s", w.Code, w.Body.String())
-		}
-	}
 	bob, err := st.GetUserByUsername("bob")
 	if err != nil {
 		t.Fatal(err)

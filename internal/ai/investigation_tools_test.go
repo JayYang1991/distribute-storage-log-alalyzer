@@ -3,14 +3,9 @@ package ai
 import (
 	"context"
 	tools "dist-log-analyzer/internal/diagnostictools"
-	"dist-log-analyzer/internal/model"
 	"encoding/json"
 	"errors"
-	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"strings"
-	"sync/atomic"
 	"testing"
 )
 
@@ -87,47 +82,5 @@ func TestInvestigationFailsClosedAndBoundsCalls(t *testing.T) {
 	}
 	if f.calls != 30 || !strings.Contains(out, "budget exhausted") {
 		t.Fatal("unbounded tools", f.calls, out)
-	}
-}
-
-func TestSingleFileChatUsesSharedGatewayWithoutLocalArchive(t *testing.T) {
-	backend := &investigationFixture{}
-	var rounds atomic.Int32
-	modelServer := httptest.NewServer(completionOnlyHandler(func(w http.ResponseWriter, r *http.Request) {
-		var body struct {
-			Messages []struct {
-				Content string `json:"content"`
-			} `json:"messages"`
-		}
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-			t.Error(err)
-		}
-		text := "Final Answer: verified timeout at app.log:1"
-		if rounds.Add(1) == 1 {
-			found := false
-			for _, m := range body.Messages {
-				if strings.Contains(m.Content, "Shared diagnostic tools") {
-					found = true
-				}
-			}
-			if !found {
-				t.Error("shared catalog missing from actual model request")
-			}
-			text = "Thought: read original log\nAction: read_log_context\nAction Input: {\"file\":\"app.log\",\"start_line\":1}"
-		}
-		payload, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": text}}}})
-		w.Header().Set("Content-Type", "text/event-stream")
-		fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", payload)
-	}))
-	defer modelServer.Close()
-	cfg := model.AIConfig{Provider: "openai", BaseURL: modelServer.URL, Model: "test-model", TimeoutSec: 10}
-	svc := &Service{cfg: cfg, client: NewClient(cfg), copilot: NewCopilotManager()}
-	svc.SetArchiveInvestigator(backend)
-	err := svc.StreamSingleFileChat(context.Background(), "alice", model.SingleFileAIChatRequest{ArchiveID: "archive", FilePath: "app.log", Question: "inspect timeout"}, func(string) error { return nil })
-	if err != nil {
-		t.Fatal(err)
-	}
-	if backend.calls != 1 || backend.req.Name != "read_log_context" || backend.file != "app.log" {
-		t.Fatalf("actual chat bypassed gateway: %+v", backend)
 	}
 }

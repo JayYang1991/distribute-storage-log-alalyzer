@@ -22,7 +22,7 @@
 - `cmd/agy-bridge/`：本地桥接辅助工具入口。
 - `internal/manager/`：Manager 核心服务，涵盖 HTTP API 路由、任务分发调度、RBAC 权限与安全审计、主备高可用（基于 bbolt 在线快照同步与防脑裂双重法定人数仲裁）、多 Agent 与专家小队（Squads）管理、客户端目标模型 API 透传等。
 - `internal/worker/`：Worker 核心分析引擎，负责多格式压缩包解压、流式日志解析、全文/正则检索及交互式图表（含 perf 火焰图/冰柱图、PUMP 分组图表）生成。
-- `internal/ai/`：AI 智能分析服务，包含大模型客户端、多模型能力适配、执行代理（Execution Proxy）、上下文缓存、单文件深度根因推演与归档 Copilot 会话。
+- `internal/ai/`：AI 智能分析服务，包含大模型客户端、多模型能力适配、执行代理（Execution Proxy）、上下文缓存与单文件深度根因推演。
 - `internal/diagnosis/`：多 Agent 协同诊断与专家小队（Squad）编排引擎，负责 SRE 故障分诊、多角色黑板辩论、反幻觉与时间因果门禁、证据链契约校验及技能路由。
 - `internal/diagnosisclient/`：宿主机 Agent 客户端运行时，负责任务拉取、子进程树生命周期监管、按需日志下载、本地 CLI 执行器（OpenCode、Claude、Codex、Gemini、AGY 等）调用与模型代理转发。
 - `internal/diagnostictools/`：只读诊断工具注册目录（Catalog）与归档文件访问契约校验。

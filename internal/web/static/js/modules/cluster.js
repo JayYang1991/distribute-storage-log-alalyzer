@@ -1519,7 +1519,6 @@
     { key: "archive:delete", label: "删除他人日志", group: "日志分析权限", desc: "删除其他成员上传的日志 (用户对自己上传的日志默认拥有删除权限)" },
     { key: "search:query", label: "全局检索", group: "日志分析权限", desc: "跨日志全文多维度搜索" },
     { key: "diff:view", label: "基准差分", group: "日志分析权限", desc: "执行基准包与故障包差分对比" },
-    { key: "archive:copilot", label: "归档 Copilot 按钮", group: "日志分析权限", desc: "在日志归档列表中显示并使用 🤖 Copilot 操作按钮 (受系统全局开关管控)" },
     { key: "user:export", label: "导出用户备份", group: "系统管理权限", desc: "导出全量用户配置备份 (供自动化运维与灾备对接)" }
   ],
 
@@ -1571,7 +1570,7 @@
       } else if (mode === 'rules_all') {
         cb.checked = cb.value.startsWith('rule:');
       } else if (mode === 'default') {
-        cb.checked = ['archive:view', 'archive:upload', 'search:query', 'diff:view', 'archive:copilot'].includes(cb.value);
+        cb.checked = ['archive:view', 'archive:upload', 'search:query', 'diff:view'].includes(cb.value);
       }
     });
   },
@@ -1632,7 +1631,7 @@
 
     const roleSelect = document.getElementById("user-role-select");
     if (roleSelect) roleSelect.value = "user";
-    this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view', 'archive:copilot']);
+    this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view']);
     this.onUserRoleChange('user');
     this.openModal("modal-user");
   },
@@ -1652,8 +1651,7 @@
           "archive:view",
           "archive:upload",
           "search:query",
-          "diff:view",
-          "archive:copilot"
+          "diff:view"
         ]
       },
       {
@@ -1768,7 +1766,7 @@
       if (Array.isArray(perms)) {
         this.renderPermissionCheckboxes('user', perms);
       } else {
-        this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view', 'archive:copilot']);
+        this.renderPermissionCheckboxes('user', ['archive:view', 'archive:upload', 'search:query', 'diff:view']);
       }
       this.onUserRoleChange('user');
 

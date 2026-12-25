@@ -235,7 +235,7 @@ bash tools/build_agent_cli.sh
 │   │   ├── client.go              # 大模型统一客户端 (兼容 OpenAI/Claude/Gemini/Ollama)
 │   │   ├── context_cache.go       # 会话上下文自动压缩与增量缓存管理器
 │   │   ├── single_file_rca.go     # 单文件深度根因推演与故障传播链分析
-│   │   └── copilot.go             # 归档级交互式 Copilot 对话引擎
+│   │   └── single_file_analyzer.go # 单文件深度根因分析引擎
 │   ├── agentcli/                  # Agent-CLI 配置管理、系统服务 (Systemd/Windows Service) 封装
 │   ├── rules/                     # 故障特征库与正则捕获匹配引擎 (含 Value Mapping 自然语言转换)
 │   ├── indexer/                   # 日志时间戳索引与二分快速检索模块

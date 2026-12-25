@@ -194,11 +194,6 @@
         const isGeneric = catName.toLowerCase() === "generic";
         const categoryBadge = `<span class="badge ${isGeneric ? 'badge-muted' : 'badge-primary'}" style="font-size: 11px; padding: 2px 8px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 3px;" onclick="app.setArchiveTagFilter('${this.escape(catName)}')" title="自动识别分类: ${this.escape(catName)} (点击可按此分类筛选)">🏷️ ${this.escape(catName)}</span>`;
 
-        const canShowCopilotBtn = (this.currentUser && this.currentUser.role === "admin") || this.currentUser?.archive_copilot_visible !== false;
-        const copilotBtn = canShowCopilotBtn ? `
-          <button class="btn btn-primary btn-sm btn-archive-copilot" onclick="app.openArchiveCopilot('${a.id}')" title="开启该日志包的 AI 专属副驾驶，通过对话开启排障、检索、差分对比等功能" style="background: linear-gradient(135deg, #3b82f6 0%, #8b5cf6 100%); border: none; font-weight: 600;">🤖 Copilot</button>
-        ` : "";
-
         const versionSourceLabel = a.software_version_source === "manual" ? "手动" : (a.software_version_source === "auto" ? "自动" : "");
         let versionBadge = "";
         if (a.software_version) {
@@ -244,7 +239,6 @@
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
-                    ${copilotBtn}
                     <button class="btn btn-warning btn-sm archive-action-desktop" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                     <button class="btn btn-secondary btn-sm archive-action-desktop" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">
@@ -347,7 +341,6 @@
                 ${isReady ? `
                   <div class="archive-actions-group">
                     ${reportBtn}
-                    ${copilotBtn}
                     <button class="btn btn-warning btn-sm archive-action-desktop" onclick="app.openArchiveChartsGallery('${a.id}')" title="一览该日志包支持的所有系统时序与火焰图表，支持多节点跨机共图对比">📈 图表全景</button>
                     <button class="btn btn-secondary btn-sm archive-action-desktop" onclick="app.viewFiles('${a.id}')" title="查看解包文件目录树与在线浏览日志">📁 文件浏览</button>
                     <div class="archive-dropdown">

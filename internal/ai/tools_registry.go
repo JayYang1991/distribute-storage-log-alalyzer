@@ -324,9 +324,9 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err != nil {
 				return nil, err
 			}
-			var evidences []model.CopilotEvidenceItem
+			var evidences []model.ToolEvidenceItem
 			if len(rawLines) > 0 && actualStart > 0 {
-				evidences = []model.CopilotEvidenceItem{
+				evidences = []model.ToolEvidenceItem{
 					{
 						EvidenceID: fmt.Sprintf("ev_win_%d", time.Now().UnixNano()),
 						FilePath:   p.FilePath,
@@ -476,7 +476,7 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			}
 			files := idx.AllFiles
 			if strings.TrimSpace(args.Name) != "" {
-				files = resolveCopilotFiles(idx, []string{args.Name})
+				files = resolveArchiveFiles(idx, []string{args.Name})
 			}
 			var b strings.Builder
 			fmt.Fprintf(&b, "匹配文件数: %d\n", len(files))
@@ -557,9 +557,9 @@ func (tr *ToolRegistry) registerDefaultTools() {
 			if err != nil {
 				return nil, err
 			}
-			evidences := make([]model.CopilotEvidenceItem, 0, len(res.Evidences))
+			evidences := make([]model.ToolEvidenceItem, 0, len(res.Evidences))
 			for i, ev := range res.Evidences {
-				evidences = append(evidences, model.CopilotEvidenceItem{
+				evidences = append(evidences, model.ToolEvidenceItem{
 					EvidenceID: fmt.Sprintf("ev_peer_%d_%d", time.Now().UnixNano(), i),
 					FilePath:   ev.RelPath,
 					LineStart:  ev.LineNumber,

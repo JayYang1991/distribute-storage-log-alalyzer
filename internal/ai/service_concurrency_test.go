@@ -7,6 +7,13 @@ import (
 	"testing"
 )
 
+func proxyConversationService() *Service {
+	cfg := model.AIConfig{Provider: model.AIProviderExecutionClient, RuntimeID: "runtime", ExecutorID: "model", ContextWindow: 32768, MaxTokens: 1024}
+	s := &Service{cfg: cfg, executionProxy: &executionProxy{}}
+	s.client = s.newClient(cfg)
+	return s
+}
+
 func TestConcurrentReportTokenUsageBelongsToItsOwnRequest(t *testing.T) {
 	s := proxyConversationService()
 	s.assembler = NewContextAssembler(AssemblerOptions{})
@@ -40,17 +47,15 @@ func TestConcurrentReportTokenUsageBelongsToItsOwnRequest(t *testing.T) {
 
 func TestAIConfigurationSnapshotsDoNotMutateSharedClients(t *testing.T) {
 	temperature := 0.2
-	visible := true
-	cfg := model.AIConfig{BaseURL: "http://model.invalid", Model: "global", Temperature: &temperature, ShowArchiveCopilotBtn: &visible, Models: []model.AIModelProfile{{ID: "profile", Model: "global", APIKey: "test-key", Temperature: &temperature}}}
+	cfg := model.AIConfig{BaseURL: "http://model.invalid", Model: "global", Temperature: &temperature, Models: []model.AIModelProfile{{ID: "profile", Model: "global", APIKey: "test-key", Temperature: &temperature}}}
 	s := &Service{executionProxy: &executionProxy{}}
 	if e := s.UpdateConfig(cfg); e != nil {
 		t.Fatal(e)
 	}
 	cfg.Models[0].APIKey = "caller mutation"
 	temperature = 1.9
-	visible = false
 	snapshot := s.GetConfig()
-	if snapshot.Models[0].APIKey != "test-key" || *snapshot.Temperature != 0.2 || !*snapshot.ShowArchiveCopilotBtn {
+	if snapshot.Models[0].APIKey != "test-key" || *snapshot.Temperature != 0.2 {
 		t.Fatal("configuration retained caller-owned memory")
 	}
 	snapshot.Models[0].Model = "wrong-model"

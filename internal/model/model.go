@@ -27,12 +27,11 @@ const (
 	PermRuleExport = "rule:export" // 导出规则
 
 	// 日志分析与操作权限
-	PermArchiveView    = "archive:view"    // 浏览日志归档与文件
-	PermArchiveUpload  = "archive:upload"  // 上传日志
-	PermArchiveDelete  = "archive:delete"  // 删除日志归档
-	PermSearchQuery    = "search:query"    // 日志全局检索
-	PermDiffView       = "diff:view"       // 基准差分对比
-	PermArchiveCopilot = "archive:copilot" // 在日志归档列表中显示并使用 Copilot 快捷按钮
+	PermArchiveView   = "archive:view"   // 浏览日志归档与文件
+	PermArchiveUpload = "archive:upload" // 上传日志
+	PermArchiveDelete = "archive:delete" // 删除日志归档
+	PermSearchQuery   = "search:query"   // 日志全局检索
+	PermDiffView      = "diff:view"      // 基准差分对比
 
 	// 误报白名单与工单审核权限
 	PermNoiseView   = "noise:view"   // 查看误报白名单与工单
@@ -98,7 +97,6 @@ var AllPermissionMetas = []PermissionMeta{
 	{Key: PermArchiveDelete, Label: "删除他人日志", Group: "日志与分析", Description: "删除其他成员上传的日志归档包 (用户默认可删除自己上传的日志)"},
 	{Key: PermSearchQuery, Label: "全局检索", Group: "日志与分析", Description: "在日志归档中执行多维度全文搜索"},
 	{Key: PermDiffView, Label: "差分对比", Group: "日志与分析", Description: "执行基准包与故障包的智能差分对比"},
-	{Key: PermArchiveCopilot, Label: "归档Copilot按钮", Group: "日志与分析", Description: "在日志归档列表中显示并使用 🤖 Copilot 操作按钮"},
 	{Key: PermNoiseView, Label: "查看误报库", Group: "误报治理", Description: "查看系统误报与假告警规则库列表及自身提报记录"},
 	{Key: PermNoiseAdd, Label: "免审直接添加", Group: "误报治理", Description: "点击标记误报或新增规则时可直接生效入库，无需管理员审核"},
 	{Key: PermNoiseReview, Label: "审核误报工单", Group: "误报治理", Description: "审核并批准/驳回普通工程师提交的误报规则工单"},
@@ -115,7 +113,6 @@ var DefaultUserPermissions = []string{
 	PermArchiveUpload,
 	PermSearchQuery,
 	PermDiffView,
-	PermArchiveCopilot,
 	PermNoiseView,
 	PermRuleView,
 }
@@ -125,25 +122,24 @@ var DefaultViewPermissions = []string{PermRuleView, PermNoiseView}
 
 // User 用户实体
 type User struct {
-	ID                    string    `json:"id"`
-	Username              string    `json:"username"`
-	PasswordHash          string    `json:"password_hash"`
-	Role                  string    `json:"role"`                        // admin | user | token
-	SpaceQuotaBytes       int64     `json:"space_quota_bytes"`           // 存储空间配额（字节），0为不限
-	UsedStorageBytes      int64     `json:"used_storage_bytes"`          // 已使用空间
-	Status                string    `json:"status"`                      // active | disabled | revoked
-	DisplayName           string    `json:"display_name"`                // 真实姓名/昵称
-	Email                 string    `json:"email"`                       // 联系邮箱
-	Remark                string    `json:"remark"`                      // 备注说明
-	Permissions           []string  `json:"permissions"`                 // 细分权限列表
-	ArchiveCopilotVisible bool      `json:"archive_copilot_visible"`     // 针对当前用户的归档列表 Copilot 按钮可视性 (动态鉴权结果)
-	IsAPIToken            bool      `json:"is_api_token,omitempty"`      // 是否为独立 API Token 凭证
-	TokenID               string    `json:"token_id,omitempty"`          // 关联的 Token ID
-	TokenName             string    `json:"token_name,omitempty"`        // 关联的 Token 名称
-	TokenPermissions      []string  `json:"token_permissions,omitempty"` // Token 授予的细分权限
-	SystemVersion         string    `json:"system_version,omitempty"`    // 当前服务端运行版本号
-	CreatedAt             time.Time `json:"created_at"`
-	UpdatedAt             time.Time `json:"updated_at"`
+	ID               string    `json:"id"`
+	Username         string    `json:"username"`
+	PasswordHash     string    `json:"password_hash"`
+	Role             string    `json:"role"`                        // admin | user | token
+	SpaceQuotaBytes  int64     `json:"space_quota_bytes"`           // 存储空间配额（字节），0为不限
+	UsedStorageBytes int64     `json:"used_storage_bytes"`          // 已使用空间
+	Status           string    `json:"status"`                      // active | disabled | revoked
+	DisplayName      string    `json:"display_name"`                // 真实姓名/昵称
+	Email            string    `json:"email"`                       // 联系邮箱
+	Remark           string    `json:"remark"`                      // 备注说明
+	Permissions      []string  `json:"permissions"`                 // 细分权限列表
+	IsAPIToken       bool      `json:"is_api_token,omitempty"`      // 是否为独立 API Token 凭证
+	TokenID          string    `json:"token_id,omitempty"`          // 关联的 Token ID
+	TokenName        string    `json:"token_name,omitempty"`        // 关联的 Token 名称
+	TokenPermissions []string  `json:"token_permissions,omitempty"` // Token 授予的细分权限
+	SystemVersion    string    `json:"system_version,omitempty"`    // 当前服务端运行版本号
+	CreatedAt        time.Time `json:"created_at"`
+	UpdatedAt        time.Time `json:"updated_at"`
 }
 
 // APIToken 自动化脚本/CI/CD 独立访问凭证实体（不与任何用户绑定，独立命名与审计）
@@ -193,8 +189,8 @@ func (u *User) HasPermission(perm string) bool {
 			}
 		}
 	}
-	// 普通用户默认具备上传日志、日志查看以及归档 Copilot 按钮权限（即使未显式在 permissions 中配置）
-	if perm == PermArchiveView || perm == PermArchiveUpload || perm == PermArchiveCopilot {
+	// 普通用户默认具备上传日志与日志查看权限（即使未显式在 permissions 中配置）
+	if perm == PermArchiveView || perm == PermArchiveUpload {
 		if len(u.Permissions) == 0 {
 			return true
 		}

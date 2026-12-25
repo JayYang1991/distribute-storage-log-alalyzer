@@ -28,8 +28,6 @@ function browser(config) {
     calls.push({ url, method, body });
     return { ok: true, json: async () => config, text: async () => "" };
   };
-  app.renderCopilotStarterChips = () => {};
-  app.initCopilotResizer = () => {};
   return { app, elements, getElement, alerts, confirms, calls };
 }
 
@@ -52,39 +50,6 @@ async function run() {
   }
 
   const inherited = { configured: true, is_custom: false, scope: "user", base_url: "", model: "", models: null, max_tokens: 65536 };
-  for (let refresh = 0; refresh < 2; refresh++) {
-    const b = browser(inherited);
-    await b.app.openArchiveCopilot("archive");
-    assert.equal(b.confirms.length, 0, "refresh must not prompt inheriting users to configure a model");
-    assert.equal(b.getElement("copilot-workbench-panel").style.display, "flex");
-    assert(b.getElement("single-ai-model-badge").innerText.includes("系统全局默认"));
-    assert.equal(b.app._aiConfigData, null, "loading effective configuration must not overwrite the settings editor");
-  }
-  {
-    const b = browser(inherited);
-    const editing = { scope: "system", base_url: "http://system-editor", max_tokens: 8192 };
-    b.app._aiConfigData = editing;
-    b.app._currentAIScope = "system";
-    await b.app.openArchiveCopilot("archive");
-    assert.strictEqual(b.app._aiConfigData, editing);
-    assert.equal(b.app._effectiveAIConfigData.max_tokens, 65536);
-    assert.equal(b.confirms.length, 0);
-    assert.equal(b.calls[0].url, "/api/ai/config", "Copilot must use the user's effective configuration regardless of editor scope");
-  }
-  {
-    const b = browser({ ...inherited, configured: false });
-    b.app._aiConfigData = { scope: "system", base_url: "http://stale-editor" };
-    await b.app.openArchiveCopilot("archive");
-    assert.equal(b.confirms.length, 1, "genuinely unconfigured effective state must be reported");
-    assert.notEqual(b.getElement("copilot-workbench-panel").style.display, "flex");
-  }
-  {
-    const b = browser(inherited);
-    b.app.api = async () => ({ ok: false, text: async () => "HTTP 503" });
-    await b.app.openArchiveCopilot("archive");
-    assert.equal(b.confirms.length, 0, "configuration fetch failure must not be reported as missing setup");
-    assert(b.alerts[0].includes("503"));
-  }
   {
     const b = browser(inherited);
     b.app.token = "alice-token";

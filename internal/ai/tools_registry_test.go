@@ -66,23 +66,6 @@ func TestToolRegistry_PermissionCheck(t *testing.T) {
 	}
 }
 
-func TestToolRegistry_ExtractReActAction(t *testing.T) {
-	text1 := "我需要查看一下日志上下文。\nAction: read_log_window\nAction Input: {\"file_path\": \"ceph-osd.0.log\", \"start_line\": 10, \"end_line\": 20}\n"
-	a1, in1 := extractReActAction(text1)
-	if a1 != "read_log_window" {
-		t.Fatalf("Action 提取错误: %s", a1)
-	}
-	if in1 != `{"file_path": "ceph-osd.0.log", "start_line": 10, "end_line": 20}` {
-		t.Fatalf("Action Input 提取错误: %s", in1)
-	}
-
-	text2 := "排查发现确实存在心跳超时。\nFinal Answer: 集群因为 OSD.1 崩溃导致心跳无响应。"
-	a2, _ := extractReActAction(text2)
-	if a2 != "" {
-		t.Fatalf("Final Answer 不应被解析为 Action: %s", a2)
-	}
-}
-
 func TestToolRegistry_ExecutionStandardFormat(t *testing.T) {
 	reg := NewDefaultToolRegistry()
 	ctx := context.Background()

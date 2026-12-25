@@ -1152,352 +1152,6 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	_ = str.WriteData(donePayload)
 }
 
-// handleAISingleFileChat 针对已生成的单文件分析推演报告提供多轮智能排障 Copilot 追问 (GET: 读取会话, POST: SSE 流式输出, DELETE: 清空会话)
-func (s *Server) handleAISingleFileChat(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodDelete && r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	currentUser, err := s.authenticate(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	if currentUser.Role == "guest" {
-		http.Error(w, "访客模式不支持触发 AI 单文件 Copilot", http.StatusForbidden)
-		return
-	}
-
-	if r.Method == http.MethodGet || r.Method == http.MethodDelete {
-		archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
-		filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
-		if archiveID == "" {
-			http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
-			return
-		}
-		if filePath == "" {
-			http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
-			return
-		}
-
-		// 权威归档访问鉴权：在读取或删除历史会话前执行
-		if !s.canUserAccessArchive(currentUser, archiveID) {
-			http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
-			return
-		}
-
-		if r.Method == http.MethodGet {
-			sess := s.aiSvc.GetCopilotSessionData(currentUser.Username, archiveID, filePath)
-			w.Header().Set("Content-Type", "application/json")
-			if sess == nil {
-				_ = json.NewEncoder(w).Encode(map[string]interface{}{
-					"success":         true,
-					"turns":           []interface{}{},
-					"rolling_summary": "",
-				})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(map[string]interface{}{
-				"success":         true,
-				"turns":           sess.Turns,
-				"rolling_summary": sess.RollingSummary,
-				"updated_at":      sess.UpdatedAt,
-			})
-			return
-		}
-
-		s.aiSvc.ClearFileCopilotHistory(currentUser.Username, archiveID, filePath)
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"success": true,
-			"message": "已清空单文件 Copilot 历史会话",
-		})
-		return
-	}
-
-	var req model.SingleFileAIChatRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		http.Error(w, "无效的 JSON 请求体: "+err.Error(), http.StatusBadRequest)
-		return
-	}
-	req.ArchiveID = strings.TrimSpace(req.ArchiveID)
-	req.FilePath = strings.TrimSpace(req.FilePath)
-	req.Question = strings.TrimSpace(req.Question)
-
-	if req.ArchiveID == "" {
-		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
-		return
-	}
-	if req.FilePath == "" {
-		http.Error(w, "缺少 file_path 参数", http.StatusBadRequest)
-		return
-	}
-	if req.Question == "" {
-		http.Error(w, "提问内容 question 不能为空", http.StatusBadRequest)
-		return
-	}
-
-	// 权威归档访问鉴权：在大模型交互前执行
-	if !s.canUserAccessArchive(currentUser, req.ArchiveID) {
-		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
-		return
-	}
-
-	streamer, err := newSSEStreamer(w)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
-	defer stopHeartbeat()
-
-	onChunk := func(chunk string) error {
-		return streamer.WriteData(map[string]interface{}{
-			"type":  "chunk",
-			"chunk": chunk,
-		})
-	}
-
-	err = s.aiSvc.StreamSingleFileChat(ai.WithInvestigationActor(r.Context(), currentUser), currentUser.Username, req, onChunk)
-	if err != nil {
-		_ = streamer.WriteData(map[string]interface{}{
-			"type":  "error",
-			"error": err.Error(),
-		})
-		return
-	}
-
-	_ = streamer.WriteData(map[string]interface{}{
-		"type": "done",
-	})
-}
-
-// handleAICopilotStream SSE 流式交互多轮排障 Copilot 问答
-func (s *Server) handleAICopilotStream(w http.ResponseWriter, r *http.Request) {
-	currentUser, err := s.authenticate(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	if currentUser.Role == "guest" || currentUser.Status != "active" {
-		http.Error(w, "访客模式不支持使用 AI Copilot 交互助手", http.StatusForbidden)
-		return
-	}
-
-	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
-	if archiveID == "" {
-		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
-		return
-	}
-	if !s.canUserAccessArchive(currentUser, archiveID) {
-		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
-		return
-	}
-
-	message := strings.TrimSpace(r.URL.Query().Get("message"))
-	if message == "" {
-		http.Error(w, "缺少 message 参数", http.StatusBadRequest)
-		return
-	}
-
-	streamer, err := newSSEStreamer(w)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	stopHeartbeat := streamer.StartHeartbeat(r.Context(), 15*time.Second)
-	defer stopHeartbeat()
-
-	_ = streamer.WriteData(map[string]interface{}{
-		"type":       "start",
-		"archive_id": archiveID,
-	})
-
-	err = s.aiSvc.StreamCopilotChatForUser(ai.WithInvestigationActor(r.Context(), currentUser), currentUser.Username, archiveID, message, func(chunk string) error {
-		return streamer.WriteData(map[string]interface{}{
-			"type":  "chunk",
-			"chunk": chunk,
-		})
-	})
-
-	if err != nil {
-		_ = streamer.WriteData(map[string]interface{}{
-			"type":  "error",
-			"error": err.Error(),
-		})
-		return
-	}
-
-	_ = streamer.WriteData(map[string]interface{}{
-		"type":    "done",
-		"history": s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID),
-	})
-}
-
-// handleAICopilotHistory 获取或清理多轮排障历史会话 (用户级隔离)
-func (s *Server) handleAICopilotHistory(w http.ResponseWriter, r *http.Request) {
-	s.handleCopilotHistory(w, r, false)
-}
-
-func (s *Server) handleArchiveCopilotHistory(w http.ResponseWriter, r *http.Request) {
-	s.handleCopilotHistory(w, r, true)
-}
-
-func (s *Server) handleCopilotHistory(w http.ResponseWriter, r *http.Request, archiveScope bool) {
-	w.Header().Set("Cache-Control", "no-store")
-	currentUser, err := s.authenticate(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	if currentUser.Role == "guest" || currentUser.Status != "active" {
-		http.Error(w, "访客模式不支持访问 Copilot 会话历史", http.StatusForbidden)
-		return
-	}
-
-	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
-	if archiveID == "" {
-		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
-		return
-	}
-
-	// 权威归档访问鉴权：在读取或清理历史会话前执行
-	if !s.canUserAccessArchive(currentUser, archiveID) {
-		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
-		return
-	}
-
-	switch r.Method {
-	case http.MethodPost:
-		if !archiveScope {
-			http.Error(w, "此入口不支持归档导航文件选择", http.StatusMethodNotAllowed)
-			return
-		}
-		var selection struct {
-			FilePath   string `json:"file_path"`
-			ActionType string `json:"action_type"`
-		}
-		if json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384)).Decode(&selection) != nil ||
-			(selection.ActionType != "open_single_file_ai" && selection.ActionType != "open_file_viewer") {
-			http.Error(w, "无效的文件选择", http.StatusBadRequest)
-			return
-		}
-		files, err := (&serverArchiveCatalog{srv: s}).ListArchiveFiles(r.Context(), currentUser, archiveID)
-		if err != nil {
-			http.Error(w, "读取归档目录失败", http.StatusBadGateway)
-			return
-		}
-		found := false
-		for _, file := range files {
-			if file != nil && !file.IsDirectory && file.RelativePath == selection.FilePath {
-				found = true
-				break
-			}
-		}
-		if !found {
-			http.Error(w, "所选文件不存在", http.StatusBadRequest)
-			return
-		}
-		s.aiSvc.RecordCopilotFileSelection(currentUser.Username, archiveID, selection.FilePath, selection.ActionType)
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	case http.MethodGet:
-		var history []model.AICopilotMessage
-		if archiveScope {
-			history = s.aiSvc.GetArchiveCopilotHistoryForUser(currentUser.Username, archiveID)
-		} else {
-			history = s.aiSvc.GetCopilotHistoryForUser(currentUser.Username, archiveID)
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"archive_id": archiveID,
-			"history":    history,
-		})
-
-	case http.MethodDelete:
-		if archiveScope {
-			s.aiSvc.ClearArchiveCopilotHistoryForUser(currentUser.Username, archiveID)
-		} else {
-			s.aiSvc.ClearCopilotHistoryForUser(currentUser.Username, archiveID)
-		}
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"status":     "ok",
-			"archive_id": archiveID,
-			"message":    "已重置当前排障会话",
-		})
-
-	default:
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-	}
-}
-
-// handleAICopilotExport 将指定会话导出为标准 Markdown 复盘分析报告 (含故障排查复盘摘要卡片)
-func (s *Server) handleAICopilotExport(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
-		return
-	}
-
-	currentUser, err := s.authenticate(r)
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusUnauthorized)
-		return
-	}
-
-	if currentUser.Role == "guest" {
-		http.Error(w, "访客模式不支持导出 Copilot 报告", http.StatusForbidden)
-		return
-	}
-
-	archiveID := strings.TrimSpace(r.URL.Query().Get("archive_id"))
-	filePath := strings.TrimSpace(r.URL.Query().Get("file_path"))
-	if archiveID == "" {
-		http.Error(w, "缺少 archive_id 参数", http.StatusBadRequest)
-		return
-	}
-
-	// 权威归档访问鉴权：在导出报告前执行
-	if !s.canUserAccessArchive(currentUser, archiveID) {
-		http.Error(w, "缺少目标归档访问权限或归档不存在", http.StatusForbidden)
-		return
-	}
-
-	markdown, err := s.aiSvc.ExportCopilotMarkdownReport(currentUser.Username, archiveID, filePath)
-	if err != nil {
-		http.Error(w, "导出复盘报告失败: "+err.Error(), http.StatusInternalServerError)
-		return
-	}
-
-	format := strings.ToLower(r.URL.Query().Get("format"))
-	if format == "json" {
-		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(map[string]interface{}{
-			"success":    true,
-			"markdown":   markdown,
-			"archive_id": archiveID,
-			"file_path":  filePath,
-		})
-		return
-	}
-
-	fileName := fmt.Sprintf("copilot-report-%s.md", archiveID)
-	if filePath != "" {
-		cleanName := strings.ReplaceAll(filePath, "/", "_")
-		fileName = fmt.Sprintf("copilot-report-%s-%s.md", archiveID, cleanName)
-	}
-
-	w.Header().Set("Content-Type", "text/markdown; charset=utf-8")
-	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", fileName))
-	_, _ = w.Write([]byte(markdown))
-}
-
 // handleAIConfig 管理大模型配置 (支持用户隔离专属配置与系统全局默认配置)
 func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 	currentUser, err := s.authenticate(r)
@@ -1563,27 +1217,26 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 		}
 
 		resp := map[string]interface{}{
-			"api_proxy":                cfg.APIProxy,
-			"runtime_id":               cfg.RuntimeID,
-			"executor_id":              cfg.ExecutorID,
-			"configured":               configured,
-			"enabled":                  cfg.Enabled,
-			"provider":                 cfg.Provider,
-			"base_url":                 cfg.BaseURL,
-			"model":                    cfg.Model,
-			"api_key":                  cfg.APIKey,
-			"temperature":              cfg.GetEffectiveTemperature(),
-			"active_model_id":          cfg.ActiveModelID,
-			"models":                   maskedProfiles,
-			"timeout_sec":              cfg.TimeoutSec,
-			"max_tokens":               cfg.MaxTokens,
-			"context_window":           cfg.ContextWindow,
-			"capabilities":             cfg.Capabilities,
-			"pricing":                  cfg.Pricing,
-			"auto_analyze_critical":    cfg.AutoAnalyzeCritical,
-			"show_archive_copilot_btn": cfg.IsArchiveCopilotBtnVisible(),
-			"is_custom":                isCustom,
-			"scope":                    "user",
+			"api_proxy":             cfg.APIProxy,
+			"runtime_id":            cfg.RuntimeID,
+			"executor_id":           cfg.ExecutorID,
+			"configured":            configured,
+			"enabled":               cfg.Enabled,
+			"provider":              cfg.Provider,
+			"base_url":              cfg.BaseURL,
+			"model":                 cfg.Model,
+			"api_key":               cfg.APIKey,
+			"temperature":           cfg.GetEffectiveTemperature(),
+			"active_model_id":       cfg.ActiveModelID,
+			"models":                maskedProfiles,
+			"timeout_sec":           cfg.TimeoutSec,
+			"max_tokens":            cfg.MaxTokens,
+			"context_window":        cfg.ContextWindow,
+			"capabilities":          cfg.Capabilities,
+			"pricing":               cfg.Pricing,
+			"auto_analyze_critical": cfg.AutoAnalyzeCritical,
+			"is_custom":             isCustom,
+			"scope":                 "user",
 		}
 		if scope == "system" {
 			resp["scope"] = "system"
@@ -1626,7 +1279,7 @@ func (s *Server) handleAIConfig(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			s.RecordAuditLog(r, currentUser, "AI知识库", "更新模型配置", "system", "系统全局AI模型配置",
-				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s, ShowArchiveCopilotBtn: %v", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID, newCfg.IsArchiveCopilotBtnVisible()),
+				fmt.Sprintf("Provider: %s, 模型: %s, BaseURL: %s, ActiveModel: %s", newCfg.Provider, newCfg.Model, newCfg.BaseURL, newCfg.ActiveModelID),
 				"success", "", 0)
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{

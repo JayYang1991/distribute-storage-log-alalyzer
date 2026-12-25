@@ -31,7 +31,7 @@ func (adapter *serverArchiveSearch) SearchArchive(ctx context.Context, user *mod
 	return s.searchArchiveOnStorage(ctx, archive, q)
 }
 
-// Shared by browser search and Copilot: a Worker's absolute path is never opened on the Manager.
+// Shared by browser search and diagnostic tools: a Worker's absolute path is never opened on the Manager.
 func (s *Server) searchArchiveOnStorage(ctx context.Context, archive *model.LogArchive, q model.SearchQuery) (*model.SearchResponse, error) {
 	if archive.StorageNodeIP == "" || archive.StorageNodePort <= 0 || archive.StorageNodeID == "manager_primary" {
 		return worker.SearchLogsContext(ctx, archive.ExtractPath, &q)

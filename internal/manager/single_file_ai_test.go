@@ -1,8 +1,6 @@
 package manager
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -505,31 +503,6 @@ func TestAISingleFileStream_OptionsAndChat(t *testing.T) {
 	}
 	if !strings.Contains(streamResp, `"type":"done"`) {
 		t.Errorf("缺少 type:done 帧: %s", streamResp)
-	}
-
-	// 2. 测试 Copilot Chat 对话追问
-	chatReqBody := model.SingleFileAIChatRequest{
-		ArchiveID:      archiveID,
-		FilePath:       logRel,
-		Question:       "为什么会出现 database timeout 报错？",
-		ContextSummary: "日志末尾存在多次 database timeout 异常",
-	}
-	jsonBytes, _ := json.Marshal(chatReqBody)
-
-	chatReq := httptest.NewRequest(http.MethodPost, "/api/reports/ai-stream-file/chat?token="+adminToken, bytes.NewReader(jsonBytes))
-	chatW := httptest.NewRecorder()
-	srv.handleAISingleFileChat(chatW, chatReq)
-
-	if chatW.Code != http.StatusOK {
-		t.Fatalf("handleAISingleFileChat failed: code=%d, body=%s", chatW.Code, chatW.Body.String())
-	}
-
-	chatResp := chatW.Body.String()
-	if !strings.Contains(chatResp, "建议立即检查数据库连接池配置与网络延迟") {
-		t.Errorf("Copilot 追问回复未包含预期内容: %s", chatResp)
-	}
-	if !strings.Contains(chatResp, `"type":"done"`) {
-		t.Errorf("Copilot 追问回复缺少 done 帧: %s", chatResp)
 	}
 }
 

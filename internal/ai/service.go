@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/model"
-	"dist-log-analyzer/internal/react"
 	"dist-log-analyzer/internal/store"
 )
 
@@ -30,28 +29,21 @@ type Service struct {
 	client         *Client
 	userClients    sync.Map
 	assembler      *ContextAssembler
-	copilot        *CopilotManager
-	archiveCopilot *CopilotManager
 	cacheMgr       *SingleFileAICacheManager
-	orchestrator   *CopilotOrchestrator
 	modelRouter    *ModelRouter
 }
 
 // NewService 初始化 AI Service
 func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	defaultCfg = cloneAIConfig(defaultCfg)
-	copilotMgr := newScopedCopilotManager("diagnosis", s)
 
 	svc := &Service{
 		executionProxy: &executionProxy{},
 		store:          s,
 		cfg:            defaultCfg,
-		copilot:        copilotMgr,
-		archiveCopilot: newScopedCopilotManager("archive", s),
 		cacheMgr:       NewSingleFileAICacheManager(s),
 		modelRouter:    NewModelRouter(),
 	}
-	svc.orchestrator = NewCopilotOrchestrator(s, svc)
 
 	// 1. 从 store 尝试加载用户自定义配置，若无则初始化默认值
 	if savedCfg, err := s.GetAIConfig(); err == nil && savedCfg != nil {
@@ -85,13 +77,6 @@ func NewService(s *store.Store, defaultCfg model.AIConfig) (*Service, error) {
 	})
 
 	return svc, nil
-}
-
-// GetOrchestrator 获取 Copilot 编排器
-func (s *Service) GetOrchestrator() *CopilotOrchestrator {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.orchestrator
 }
 
 // GetModelRouter 获取多模型分组路由器
@@ -140,13 +125,6 @@ func (s *Service) GetConfig() model.AIConfig {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return cloneAIConfig(s.cfg)
-}
-
-// IsArchiveCopilotBtnVisible 获取系统全局当前是否对普通用户显示归档列表 Copilot 按钮
-func (s *Service) IsArchiveCopilotBtnVisible() bool {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return s.cfg.IsArchiveCopilotBtnVisible()
 }
 
 // SetLimits 配置单文件 AI 容量限制与安全配额
@@ -388,82 +366,6 @@ func (s *Service) scanMetricAnomalies(extractPath string) []model.MetricAnomaly 
 		return nil
 	})
 	return results
-}
-
-// StreamCopilotChat 触发交互式多轮排障 Copilot 问答 (兼容老接口)
-func (s *Service) StreamCopilotChat(ctx context.Context, archiveID string, userMsg string, onChunk StreamCallback) error {
-	return s.StreamCopilotChatForUser(ctx, "", archiveID, userMsg, onChunk)
-}
-
-// StreamCopilotChatForUser 针对特定用户身份触发交互式多轮排障 Copilot 问答 (会话与模型配置双重隔离)
-func (s *Service) StreamCopilotChatForUser(ctx context.Context, username string, archiveID string, userMsg string, onChunk StreamCallback) error {
-	ctx = s.investigationContext(ctx, username, archiveID, "")
-	client, _ := s.getClientForUser(username)
-
-	s.mu.RLock()
-	assembler := s.assembler
-	copilot := s.copilot
-	s.mu.RUnlock()
-
-	return copilot.StreamCopilotChatForUser(ctx, client, s.store, assembler, username, archiveID, userMsg, onChunk)
-}
-
-// GetCopilotHistory 获取指定归档包的历史问答记录 (兼容老接口)
-func (s *Service) GetCopilotHistory(archiveID string) []model.AICopilotMessage {
-	return s.GetCopilotHistoryForUser("", archiveID)
-}
-
-// GetCopilotHistoryForUser 获取指定用户在指定归档包上的历史问答记录
-func (s *Service) GetCopilotHistoryForUser(username string, archiveID string) []model.AICopilotMessage {
-	s.mu.RLock()
-	copilot := s.copilot
-	s.mu.RUnlock()
-
-	return copilot.GetHistoryForUser(username, archiveID)
-}
-
-// ClearCopilotHistory 清空指定归档包的历史对话 (兼容老接口)
-func (s *Service) ClearCopilotHistory(archiveID string) {
-	s.ClearCopilotHistoryForUser("", archiveID)
-}
-
-// ClearCopilotHistoryForUser 清空指定用户在指定归档包上的历史对话
-func (s *Service) ClearCopilotHistoryForUser(username string, archiveID string) {
-	s.mu.RLock()
-	copilot := s.copilot
-	s.mu.RUnlock()
-
-	copilot.ClearSessionForUser(username, archiveID)
-}
-
-// ExportCopilotMarkdownReport 导出指定归档或文件的 Markdown 复盘报告 (带故障排查复盘摘要卡片)
-func (s *Service) ExportCopilotMarkdownReport(username, archiveID, filePath string) (string, error) {
-	s.mu.RLock()
-	copilot := s.copilot
-	st := s.store
-	s.mu.RUnlock()
-
-	var report *model.DiagnosisReport
-	if st != nil && archiveID != "" {
-		report, _ = st.GetReport(archiveID)
-	}
-
-	if copilot == nil {
-		return "", fmt.Errorf("copilot manager is nil")
-	}
-
-	return copilot.ExportMarkdownReport(username, archiveID, filePath, report), nil
-}
-
-// GetCopilotSessionData 获取指定用户在特定目标上的会话状态数据
-func (s *Service) GetCopilotSessionData(username, archiveID, filePath string) *CopilotSession {
-	s.mu.RLock()
-	copilot := s.copilot
-	s.mu.RUnlock()
-	if copilot == nil {
-		return nil
-	}
-	return copilot.GetOrCreateFileSession(username, archiveID, filePath)
 }
 
 // SingleFileLLMStartInfo 描述单文件分析与外部大模型交互的启动信息
@@ -1190,320 +1092,6 @@ func (s *Service) StreamAnalyzeSingleFileWithOptions(
 		return res, sErr
 	}
 	return res, nil
-}
-
-// ClearFileCopilotHistory 清空指定用户在指定文件上的多轮历史会话
-func (s *Service) ClearFileCopilotHistory(username, archiveID, filePath string) {
-	s.mu.RLock()
-	copilot := s.copilot
-	s.mu.RUnlock()
-	if copilot != nil {
-		copilot.ClearFileSession(username, archiveID, filePath)
-	}
-}
-
-// StreamSingleFileChat 针对单文件 AI 诊断推演报告进行多轮 Copilot 交互追问 (具备 Token 预算感知、Turn 原子性与 400 自愈保护)
-func (s *Service) StreamSingleFileChat(
-	ctx context.Context,
-	username string,
-	req model.SingleFileAIChatRequest,
-	onChunk StreamCallback,
-) error {
-	ctx = s.investigationContext(ctx, username, req.ArchiveID, req.FilePath)
-	client, userCfg := s.getClientForUser(username)
-	isExternal := client.cfg.IsConfigured()
-	if !isExternal {
-		return fmt.Errorf("未配置外部大模型服务地址 (BaseURL)，请在系统【AI 设置】中配置可用的大模型服务")
-	}
-
-	s.mu.RLock()
-	copilotMgr := s.copilot
-	s.mu.RUnlock()
-	release, acquireErr := copilotMgr.acquireConversation(ctx, username, req.ArchiveID, req.FilePath)
-	if acquireErr != nil {
-		return acquireErr
-	}
-	defer release()
-	ticket, _ := copilotMgr.captureSession(username, req.ArchiveID, req.FilePath)
-	tokenMgr := GetDefaultTokenSpecManager()
-	spec := client.resolveModelSpec(ctx)
-
-	// 计算安全输入总预算: (ContextWindow - MaxOutput) * 0.85
-	maxOutput := client.effectiveOutput()
-	contextWindow := spec.ContextWindow
-	safeInputBudget := int(float64(contextWindow-maxOutput) * 0.85)
-	if safeInputBudget < 1024 {
-		safeInputBudget = 1024
-	}
-
-	extractPath := ""
-	if req.ArchiveID != "" && s.store != nil {
-		if arc, aErr := s.store.GetArchive(req.ArchiveID); aErr == nil && arc != nil {
-			extractPath = arc.ExtractPath
-		}
-	}
-
-	// 1. 获取会话历史 Turns (优先转换前端传入的历史，若无则从后端会话状态机读取)
-	var pastTurns []CopilotTurn
-	if len(req.History) > 0 {
-		pastTurns = copilotMgr.ConvertMessagesToTurns(req.History)
-	} else if req.ArchiveID != "" && req.FilePath != "" {
-		pastTurns = copilotMgr.GetFileTurns(username, req.ArchiveID, req.FilePath)
-	}
-
-	// 获取已沉淀的因果状态机与带物理证据锚点的滚雪球摘要
-	rollingSummary := ""
-	var stateMachine *model.TroubleshootingStateMachine
-	stateMachineText := ""
-	if req.ArchiveID != "" && req.FilePath != "" {
-		stateMachine = copilotMgr.GetStateMachine(username, req.ArchiveID, req.FilePath)
-		stateMachineText = FormatStateMachineCompact(stateMachine)
-		rollingSummary = copilotMgr.GetRollingSummary(username, req.ArchiveID, req.FilePath)
-	}
-
-	sysHeader := fmt.Sprintf("你是一位分布式系统架构师与系统内核专家级 SRE 运维工程师。\n"+
-		"用户正在针对日志文件 `%s` 刚刚生成的单文件 AI 深度推演报告进行多轮排障追问。\n\n"+
-		"【回答规范与排查命令四大铁律】\n"+
-		"1. 严禁凭空臆造虚构 CLI：仅允许输出真实的 Linux 标准排查命令（如 dmesg, journalctl, systemctl, smartctl, ss, lsof, iostat, perf 等）或官方标准工具（如 ceph, kubectl）；若涉及私有未知组件，必须明确退化为 Linux 通用排查手段或标注为示例伪代码；\n"+
-		"2. 强制使用标准占位符：严禁编造具体的虚构 IP、磁盘路径或节点名，未确认的现场参数必须统一使用 <disk_device 如 /dev/sdX>, <target_ip>, <osd_id> 等标准占位符，并在给出命令前先附带一条查看该参数真实值的只读探测命令（如 lsblk, ip addr, ceph osd tree）；\n"+
-		"3. 操作风险三级分级：优先推荐只读观测命令；涉及服务重启、磁盘操作、kill 进程等高危操作必须强制附带前置预检与回滚恢复建议；\n"+
-		"4. 排障验证三步法：遵循 [环境与变量探测] -> [执行精准排障命令] -> [结果验证与状态检查] 结构。\n\n", req.FilePath)
-
-	// 2. 瀑布流优先级动态水池装配函数 (支持按步注入 SRE 工具与 ReAct 轨迹)
-	assemblePrompt := func(turns []CopilotTurn, currentTraces []string, step int) (string, []CopilotTurn) {
-		// a. 核心事实区 (System Prompt + 单文件背景事实摘要，设硬上限 2,000 Tokens 防止反客为主)
-		coreFacts := ""
-		if strings.TrimSpace(req.ContextSummary) != "" {
-			rawSummary := strings.TrimSpace(req.ContextSummary)
-			if tokenMgr.EstimateTokens(rawSummary) > 2000 {
-				rawSummary = tokenMgr.TruncateText(rawSummary, 2000)
-			}
-			coreFacts = "### 当前单文件诊断推演背景事实摘要\n" + rawSummary + "\n\n"
-		}
-		coreCost := tokenMgr.EstimateTokens(sysHeader + coreFacts)
-
-		// b. 即时意图区 (当前追问 + 紧邻的上一轮完整闭环 Turn，若存在)
-		curQuestion := strings.TrimSpace(req.Question)
-		curQuestionCost := tokenMgr.EstimateTokens(curQuestion)
-
-		var immediateTurn *CopilotTurn
-		var olderTurns []CopilotTurn
-		if len(turns) > 0 {
-			immediateTurn = &turns[len(turns)-1]
-			olderTurns = turns[:len(turns)-1]
-		}
-		immediateCost := curQuestionCost
-		if immediateTurn != nil {
-			if immediateTurn.EstimatedTokens <= 0 {
-				immediateTurn.EstimatedTokens = tokenMgr.EstimateTokens(immediateTurn.UserMessage + immediateTurn.AssistantAnswer + strings.Join(immediateTurn.ReActTraces, ""))
-			}
-			immediateCost += immediateTurn.EstimatedTokens
-		}
-
-		// c. 剩余预算 100% 倾斜给历史对话动态水池
-		historyBudget := safeInputBudget - coreCost - immediateCost - tokenMgr.EstimateTokens(strings.Join(currentTraces, "\n"))
-		historyBudget -= tokenMgr.EstimateTokens(renderSREToolsPrompt(ctx, step < 3))
-		if stateMachineText != "" {
-			historyBudget -= tokenMgr.EstimateTokens(stateMachineText)
-		} else if rollingSummary != "" {
-			historyBudget -= tokenMgr.EstimateTokens(rollingSummary)
-		}
-		if historyBudget < 0 {
-			historyBudget = 0
-		}
-
-		// d. 以 Turn 为原子单元逆序贪心装入历史 (整轮装入，绝不拆散 User 与 Assistant)
-		var packedTurns []CopilotTurn
-		truncatedOlder := false
-		for i := len(olderTurns) - 1; i >= 0; i-- {
-			turn := olderTurns[i]
-			cost := turn.EstimatedTokens
-			if cost <= 0 {
-				cost = tokenMgr.EstimateTokens(turn.UserMessage + turn.AssistantAnswer + strings.Join(turn.ReActTraces, ""))
-				turn.EstimatedTokens = cost
-			}
-			if cost <= historyBudget {
-				packedTurns = append([]CopilotTurn{turn}, packedTurns...) // 保持正序
-				historyBudget -= cost
-			} else {
-				truncatedOlder = true
-				break
-			}
-		}
-
-		if immediateTurn != nil {
-			packedTurns = append(packedTurns, *immediateTurn)
-		}
-
-		// e. 拼装最终结构化 Prompt
-		var sb strings.Builder
-		if coreFacts != "" {
-			sb.WriteString(coreFacts)
-		}
-		if stateMachineText != "" {
-			sb.WriteString(stateMachineText)
-		} else if rollingSummary != "" {
-			sb.WriteString("### 前期排查已确认事实与物理证据锚点\n")
-			sb.WriteString(rollingSummary)
-			sb.WriteString("\n\n")
-		}
-
-		// 注入 SRE 工具箱协议说明
-		if extractPath != "" || investigationPrompt(ctx) != "" {
-			if step < 3 {
-				sb.WriteString(renderSREToolsPrompt(ctx, true))
-			} else {
-				sb.WriteString(renderSREToolsPrompt(ctx, false))
-				sb.WriteString("\n【系统终局指令】已达到最大连续探针查证步数（3步）。请立即停止调用工具（严禁输出 Action），直接基于上述所有排查上下文与探针证据，输出最终清晰严谨的排查结论与处置方案。\n\n")
-			}
-		}
-
-		if len(packedTurns) > 0 {
-			sb.WriteString("### 此前的追问与解答历史\n")
-			if truncatedOlder {
-				sb.WriteString("> *[更早之前的历史排障对话因上下文限制已自动平滑收起]*\n\n")
-			}
-			for _, t := range packedTurns {
-				sb.WriteString(fmt.Sprintf("**运维工程师**: %s\n\n", t.UserMessage))
-				for _, tr := range t.ReActTraces {
-					sb.WriteString(fmt.Sprintf("> *[ReAct 轨迹]*: %s\n\n", tr))
-				}
-				sb.WriteString(fmt.Sprintf("**AI专家助手**: %s\n\n", t.AssistantAnswer))
-			}
-		}
-
-		sb.WriteString("### 运维工程师当前最新追问\n")
-		sb.WriteString(curQuestion)
-		sb.WriteString("\n\n")
-
-		if len(currentTraces) > 0 {
-			sb.WriteString("### 本轮排查中已执行的 SRE 探针查证轨迹与事实:\n")
-			for _, tr := range currentTraces {
-				sb.WriteString(tr + "\n\n")
-			}
-		}
-
-		sb.WriteString("### 你的回答要求:\n")
-		sb.WriteString("1. 紧扣本次日志事实与排障上下文，明确给出严谨的机理解释或 CLI 命令。\n")
-		sb.WriteString("2. 若提供 CLI 命令，必须遵守真实性规范与占位符规范（严禁编造私有工具，使用 <disk_device> 等规范占位符），并明确标注安全风险与预检参数。\n")
-		sb.WriteString("3. 语气专业、干练、清晰。\n")
-
-		return sb.String(), packedTurns
-	}
-
-	// 3. 执行流式推理驱动 ReAct 探针交互循环 (最多 3 步) 与 400 Context Exceeded 熔断自愈机制
-	var usedTurns []CopilotTurn
-	var currentStep int
-
-	invoker := func(ctx context.Context, system, prompt string) (string, error) {
-		var roundOutput strings.Builder
-		streamWrapper := func(chunk string) error {
-			roundOutput.WriteString(chunk)
-			if currentStep == 3 || isDirectAnswerStream(roundOutput.String()) {
-				return onChunk(chunk)
-			}
-			return nil
-		}
-
-		callErr := client.StreamChat(ctx, prompt, AssemblyResult{Prompt: prompt, SystemPrompt: sysHeader}, streamWrapper)
-		if callErr != nil {
-			errStr := callErr.Error()
-			isContextExceeded := IsContextExceeded(callErr)
-
-			if isContextExceeded && len(usedTurns) > 0 {
-				if learnedLimit, ok := client.learnModelContext(errStr); ok {
-					safeInputBudget = int(float64(learnedLimit-maxOutput) * 0.85)
-				}
-				prunedTurns := copilotMgr.PruneTurns50Percent(usedTurns)
-				if len(prunedTurns) < len(usedTurns) {
-					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(prunedTurns, nil, currentStep)
-					_ = onChunk("> ⚠️ *[上下文自愈提示] 检测到对话历史超出模型限制，已自动为您优化早期历史并继续分析。*\n\n")
-					callErr = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
-				} else if len(usedTurns) == 1 {
-					safeInputBudget = int(float64(safeInputBudget) * 0.7)
-					roundOutput.Reset()
-					retryPrompt, _ := assemblePrompt(usedTurns, nil, currentStep)
-					callErr = client.StreamChat(ctx, retryPrompt, AssemblyResult{Prompt: retryPrompt, SystemPrompt: sysHeader}, streamWrapper)
-				}
-			}
-		}
-
-		if callErr != nil {
-			return "", callErr
-		}
-		return roundOutput.String(), nil
-	}
-
-	toolExec := func(ctx context.Context, call react.ToolCall) react.ToolOutcome {
-		if extractPath == "" && investigationPrompt(ctx) == "" {
-			return react.ToolOutcome{Name: call.Name, Err: errors.New("tool execution not authorized")}
-		}
-		_ = onChunk(fmt.Sprintf("> 🔍 *[SRE 探针执行: `%s`]*\n\n", call.Name))
-		obs := ExecuteSRETool(ctx, extractPath, nil, call.Name, call.InputRaw)
-		return react.ToolOutcome{
-			Name:       call.Name,
-			InputRaw:   call.InputRaw,
-			Output:     []byte(obs),
-			OutputText: obs,
-		}
-	}
-
-	engine := react.NewEngine()
-	runRes, err := engine.Run(ctx, react.RunRequest{
-		SystemPrompt: sysHeader,
-		BasePrompt:   req.Question,
-		SliceLimit:   3,
-		Policy:       userCfg.EffectiveCopilotReActPolicy(),
-		Codec:        &copilotCodec{currentStep: &currentStep, maxSteps: 3},
-		GeneratePrompt: func(base string, traces []string, step int) string {
-			p, uTurns := assemblePrompt(pastTurns, traces, step)
-			usedTurns = uTurns
-			return p
-		},
-		ModelInvoker: invoker,
-		ToolExecutor: toolExec,
-		EventSink:    copilotStepSink{step: &currentStep},
-	})
-	if err != nil {
-		return err
-	}
-
-	var reactTraces []string
-	var fullAnswer string
-	if runRes != nil {
-		reactTraces = runRes.Traces
-		if runRes.FinalStep != nil {
-			fullAnswer = extractFinalReport(runRes.FinalStep.Raw)
-			if !isDirectAnswerStream(runRes.FinalStep.Raw) {
-				_ = onChunk(fullAnswer)
-			}
-		}
-	}
-
-	// 4. 将本轮问答作为完整 Turn 写入 Session 状态机，并异步更新因果状态机与滚雪球摘要
-	fullAnswer = strings.TrimSpace(fullAnswer)
-	if fullAnswer != "" && req.ArchiveID != "" && req.FilePath != "" {
-		newTurn := CopilotTurn{
-			TurnID:          fmt.Sprintf("turn-%d", time.Now().UnixNano()),
-			UserMessage:     strings.TrimSpace(req.Question),
-			ReActTraces:     reactTraces,
-			AssistantAnswer: fullAnswer,
-			EstimatedTokens: tokenMgr.EstimateTokens(req.Question + fullAnswer + strings.Join(reactTraces, "")),
-			Timestamp:       time.Now(),
-		}
-		if ctx.Err() != nil {
-			return ctx.Err()
-		}
-		if !copilotMgr.appendTurnIfCurrent(ticket, username, req.ArchiveID, req.FilePath, newTurn) {
-			return nil
-		}
-		allTurns := copilotMgr.GetFileTurns(username, req.ArchiveID, req.FilePath)
-		copilotMgr.AsyncUpdateTroubleshootingStateMachine(username, req.ArchiveID, req.FilePath, client, newTurn)
-		copilotMgr.AsyncUpdateRollingSummary(username, req.ArchiveID, req.FilePath, allTurns)
-	}
-
-	return nil
 }
 
 // TestConfig 验证指定的大模型配置是否可用

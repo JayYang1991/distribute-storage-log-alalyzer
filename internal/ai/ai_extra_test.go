@@ -29,23 +29,6 @@ func TestNoiseIndex_EnsureNormMap(t *testing.T) {
 	}
 }
 
-func TestCopilotManager_GetOrCreateSession(t *testing.T) {
-	cm := NewCopilotManager()
-	first := cm.getOrCreateSession("user1", "arc1")
-	if first == nil || first.ArchiveID != "arc1" {
-		t.Fatalf("failed to create: %+v", first)
-	}
-	cm.AppendTurn("user1", "arc1", "", CopilotTurn{UserMessage: "question", AssistantAnswer: "answer"})
-	second := cm.getOrCreateSession("user1", "arc1")
-	if first == second || first.Key != second.Key || len(first.Turns) != 0 || len(second.Turns) != 1 {
-		t.Fatal("session reads must be detached snapshots of the same conversation")
-	}
-	cm.ClearSessionForUser("user1", "arc1")
-	if third := cm.getOrCreateSession("user1", "arc1"); len(third.Turns) != 0 {
-		t.Fatal("cleared conversation retained turns")
-	}
-}
-
 func TestAIService_UserConfigLifecycle(t *testing.T) {
 	st, cleanup := setupTestStoreForAI(t)
 	defer cleanup()

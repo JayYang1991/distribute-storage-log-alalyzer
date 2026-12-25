@@ -526,7 +526,7 @@ func (c *JSONEnvelopeCodec) FormatSoftDeadlineWarning(remainingSteps int) string
 	return fmt.Sprintf("\n⚠️【预算警示 / BUDGET DEADLINE WARNING】当前执行片段仅剩 %d 步！禁止发起新的发散探索工具调用。必须在下一步整理已有证据并返回最终 {\"result\": {...}}。若证据不足请明确给出 verdict=\"insufficient\" 并在 unknowns 中陈述。\n", remainingSteps)
 }
 
-// Regexes for HybridReActCodec (Copilot, Single-File Chat, AgentRunner)
+// Regexes for HybridReActCodec (AgentRunner)
 var (
 	reactActionRegex      = regexp.MustCompile(`(?i)(?:^|\n)Action:\s*([A-Za-z0-9_\-]+)`)
 	reactActionInputRegex = regexp.MustCompile(`(?is)Action\s*Input:\s*(.+?)(?:\n\s*(?:Observation:|Thought:|Final\s*Answer:|最终结论:|最终诊断:|最终报告:|排障结论:)|$)`)

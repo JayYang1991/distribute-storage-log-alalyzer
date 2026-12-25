@@ -175,7 +175,7 @@ func investigationResult(observation string) *model.ToolResult {
 	}
 	if json.Unmarshal([]byte(observation), &payload) == nil {
 		for _, ev := range payload.Evidence {
-			result.Evidence = append(result.Evidence, model.CopilotEvidenceItem{EvidenceID: ev.ID, FilePath: ev.File, LineStart: ev.LineStart, LineEnd: ev.LineEnd, RawText: strings.Split(ev.Content, "\n"), Confidence: "verified_fact"})
+			result.Evidence = append(result.Evidence, model.ToolEvidenceItem{EvidenceID: ev.ID, FilePath: ev.File, LineStart: ev.LineStart, LineEnd: ev.LineEnd, RawText: strings.Split(ev.Content, "\n"), Confidence: "verified_fact"})
 		}
 	}
 	return result

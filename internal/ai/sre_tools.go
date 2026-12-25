@@ -287,7 +287,7 @@ func SearchArchiveLogsWithEvidences(
 	keyword, level, filePath, startTime, endTime string,
 	isRegex bool,
 	maxResults int,
-) (string, []model.CopilotEvidenceItem, error) {
+) (string, []model.ToolEvidenceItem, error) {
 	return SearchArchiveLogsWithQuery(ctx, archiveExtractDir, model.SearchQuery{
 		Keyword:   keyword,
 		Level:     level,
@@ -304,7 +304,7 @@ func SearchArchiveLogsWithQuery(
 	ctx context.Context,
 	archiveExtractDir string,
 	query model.SearchQuery,
-) (string, []model.CopilotEvidenceItem, error) {
+) (string, []model.ToolEvidenceItem, error) {
 	terms := query.NormalizedTerms()
 	operator := query.NormalizedOperator()
 
@@ -469,14 +469,14 @@ func SearchArchiveLogsWithQuery(
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("=== 全包日志检索 (条件: %s [%s], 命中总数: %d 条, 检索耗时: %dms, 展示前 %d 条) ===\n", displayQuery, operator, totalMatches, costMS, len(hits)))
 
-	evidences := make([]model.CopilotEvidenceItem, 0, len(hits))
+	evidences := make([]model.ToolEvidenceItem, 0, len(hits))
 	for i, hit := range hits {
 		cleanContent := hit.content
 		if len([]rune(cleanContent)) > 200 {
 			cleanContent = string([]rune(cleanContent)[:200]) + "..."
 		}
 		sb.WriteString(fmt.Sprintf("[出处: %s#L%d] [%s] %s: %s\n", hit.filePath, hit.lineNumber, hit.level, hit.timestamp, cleanContent))
-		evidences = append(evidences, model.CopilotEvidenceItem{
+		evidences = append(evidences, model.ToolEvidenceItem{
 			EvidenceID: fmt.Sprintf("ev_search_%d_%d", time.Now().UnixNano(), i),
 			FilePath:   hit.filePath,
 			LineStart:  hit.lineNumber,

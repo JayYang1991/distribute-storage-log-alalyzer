@@ -37,7 +37,6 @@ var (
 	bucketAuditLogs           = []byte("audit_logs")
 	bucketUpgradeLogs         = []byte("upgrade_logs")
 	bucketSingleAICache       = []byte("single_file_ai_cache")
-	bucketCopilotSessions     = []byte("copilot_sessions")
 	bucketSingleAIRuns        = []byte("single_ai_runs")
 	bucketAPITokens           = []byte("api_tokens")
 	bucketLogKBBundles        = []byte("logkb_bundles")
@@ -76,7 +75,7 @@ func NewStore(cfg *config.Config) (*Store, error) {
 
 	// 初始化各 bucket
 	err = db.Update(func(tx *bolt.Tx) error {
-		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketVersionRules, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketCopilotSessions, bucketSingleAIRuns, bucketAPITokens, bucketLogKBBundles, bucketSandboxImages} {
+		for _, b := range [][]byte{bucketUsers, bucketNodes, bucketArchives, bucketRules, bucketReports, bucketSettings, bucketAlarms, bucketDecommissionedNodes, bucketPreprocessRules, bucketChartScripts, bucketExtractScripts, bucketVersionRules, bucketTools, bucketShares, bucketCategories, bucketMetaStats, bucketConfigProfiles, bucketAuditLogs, bucketUpgradeLogs, bucketSingleAICache, bucketSingleAIRuns, bucketAPITokens, bucketLogKBBundles, bucketSandboxImages} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
 				return err
 			}

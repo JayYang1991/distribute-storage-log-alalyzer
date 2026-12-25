@@ -59,12 +59,6 @@ async function run() {
   assert.ok(media768Section.includes('#ma-blackboard-layout'),
     'media query <=768px must cover blackboard layout');
 
-  // Copilot 抽屉窄屏自适应满宽
-  assert.ok(media768Section.includes('.copilot-workbench-panel'),
-    'media query <=768px must adjust copilot drawer');
-  assert.ok(media768Section.includes('width: 100vw !important;'),
-    'copilot drawer must expand to 100vw on narrow/zoomed screens');
-
   // ========================================================
   // 2. HTML 核心模态框与组件结构防截断看护
   // ========================================================

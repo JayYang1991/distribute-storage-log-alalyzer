@@ -158,7 +158,7 @@ async function run() {
   assert.ok(allRowHtml.includes('sre_admin'), '字段12: 上传用户名必须完整呈现');
 
   // (4) 动作完整性断言
-  assert.ok(allRowHtml.includes('openArchiveCopilot'), '核心动作 Copilot 必须存在');
+  assert.ok(!allRowHtml.includes('openArchiveCopilot'), '已移除的 Copilot 按钮不得再出现');
   assert.ok(allRowHtml.includes('openArchiveChartsGallery'), '图表全景入口必须存在');
   assert.ok(allRowHtml.includes('viewFiles'), '文件浏览入口必须存在');
   assert.ok(allRowHtml.includes('archive-dropdown'), '下拉收敛菜单必须存在');

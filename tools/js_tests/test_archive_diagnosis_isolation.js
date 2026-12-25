@@ -128,7 +128,6 @@ function setupTestEnvironment() {
   app.currentUser = { username: 'admin', role: 'admin' };
   app.openModal = () => {};
   app.closeModal = () => {};
-  app.bindDiagnosisCopilot = () => {};
   app.updateNewDiagnosisArchiveBanner = () => {};
   app.toggleNewDiagnosisForm = (show) => { app.newDiagnosisFormVisible = show; };
   app.updateMultiAgentJobControls = () => {};

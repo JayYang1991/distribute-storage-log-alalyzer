@@ -62,7 +62,7 @@ async function run() {
     'ai-cfg-api-proxy-group', 'ai-cfg-execution-group', 'ai-cfg-model-group',
     'ai-cfg-baseurl-group', 'ai-cfg-apikey-group',
     'ai-cfg-test-result', 'ai-cfg-temp-badge', 'ai-cfg-temperature',
-    'ai-cfg-enabled', 'ai-cfg-auto-critical', 'ai-cfg-show-archive-copilot',
+    'ai-cfg-enabled', 'ai-cfg-auto-critical',
     'ai-cfg-runtime', 'ai-cfg-executor', 'ai-model-form-title', 'ai-model-form-editing-badge',
     'ai-model-profiles-list', 'ai-cfg-profile-group-list', 'ai-cfg-runtime-group-list',
     'single-ai-model-badge', 'wf-ai-model-badge', 'single-ai-model-select'

@@ -427,11 +427,6 @@ func (s *Server) handleAuthMe(w http.ResponseWriter, r *http.Request) {
 	}
 	sanitized := *user
 	sanitized.PasswordHash = ""
-	isArchiveCopilotVisible := true
-	if s.aiSvc != nil {
-		isArchiveCopilotVisible = s.aiSvc.IsArchiveCopilotBtnVisible()
-	}
-	sanitized.ArchiveCopilotVisible = user.Role == model.RoleAdmin || (isArchiveCopilotVisible && user.HasPermission(model.PermArchiveCopilot))
 	sanitized.SystemVersion = config.DisplayVersion()
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(sanitized)

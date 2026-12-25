@@ -258,12 +258,8 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 			}
 		}
 	}
-	if aiService != nil && aiService.GetOrchestrator() != nil {
+	if aiService != nil {
 		aiService.SetArchiveInvestigator(&serverArchiveInvestigator{srv: srv})
-		aiService.GetOrchestrator().SetDiffService(&serverDiffAdapter{srv: srv})
-		aiService.GetOrchestrator().SetArchiveSearchService(&serverArchiveSearch{srv: srv})
-		aiService.GetOrchestrator().SetArchiveCatalogService(&serverArchiveCatalog{srv: srv})
-		aiService.GetOrchestrator().RecoverInterruptedRuns()
 	}
 	// 清理已废弃的旧预置规则 (Ceph, HDFS, MinIO 以及原 DistributedSystem 专用规则，仅保留 Generic 通用规则)
 	if existingRules, err := s.ListRules(); err == nil {
@@ -489,19 +485,9 @@ func (s *Server) buildMux() *http.ServeMux {
 	// AI 大模型智能根因诊断与专有知识库
 	mux.HandleFunc("/api/reports/ai-stream/", s.handleAIDiagnosisStream)
 	mux.HandleFunc("/api/reports/ai-stream-file", s.handleAISingleFileStream)
-	mux.HandleFunc("/api/reports/ai-stream-file/chat", s.handleAISingleFileChat)
 	// Phase 3b: 单文件 AI 异步推演任务控制层 (持久化任务 + 单用户去重/幂等 + 单向有界 SSE)
 	mux.HandleFunc("/api/reports/ai-single-file/runs", s.handleAISingleFileRuns)
 	mux.HandleFunc("/api/reports/ai-single-file/runs/", s.handleAISingleFileRuns)
-	mux.HandleFunc("/api/reports/ai-copilot/stream", s.handleAICopilotStream)
-	mux.HandleFunc("/api/reports/ai-copilot/history", s.handleAICopilotHistory)
-	mux.HandleFunc("/api/reports/ai-copilot/export", s.handleAICopilotExport)
-	// 新一代基于 Run 模型的 Copilot Orchestrator 控制层 (任务异步化 + 单向 SSE + 确定性动作)
-	mux.HandleFunc("/api/copilot/runs", s.handleCopilotRuns)
-	mux.HandleFunc("/api/copilot/history", s.handleArchiveCopilotHistory)
-	mux.HandleFunc("/api/copilot/runs/events", s.handleCopilotRunEvents)
-	mux.HandleFunc("/api/copilot/runs/cancel", s.handleCopilotRunCancel)
-	mux.HandleFunc("/api/copilot/sessions/context", s.handleCopilotSessionContext)
 	mux.HandleFunc("/api/ai/config", s.handleAIConfig)
 	mux.HandleFunc("/api/ai/config/switch", s.handleAIConfigSwitch)
 	mux.HandleFunc("/api/ai/config/test", s.handleAIConfigTest)

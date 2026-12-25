@@ -279,43 +279,6 @@ func TestAIAPIsAndStreaming(t *testing.T) {
 	if added, ok := importRes["added_count"].(float64); !ok || int(added) < 2 {
 		t.Errorf("导入新增条数不正确: %v", importRes)
 	}
-
-	// 8. 测试 AI Copilot 交互接口: handleAICopilotStream 与 handleAICopilotHistory
-	reqCopilot := httptest.NewRequest(http.MethodGet, "/api/reports/ai-copilot/stream?archive_id="+archID+"&message=为什么判定为从节点故障？&token="+testToken, nil)
-	wCopilot := httptest.NewRecorder()
-	srv.handleAICopilotStream(wCopilot, reqCopilot)
-
-	if wCopilot.Code != http.StatusOK {
-		t.Fatalf("handleAICopilotStream failed: code=%d, body=%s", wCopilot.Code, wCopilot.Body.String())
-	}
-	copilotBody := wCopilot.Body.String()
-	if !strings.Contains(copilotBody, "data: ") {
-		t.Errorf("Copilot SSE 输出未包含 data: 前缀")
-	}
-
-	// 测试 GET /api/reports/ai-copilot/history
-	reqHist := httptest.NewRequest(http.MethodGet, "/api/reports/ai-copilot/history?archive_id="+archID+"&token="+testToken, nil)
-	wHist := httptest.NewRecorder()
-	srv.handleAICopilotHistory(wHist, reqHist)
-
-	if wHist.Code != http.StatusOK {
-		t.Fatalf("handleAICopilotHistory GET failed: code=%d, body=%s", wHist.Code, wHist.Body.String())
-	}
-	var histRes struct {
-		History []model.AICopilotMessage `json:"history"`
-	}
-	if err := json.Unmarshal(wHist.Body.Bytes(), &histRes); err != nil || len(histRes.History) == 0 {
-		t.Errorf("Copilot history 为空或解析失败: %v", err)
-	}
-
-	// 测试 DELETE /api/reports/ai-copilot/history (重置对话)
-	reqDelHist := httptest.NewRequest(http.MethodDelete, "/api/reports/ai-copilot/history?archive_id="+archID+"&token="+testToken, nil)
-	wDelHist := httptest.NewRecorder()
-	srv.handleAICopilotHistory(wDelHist, reqDelHist)
-
-	if wDelHist.Code != http.StatusOK {
-		t.Fatalf("handleAICopilotHistory DELETE failed: code=%d", wDelHist.Code)
-	}
 }
 
 func TestAIConfig_MultiUserIsolation(t *testing.T) {

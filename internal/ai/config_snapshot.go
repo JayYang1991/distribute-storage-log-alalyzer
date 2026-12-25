@@ -15,10 +15,6 @@ func cloneAIConfig(cfg model.AIConfig) model.AIConfig {
 		value := *cfg.Temperature
 		result.Temperature = &value
 	}
-	if cfg.ShowArchiveCopilotBtn != nil {
-		value := *cfg.ShowArchiveCopilotBtn
-		result.ShowArchiveCopilotBtn = &value
-	}
 	if cfg.Models != nil {
 		result.Models = append([]model.AIModelProfile{}, cfg.Models...)
 		for n := range result.Models {

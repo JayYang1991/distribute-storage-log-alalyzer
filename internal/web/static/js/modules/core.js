@@ -1874,7 +1874,7 @@ const app = {
     if (el) {
       // 动态提升 z-index 堆叠层级：确保新打开的模态框永远层叠在已有激活模态框之上
       let maxZ = 1000;
-      document.querySelectorAll(".modal-overlay.active, #copilot-workbench-panel").forEach(m => {
+      document.querySelectorAll(".modal-overlay.active").forEach(m => {
         if (m !== el) {
           const computed = window.getComputedStyle(m);
           if (computed.display === "none") return;

@@ -7242,16 +7242,13 @@
           <button type="button" id="tab-btn-single-ai-report" class="single-ai-tab-btn active" data-tab-mode="report" onclick="app.switchSingleAITab('report')">
             <span>🎯 AI 模型分析</span>
           </button>
-          <button type="button" id="tab-btn-single-ai-copilot" class="single-ai-tab-btn single-ai-tab-btn-copilot" data-tab-mode="copilot" onclick="app.switchSingleAITab('copilot')">
-            <span>💬 AI Copilot 对话追问</span>
-          </button>
           <button type="button" id="tab-btn-single-ai-events" class="single-ai-tab-btn" data-tab-mode="events" onclick="app.switchSingleAITab('events')">
             <span>🚨 提炼核心异常聚类</span>
             <span id="single-ai-tab-cluster-count" class="single-ai-tab-badge">0</span>
           </button>
         </div>
 
-        <!-- 核心工作区：Tab 切换式全屏独立视窗 (模型分析 / Copilot / 异常聚类) -->
+        <!-- 核心工作区：Tab 切换式全屏独立视窗 (模型分析 / 异常聚类) -->
         <div class="single-ai-main-grid mode-report" id="single-ai-main-grid">
           <!-- 1. 模型分析报告视窗 (100% 满屏最大化展示) -->
           <div class="single-ai-report-col" id="single-ai-col-report">
@@ -7305,31 +7302,7 @@
             </div>
           </div>
 
-          <!-- 2. SRE Copilot 交互追问视窗 (100% 满屏最大化展示，输入框吸底) -->
-          <div class="single-ai-copilot-col" id="single-ai-col-copilot">
-            <div id="single-ai-chat-section" class="single-ai-chat-card">
-              <div style="padding: 10px 16px; background: rgba(99, 102, 241, 0.08); border-bottom: 1px solid var(--border-color); display: flex; justify-content: space-between; align-items: center; flex-shrink: 0;">
-                <span style="font-size: 13px; font-weight: 600; color: #818cf8; display: flex; align-items: center; gap: 8px;">
-                  <span>💬 单文件专家 Copilot 多轮推演追问</span>
-                  <span id="single-ai-chat-turn-badge" style="font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 10px; background: rgba(99, 102, 241, 0.2); color: #818cf8;">已记忆 0 轮</span>
-                </span>
-                <div style="display: flex; align-items: center; gap: 8px;">
-                  <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 10px; height: 26px; line-height: 1;" onclick="app.exportCopilotTroubleshootingReport()" title="导出带摘要卡片的 Markdown 排障复盘报告">📥 导出复盘</button>
-                  <button type="button" class="btn btn-secondary btn-sm" style="font-size: 11px; padding: 2px 10px; height: 26px; line-height: 1;" onclick="app.clearSingleFileChatHistory()" title="清空对话记忆并开启新排障话题">🧹 清空记忆</button>
-                </div>
-              </div>
-              <div id="single-ai-chat-messages" class="single-ai-chat-messages-scroll">
-                <div style="color: var(--text-dim); text-align: center; padding: 32px 0;">报告生成后，可在此向 AI 追问具体细节或排障命令</div>
-              </div>
-              <div class="single-ai-chat-input-bar">
-                <input type="text" id="single-ai-chat-input" placeholder="向 SRE 专家追问（如：分析报错机理、给出 Linux 只读排查命令、评估影响面）..." style="flex: 1; font-size: 13px; padding: 8px 12px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 4px; color: var(--text-primary);" onkeydown="if(event.key==='Enter') app.sendSingleFileCopilotChat()">
-                <button type="button" id="btn-single-ai-chat-stop" class="btn btn-danger btn-sm" onclick="app.stopSingleFileCopilotChat()" style="display: none; background: #ef4444; border: none; color: #fff; font-weight: 600; padding: 6px 14px;">⏹️ 停止</button>
-                <button type="button" id="btn-single-ai-chat-send" class="btn btn-primary btn-sm" onclick="app.sendSingleFileCopilotChat()" style="padding: 6px 16px; font-size: 13px; font-weight: 600; background: linear-gradient(135deg, #6366f1, #8b5cf6); border: none;">发送</button>
-              </div>
-            </div>
-          </div>
-
-          <!-- 3. 提炼核心异常聚类工作台 (100% 满屏最大化展示，物理证据核验) -->
+          <!-- 2. 提炼核心异常聚类工作台 (100% 满屏最大化展示，物理证据核验) -->
           <div id="single-ai-events-card" class="single-ai-events-col single-ai-events-card-bottom" style="display: none;">
             <div style="display: flex; justify-content: space-between; align-items: center; padding: 10px 16px; background: rgba(255, 255, 255, 0.04); border-bottom: 1px solid var(--border-color); cursor: pointer;" onclick="app.toggleSingleAIEventsList()">
               <span style="font-size: 13px; font-weight: 600; display: flex; align-items: center; gap: 8px;">
@@ -7826,12 +7799,6 @@
           <div class="form-group" id="ai-cfg-auto-critical-group" style="display: flex; align-items: center; margin-top: 6px;">
             <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
               <input type="checkbox" id="ai-cfg-auto-critical"> 对致命故障自动执行后台分析
-            </label>
-          </div>
-
-          <div class="form-group" id="ai-cfg-show-archive-copilot-group" style="display: flex; align-items: center; margin-top: 6px;">
-            <label style="display: flex; align-items: center; gap: 6px; font-size: 12px; cursor: pointer;">
-              <input type="checkbox" id="ai-cfg-show-archive-copilot" checked> 向普通用户显示归档列表 🤖 Copilot 操作按钮
             </label>
           </div>
 
@@ -9171,66 +9138,6 @@
     </div>
   </div>
 
-
-  <!-- 🤖 日志包专属 AI Copilot 伴随工作区分栏 (Sidecar Split Workbench & Drawer) -->
-  <aside id="copilot-workbench-panel" class="copilot-workbench-panel" style="display: none;">
-    <!-- 拖拽调整分栏宽度手柄 (仅桌面端生效) -->
-    <div id="copilot-resizer" class="copilot-resizer" title="左右拖动调整 Copilot 面板宽度"></div>
-    
-    <div class="copilot-workbench-container">
-      <!-- 头部 -->
-      <div class="copilot-workbench-header">
-        <div class="copilot-header-info">
-          <span class="copilot-logo-badge">🤖 Copilot</span>
-          <div class="copilot-header-titles">
-            <h4 id="copilot-archive-title" class="copilot-archive-title">排障副驾驶</h4>
-            <span id="copilot-archive-badge" class="copilot-archive-badge">未绑定日志包</span>
-          </div>
-        </div>
-        <div class="copilot-header-controls">
-          <button class="btn btn-secondary btn-xs" id="btn-copilot-clear-history" onclick="app.clearCurrentCopilotMessages()" title="清空对话历史">🧹 清空</button>
-          <button class="btn btn-secondary btn-xs" id="btn-copilot-minimize" onclick="app.minimizeCopilotWorkbench()" title="最小化面板">➖</button>
-          <button class="btn btn-secondary btn-xs" id="btn-copilot-close" onclick="app.closeCopilotWorkbench()" title="关闭副驾驶">&times;</button>
-        </div>
-      </div>
-
-      <!-- 实时微状态条 (Tool/Evidence status) -->
-      <div id="copilot-status-bar" class="copilot-status-bar" style="display: none;">
-        <span class="copilot-status-spinner">⏳</span>
-        <span id="copilot-status-text" class="copilot-status-text">正在探查日志...</span>
-      </div>
-
-      <!-- 消息流容器 -->
-      <div id="copilot-stream-messages" class="copilot-stream-messages">
-        <!-- 动态渲染消息、事实证据徽标与 Action 卡片 -->
-      </div>
-
-      <!-- 快捷提示词推荐栏 (Quick Starters) -->
-      <div class="copilot-starters-wrapper" id="copilot-starters-wrapper">
-        <div class="copilot-starters-title">💡 快速指令建议:</div>
-        <div class="copilot-starters-chips" id="copilot-starters-chips">
-          <!-- 动态注入当前日志包特征的快捷词 -->
-        </div>
-      </div>
-
-      <!-- 底部输入操作区 -->
-      <div class="copilot-workbench-footer">
-        <div class="copilot-input-box">
-          <textarea id="copilot-prompt-input" class="copilot-prompt-input" rows="2" placeholder="向 Copilot 提问，或开启检索、差分比对、单文件分析... (Enter 发送, Shift+Enter 换行)"></textarea>
-          <div class="copilot-input-actions">
-            <button class="btn btn-danger btn-sm" id="btn-copilot-abort" onclick="app.abortCurrentCopilotRun()" style="display: none;" title="终止正在运行的推理任务">⏹️ 取消</button>
-            <button class="btn btn-primary btn-sm" id="btn-copilot-send" onclick="app.submitCurrentCopilotRun()" title="发送指令 (Enter)">🚀 发送</button>
-          </div>
-        </div>
-      </div>
-    </div>
-  </aside>
-
-  <!-- Copilot 最小化浮动悬浮球 (Minimized Trigger) -->
-  <div id="copilot-minimized-bubble" class="copilot-minimized-bubble" style="display: none;" onclick="app.restoreCopilotWorkbench()" title="点击展开正在运行的 AI 排障副驾驶">
-    <span>🤖</span>
-    <span class="copilot-bubble-indicator" id="copilot-bubble-indicator"></span>
-  </div>
 
   <!-- 核心基座模块 (首先加载，构建 app 基础全局对象与通用工具) -->
   <script src="/js/console_timestamp.js?v=1.1.6"></script>

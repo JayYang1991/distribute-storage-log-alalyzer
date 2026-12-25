@@ -1,7 +1,6 @@
 package manager
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -229,101 +228,6 @@ func TestSingleFileAuthMatrix_FullCoverage(t *testing.T) {
 		srv.handleAISingleFileStream(wAdmin, reqAdmin)
 		if wAdmin.Code != http.StatusOK {
 			t.Errorf("admin accessing uploaded archive expected 200 OK, got %d: %s", wAdmin.Code, wAdmin.Body.String())
-		}
-	})
-
-	// ==========================================
-	// 测试组 2: /api/reports/ai-stream-file/chat (GET/POST/DELETE)
-	// ==========================================
-	t.Run("Chat_MethodValidation", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodPut, "/api/reports/ai-stream-file/chat?token="+aliceToken, nil)
-		w := httptest.NewRecorder()
-		srv.handleAISingleFileChat(w, req)
-		if w.Code != http.StatusMethodNotAllowed {
-			t.Errorf("PUT expected 405, got %d", w.Code)
-		}
-	})
-
-	t.Run("Chat_MissingReadPermission_ZeroLLMCall", func(t *testing.T) {
-		llmCallCount.Store(0)
-
-		// 1. GET 尝试窥探会话 -> 403
-		reqGet := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
-		wGet := httptest.NewRecorder()
-		srv.handleAISingleFileChat(wGet, reqGet)
-		if wGet.Code != http.StatusForbidden {
-			t.Errorf("missing archive:view GET chat expected 403, got %d", wGet.Code)
-		}
-
-		// 2. DELETE 尝试清空会话 -> 403
-		reqDel := httptest.NewRequest(http.MethodDelete, fmt.Sprintf("/api/reports/ai-stream-file/chat?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
-		wDel := httptest.NewRecorder()
-		srv.handleAISingleFileChat(wDel, reqDel)
-		if wDel.Code != http.StatusForbidden {
-			t.Errorf("missing archive:view DELETE chat expected 403, got %d", wDel.Code)
-		}
-
-		// 3. POST 尝试提问追问 -> 403
-		body, _ := json.Marshal(model.SingleFileAIChatRequest{
-			ArchiveID: arcAliceID,
-			FilePath:  "service.log",
-			Question:  "Tell me alice's secret errors",
-		})
-		reqPost := httptest.NewRequest(http.MethodPost, "/api/reports/ai-stream-file/chat?token="+deniedToken, bytes.NewReader(body))
-		wPost := httptest.NewRecorder()
-		srv.handleAISingleFileChat(wPost, reqPost)
-		if wPost.Code != http.StatusForbidden {
-			t.Errorf("missing archive:view POST chat expected 403, got %d", wPost.Code)
-		}
-
-		// 断言大模型零调用
-		if calls := llmCallCount.Load(); calls != 0 {
-			t.Errorf("security breach: mock LLM was called %d times without archive:view", calls)
-		}
-	})
-
-	// ==========================================
-	// 测试组 3: /api/reports/ai-copilot/export (GET)
-	// ==========================================
-	t.Run("Export_MethodAndAuth", func(t *testing.T) {
-		// POST 导出 -> 405 Method Not Allowed
-		reqPost := httptest.NewRequest(http.MethodPost, "/api/reports/ai-copilot/export?token="+aliceToken, nil)
-		wPost := httptest.NewRecorder()
-		srv.handleAICopilotExport(wPost, reqPost)
-		if wPost.Code != http.StatusMethodNotAllowed {
-			t.Errorf("POST export expected 405, got %d", wPost.Code)
-		}
-
-		// 访客导出 -> 403 Forbidden
-		reqGuest := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, guestToken), nil)
-		wGuest := httptest.NewRecorder()
-		srv.handleAICopilotExport(wGuest, reqGuest)
-		if wGuest.Code != http.StatusForbidden {
-			t.Errorf("guest export expected 403, got %d", wGuest.Code)
-		}
-
-		// 无 archive:view 的用户不能导出任何归档的报告。
-		reqBob := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, deniedToken), nil)
-		wBob := httptest.NewRecorder()
-		srv.handleAICopilotExport(wBob, reqBob)
-		if wBob.Code != http.StatusForbidden {
-			t.Errorf("missing archive:view export expected 403, got %d", wBob.Code)
-		}
-
-		// Alice 导出自己上传的归档 -> 200 OK
-		reqAlice := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=service.log&token=%s", arcAliceID, aliceToken), nil)
-		wAlice := httptest.NewRecorder()
-		srv.handleAICopilotExport(wAlice, reqAlice)
-		if wAlice.Code != http.StatusOK {
-			t.Errorf("alice exporting own report expected 200, got %d: %s", wAlice.Code, wAlice.Body.String())
-		}
-
-		// Bob 导出共享归档 -> 200 OK
-		reqBobShared := httptest.NewRequest(http.MethodGet, fmt.Sprintf("/api/reports/ai-copilot/export?archive_id=%s&file_path=shared.log&token=%s", arcSharedID, bobToken), nil)
-		wBobShared := httptest.NewRecorder()
-		srv.handleAICopilotExport(wBobShared, reqBobShared)
-		if wBobShared.Code != http.StatusOK {
-			t.Errorf("bob exporting shared report expected 200, got %d: %s", wBobShared.Code, wBobShared.Body.String())
 		}
 	})
 
