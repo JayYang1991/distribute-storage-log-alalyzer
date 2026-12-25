@@ -1295,7 +1295,12 @@ const app = {
           if (banner) {
             banner.style.display = "flex";
             const nameEl = document.getElementById("share-banner-archive-name");
-            if (nameEl) nameEl.innerText = shareData.archive?.filename || shareData.archive_id;
+            if (nameEl) {
+              const shareRemark = String(shareData.archive?.remark || "").trim();
+              const shareFilename = shareData.archive?.filename || shareData.archive_id;
+              nameEl.innerText = shareRemark || shareFilename;
+              nameEl.title = shareRemark ? `备注: ${shareRemark} | 包名: ${shareFilename}` : shareFilename;
+            }
             const fileEl = document.getElementById("share-banner-file-info");
             if (fileEl) {
               const targetJob = jobParam || shareData.job_id;
@@ -2059,7 +2064,7 @@ const app = {
 
   getArchiveDisplayMeta(archiveID, job = null) {
     if (!archiveID) {
-      return { isGeneric: true, label: "🌐 通用任务", primaryTag: "", tags: [], filename: "", id: "", title: "通用任务 (无绑定归档)" };
+      return { isGeneric: true, label: "🌐 通用任务", remark: "", primaryTag: "", tags: [], filename: "", id: "", title: "通用任务 (无绑定归档)" };
     }
     const arc = Array.isArray(this.archives) ? this.archives.find(a => a.id === archiveID) : null;
     let tags = [];
@@ -2070,11 +2075,14 @@ const app = {
     } else if (job && job.archive_tag) {
       tags = [job.archive_tag];
     }
+    const remark = String((arc && arc.remark) || (job && job.archive_remark) || "").trim();
     const primaryTag = tags.length > 0 ? tags[0] : "";
     const filename = (arc && arc.filename) || (job && (job.archive_name || job.archive_filename)) || "";
 
     let label = "";
-    if (primaryTag) {
+    if (remark) {
+      label = `📝 ${remark}`;
+    } else if (primaryTag) {
       label = `🏷️ ${primaryTag}`;
     } else if (filename) {
       label = `📦 ${filename}`;
@@ -2083,6 +2091,7 @@ const app = {
     }
 
     const tooltipParts = [];
+    if (remark) tooltipParts.push(`备注: ${remark}`);
     if (tags.length > 0) tooltipParts.push(`标签: ${tags.join(", ")}`);
     if (filename) tooltipParts.push(`包名: ${filename}`);
     tooltipParts.push(`ID: ${archiveID}`);
@@ -2090,6 +2099,7 @@ const app = {
     return {
       isGeneric: false,
       label,
+      remark,
       primaryTag,
       tags,
       filename,

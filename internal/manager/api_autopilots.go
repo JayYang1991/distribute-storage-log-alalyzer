@@ -793,6 +793,7 @@ func (s *Server) triggerAutopilot(ctx context.Context, ap model.Autopilot, sourc
 	if archiveID != "" {
 		if arc, e := s.store.GetArchive(archiveID); e == nil && arc != nil {
 			job.ArchiveName = arc.Filename
+			job.ArchiveRemark = arc.Remark
 			job.ArchiveTags = arc.Tags
 			if len(arc.Tags) > 0 {
 				job.ArchiveTag = arc.Tags[0]

@@ -1592,8 +1592,18 @@
         const empty = text("option", "不关联归档（通用任务，不下载日志）"); empty.value = "";
         select.replaceChildren(empty);
         archives.forEach(archive => {
+          const remarkDesc = (archive.remark || "").trim();
           const tagDesc = (Array.isArray(archive.tags) && archive.tags.length > 0) ? `🏷️ [${archive.tags.join(", ")}] ` : "";
-          const option = text("option", `${tagDesc}${archive.filename || archive.id} (${archive.id})`);
+          const label = remarkDesc
+            ? `${tagDesc}📝 ${remarkDesc} (${archive.id})`
+            : `${tagDesc}${archive.filename || archive.id} (${archive.id})`;
+          const option = text("option", label);
+          const titleParts = [];
+          if (remarkDesc) titleParts.push(`备注: ${remarkDesc}`);
+          if (Array.isArray(archive.tags) && archive.tags.length > 0) titleParts.push(`标签: ${archive.tags.join(", ")}`);
+          if (archive.filename) titleParts.push(`包名: ${archive.filename}`);
+          titleParts.push(`ID: ${archive.id}`);
+          option.title = titleParts.join(" | ");
           option.value = archive.id; select.append(option);
         });
         // Do not silently downgrade a selected archive task to a generic task.
@@ -1848,7 +1858,7 @@
         }
         if (query) {
           const tagStr = Array.isArray(job.archive_tags) ? job.archive_tags.join(" ") : (job.archive_tag || "");
-          const target = [job.id, job.title, job.description, job.squad?.name, job.archive_id, job.archive_name, tagStr, job.owner, job.active_stage_title].join(" ").toLowerCase();
+          const target = [job.id, job.title, job.description, job.squad?.name, job.archive_id, job.archive_name, job.archive_remark, tagStr, job.owner, job.active_stage_title].join(" ").toLowerCase();
           if (!target.includes(query)) return false;
         }
         return true;
@@ -3594,7 +3604,14 @@
           `<span class="ma-solo-turn-badge">💬 共 ${turns.length} 轮对话</span>` +
           `<span class="ma-solo-session-badge">${sessionLabel}</span>` +
           warnBadge +
-          (job.archive_name || job.archive_id ? `<span>📁 ${this.escapeSoloHtml(job.archive_name || job.archive_id)}</span>` : "");
+          (job.archive_id || job.archive_name
+            ? (() => {
+                const arcMeta = this.getArchiveDisplayMeta ? this.getArchiveDisplayMeta(job.archive_id, job) : null;
+                const arcText = arcMeta ? arcMeta.label : (job.archive_remark || job.archive_name || job.archive_id);
+                const arcTitle = arcMeta ? arcMeta.title : (job.archive_name || job.archive_id || "");
+                return `<span title="${this.escapeSoloHtml(arcTitle)}">📁 ${this.escapeSoloHtml(arcText)}</span>`;
+              })()
+            : "");
       }
       if (threadEl) {
         const prevCount = Number(threadEl.dataset?.turnCount || 0);

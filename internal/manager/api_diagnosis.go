@@ -194,7 +194,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 						}
 					}
 					durationMs := j.ComputeDurationMs()
-					archiveTag, archiveName := j.ArchiveTag, j.ArchiveName
+					archiveTag, archiveName, archiveRemark := j.ArchiveTag, j.ArchiveName, j.ArchiveRemark
 					archiveTags := j.ArchiveTags
 					if j.ArchiveID != "" {
 						if arc, ok := archiveMap[j.ArchiveID]; ok && arc != nil {
@@ -205,6 +205,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 							if arc.Filename != "" {
 								archiveName = arc.Filename
 							}
+							if arc.Remark != "" {
+								archiveRemark = arc.Remark
+							}
 						}
 					}
 					out = append(out, map[string]interface{}{
@@ -213,6 +216,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 						"archive_tag":      archiveTag,
 						"archive_tags":     archiveTags,
 						"archive_name":     archiveName,
+						"archive_remark":   archiveRemark,
 						"title":            j.Symptom,
 						"status":           j.Issues[0].Status,
 						"created_at":       j.CreatedAt,
@@ -292,6 +296,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			}
 			if archive != nil {
 				job.ArchiveName = archive.Filename
+				job.ArchiveRemark = archive.Remark
 				job.ArchiveTags = archive.Tags
 				if len(archive.Tags) > 0 {
 					job.ArchiveTag = archive.Tags[0]
@@ -409,9 +414,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 	if len(parts) == 2 {
 		switch r.Method {
 		case http.MethodGet:
-			if j.ArchiveID != "" && (j.ArchiveTag == "" || j.ArchiveName == "") {
+			if j.ArchiveID != "" && (j.ArchiveTag == "" || j.ArchiveName == "" || j.ArchiveRemark == "") {
 				if arc, aErr := s.store.GetArchive(j.ArchiveID); aErr == nil && arc != nil {
 					j.ArchiveName = arc.Filename
+					j.ArchiveRemark = arc.Remark
 					j.ArchiveTags = arc.Tags
 					if len(arc.Tags) > 0 {
 						j.ArchiveTag = arc.Tags[0]

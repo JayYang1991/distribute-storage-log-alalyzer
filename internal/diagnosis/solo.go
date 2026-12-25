@@ -1007,6 +1007,7 @@ func EscalateSoloToSquadJob(source *model.DiagnosisJob, owner, squadID, extraGui
 	escalated.WindowEnd = source.WindowEnd
 	escalated.Priority = source.Priority
 	escalated.ArchiveName = source.ArchiveName
+	escalated.ArchiveRemark = source.ArchiveRemark
 	escalated.ArchiveTag = source.ArchiveTag
 	escalated.ArchiveTags = append([]string(nil), source.ArchiveTags...)
 	escalated.EnableLogKBPreTriage = source.EnableLogKBPreTriage

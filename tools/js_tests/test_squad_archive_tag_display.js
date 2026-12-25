@@ -258,7 +258,46 @@ async function testArchiveTagResolutionAndDisplay() {
   assert.match(timeEl.textContent, /📦 关联归档: 🏷️ 上海生产-OSD故障/);
   assert.match(timeEl.title, /标签: 上海生产-OSD故障/);
 
-  console.log('✔ 所有 AI 小队任务与 AI 诊断“标签优先显示”前端行为看护测试 100% 通过！');
+  // 10. 测试归档备注（remark）优先于标签和压缩包名显示（上传界面除外）
+  app.archives.push({
+    id: 'arc_with_remark',
+    filename: 'cluster03-raw-dump.tar.gz',
+    tags: ['集群03-宕机'],
+    remark: '2026-12 集群03节点异常宕机排查日志',
+    status: 'ready'
+  });
+  const metaWithRemark = app.getArchiveDisplayMeta('arc_with_remark');
+  assert.equal(metaWithRemark.remark, '2026-12 集群03节点异常宕机排查日志');
+  assert.equal(metaWithRemark.label, '📝 2026-12 集群03节点异常宕机排查日志');
+  assert.match(metaWithRemark.title, /备注: 2026-12 集群03节点异常宕机排查日志/);
+  assert.match(metaWithRemark.title, /标签: 集群03-宕机/);
+  assert.match(metaWithRemark.title, /包名: cluster03-raw-dump\.tar\.gz/);
+
+  const metaJobRemark = app.getArchiveDisplayMeta('arc_remote_remark', {
+    archive_id: 'arc_remote_remark',
+    archive_remark: '远端归档备注说明',
+    archive_tag: '远端标签',
+    archive_name: 'remote.tar.gz'
+  });
+  assert.equal(metaJobRemark.label, '📝 远端归档备注说明');
+  assert.match(metaJobRemark.title, /包名: remote\.tar\.gz/);
+
+  app.updateMultiAgentCurrentJobBar({
+    id: 'task_remark',
+    archive_id: 'arc_with_remark',
+    kind: 'squad',
+    squad: { name: '存储保障队', workflow_type: 'diagnostic' },
+    issues: [{ status: 'in_progress' }]
+  });
+  assert.match(get('ma-current-job-time').textContent, /📦 关联归档: 📝 2026-12 集群03节点异常宕机排查日志/);
+
+  await app.populateSquadTaskArchives();
+  const remarkOption = get('ma-squad-task-archive').children.find(c => c.value === 'arc_with_remark');
+  assert.ok(remarkOption, 'Should find arc_with_remark option');
+  assert.match(remarkOption.textContent, /📝 2026-12 集群03节点异常宕机排查日志/);
+  assert.match(remarkOption.title, /包名: cluster03-raw-dump\.tar\.gz/);
+
+  console.log('✔ 所有 AI 小队任务与 AI 诊断“备注/标签优先显示”前端行为看护测试 100% 通过！');
 }
 
 testArchiveTagResolutionAndDisplay().catch(err => {

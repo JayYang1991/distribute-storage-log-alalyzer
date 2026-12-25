@@ -1021,6 +1021,7 @@ func (s *Server) agentCreateTask(u *model.User, req agentCreateTaskRequest) (*mo
 	}
 	if archive != nil {
 		job.ArchiveName = archive.Filename
+		job.ArchiveRemark = archive.Remark
 		job.ArchiveTags = archive.Tags
 		if len(archive.Tags) > 0 {
 			job.ArchiveTag = archive.Tags[0]

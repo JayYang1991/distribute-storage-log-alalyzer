@@ -351,6 +351,7 @@ type DiagnosisJob struct {
 	ArchiveTag                 string                            `json:"archive_tag,omitempty"`
 	ArchiveTags                []string                          `json:"archive_tags,omitempty"`
 	ArchiveName                string                            `json:"archive_name,omitempty"`
+	ArchiveRemark              string                            `json:"archive_remark,omitempty"`
 	Symptom                    string                            `json:"symptom"`
 	Config                     DiagnosisConfig                   `json:"config"`
 	SkillLocks                 map[string]SkillLockEntry         `json:"skill_locks,omitempty"`

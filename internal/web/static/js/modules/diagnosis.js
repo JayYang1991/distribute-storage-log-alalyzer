@@ -157,7 +157,7 @@
     // 尝试拉取归档名称与服务类别补充到标题栏
     const titleEl = document.getElementById("diag-modal-title");
     const initMeta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
-    const initialLabel = (initMeta && initMeta.primaryTag) ? `🏷️ ${initMeta.primaryTag}` : archiveID;
+    const initialLabel = (initMeta && initMeta.remark) ? `📝 ${initMeta.remark}` : ((initMeta && initMeta.primaryTag) ? `🏷️ ${initMeta.primaryTag}` : archiveID);
     if (titleEl) {
       titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${initialLabel}`;
     }
@@ -169,7 +169,9 @@
           if (titleEl) {
             const cat = s.detected_category || s.category || "通用";
             const curMeta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
-            const primary = (curMeta && curMeta.primaryTag) ? `🏷️ ${curMeta.primaryTag} (${s.filename || archiveID})` : (s.filename || archiveID);
+            const primary = (curMeta && curMeta.remark)
+              ? `📝 ${curMeta.remark}`
+              : ((curMeta && curMeta.primaryTag) ? `🏷️ ${curMeta.primaryTag} (${s.filename || archiveID})` : (s.filename || archiveID));
             titleEl.textContent = `🛡️ 日志包智能诊断中心 · ${primary} [服务: ${cat}]`;
           }
         }
@@ -985,10 +987,12 @@
     this.archives.forEach(a => {
       if (a.status === "ready") {
         readyArchives.push(a);
+        const remarkText = (a.remark || "").trim();
         const tagText = a.tags && a.tags.length > 0 ? ` [${a.tags.join(", ")}]` : "";
+        const displayName = remarkText || a.filename;
         const sizeStr = a.size > 1024 * 1024 ? `${(a.size / (1024 * 1024)).toFixed(1)} MB` : `${(a.size / 1024).toFixed(1)} KB`;
-        const fullTitle = `${a.filename}${tagText} (${sizeStr}, ${a.file_count || 0} 个文件)`;
-        opts += `<option value="${a.id}" title="${this.escape(fullTitle)}">${this.escape(a.filename)}${this.escape(tagText)} (${sizeStr})</option>`;
+        const fullTitle = `${remarkText ? `备注: ${remarkText} | ` : ""}包名: ${a.filename}${tagText} (${sizeStr}, ${a.file_count || 0} 个文件)`;
+        opts += `<option value="${a.id}" title="${this.escape(fullTitle)}">${this.escape(displayName)}${this.escape(tagText)} (${sizeStr})</option>`;
       }
     });
 
@@ -1034,7 +1038,9 @@
       return;
     }
 
-    sel.title = `${a.filename} (${(a.size / (1024 * 1024)).toFixed(1)} MB)`;
+    const remarkText = (a.remark || "").trim();
+    const displayName = remarkText || a.filename;
+    sel.title = `${remarkText ? `备注: ${remarkText} | ` : ""}包名: ${a.filename} (${(a.size / (1024 * 1024)).toFixed(1)} MB)`;
     const tags = a.tags && a.tags.length > 0 ? a.tags.join(", ") : "无";
     if (tagEl) tagEl.innerText = a.tags && a.tags.length > 0 ? `标签: ${tags}` : "";
 
@@ -1043,7 +1049,7 @@
     const nodeName = a.storage_node_name || a.assigned_worker || "本地主节点";
 
     previewEl.innerHTML = `
-      <div class="filename-full" title="${this.escape(a.filename)}">📄 ${this.escape(a.filename)}</div>
+      <div class="filename-full" title="${this.escape(sel.title)}">${remarkText ? "📝" : "📄"} ${this.escape(displayName)}</div>
       <div class="meta-line">
         <span class="meta-item">💾 大小: <strong>${sizeStr}</strong></span>
         <span class="meta-item">📁 文件数: <strong>${a.file_count || 0}</strong></span>
@@ -1070,10 +1076,12 @@
       previewEl.style.display = "none";
       return;
     }
-    sel.title = a.filename;
+    const remarkText = (a.remark || "").trim();
+    const displayName = remarkText || a.filename;
+    sel.title = remarkText ? `备注: ${remarkText} | 包名: ${a.filename}` : a.filename;
     const sizeStr = a.size > 1024 * 1024 ? `${(a.size / (1024 * 1024)).toFixed(2)} MB` : `${(a.size / 1024).toFixed(1)} KB`;
     previewEl.innerHTML = `
-      <div class="filename-full">📦 ${this.escape(a.filename)}</div>
+      <div class="filename-full" title="${this.escape(sel.title)}">${remarkText ? "📝" : "📦"} ${this.escape(displayName)}</div>
       <div class="meta-line">
         <span class="meta-item">💾 压缩包大小: <strong>${sizeStr}</strong></span>
         <span class="meta-item">📁 解压文件总数: <strong>${a.file_count || 0}</strong></span>

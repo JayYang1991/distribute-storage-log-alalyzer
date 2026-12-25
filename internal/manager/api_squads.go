@@ -114,7 +114,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					}
 				}
 				durationMs := j.ComputeDurationMs()
-				archiveTag, archiveName := j.ArchiveTag, j.ArchiveName
+				archiveTag, archiveName, archiveRemark := j.ArchiveTag, j.ArchiveName, j.ArchiveRemark
 				archiveTags := j.ArchiveTags
 				if j.ArchiveID != "" {
 					if arc, ok := archiveMap[j.ArchiveID]; ok && arc != nil {
@@ -125,6 +125,9 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 						if arc.Filename != "" {
 							archiveName = arc.Filename
 						}
+						if arc.Remark != "" {
+							archiveRemark = arc.Remark
+						}
 					}
 				}
 				item := map[string]interface{}{
@@ -134,6 +137,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					"archive_tag":             archiveTag,
 					"archive_tags":            archiveTags,
 					"archive_name":            archiveName,
+					"archive_remark":          archiveRemark,
 					"title":                   j.Symptom,
 					"description":             j.TaskDescription,
 					"execution_mode":          j.EffectiveExecutionMode(),
@@ -303,6 +307,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 			if body.ArchiveID != "" {
 				if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil {
 					job.ArchiveName = arc.Filename
+					job.ArchiveRemark = arc.Remark
 					job.ArchiveTags = arc.Tags
 					if len(arc.Tags) > 0 {
 						job.ArchiveTag = arc.Tags[0]

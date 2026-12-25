@@ -10,8 +10,15 @@
     sel.innerHTML = '<option value="">-- 请选择日志包 --</option>';
     this.archives.forEach(a => {
       if (a.status === "ready") {
+        const remarkText = (a.remark || "").trim();
         const tagText = a.tags && a.tags.length > 0 ? ` [${a.tags.join(", ")}]` : "";
-        sel.innerHTML += `<option value="${a.id}">${this.escape(a.filename)}${this.escape(tagText)} (${(a.size / (1024 * 1024)).toFixed(1)} MB)</option>`;
+        const displayName = remarkText || a.filename;
+        const sizeStr = (a.size / (1024 * 1024)).toFixed(1);
+        const titleParts = [];
+        if (remarkText) titleParts.push(`备注: ${remarkText}`);
+        if (a.tags && a.tags.length > 0) titleParts.push(`标签: ${a.tags.join(", ")}`);
+        if (a.filename) titleParts.push(`包名: ${a.filename}`);
+        sel.innerHTML += `<option value="${a.id}" title="${this.escape(titleParts.join(" | "))}">${this.escape(displayName)}${this.escape(tagText)} (${sizeStr} MB)</option>`;
       }
     });
   },

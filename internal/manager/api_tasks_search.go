@@ -298,6 +298,9 @@ func (s *Server) searchDiagnosisTasks(u *model.User, opts taskSearchOptions) (ma
 			if j.ArchiveName != "" {
 				item["archive_name"] = j.ArchiveName
 			}
+			if j.ArchiveRemark != "" {
+				item["archive_remark"] = j.ArchiveRemark
+			}
 			if j.ArchiveTag != "" {
 				item["archive_tag"] = j.ArchiveTag
 			}

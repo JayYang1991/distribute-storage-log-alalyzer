@@ -1533,10 +1533,10 @@
         const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(archiveID) : null;
         banner.style.background = "rgba(14, 165, 233, 0.08)";
         banner.style.border = "1px solid rgba(14, 165, 233, 0.25)";
-        if (nameEl) nameEl.textContent = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta?.filename || this.currentArchiveName || archiveID);
+        if (nameEl) nameEl.textContent = (meta && meta.remark) ? `📝 ${meta.remark}` : ((meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta?.filename || this.currentArchiveName || archiveID));
         if (idEl) idEl.textContent = `(${archiveID})`;
         if (tagEl) {
-          tagEl.textContent = (meta && meta.primaryTag) ? `标签: ${meta.primaryTag}` : "已自动绑定该归档";
+          tagEl.textContent = (meta && meta.remark) ? `备注已关联` : ((meta && meta.primaryTag) ? `标签: ${meta.primaryTag}` : "已自动绑定该归档");
           tagEl.style.color = "#0284c7";
           tagEl.style.background = "rgba(14, 165, 233, 0.15)";
         }
@@ -2326,7 +2326,7 @@
       if (timeEl) {
         const timeStr = job.created_at ? new Date(job.created_at).toLocaleString() : "";
         const meta = (typeof this.getArchiveDisplayMeta === "function") ? this.getArchiveDisplayMeta(job.archive_id, job) : { isGeneric: !job.archive_id, label: job.archive_id, title: job.archive_id };
-        const arcDisplay = (meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta ? (meta.filename || meta.id) : job.archive_id);
+        const arcDisplay = (meta && meta.remark) ? `📝 ${meta.remark}` : ((meta && meta.primaryTag) ? `🏷️ ${meta.primaryTag}` : (meta ? (meta.filename || meta.id) : job.archive_id));
         const arcInfo = job.archive_id ? ` · 📦 关联归档: ${arcDisplay}` : " · 📦 关联归档: 全局小队任务 (无绑定归档)";
         let flowName = "专家协作小队";
         if (job.kind === "squad") {
