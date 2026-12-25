@@ -85,6 +85,8 @@ Commands:
                                           Search, inspect, create, comment, cancel, or rerun tasks
   mcp [--config FILE] [--manager-url URL] [--api-token TOKEN]
                                           Run stdio JSON-RPC 2.0 MCP bridge forwarding to Manager /api/mcp
+  chat-bridge [--bridge-config FILE] [--adapter-mode stdio|ws-json|console] [--adapter-cmd CMD] [--adapter-arg ARG ...] [--manager-url URL] [--gateway-secret SECRET] [--channel NAME] [--state-file FILE]
+                                          Bridge an internal IM adapter to Manager /api/chat/v1/* gateway
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -130,6 +132,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "mcp" {
 		return runMCPCommand(ctx, args[1:], rawOut)
+	}
+	if command == "chat-bridge" {
+		return runChatBridgeCommand(ctx, args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""

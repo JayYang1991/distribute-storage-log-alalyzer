@@ -1,0 +1,401 @@
+package manager
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"mime/multipart"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"dist-log-analyzer/internal/model"
+)
+
+func doChatReq(srv *Server, method, path, secret string, headers map[string]string, body interface{}) *httptest.ResponseRecorder {
+	var reader io.Reader
+	if body != nil {
+		raw, _ := json.Marshal(body)
+		reader = bytes.NewReader(raw)
+	}
+	req := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if secret != "" {
+		req.Header.Set("X-Chat-Gateway-Secret", secret)
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	w := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(w, req)
+	return w
+}
+
+func TestChatGatewayAuthAndUserRBAC(t *testing.T) {
+	srv, st, _, _, scopedTok := newAgentGatewayTestServer(t)
+
+	// Unconfigured secret -> 503.
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "anything", nil, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m0", SenderID: "admin", Text: "hi", Mentioned: true,
+	})
+	if w.Code != http.StatusServiceUnavailable {
+		t.Fatalf("expected 503 when disabled, got %d: %s", w.Code, w.Body.String())
+	}
+
+	const gwSecret = "test-gw-secret-xyz"
+	srv.cfg.ChatGateway.Secret = gwSecret
+
+	// Wrong secret -> 401.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "wrong", nil, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m1", SenderID: "admin", Text: "hi", Mentioned: true,
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for wrong secret, got %d", w.Code)
+	}
+
+	// Ordinary dlat_* API token cannot impersonate sender_id -> 401.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "", map[string]string{
+		"Authorization": "Bearer " + scopedTok,
+	}, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m2", SenderID: "admin", Text: "/health", Mentioned: true,
+	})
+	if w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 when using ordinary API token on chat gateway, got %d", w.Code)
+	}
+
+	// Noise ignore: not mentioned and no reply_to_message_id.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m-noise", SenderID: "admin", Text: "just chatting", Mentioned: false,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"ignored":true`) {
+		t.Fatalf("expected ignored response, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Unknown / guest / disabled users rejected cleanly.
+	_ = st.SaveUser(&model.User{Username: "disabled_u", Role: model.RoleUser, Status: "disabled"})
+	for _, sender := range []string{"nonexistent", "guest", "disabled_u"} {
+		w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+			GroupID: "g1", MessageID: "m-deny-" + sender, SenderID: sender, Text: "/health", Mentioned: true,
+		})
+		if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"action":"denied"`) {
+			t.Fatalf("expected denied for %s, got %d: %s", sender, w.Code, w.Body.String())
+		}
+	}
+
+	// Valid user mapped by Email.
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Email: "alice@example.com", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m-alice-health", SenderID: "alice@example.com", Text: "@bot /health", Mentioned: true,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"action":"quick_query"`) {
+		t.Fatalf("expected quick_query for alice email, got %d: %s", w.Code, w.Body.String())
+	}
+	// Idempotent replay on same message_id.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		GroupID: "g1", MessageID: "m-alice-health", SenderID: "alice@example.com", Text: "@bot /health", Mentioned: true,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"deduplicated":true`) {
+		t.Fatalf("expected deduplicated replay, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+func TestChatGatewayNLPRoutingConfirmClarifyAndReplyFlows(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	const gwSecret = "test-gw-secret-nlp"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:                true,
+		Secret:                 gwSecret,
+		PublicWebURL:           "https://analyzer.test",
+		MaxActiveTasksPerUser:  2,
+		RequireConfirmForSquad: true,
+		DraftTTLMinutes:        15,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+	_ = st.SaveUser(&model.User{
+		Username: "bob", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+
+	// 1. NLP -> quick_query (search_logs).
+	srv.chatIntentCompleter = func(_ context.Context, username, _, _ string) (string, error) {
+		if username != "alice" {
+			t.Errorf("expected router username alice, got %s", username)
+		}
+		return `{"action":"quick_query","query_kind":"search_logs","archive_id":"arc-b","query":"timeout"}`, nil
+	}
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-q1", SenderID: "alice", Text: "@bot 查一下 arc-b 里 timeout 报错", Mentioned: true,
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "disk write timeout") {
+		t.Fatalf("expected search_logs hit in quick_query reply, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// 2. NLP -> create_squad_task with RequireConfirmForSquad -> pending draft.
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return `{"action":"create_squad_task","squad_id":"sq-1","archive_id":"arc-b","title":"Quorum lost triage","description":"Investigate quorum lost"}`, nil
+	}
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-sq1", SenderID: "alice", Text: "@bot 用存储小队排查 arc-b 丢仲裁", Mentioned: true,
+	})
+	var confirmResp model.ChatInboundResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &confirmResp); err != nil {
+		t.Fatal(err)
+	}
+	if confirmResp.Action != "confirm_squad" || confirmResp.BindingID == "" || confirmResp.DraftID == "" {
+		t.Fatalf("expected confirm_squad draft with binding, got %+v", confirmResp)
+	}
+
+	// Ack bot message ID for confirm draft.
+	ackW := doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-confirm-1", BindingID: confirmResp.BindingID,
+	})
+	if ackW.Code != http.StatusOK {
+		t.Fatalf("ack failed: %d %s", ackW.Code, ackW.Body.String())
+	}
+
+	// Bob tries to confirm Alice's draft -> forbidden friendly reply.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-sq1-bob", ReplyToMessageID: "bot-confirm-1", SenderID: "bob", Text: "确认", Mentioned: false,
+	})
+	if !strings.Contains(w.Body.String(), `"action":"forbidden"`) || !strings.Contains(w.Body.String(), "@alice") {
+		t.Fatalf("expected bob forbidden on alice draft, got %s", w.Body.String())
+	}
+
+	// Alice confirms -> squad job created owned by alice.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-sq1-alice-ok", ReplyToMessageID: "bot-confirm-1", SenderID: "alice", Text: "确认", Mentioned: false,
+	})
+	var createdResp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &createdResp)
+	if createdResp.Action != "task_created" || createdResp.JobID == "" {
+		t.Fatalf("expected task_created, got %+v", createdResp)
+	}
+	job, err := st.GetDiagnosis(createdResp.JobID)
+	if err != nil || job == nil || job.Owner != "alice" || job.ExternalChannel != "im" || job.ExternalGroupID != "g1" {
+		t.Fatalf("unexpected job metadata: %+v err=%v", job, err)
+	}
+	ackW = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-job-1", BindingID: createdResp.BindingID,
+	})
+	if ackW.Code != http.StatusOK {
+		t.Fatalf("job ack failed: %d", ackW.Code)
+	}
+
+	// 3. Move job to blocked -> verify outbound event + owner-only answer resume.
+	_ = st.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "blocked"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary: "Need target time range",
+			BlockingQuestions: []model.DiagnosisBlockingQuestion{
+				{ID: "q1", Prompt: "Which node failed first?"},
+			},
+		}
+		return nil
+	})
+	updated, _ := st.GetDiagnosis(job.ID)
+	srv.publishChatJobEvent(updated, "blocked", nil)
+
+	// Bob tries to answer -> forbidden.
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "bob-ans", ReplyToMessageID: "bot-job-1", SenderID: "bob", Text: "node-2", Mentioned: false,
+	})
+	if !strings.Contains(w.Body.String(), `"action":"forbidden"`) {
+		t.Fatalf("expected bob forbidden answering alice blocked task, got %s", w.Body.String())
+	}
+
+	// Alice replies -> resumed!
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "alice-ans", ReplyToMessageID: "bot-job-1", SenderID: "alice", Text: "node-2", Mentioned: false,
+	})
+	if !strings.Contains(w.Body.String(), `"action":"task_resumed"`) {
+		t.Fatalf("expected task_resumed for alice reply, got %s", w.Body.String())
+	}
+
+	// 4. Verify SSE outbound stream & after_seq cursor replay.
+	srv.publishChatJobEvent(updated, "done", nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	req := httptest.NewRequest(http.MethodGet, "/api/chat/v1/outbound/stream?after_seq=0&channel=im", nil).WithContext(ctx)
+	req.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	sseRec := httptest.NewRecorder()
+	doneCh := make(chan struct{})
+	go func() {
+		defer close(doneCh)
+		srv.buildMux().ServeHTTP(sseRec, req)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+	<-doneCh
+	rawSSE := sseRec.Body.String()
+	if !strings.Contains(rawSSE, "Which node failed first?") || !strings.Contains(rawSSE, `"status":"done"`) {
+		t.Fatalf("expected blocked and done events in SSE stream, got:\n%s", rawSSE)
+	}
+	var seqs []string
+	sc := bufio.NewScanner(strings.NewReader(rawSSE))
+	for sc.Scan() {
+		if strings.HasPrefix(sc.Text(), "id: ") {
+			seqs = append(seqs, strings.TrimPrefix(sc.Text(), "id: "))
+		}
+	}
+	if len(seqs) < 2 {
+		t.Fatalf("expected >=2 SSE events, got %v", seqs)
+	}
+
+	// Replay after first event -> only second event.
+	ctx2, cancel2 := context.WithCancel(context.Background())
+	req2 := httptest.NewRequest(http.MethodGet, "/api/chat/v1/outbound/stream?channel=im", nil).WithContext(ctx2)
+	req2.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	req2.Header.Set("Last-Event-ID", seqs[0])
+	sseRec2 := httptest.NewRecorder()
+	doneCh2 := make(chan struct{})
+	go func() {
+		defer close(doneCh2)
+		srv.buildMux().ServeHTTP(sseRec2, req2)
+	}()
+	time.Sleep(100 * time.Millisecond)
+	cancel2()
+	<-doneCh2
+	if strings.Contains(sseRec2.Body.String(), "Which node failed first?") || !strings.Contains(sseRec2.Body.String(), `"status":"done"`) {
+		t.Fatalf("expected Last-Event-ID replay to omit blocked and include done, got:\n%s", sseRec2.Body.String())
+	}
+
+	// 5. Clarify numbered option flow -> creates solo task.
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return `{"action":"clarify","question":"请选择执行专家：","options":[{"label":"Worker","kind":"solo","value":"worker"}]}`, nil
+	}
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-clarify-1", SenderID: "alice", Text: "@bot 帮我看一下异常", Mentioned: true,
+	})
+	var clarResp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &clarResp)
+	if clarResp.Action != "clarify" || clarResp.BindingID == "" {
+		t.Fatalf("expected clarify response, got %+v", clarResp)
+	}
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-clar-1", BindingID: clarResp.BindingID,
+	})
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "nlp-clarify-opt1", ReplyToMessageID: "bot-clar-1", SenderID: "alice", Text: "1", Mentioned: false,
+	})
+	var soloResp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &soloResp)
+	if soloResp.Action != "task_created" || soloResp.JobID == "" {
+		t.Fatalf("expected solo task created from clarify option 1, got %+v", soloResp)
+	}
+
+	// 6. Reply to completed solo job -> follow-up turn.
+	_ = st.UpdateDiagnosis(soloResp.JobID, func(j *model.DiagnosisJob) error {
+		for i := range j.Issues {
+			j.Issues[i].Status = "done"
+		}
+		return nil
+	})
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-solo-1", BindingID: soloResp.BindingID,
+	})
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "solo-turn-2", ReplyToMessageID: "bot-solo-1", SenderID: "alice", Text: "再核查一下磁盘 SMART", Mentioned: false,
+	})
+	if !strings.Contains(w.Body.String(), `"action":"solo_turn_sent"`) {
+		t.Fatalf("expected solo_turn_sent, got %s", w.Body.String())
+	}
+
+	// 7. MaxActiveTasksPerUser enforcement (alice currently has 2 active: squad + solo turn 2).
+	w = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "alice-over-limit", SenderID: "alice", Text: "@bot /solo worker 第三个任务", Mentioned: true,
+	})
+	if !strings.Contains(w.Body.String(), `"action":"rate_limited"`) {
+		t.Fatalf("expected rate_limited on 3rd active task, got %s", w.Body.String())
+	}
+}
+
+func TestAgentV1UploadAnswerAndComments(t *testing.T) {
+	srv, st, adminTok, _, scopedTok := newAgentGatewayTestServer(t)
+	srv.cfg.ChatGateway.Secret = "gw-upload-sec"
+
+	// Create a squad task to test /comments and /answer.
+	w := doAgentReq(srv, http.MethodPost, "/api/agent/v1/tasks", adminTok, nil, map[string]interface{}{
+		"kind": "squad", "squad_id": "sq-1", "archive_id": "arc-b", "title": "Need answer",
+	})
+	if w.Code != http.StatusCreated {
+		t.Fatalf("create task failed: %d %s", w.Code, w.Body.String())
+	}
+	var created struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal(w.Body.Bytes(), &created)
+	jobID := created.JobID
+	if jobID == "" {
+		t.Fatalf("expected non-empty job_id, got %s", w.Body.String())
+	}
+
+	// POST /comments
+	w = doAgentReq(srv, http.MethodPost, "/api/agent/v1/tasks/"+jobID+"/comments", adminTok, nil, map[string]string{
+		"content": "Check nvme0 SMART logs first.",
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"mode":"comment"`) {
+		t.Fatalf("expected comment posted, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// Set blocked and call POST /answer.
+	_ = st.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "blocked"
+		return nil
+	})
+	w = doAgentReq(srv, http.MethodPost, "/api/agent/v1/tasks/"+jobID+"/answer", adminTok, nil, map[string]interface{}{
+		"guidance": "Use UTC window",
+		"answers": []map[string]interface{}{
+			{"id": "q1", "prompt": "Node", "values": []string{"node-1"}},
+		},
+	})
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"mode":"answer"`) {
+		t.Fatalf("expected answer accepted, got %d: %s", w.Code, w.Body.String())
+	}
+
+	// POST /api/agent/v1/archives/upload rejects readonly token (missing archive:upload) with JSON error.
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, _ := mw.CreateFormFile("file", "sample.tar.gz")
+	_, _ = fw.Write([]byte("not-a-real-tar"))
+	_ = mw.Close()
+
+	req := httptest.NewRequest(http.MethodPost, "/api/agent/v1/archives/upload", bytes.NewReader(buf.Bytes()))
+	req.Header.Set("Authorization", "Bearer "+scopedTok)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	uw := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(uw, req)
+	if uw.Code != http.StatusForbidden || !strings.Contains(uw.Body.String(), `"code":"forbidden"`) {
+		t.Fatalf("expected JSON 403 for readonly upload, got %d: %s", uw.Code, uw.Body.String())
+	}
+
+	// POST /api/chat/v1/archives/upload rejects missing/bad secret with 401.
+	req2 := httptest.NewRequest(http.MethodPost, "/api/chat/v1/archives/upload", bytes.NewReader(buf.Bytes()))
+	req2.Header.Set("X-Chat-Gateway-Secret", "wrong")
+	req2.Header.Set("Content-Type", mw.FormDataContentType())
+	uw2 := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(uw2, req2)
+	if uw2.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 for bad chat upload secret, got %d", uw2.Code)
+	}
+	// Admin upload with no worker returns JSON 400 (proves auto-tag bypasses missing_tag and JSON errors work).
+	req3 := httptest.NewRequest(http.MethodPost, "/api/chat/v1/archives/upload", bytes.NewReader(buf.Bytes()))
+	req3.Header.Set("X-Chat-Gateway-Secret", "gw-upload-sec")
+	req3.Header.Set("X-Chat-Sender-ID", "admin")
+	req3.Header.Set("Content-Type", mw.FormDataContentType())
+	uw3 := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(uw3, req3)
+	if uw3.Code != http.StatusBadRequest || !strings.Contains(uw3.Body.String(), `"code":"no_worker_available"`) {
+		t.Fatalf("expected JSON 400 no_worker_available after auto-tag, got %d: %s", uw3.Code, uw3.Body.String())
+	}
+}

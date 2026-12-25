@@ -169,6 +169,15 @@ func (s *Server) handleAgentV1Archives(w http.ResponseWriter, r *http.Request, u
 		return
 	}
 
+	if len(rest) == 1 && rest[0] == "upload" {
+		if r.Method != http.MethodPost {
+			writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+			return
+		}
+		s.handleUploadArchiveForUser(w, r, u, true, true)
+		return
+	}
+
 	if len(rest) == 1 && rest[0] == "diff" {
 		if r.Method != http.MethodPost {
 			writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
@@ -537,6 +546,56 @@ func (s *Server) handleAgentV1Tasks(w http.ResponseWriter, r *http.Request, u *m
 			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "job_id": jobID, "mode": "comment"})
 			return
 
+		case "answer":
+			if r.Method != http.MethodPost {
+				writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+				return
+			}
+			var req struct {
+				Guidance string                `json:"guidance"`
+				Message  string                `json:"message"`
+				Answers  []agentBlockingAnswer `json:"answers,omitempty"`
+			}
+			if err := decodeAgentJSON(w, r, &req); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			guidance := strings.TrimSpace(req.Guidance)
+			if guidance == "" {
+				guidance = strings.TrimSpace(req.Message)
+			}
+			if err := s.agentAnswerBlockingQuestion(u, jobID, guidance, req.Answers, false); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "job_id": jobID, "mode": "answer"})
+			return
+
+		case "comments":
+			if r.Method != http.MethodPost {
+				writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+				return
+			}
+			var req struct {
+				IssueID string `json:"issue_id"`
+				Content string `json:"content"`
+				Message string `json:"message"`
+			}
+			if err := decodeAgentJSON(w, r, &req); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			content := strings.TrimSpace(req.Content)
+			if content == "" {
+				content = strings.TrimSpace(req.Message)
+			}
+			if err := s.agentPostTaskComment(u, jobID, req.IssueID, content); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "job_id": jobID, "mode": "comment"})
+			return
+
 		case "cancel":
 			if r.Method != http.MethodPost {
 				writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
@@ -558,6 +617,7 @@ func (s *Server) handleAgentV1Tasks(w http.ResponseWriter, r *http.Request, u *m
 			if updated, e := s.store.GetDiagnosis(jobID); e == nil {
 				s.syncAutopilotRunForJob(updated)
 				s.dispatchJobCallbackAsync(updated, "cancelled")
+				s.publishChatJobEvent(updated, "cancelled", nil)
 			}
 			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "job_id": jobID})
 			return

@@ -862,32 +862,8 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 	case "send_solo_turn":
 		return s.agentSendSoloTurn(u, mcpArgString(args, "job_id"), mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))
 	case "post_task_comment":
-		jobID := mcpArgString(args, "job_id")
-		issueID := mcpArgString(args, "issue_id")
-		content := mcpArgString(args, "content")
-		if jobID == "" || content == "" {
-			return nil, errors.New("job_id and content are required")
-		}
-		var spawnedMentions int
-		err := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
-			if !s.canViewDiagnosis(u, job) {
-				return errors.New("无任务访问权限")
-			}
-			if job.Kind == "squad" {
-				spawned, e := diagnosis.PostSquadDiscussionWithMentions(job, u.Username, issueID, content, time.Now().UTC())
-				spawnedMentions = len(spawned)
-				return e
-			}
-			return diagnosis.PostHumanGuidance(job, u.Username, issueID, content, time.Now().UTC())
-		})
-		if err != nil {
+		if err := s.agentPostTaskComment(u, mcpArgString(args, "job_id"), mcpArgString(args, "issue_id"), mcpArgString(args, "content")); err != nil {
 			return nil, err
-		}
-		if spawnedMentions > 0 {
-			s.notifyTaskAvailable()
-		}
-		if updated, e := s.store.GetDiagnosis(jobID); e == nil && updated.Kind == "squad" {
-			s.notifyMentionsInDiscussion(updated, u.Username, issueID, content)
 		}
 		return map[string]bool{"ok": true}, nil
 	case "cancel_task":
@@ -905,6 +881,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if updated, e := s.store.GetDiagnosis(jobID); e == nil {
 			s.syncAutopilotRunForJob(updated)
 			s.dispatchJobCallbackAsync(updated, "cancelled")
+			s.publishChatJobEvent(updated, "cancelled", nil)
 		}
 		return map[string]bool{"ok": true}, nil
 	case "rerun_task":
@@ -1026,24 +1003,12 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		unread, attention, _ := s.store.GetInboxSummary(u.Username)
 		return map[string]interface{}{"items": items, "unread": unread, "attention": attention}, nil
 	case "answer_blocking_question":
-		jobID := mcpArgString(args, "job_id")
-		if jobID == "" {
-			return nil, errors.New("job_id is required")
-		}
-		lines := []string{}
-		if g := mcpArgString(args, "guidance"); g != "" {
-			lines = append(lines, g)
-		}
-		if rawAnswers, ok := args["answers"].([]interface{}); ok && len(rawAnswers) > 0 {
-			lines = append(lines, "【人工澄清回答】")
+		var answers []agentBlockingAnswer
+		if rawAnswers, ok := args["answers"].([]interface{}); ok {
 			for _, item := range rawAnswers {
 				m, ok := item.(map[string]interface{})
 				if !ok {
 					continue
-				}
-				label := mcpArgString(m, "prompt")
-				if label == "" {
-					label = mcpArgString(m, "id")
 				}
 				var vals []string
 				if rawVals, ok := m["values"].([]interface{}); ok {
@@ -1053,30 +1018,16 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 						}
 					}
 				}
-				if len(vals) == 0 {
-					continue
-				}
-				if label != "" {
-					lines = append(lines, fmt.Sprintf("- %s：%s", label, strings.Join(vals, "、")))
-				} else {
-					lines = append(lines, "- "+strings.Join(vals, "、"))
-				}
+				answers = append(answers, agentBlockingAnswer{
+					ID:     mcpArgString(m, "id"),
+					Prompt: mcpArgString(m, "prompt"),
+					Values: vals,
+				})
 			}
 		}
-		guidance := strings.Join(lines, "\n")
-		err := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
-			if !s.canViewDiagnosis(u, job) {
-				return errors.New("无任务访问权限")
-			}
-			if job.IsSolo() {
-				return diagnosis.ResumeSolo(job, guidance, time.Now().UTC(), u.Username)
-			}
-			return diagnosis.ResumeSquad(job, guidance, time.Now().UTC(), u.Username)
-		})
-		if err != nil {
+		if err := s.agentAnswerBlockingQuestion(u, mcpArgString(args, "job_id"), mcpArgString(args, "guidance"), answers, false); err != nil {
 			return nil, err
 		}
-		s.notifyTaskAvailable()
 		return map[string]bool{"ok": true}, nil
 	default:
 		return nil, fmt.Errorf("unknown MCP tool: %s", name)

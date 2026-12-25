@@ -1,0 +1,1204 @@
+package manager
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"os"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+func (s *Server) effectiveChatGatewayConfig() model.ChatGatewayConfig {
+	var cfg model.ChatGatewayConfig
+	if s.cfg != nil {
+		cfg = s.cfg.ChatGateway
+	}
+	if envSecret := strings.TrimSpace(os.Getenv("CHAT_GATEWAY_SECRET")); envSecret != "" {
+		cfg.Secret = envSecret
+	}
+	if envWeb := strings.TrimSpace(os.Getenv("CHAT_GATEWAY_PUBLIC_WEB_URL")); envWeb != "" {
+		cfg.PublicWebURL = envWeb
+	}
+	cfg.Secret = strings.TrimSpace(cfg.Secret)
+	cfg.PublicWebURL = strings.TrimRight(strings.TrimSpace(cfg.PublicWebURL), "/")
+	if cfg.PublicWebURL == "" && s.cfg != nil && s.cfg.ManagerURL != "" {
+		cfg.PublicWebURL = strings.TrimRight(strings.TrimSpace(strings.Split(s.cfg.ManagerURL, ",")[0]), "/")
+	}
+	if cfg.MaxActiveTasksPerUser <= 0 {
+		cfg.MaxActiveTasksPerUser = 2
+	}
+	if cfg.DraftTTLMinutes <= 0 {
+		cfg.DraftTTLMinutes = 15
+	}
+	if cfg.Secret != "" {
+		cfg.Enabled = true
+	}
+	return cfg
+}
+
+func (s *Server) authenticateChatGateway(r *http.Request) error {
+	cfg := s.effectiveChatGatewayConfig()
+	if !cfg.Enabled || cfg.Secret == "" {
+		return newAgentError(http.StatusServiceUnavailable, "chat_gateway_disabled", "Chat gateway is not configured (set chat_gateway.secret or CHAT_GATEWAY_SECRET)")
+	}
+	provided := strings.TrimSpace(r.Header.Get("X-Chat-Gateway-Secret"))
+	if provided == "" {
+		auth := strings.TrimSpace(r.Header.Get("Authorization"))
+		if strings.HasPrefix(strings.ToLower(auth), "bearer ") {
+			provided = strings.TrimSpace(auth[7:])
+		}
+	}
+	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(cfg.Secret)) != 1 {
+		return newAgentError(http.StatusUnauthorized, "unauthorized", "无效的 Chat Gateway 凭证")
+	}
+	return nil
+}
+
+func (s *Server) resolveChatUser(senderID string) (*model.User, error) {
+	senderID = strings.TrimSpace(senderID)
+	if senderID == "" {
+		return nil, newAgentError(http.StatusBadRequest, "missing_sender", "sender_id is required")
+	}
+	var found *model.User
+	if u, err := s.store.GetUserByUsername(senderID); err == nil && u != nil {
+		found = u
+	} else if users, err := s.store.ListUsers(); err == nil {
+		needle := strings.ToLower(senderID)
+		for _, u := range users {
+			if strings.ToLower(strings.TrimSpace(u.Username)) == needle || (u.Email != "" && strings.ToLower(strings.TrimSpace(u.Email)) == needle) {
+				found = u
+				break
+			}
+		}
+	}
+	if found == nil {
+		return nil, newAgentError(http.StatusForbidden, "user_not_found", fmt.Sprintf("未在本系统中找到用户 %q，请确认内部聊天软件账号与平台用户名一致", senderID))
+	}
+	if found.Status != "active" || found.Role == "guest" {
+		return nil, newAgentError(http.StatusForbidden, "user_forbidden", fmt.Sprintf("用户 %q 当前状态不可通过群聊调用分析能力", found.Username))
+	}
+	return found, nil
+}
+
+func (s *Server) notifyChatOutbound() {
+	s.chatOutboundMu.Lock()
+	if s.chatOutboundCh != nil {
+		close(s.chatOutboundCh)
+		s.chatOutboundCh = nil
+	}
+	s.chatOutboundMu.Unlock()
+}
+
+func (s *Server) waitChatOutboundNotify() <-chan struct{} {
+	s.chatOutboundMu.Lock()
+	defer s.chatOutboundMu.Unlock()
+	if s.chatOutboundCh == nil {
+		s.chatOutboundCh = make(chan struct{})
+	}
+	return s.chatOutboundCh
+}
+
+func (s *Server) chatWebURL(kind, id string) string {
+	base := s.effectiveChatGatewayConfig().PublicWebURL
+	if base == "" || id == "" {
+		return ""
+	}
+	switch kind {
+	case "job":
+		return base + "/#diagnosis/" + id
+	case "archive":
+		return base + "/#archives/" + id
+	default:
+		return base
+	}
+}
+
+func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request) {
+	if err := s.authenticateChatGateway(r); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+		return
+	}
+	senderID := strings.TrimSpace(r.Header.Get("X-Chat-Sender-ID"))
+	if senderID == "" {
+		senderID = strings.TrimSpace(r.FormValue("sender_id"))
+	}
+	u, err := s.resolveChatUser(senderID)
+	if err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	s.handleUploadArchiveForUser(w, r, u, true, true)
+}
+
+func (s *Server) handleChatAck(w http.ResponseWriter, r *http.Request) {
+	if err := s.authenticateChatGateway(r); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+		return
+	}
+	var req model.ChatAckRequest
+	if err := decodeAgentJSON(w, r, &req); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	req.Channel = strings.TrimSpace(req.Channel)
+	if req.Channel == "" {
+		req.Channel = "internal"
+	}
+	req.GroupID = strings.TrimSpace(req.GroupID)
+	req.BotMessageID = strings.TrimSpace(req.BotMessageID)
+	if req.GroupID == "" || req.BotMessageID == "" {
+		writeAgentJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request", "error": "group_id and bot_message_id are required"})
+		return
+	}
+	if strings.TrimSpace(req.BindingID) != "" {
+		rec, err := s.store.BindChatBotMessage(req.BindingID, req.Channel, req.GroupID, req.BotMessageID)
+		if err != nil {
+			writeAgentError(w, newAgentError(http.StatusNotFound, "binding_not_found", err.Error()))
+			return
+		}
+		writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "binding": rec})
+		return
+	}
+	if strings.TrimSpace(req.JobID) == "" && strings.TrimSpace(req.DraftID) == "" {
+		writeAgentJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request", "error": "binding_id, job_id, or draft_id is required"})
+		return
+	}
+	rec := &model.ChatBindingRecord{
+		ID:           diagnosis.ID("cbind-"),
+		Channel:      req.Channel,
+		GroupID:      req.GroupID,
+		ThreadID:     strings.TrimSpace(req.ThreadID),
+		BotMessageID: req.BotMessageID,
+		JobID:        strings.TrimSpace(req.JobID),
+		DraftID:      strings.TrimSpace(req.DraftID),
+		Owner:        strings.TrimSpace(req.Owner),
+		CreatedAt:    time.Now().UTC(),
+	}
+	if err := s.store.SaveChatBinding(rec); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "binding": rec})
+}
+
+func (s *Server) handleChatOutboundStream(w http.ResponseWriter, r *http.Request) {
+	if err := s.authenticateChatGateway(r); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	if r.Method != http.MethodGet {
+		writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeAgentJSON(w, http.StatusInternalServerError, map[string]string{"code": "streaming_unsupported", "error": "Streaming unsupported"})
+		return
+	}
+
+	var afterSeq uint64
+	rawCursor := strings.TrimSpace(r.URL.Query().Get("after_seq"))
+	if rawCursor == "" {
+		rawCursor = strings.TrimSpace(r.Header.Get("Last-Event-ID"))
+	}
+	if rawCursor != "" {
+		if v, err := strconv.ParseUint(rawCursor, 10, 64); err == nil {
+			afterSeq = v
+		}
+	}
+	channel := strings.TrimSpace(r.URL.Query().Get("channel"))
+
+	w.Header().Set("Content-Type", "text/event-stream; charset=utf-8")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+	_, _ = fmt.Fprintf(w, ": connected\n\n")
+	flusher.Flush()
+
+	sendPending := func() {
+		events, err := s.store.ListChatOutboundEventsAfter(afterSeq, channel, 200)
+		if err != nil {
+			return
+		}
+		for _, ev := range events {
+			raw, err := json.Marshal(ev)
+			if err != nil {
+				continue
+			}
+			_, _ = fmt.Fprintf(w, "id: %d\nevent: outbound\ndata: %s\n\n", ev.Seq, string(raw))
+			afterSeq = ev.Seq
+		}
+		if len(events) > 0 {
+			flusher.Flush()
+		}
+	}
+
+	sendPending()
+	ticker := time.NewTicker(25 * time.Second)
+	defer ticker.Stop()
+
+	for {
+		notifyCh := s.waitChatOutboundNotify()
+		sendPending()
+		select {
+		case <-r.Context().Done():
+			return
+		case <-s.ServerContext().Done():
+			return
+		case <-notifyCh:
+			sendPending()
+		case <-ticker.C:
+			_, _ = fmt.Fprintf(w, ": keepalive\n\n")
+			flusher.Flush()
+		}
+	}
+}
+
+func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
+	if err := s.authenticateChatGateway(r); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	if r.Method != http.MethodPost {
+		writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+		return
+	}
+	var req model.ChatInboundRequest
+	if err := decodeAgentJSON(w, r, &req); err != nil {
+		writeAgentError(w, err)
+		return
+	}
+	req.Channel = strings.TrimSpace(req.Channel)
+	if req.Channel == "" {
+		req.Channel = "internal"
+	}
+	req.GroupID = strings.TrimSpace(req.GroupID)
+	req.ThreadID = strings.TrimSpace(req.ThreadID)
+	req.MessageID = strings.TrimSpace(req.MessageID)
+	req.ReplyToMessageID = strings.TrimSpace(req.ReplyToMessageID)
+	req.SenderID = strings.TrimSpace(req.SenderID)
+	if req.GroupID == "" || req.MessageID == "" || req.SenderID == "" {
+		writeAgentJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request", "error": "group_id, message_id, and sender_id are required"})
+		return
+	}
+
+	// Noise gate: only process explicit @mentions or replies to bot messages.
+	if !req.Mentioned && req.ReplyToMessageID == "" {
+		writeAgentJSON(w, http.StatusOK, model.ChatInboundResponse{OK: true, Ignored: true, Action: "ignored"})
+		return
+	}
+
+	if cached, err := s.store.GetChatInboundDedup(req.Channel, req.MessageID); err == nil && cached != nil {
+		dup := *cached
+		dup.Deduplicated = true
+		writeAgentJSON(w, http.StatusOK, dup)
+		return
+	}
+
+	u, err := s.resolveChatUser(req.SenderID)
+	if err != nil {
+		resp := model.ChatInboundResponse{
+			OK:             true,
+			Action:         "denied",
+			ReplyText:      err.Error(),
+			MentionUserIDs: []string{req.SenderID},
+		}
+		_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+		writeAgentJSON(w, http.StatusOK, resp)
+		return
+	}
+
+	var resp model.ChatInboundResponse
+	text := stripLeadingMentions(req.Text)
+
+	// Path A: reply to an earlier bot message bound to a pending draft or diagnosis job.
+	if req.ReplyToMessageID != "" {
+		if binding, bErr := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); bErr == nil && binding != nil {
+			resp = s.handleBoundChatReply(r.Context(), u, req, binding, text)
+			_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+			writeAgentJSON(w, http.StatusOK, resp)
+			return
+		}
+	}
+
+	// Path B: new group command or natural-language prompt.
+	resp = s.handleNewChatRequest(r.Context(), u, req, text)
+	_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+	writeAgentJSON(w, http.StatusOK, resp)
+}
+
+var leadingMentionRe = regexp.MustCompile(`^(?:@[^\s@]+\s+)+`)
+
+func stripLeadingMentions(text string) string {
+	t := strings.TrimSpace(text)
+	t = leadingMentionRe.ReplaceAllString(t, "")
+	return strings.TrimSpace(t)
+}
+
+func isConfirmText(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "确认", "确定", "好", "好的", "是", "开始", "执行", "跑吧", "继续", "ok", "yes", "y", "confirm", "run", "go":
+		return true
+	}
+	return false
+}
+
+func isCancelWord(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "取消", "算了", "停止", "终止", "放弃", "不跑了", "cancel", "stop", "abort", "no", "n":
+		return true
+	}
+	return false
+}
+
+var optionIndexRe = regexp.MustCompile(`^(?:选|选择|第)?\s*(\d+)\s*(?:个|项|号)?$`)
+
+func parseOptionIndex(t string) int {
+	m := optionIndexRe.FindStringSubmatch(strings.TrimSpace(t))
+	if len(m) != 2 {
+		return 0
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil || n <= 0 {
+		return 0
+	}
+	return n
+}
+
+func (s *Server) countActiveTasksForUser(username string) int {
+	jobs, err := s.store.ListDiagnoses()
+	if err != nil {
+		return 0
+	}
+	count := 0
+	for _, j := range jobs {
+		if j.Owner != username || len(j.Issues) == 0 {
+			continue
+		}
+		switch j.Issues[0].Status {
+		case "todo", "in_progress":
+			count++
+		}
+	}
+	return count
+}
+
+func (s *Server) createAndBindChatTask(u *model.User, req model.ChatInboundRequest, kind, squadID, agentID, archiveID, title, description, workflowType string) model.ChatInboundResponse {
+	cfg := s.effectiveChatGatewayConfig()
+	if active := s.countActiveTasksForUser(u.Username); active >= cfg.MaxActiveTasksPerUser {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "rate_limited",
+			ReplyText:      fmt.Sprintf("你当前已有 %d 个进行中的诊断任务（上限 %d），请等待完成后再发起或先取消旧任务。", active, cfg.MaxActiveTasksPerUser),
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	title = strings.TrimSpace(title)
+	if title == "" {
+		title = truncateChatText(description, 80)
+	}
+	if title == "" {
+		title = "群聊日志诊断任务"
+	}
+	idemKey := fmt.Sprintf("chat:%s:%s", req.Channel, req.MessageID)
+	if len(idemKey) > 128 {
+		idemKey = idemKey[:128]
+	}
+	job, reused, err := s.agentCreateTask(u, agentCreateTaskRequest{
+		Kind:              kind,
+		SquadID:           squadID,
+		AgentID:           agentID,
+		ArchiveID:         archiveID,
+		Title:             title,
+		Description:       description,
+		WorkflowType:      workflowType,
+		IdempotencyKey:    idemKey,
+		TriggerSource:     "chat_gateway",
+		ExternalChannel:   req.Channel,
+		ExternalGroupID:   req.GroupID,
+		ExternalThreadID:  req.ThreadID,
+		ExternalMessageID: req.MessageID,
+	})
+	if err != nil {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "error",
+			ReplyText:      "创建任务失败：" + err.Error(),
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	bindingID := diagnosis.ID("cbind-")
+	_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
+		ID:        bindingID,
+		Channel:   req.Channel,
+		GroupID:   req.GroupID,
+		ThreadID:  req.ThreadID,
+		JobID:     job.ID,
+		Owner:     u.Username,
+		CreatedAt: time.Now().UTC(),
+	})
+	webURL := s.chatWebURL("job", job.ID)
+	label := "小队诊断任务"
+	if job.IsSolo() {
+		label = "Solo 专家任务"
+	}
+	note := "已受理并入队"
+	if reused {
+		note = "命中幂等去重，返回已有任务"
+	}
+	reply := fmt.Sprintf("[%s] %s（发起人：@%s）\n标题：%s\n状态：排队中，完成后我会在此回传摘要。\n可直接引用本消息发送补充说明或“取消”。", job.ID, label+" · "+note, u.Username, title)
+	if webURL != "" {
+		reply += "\n详情：" + webURL
+	}
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         "task_created",
+		ReplyText:      reply,
+		JobID:          job.ID,
+		BindingID:      bindingID,
+		WebURL:         webURL,
+		MentionUserIDs: []string{req.SenderID},
+	}
+}
+
+func (s *Server) createDraftWithBinding(u *model.User, req model.ChatInboundRequest, draft *model.ChatPendingDraft, replyText string) model.ChatInboundResponse {
+	cfg := s.effectiveChatGatewayConfig()
+	if draft.ID == "" {
+		draft.ID = diagnosis.ID("cdraft-")
+	}
+	now := time.Now().UTC()
+	draft.Channel = req.Channel
+	draft.GroupID = req.GroupID
+	draft.ThreadID = req.ThreadID
+	draft.Owner = u.Username
+	draft.MessageID = req.MessageID
+	draft.CreatedAt = now
+	draft.ExpiresAt = now.Add(time.Duration(cfg.DraftTTLMinutes) * time.Minute)
+	_ = s.store.SaveChatDraft(draft)
+
+	bindingID := diagnosis.ID("cbind-")
+	_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
+		ID:        bindingID,
+		Channel:   req.Channel,
+		GroupID:   req.GroupID,
+		ThreadID:  req.ThreadID,
+		DraftID:   draft.ID,
+		Owner:     u.Username,
+		CreatedAt: now,
+	})
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         draft.Kind,
+		ReplyText:      replyText,
+		DraftID:        draft.ID,
+		BindingID:      bindingID,
+		MentionUserIDs: []string{req.SenderID},
+	}
+}
+
+func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req model.ChatInboundRequest, binding *model.ChatBindingRecord, text string) model.ChatInboundResponse {
+	// 1. Reply to a pending draft (confirmation or clarification).
+	if binding.DraftID != "" {
+		draft, err := s.store.GetChatDraft(binding.DraftID)
+		if err != nil || draft == nil {
+			return model.ChatInboundResponse{OK: true, Action: "draft_expired", ReplyText: "该待确认请求已处理或已过期，请重新 @我 发起。", MentionUserIDs: []string{req.SenderID}}
+		}
+		if !draft.ExpiresAt.IsZero() && time.Now().UTC().After(draft.ExpiresAt) {
+			_ = s.store.DeleteChatDraft(draft.ID)
+			return model.ChatInboundResponse{OK: true, Action: "draft_expired", ReplyText: "该待确认请求已超时失效，请重新 @我 发起。", MentionUserIDs: []string{req.SenderID}}
+		}
+		if u.Role != model.RoleAdmin && u.Username != draft.Owner {
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "forbidden",
+				ReplyText:      fmt.Sprintf("该请求由 @%s 发起，请由 @%s 或管理员回复确认。", draft.Owner, draft.Owner),
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+		if isCancelWord(text) {
+			_ = s.store.DeleteChatDraft(draft.ID)
+			return model.ChatInboundResponse{OK: true, Action: "draft_cancelled", ReplyText: "已取消本次待发起的任务。", MentionUserIDs: []string{req.SenderID}}
+		}
+		if draft.Kind == "confirm_squad" {
+			if isConfirmText(text) {
+				_ = s.store.DeleteChatDraft(draft.ID)
+				reqCopy := req
+				reqCopy.MessageID = draft.MessageID + ":confirm"
+				return s.createAndBindChatTask(u, reqCopy, "squad", draft.SquadID, "", draft.ArchiveID, draft.Title, draft.Description, draft.WorkflowType)
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "confirm_prompt",
+				ReplyText:      "请直接引用该消息回复“确认”启动任务，或回复“取消”放弃。",
+				DraftID:        draft.ID,
+				BindingID:      binding.ID,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+		if draft.Kind == "clarify" {
+			var chosen *model.ChatClarifyOption
+			if idx := parseOptionIndex(text); idx > 0 {
+				for i := range draft.Options {
+					if draft.Options[i].Index == idx {
+						chosen = &draft.Options[i]
+						break
+					}
+				}
+			}
+			if chosen == nil {
+				low := strings.ToLower(text)
+				for i := range draft.Options {
+					if strings.ToLower(draft.Options[i].Value) == low || strings.Contains(strings.ToLower(draft.Options[i].Label), low) {
+						chosen = &draft.Options[i]
+						break
+					}
+				}
+			}
+			if chosen == nil {
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "clarify_retry",
+					ReplyText:      "未匹配到对应选项，请回复编号（如 1）或回复“取消”。",
+					DraftID:        draft.ID,
+					BindingID:      binding.ID,
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			_ = s.store.DeleteChatDraft(draft.ID)
+			reqCopy := req
+			reqCopy.MessageID = draft.MessageID + ":opt:" + strconv.Itoa(chosen.Index)
+			switch chosen.Kind {
+			case "squad":
+				return s.createAndBindChatTask(u, reqCopy, "squad", chosen.Value, "", firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
+			case "solo":
+				return s.createAndBindChatTask(u, reqCopy, "solo", "", chosen.Value, firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
+			case "archive":
+				if draft.SquadID != "" {
+					return s.createAndBindChatTask(u, reqCopy, "squad", draft.SquadID, "", chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
+				}
+				if draft.AgentID != "" {
+					return s.createAndBindChatTask(u, reqCopy, "solo", "", draft.AgentID, chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
+				}
+				return s.executeChatQuickQuery(ctx, u, req, "report", chosen.Value, "")
+			}
+		}
+	}
+
+	// 2. Reply to a diagnosis job message.
+	if binding.JobID != "" {
+		job, err := s.store.GetDiagnosis(binding.JobID)
+		if err != nil || job == nil {
+			return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("关联任务 %s 不存在。", binding.JobID), MentionUserIDs: []string{req.SenderID}}
+		}
+		if !s.canViewDiagnosis(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("你没有任务 %s 的访问权限。", job.ID), MentionUserIDs: []string{req.SenderID}}
+		}
+		rootStatus := ""
+		if len(job.Issues) > 0 {
+			rootStatus = job.Issues[0].Status
+		}
+		if isCancelWord(text) {
+			if !canManageSquadTask(u, job) {
+				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员操作取消。", job.Owner, job.Owner), MentionUserIDs: []string{req.SenderID}}
+			}
+			if err := s.store.UpdateDiagnosis(job.ID, diagnosis.Cancel); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "取消任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			if updated, e := s.store.GetDiagnosis(job.ID); e == nil {
+				s.syncAutopilotRunForJob(updated)
+				s.dispatchJobCallbackAsync(updated, "cancelled")
+				s.publishChatJobEvent(updated, "cancelled", nil)
+			}
+			return model.ChatInboundResponse{OK: true, Action: "task_cancelled", ReplyText: fmt.Sprintf("[%s] 任务已取消。", job.ID), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if rootStatus == "blocked" {
+			if !canManageSquadTask(u, job) {
+				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员回复确认。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			if err := s.agentAnswerBlockingQuestion(u, job.ID, text, nil, true); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "恢复任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			return model.ChatInboundResponse{OK: true, Action: "task_resumed", ReplyText: fmt.Sprintf("[%s] 已收到你的答复，任务已恢复执行。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
+		}
+		if job.IsSolo() && (rootStatus == "done" || rootStatus == "failed") {
+			if !canManageSquadTask(u, job) {
+				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该 Solo 任务由 @%s 发起，请由 @%s 或管理员继续追问（你也可以直接 @我 发起新任务）。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			if _, err := s.agentSendSoloTurn(u, job.ID, text, false); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追问发送失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			return model.ChatInboundResponse{OK: true, Action: "solo_turn_sent", ReplyText: fmt.Sprintf("[%s] 已提交新一轮追问，结果出来后我会回传。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
+		}
+		if err := s.agentPostTaskComment(u, job.ID, "", text); err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追加说明失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		return model.ChatInboundResponse{OK: true, Action: "comment_posted", ReplyText: fmt.Sprintf("[%s] 已将你的补充说明记录到任务中。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
+	}
+
+	return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+}
+
+func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req model.ChatInboundRequest, text string) model.ChatInboundResponse {
+	attachedArchiveID := ""
+	for _, att := range req.Attachments {
+		if strings.TrimSpace(att.ArchiveID) != "" {
+			attachedArchiveID = strings.TrimSpace(att.ArchiveID)
+			break
+		}
+	}
+	if text == "" {
+		if attachedArchiveID != "" {
+			text = "请分析刚刚上传的日志归档"
+		} else {
+			return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+		}
+	}
+
+	low := strings.ToLower(text)
+	// Fast deterministic shortcuts (zero LLM cost).
+	switch {
+	case low == "/help" || low == "help" || text == "帮助":
+		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+	case low == "/health" || text == "系统状态" || text == "健康检查":
+		return s.executeChatQuickQuery(ctx, u, req, "health", "", "")
+	case strings.HasPrefix(low, "/status"):
+		return s.executeChatTaskControl(u, req, "status", strings.TrimSpace(text[len("/status"):]))
+	case strings.HasPrefix(low, "/cancel "):
+		return s.executeChatTaskControl(u, req, "cancel", strings.TrimSpace(text[len("/cancel "):]))
+	case strings.HasPrefix(low, "/squad "):
+		return s.handleExplicitCommandTask(u, req, "squad", strings.TrimSpace(text[len("/squad "):]), attachedArchiveID)
+	case strings.HasPrefix(low, "/solo "):
+		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
+	}
+
+	// Natural-language LLM intent routing.
+	return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
+}
+
+func (s *Server) handleExplicitCommandTask(u *model.User, req model.ChatInboundRequest, kind, body, attachedArchiveID string) model.ChatInboundResponse {
+	parts := strings.Fields(body)
+	if len(parts) < 2 {
+		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: fmt.Sprintf("用法：/%s <ID> <问题描述>", kind), MentionUserIDs: []string{req.SenderID}}
+	}
+	targetID := parts[0]
+	desc := strings.Join(parts[1:], " ")
+	if kind == "squad" {
+		return s.createAndBindChatTask(u, req, "squad", targetID, "", attachedArchiveID, truncateChatText(desc, 60), desc, "")
+	}
+	return s.createAndBindChatTask(u, req, "solo", "", targetID, attachedArchiveID, truncateChatText(desc, 60), desc, "")
+}
+
+type chatIntentDecision struct {
+	Action       string `json:"action"` // quick_query | create_squad_task | create_solo_task | task_control | clarify | help
+	QueryKind    string `json:"query_kind,omitempty"`
+	Query        string `json:"query,omitempty"`
+	ArchiveID    string `json:"archive_id,omitempty"`
+	SquadID      string `json:"squad_id,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"`
+	WorkflowType string `json:"workflow_type,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Description  string `json:"description,omitempty"`
+	JobID        string `json:"job_id,omitempty"`
+	ControlOp    string `json:"control_op,omitempty"` // status | cancel
+	Question     string `json:"question,omitempty"`
+	Options      []struct {
+		Label     string `json:"label"`
+		Kind      string `json:"kind"`
+		Value     string `json:"value"`
+		ArchiveID string `json:"archive_id,omitempty"`
+	} `json:"options,omitempty"`
+}
+
+func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string) model.ChatInboundResponse {
+	cfg, _ := s.store.GetDiagnosisConfig()
+	filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
+
+	archives := s.listCompactArchivesForRouter(u, 15)
+	recentJobs := s.listCompactJobsForRouter(u, 5)
+
+	ctxPayload := map[string]interface{}{
+		"user":                u.Username,
+		"message":             text,
+		"attached_archive_id": attachedArchiveID,
+		"squads":              compactSquadsForRouter(filtered.Squads),
+		"agents":              compactAgentsForRouter(filtered.Agents),
+		"recent_archives":     archives,
+		"recent_jobs":         recentJobs,
+	}
+	ctxJSON, _ := json.Marshal(ctxPayload)
+
+	systemPrompt := `你是分布式存储日志分析平台的群聊意图路由器。请严格只输出一个 JSON 对象，不要包含 markdown 代码块或多余文字。
+可选 action：
+1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "search_logs" | "logkb"），填 archive_id / query。
+2. "create_squad_task": 创建多 Agent 专家小队排查任务，填 squad_id, archive_id(可空), title, description, workflow_type(可选 generic|diagnostic)。
+3. "create_solo_task": 创建单专家 Solo 任务，填 agent_id, archive_id(可空), title, description。
+4. "task_control": 查询状态或取消任务，填 control_op ("status"|"cancel"), job_id(可空表示最近任务)。
+5. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队），填 question 和最多 5 个 options[{label,kind(squad|solo|archive),value,archive_id}]。
+6. "help": 闲聊或无法识别。
+约束：squad_id / agent_id / archive_id 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。`
+
+	var raw string
+	var llmErr error
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	if s.chatIntentCompleter != nil {
+		raw, llmErr = s.chatIntentCompleter(callCtx, u.Username, systemPrompt, string(ctxJSON))
+	} else if s.aiSvc != nil {
+		raw, _, llmErr = s.aiSvc.CompleteDiagnosis(callCtx, u.Username, systemPrompt, string(ctxJSON))
+	} else {
+		llmErr = fmt.Errorf("AI service unavailable")
+	}
+
+	var decision chatIntentDecision
+	if llmErr == nil {
+		cleaned := extractFirstJSONObject(raw)
+		if err := json.Unmarshal([]byte(cleaned), &decision); err != nil {
+			llmErr = err
+		}
+	}
+
+	if llmErr != nil {
+		// Graceful fallback when LLM is unavailable or returns unparseable output.
+		return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+	}
+
+	if decision.ArchiveID == "" && attachedArchiveID != "" {
+		decision.ArchiveID = attachedArchiveID
+	}
+
+	switch strings.ToLower(strings.TrimSpace(decision.Action)) {
+	case "quick_query":
+		return s.executeChatQuickQuery(ctx, u, req, decision.QueryKind, decision.ArchiveID, decision.Query)
+	case "create_squad_task":
+		if decision.SquadID == "" {
+			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+		}
+		title := firstNonEmpty(decision.Title, truncateChatText(text, 60))
+		desc := firstNonEmpty(decision.Description, text)
+		if s.effectiveChatGatewayConfig().RequireConfirmForSquad {
+			summary := fmt.Sprintf("准备发起小队诊断任务（需你确认后执行）：\n- 小队：%s\n- 归档：%s\n- 问题：%s\n请引用本消息回复“确认”开始，或回复“取消”。", decision.SquadID, firstNonEmpty(decision.ArchiveID, "无"), title)
+			return s.createDraftWithBinding(u, req, &model.ChatPendingDraft{
+				Kind:         "confirm_squad",
+				Action:       "create_squad_task",
+				Title:        title,
+				Description:  desc,
+				SquadID:      decision.SquadID,
+				ArchiveID:    decision.ArchiveID,
+				WorkflowType: decision.WorkflowType,
+			}, summary)
+		}
+		return s.createAndBindChatTask(u, req, "squad", decision.SquadID, "", decision.ArchiveID, title, desc, decision.WorkflowType)
+	case "create_solo_task":
+		if decision.AgentID == "" {
+			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+		}
+		title := firstNonEmpty(decision.Title, truncateChatText(text, 60))
+		desc := firstNonEmpty(decision.Description, text)
+		return s.createAndBindChatTask(u, req, "solo", "", decision.AgentID, decision.ArchiveID, title, desc, "")
+	case "task_control":
+		op := firstNonEmpty(decision.ControlOp, "status")
+		return s.executeChatTaskControl(u, req, op, decision.JobID)
+	case "clarify":
+		opts := make([]model.ChatClarifyOption, 0, len(decision.Options))
+		lines := []string{firstNonEmpty(decision.Question, "请确认你要执行的操作：")}
+		for i, o := range decision.Options {
+			if i >= 5 {
+				break
+			}
+			idx := i + 1
+			opts = append(opts, model.ChatClarifyOption{
+				Index:     idx,
+				Label:     o.Label,
+				Kind:      o.Kind,
+				Value:     o.Value,
+				ArchiveID: o.ArchiveID,
+			})
+			lines = append(lines, fmt.Sprintf("%d. %s", idx, o.Label))
+		}
+		lines = append(lines, "请引用本消息回复编号（如 1），或回复“取消”。")
+		return s.createDraftWithBinding(u, req, &model.ChatPendingDraft{
+			Kind:        "clarify",
+			Title:       truncateChatText(text, 60),
+			Description: text,
+			ArchiveID:   decision.ArchiveID,
+			Options:     opts,
+		}, strings.Join(lines, "\n"))
+	default:
+		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+	}
+}
+
+func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent) model.ChatInboundResponse {
+	low := strings.ToLower(text)
+	if strings.Contains(low, "归档") && (strings.Contains(low, "列表") || strings.Contains(low, "有哪些") || strings.Contains(low, "最近")) {
+		return s.executeChatQuickQuery(ctx, u, req, "list_archives", "", "")
+	}
+	if strings.Contains(low, "状态") || strings.Contains(low, "进度") {
+		return s.executeChatTaskControl(u, req, "status", "")
+	}
+	if len(squads) > 0 || len(agents) > 0 {
+		opts := make([]model.ChatClarifyOption, 0, 5)
+		lines := []string{"当前未能自动确定执行方式（AI 路由不可用或需你确认），请选择要执行的入口："}
+		idx := 1
+		for _, sq := range squads {
+			if idx > 3 {
+				break
+			}
+			opts = append(opts, model.ChatClarifyOption{Index: idx, Label: fmt.Sprintf("小队：%s (%s)", sq.Name, sq.ID), Kind: "squad", Value: sq.ID, ArchiveID: attachedArchiveID})
+			lines = append(lines, fmt.Sprintf("%d. 小队：%s (%s)", idx, sq.Name, sq.ID))
+			idx++
+		}
+		for _, ag := range agents {
+			if idx > 5 {
+				break
+			}
+			opts = append(opts, model.ChatClarifyOption{Index: idx, Label: fmt.Sprintf("专家：%s (%s)", ag.Name, ag.ID), Kind: "solo", Value: ag.ID, ArchiveID: attachedArchiveID})
+			lines = append(lines, fmt.Sprintf("%d. 专家：%s (%s)", idx, ag.Name, ag.ID))
+			idx++
+		}
+		lines = append(lines, "请引用本消息回复编号（如 1），或直接用 /squad <ID> <描述> 下发。")
+		return s.createDraftWithBinding(u, req, &model.ChatPendingDraft{
+			Kind:        "clarify",
+			Title:       truncateChatText(text, 60),
+			Description: text,
+			ArchiveID:   attachedArchiveID,
+			Options:     opts,
+		}, strings.Join(lines, "\n"))
+	}
+	return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+}
+
+func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req model.ChatInboundRequest, queryKind, archiveID, query string) model.ChatInboundResponse {
+	switch strings.ToLower(strings.TrimSpace(queryKind)) {
+	case "health":
+		res, err := s.agentGetSystemHealth(u)
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询系统状态失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		b, _ := json.Marshal(res)
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "系统健康状态：\n" + truncateChatText(string(b), 900), MentionUserIDs: []string{req.SenderID}}
+	case "list_archives":
+		res, err := s.agentListArchives(u, "", query, "ready", 5, 0)
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询归档列表失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		raw, _ := json.Marshal(res)
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "最近就绪归档：\n" + truncateChatText(string(raw), 900), MentionUserIDs: []string{req.SenderID}}
+	case "report":
+		if archiveID == "" {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "请提供要查看报告的归档 ID。", MentionUserIDs: []string{req.SenderID}}
+		}
+		res, err := s.agentGetArchiveReport(u, archiveID, "", 10)
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "读取归档报告失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		raw, _ := json.Marshal(res)
+		webURL := s.chatWebURL("archive", archiveID)
+		reply := fmt.Sprintf("归档 %s 报告摘要：\n%s", archiveID, truncateChatText(string(raw), 900))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: reply, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+	case "search_logs":
+		if archiveID == "" {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "请提供要检索的归档 ID。", MentionUserIDs: []string{req.SenderID}}
+		}
+		res, err := s.agentSearchLogs(ctx, u, agentSearchLogsRequest{ArchiveID: archiveID, Keyword: query, Limit: 10})
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "检索日志失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		raw, _ := json.Marshal(res)
+		webURL := s.chatWebURL("archive", archiveID)
+		reply := fmt.Sprintf("归档 %s 检索结果（关键词：%s）：\n%s", archiveID, query, truncateChatText(string(raw), 900))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: reply, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+	case "logkb":
+		res, err := s.agentSearchLogKB(ctx, u, query, "", 5)
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "检索 LogKB 失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		raw, _ := json.Marshal(res)
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "LogKB 检索结果：\n" + truncateChatText(string(raw), 900), MentionUserIDs: []string{req.SenderID}}
+	default:
+		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
+	}
+}
+
+func (s *Server) executeChatTaskControl(u *model.User, req model.ChatInboundRequest, op, jobID string) model.ChatInboundResponse {
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		jobs, _ := s.store.ListDiagnoses()
+		sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
+		for _, j := range jobs {
+			if j.Owner == u.Username {
+				jobID = j.ID
+				break
+			}
+		}
+	}
+	if jobID == "" {
+		return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: "没有找到你最近发起的诊断任务。", MentionUserIDs: []string{req.SenderID}}
+	}
+	job, err := s.store.GetDiagnosis(jobID)
+	if err != nil || job == nil {
+		return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("任务 %s 不存在。", jobID), MentionUserIDs: []string{req.SenderID}}
+	}
+	if !s.canViewDiagnosis(u, job) {
+		return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("你无权访问任务 %s。", jobID), MentionUserIDs: []string{req.SenderID}}
+	}
+	if strings.EqualFold(op, "cancel") {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员操作取消。", job.Owner, job.Owner), JobID: jobID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if err := s.store.UpdateDiagnosis(jobID, diagnosis.Cancel); err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "取消任务失败：" + err.Error(), JobID: jobID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if updated, e := s.store.GetDiagnosis(jobID); e == nil {
+			s.syncAutopilotRunForJob(updated)
+			s.dispatchJobCallbackAsync(updated, "cancelled")
+			s.publishChatJobEvent(updated, "cancelled", nil)
+		}
+		return model.ChatInboundResponse{OK: true, Action: "task_cancelled", ReplyText: fmt.Sprintf("[%s] 任务已取消。", jobID), JobID: jobID, MentionUserIDs: []string{req.SenderID}}
+	}
+
+	status := ""
+	summary := ""
+	if len(job.Issues) > 0 {
+		status = job.Issues[0].Status
+		if job.Issues[0].Result != nil {
+			summary = job.Issues[0].Result.Summary
+		}
+	}
+	webURL := s.chatWebURL("job", job.ID)
+	reply := fmt.Sprintf("[%s] 状态：%s\n标题：%s", job.ID, status, firstNonEmpty(job.Symptom, job.ID))
+	if summary != "" {
+		reply += "\n摘要：" + truncateChatText(summary, 500)
+	}
+	if webURL != "" {
+		reply += "\n详情：" + webURL
+	}
+	return model.ChatInboundResponse{OK: true, Action: "task_status", ReplyText: reply, JobID: job.ID, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+}
+
+func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, completedIssue *model.DiagnosisIssue) {
+	if job == nil || strings.TrimSpace(job.ExternalChannel) == "" || strings.TrimSpace(job.ExternalGroupID) == "" {
+		return
+	}
+	if s.store == nil {
+		return
+	}
+	title := strings.TrimSpace(job.Symptom)
+	if title == "" {
+		title = job.ID
+	}
+	webURL := s.chatWebURL("job", job.ID)
+	var lines []string
+	switch status {
+	case "done":
+		lines = append(lines, fmt.Sprintf("[%s] 诊断完成：%s", job.ID, title))
+		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
+			if s := strings.TrimSpace(job.Issues[0].Result.Summary); s != "" {
+				lines = append(lines, "结论摘要："+truncateChatText(s, 700))
+			}
+			if rc := strings.TrimSpace(job.Issues[0].Result.RootCauseComponent); rc != "" {
+				lines = append(lines, "根因组件："+truncateChatText(rc, 300))
+			}
+		}
+	case "blocked":
+		lines = append(lines, fmt.Sprintf("[%s] 需要 @%s 确认：%s", job.ID, job.Owner, title))
+		var qs []model.DiagnosisBlockingQuestion
+		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
+			qs = job.Issues[0].Result.BlockingQuestions
+			if len(qs) == 0 && strings.TrimSpace(job.Issues[0].Result.Summary) != "" {
+				lines = append(lines, truncateChatText(job.Issues[0].Result.Summary, 400))
+			}
+		}
+		if len(qs) == 0 && completedIssue != nil && completedIssue.Result != nil {
+			qs = completedIssue.Result.BlockingQuestions
+		}
+		for i, q := range qs {
+			if i >= 5 {
+				break
+			}
+			lines = append(lines, fmt.Sprintf("%d. %s", i+1, q.Prompt))
+		}
+		lines = append(lines, "请直接引用本消息回复答案以恢复任务。")
+	case "failed":
+		lines = append(lines, fmt.Sprintf("[%s] 诊断失败：%s", job.ID, title))
+		if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
+			lines = append(lines, "原因："+truncateChatText(job.Issues[0].Error, 400))
+		}
+	case "cancelled":
+		lines = append(lines, fmt.Sprintf("[%s] 任务已取消：%s", job.ID, title))
+	default:
+		return
+	}
+	if webURL != "" {
+		lines = append(lines, "详情："+webURL)
+	}
+
+	bindingID := diagnosis.ID("cbind-")
+	_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
+		ID:        bindingID,
+		Channel:   job.ExternalChannel,
+		GroupID:   job.ExternalGroupID,
+		ThreadID:  job.ExternalThreadID,
+		JobID:     job.ID,
+		Owner:     job.Owner,
+		CreatedAt: time.Now().UTC(),
+	})
+
+	ev := &model.ChatOutboundEvent{
+		EventID:          diagnosis.ID("cev-"),
+		Channel:          job.ExternalChannel,
+		GroupID:          job.ExternalGroupID,
+		ThreadID:         job.ExternalThreadID,
+		ReplyToMessageID: job.ExternalMessageID,
+		MentionUserIDs:   []string{job.Owner},
+		JobID:            job.ID,
+		BindingID:        bindingID,
+		Status:           status,
+		Title:            title,
+		Text:             truncateChatText(strings.Join(lines, "\n"), 1200),
+		WebURL:           webURL,
+		CreatedAt:        time.Now().UTC(),
+	}
+	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
+		s.notifyChatOutbound()
+	}
+}
+
+func (s *Server) listCompactArchivesForRouter(u *model.User, limit int) []map[string]interface{} {
+	archives, err := s.store.ListArchives("", true)
+	if err != nil {
+		return nil
+	}
+	sort.Slice(archives, func(i, j int) bool { return archives[i].UploadTime.After(archives[j].UploadTime) })
+	out := make([]map[string]interface{}, 0, limit)
+	for _, a := range archives {
+		if a.Status != "ready" || !s.canUserAccessArchive(u, a.ID) {
+			continue
+		}
+		out = append(out, map[string]interface{}{
+			"id":       a.ID,
+			"filename": a.Filename,
+			"tags":     a.Tags,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func (s *Server) listCompactJobsForRouter(u *model.User, limit int) []map[string]interface{} {
+	jobs, err := s.store.ListDiagnoses()
+	if err != nil {
+		return nil
+	}
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
+	out := make([]map[string]interface{}, 0, limit)
+	for _, j := range jobs {
+		if !s.canViewDiagnosis(u, &j) {
+			continue
+		}
+		st := ""
+		if len(j.Issues) > 0 {
+			st = j.Issues[0].Status
+		}
+		out = append(out, map[string]interface{}{
+			"id":     j.ID,
+			"title":  truncateChatText(j.Symptom, 60),
+			"kind":   j.Kind,
+			"status": st,
+			"owner":  j.Owner,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+func compactSquadsForRouter(squads []model.AgentSquad) []map[string]string {
+	out := make([]map[string]string, 0, len(squads))
+	for _, sq := range squads {
+		out = append(out, map[string]string{
+			"id":            sq.ID,
+			"name":          sq.Name,
+			"workflow_type": sq.WorkflowType,
+			"description":   truncateChatText(sq.Description, 80),
+		})
+	}
+	return out
+}
+
+func compactAgentsForRouter(agents []model.DiagnosisAgent) []map[string]string {
+	out := make([]map[string]string, 0, len(agents))
+	for _, ag := range agents {
+		out = append(out, map[string]string{
+			"id":          ag.ID,
+			"name":        ag.Name,
+			"description": truncateChatText(ag.Instructions, 80),
+		})
+	}
+	return out
+}
+
+func extractFirstJSONObject(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "```") {
+		s = strings.TrimPrefix(s, "```json")
+		s = strings.TrimPrefix(s, "```")
+		s = strings.TrimSuffix(s, "```")
+		s = strings.TrimSpace(s)
+	}
+	start := strings.IndexByte(s, '{')
+	end := strings.LastIndexByte(s, '}')
+	if start >= 0 && end > start {
+		return s[start : end+1]
+	}
+	return s
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if tv := strings.TrimSpace(v); tv != "" {
+			return tv
+		}
+	}
+	return ""
+}
+
+func chatHelpText() string {
+	return "你可以直接 @我 用自然语言下发日志查询或诊断任务，例如：\n" +
+		"- “帮我看下最近有哪些日志归档”\n" +
+		"- “查一下 arc_xxx 里 timeout 相关报错”\n" +
+		"- “用存储专家小队排查刚上传的日志”\n" +
+		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>。\n" +
+		"引用我的回复消息即可直接确认、回答阻塞问题或继续追问。"
+}
+
+func truncateChatText(s string, max int) string {
+	out, _ := truncateRunes(s, max)
+	return out
+}

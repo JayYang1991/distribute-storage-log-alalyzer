@@ -66,6 +66,9 @@ type Server struct {
 	sandboxMgr           *sandbox.Manager
 	listenMu             sync.RWMutex
 	listenAddr           string
+	chatOutboundMu       sync.Mutex
+	chatOutboundCh       chan struct{}
+	chatIntentCompleter  func(ctx context.Context, username, system, prompt string) (string, error)
 }
 
 // ListenAddr returns the actual bound TCP address after Start binds the listener.
@@ -381,6 +384,10 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/.well-known/agent-card.json", s.handleAgentCard)
 	mux.HandleFunc("/api/agent/openapi.json", s.handleAgentOpenAPI)
 	mux.HandleFunc("/api/agent/v1/", s.handleAgentV1)
+	mux.HandleFunc("/api/chat/v1/inbound", s.handleChatInbound)
+	mux.HandleFunc("/api/chat/v1/outbound/stream", s.handleChatOutboundStream)
+	mux.HandleFunc("/api/chat/v1/ack", s.handleChatAck)
+	mux.HandleFunc("/api/chat/v1/archives/upload", s.handleChatArchiveUpload)
 
 	// 静态前端文件托管
 	if s.staticFS != nil {
@@ -583,7 +590,7 @@ func (s *Server) corsMiddleware(next http.Handler) http.Handler {
 			w.Header().Set("Access-Control-Allow-Origin", "*")
 		}
 		w.Header().Set("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS")
-		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token, X-Share-Token, Mcp-Session-Id, Idempotency-Key")
+		w.Header().Set("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Cluster-Token, X-Share-Token, Mcp-Session-Id, Idempotency-Key, X-Chat-Gateway-Secret, X-Chat-Sender-ID, Last-Event-ID")
 		w.Header().Set("Access-Control-Allow-Credentials", "true")
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusOK)

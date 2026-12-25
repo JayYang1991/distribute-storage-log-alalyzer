@@ -200,6 +200,7 @@ func (s *Server) onDiagnosisJobStateUpdated(prevRootStatus string, job *model.Di
 		switch root.Status {
 		case "done", "blocked", "failed", "cancelled":
 			s.dispatchJobCallbackAsync(job, root.Status)
+			s.publishChatJobEvent(job, root.Status, completedIssue)
 		}
 		switch root.Status {
 		case "done":

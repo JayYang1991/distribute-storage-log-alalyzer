@@ -43,6 +43,9 @@ type Config struct {
 	// 单文件 AI 推演容量限制与安全配额 (Phase 3a)
 	SingleFileAI model.SingleFileAILimits `json:"single_file_ai"`
 
+	// 内部聊天软件群聊网关配置
+	ChatGateway model.ChatGatewayConfig `json:"chat_gateway,omitempty"`
+
 	InitialAdmin struct {
 		Username string `json:"username"`
 		Password string `json:"password"`
@@ -130,6 +133,11 @@ func DefaultConfig() *Config {
 			AutoAnalyzeCritical: false,
 		},
 		SingleFileAI: (&model.SingleFileAILimits{}).Normalize(),
+		ChatGateway: model.ChatGatewayConfig{
+			Enabled:               false,
+			MaxActiveTasksPerUser: 2,
+			DraftTTLMinutes:       15,
+		},
 	}
 	cfg.InitialAdmin.Username = "admin"
 	cfg.InitialAdmin.Password = "admin123"

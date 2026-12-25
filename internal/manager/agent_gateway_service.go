@@ -927,6 +927,10 @@ type agentCreateTaskRequest struct {
 	CallbackURL          string   `json:"callback_url,omitempty"`
 	CallbackSecret       string   `json:"callback_secret,omitempty"`
 	TriggerSource        string   `json:"trigger_source,omitempty"`
+	ExternalChannel      string   `json:"external_channel,omitempty"`
+	ExternalGroupID      string   `json:"external_group_id,omitempty"`
+	ExternalThreadID     string   `json:"external_thread_id,omitempty"`
+	ExternalMessageID    string   `json:"external_message_id,omitempty"`
 }
 
 func (s *Server) agentCreateTask(u *model.User, req agentCreateTaskRequest) (*model.DiagnosisJob, bool, error) {
@@ -1047,6 +1051,10 @@ func (s *Server) agentCreateTask(u *model.User, req agentCreateTaskRequest) (*mo
 	job.IdempotencyKey = req.IdempotencyKey
 	job.CallbackURL = req.CallbackURL
 	job.CallbackSecret = req.CallbackSecret
+	job.ExternalChannel = strings.TrimSpace(req.ExternalChannel)
+	job.ExternalGroupID = strings.TrimSpace(req.ExternalGroupID)
+	job.ExternalThreadID = strings.TrimSpace(req.ExternalThreadID)
+	job.ExternalMessageID = strings.TrimSpace(req.ExternalMessageID)
 	if strings.TrimSpace(req.TriggerSource) != "" {
 		job.TriggerSource = strings.TrimSpace(req.TriggerSource)
 	} else {
@@ -1059,6 +1067,115 @@ func (s *Server) agentCreateTask(u *model.User, req agentCreateTaskRequest) (*mo
 	}
 	s.notifyTaskAvailable()
 	return sanitizeJobSecrets(job), false, nil
+}
+
+type agentBlockingAnswer struct {
+	ID     string   `json:"id,omitempty"`
+	Prompt string   `json:"prompt,omitempty"`
+	Values []string `json:"values,omitempty"`
+}
+
+func (s *Server) agentAnswerBlockingQuestion(u *model.User, jobID, guidance string, answers []agentBlockingAnswer, requireManage bool) error {
+	jobID = strings.TrimSpace(jobID)
+	if jobID == "" {
+		return newAgentError(http.StatusBadRequest, "invalid_request", "job_id is required")
+	}
+	existing, err := s.store.GetDiagnosis(jobID)
+	if err != nil || existing == nil {
+		return newAgentError(http.StatusNotFound, "not_found", "任务不存在")
+	}
+	if !s.canViewDiagnosis(u, existing) {
+		return newAgentError(http.StatusForbidden, "forbidden", "无任务访问权限")
+	}
+	if requireManage && !canManageSquadTask(u, existing) {
+		return newAgentError(http.StatusForbidden, "forbidden", fmt.Sprintf("该任务由 %s 发起，仅发起人或管理员可以答复恢复", existing.Owner))
+	}
+
+	lines := []string{}
+	if g := strings.TrimSpace(guidance); g != "" {
+		lines = append(lines, g)
+	}
+	if len(answers) > 0 {
+		lines = append(lines, "【人工澄清回答】")
+		for _, a := range answers {
+			label := strings.TrimSpace(a.Prompt)
+			if label == "" {
+				label = strings.TrimSpace(a.ID)
+			}
+			var vals []string
+			for _, v := range a.Values {
+				if tv := strings.TrimSpace(v); tv != "" {
+					vals = append(vals, tv)
+				}
+			}
+			if len(vals) == 0 {
+				continue
+			}
+			if label != "" {
+				lines = append(lines, fmt.Sprintf("- %s：%s", label, strings.Join(vals, "、")))
+			} else {
+				lines = append(lines, "- "+strings.Join(vals, "、"))
+			}
+		}
+	}
+	combined := strings.Join(lines, "\n")
+	if strings.TrimSpace(combined) == "" {
+		return newAgentError(http.StatusBadRequest, "invalid_request", "guidance or answers is required")
+	}
+	err = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+		if !s.canViewDiagnosis(u, j) {
+			return errors.New("无任务访问权限")
+		}
+		if requireManage && !canManageSquadTask(u, j) {
+			return errors.New("仅发起人或管理员可以答复恢复此任务")
+		}
+		if j.IsSolo() {
+			return diagnosis.ResumeSolo(j, combined, time.Now().UTC(), u.Username)
+		}
+		return diagnosis.ResumeSquad(j, combined, time.Now().UTC(), u.Username)
+	})
+	if err != nil {
+		return newAgentError(http.StatusConflict, "resume_failed", err.Error())
+	}
+	s.notifyTaskAvailable()
+	return nil
+}
+
+func (s *Server) agentPostTaskComment(u *model.User, jobID, issueID, content string) error {
+	jobID = strings.TrimSpace(jobID)
+	content = strings.TrimSpace(content)
+	if jobID == "" || content == "" {
+		return newAgentError(http.StatusBadRequest, "invalid_request", "job_id and content are required")
+	}
+	existing, err := s.store.GetDiagnosis(jobID)
+	if err != nil || existing == nil {
+		return newAgentError(http.StatusNotFound, "not_found", "任务不存在")
+	}
+	if !s.canViewDiagnosis(u, existing) {
+		return newAgentError(http.StatusForbidden, "forbidden", "无任务访问权限")
+	}
+	var spawnedMentions int
+	err = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+		if !s.canViewDiagnosis(u, j) {
+			return errors.New("无任务访问权限")
+		}
+		if j.Kind == "squad" {
+			spawned, e := diagnosis.PostSquadDiscussionWithMentions(j, u.Username, issueID, content, time.Now().UTC())
+			spawnedMentions = len(spawned)
+			return e
+		}
+		return diagnosis.PostHumanGuidance(j, u.Username, issueID, content, time.Now().UTC())
+	})
+	if err != nil {
+		return newAgentError(http.StatusConflict, "comment_failed", err.Error())
+	}
+	if spawnedMentions > 0 {
+		s.notifyTaskAvailable()
+	}
+	if updated, e := s.store.GetDiagnosis(jobID); e == nil && updated.Kind == "squad" {
+		s.notifyMentionsInDiscussion(updated, u.Username, issueID, content)
+	}
+	return nil
 }
 
 func (s *Server) agentSendSoloTurn(u *model.User, jobID, message string, resetSession bool) (map[string]interface{}, error) {

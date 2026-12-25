@@ -210,6 +210,16 @@ func (s *Server) handleAgentOpenAPI(w http.ResponseWriter, r *http.Request) {
 					"responses": map[string]interface{}{"200": map[string]interface{}{"description": "Paginated archives"}},
 				},
 			},
+			"/api/agent/v1/archives/upload": map[string]interface{}{
+				"post": map[string]interface{}{
+					"operationId": "uploadArchive",
+					"summary":     "Upload one or more log archives (multipart/form-data field 'file' or 'files'; auto-generates unique tag if omitted).",
+					"responses": map[string]interface{}{
+						"200": map[string]interface{}{"description": "Uploaded archive metadata"},
+						"400": map[string]interface{}{"description": "Validation or worker error"},
+					},
+				},
+			},
 			"/api/agent/v1/archives/{id}": map[string]interface{}{
 				"get": map[string]interface{}{
 					"operationId": "getArchive",
@@ -336,6 +346,22 @@ func (s *Server) handleAgentOpenAPI(w http.ResponseWriter, r *http.Request) {
 					"summary":     "Send follow-up turn to a solo task, or comment/answer/resume a squad task.",
 					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
 					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "Turn accepted"}},
+				},
+			},
+			"/api/agent/v1/tasks/{id}/answer": map[string]interface{}{
+				"post": map[string]interface{}{
+					"operationId": "answerBlockingQuestion",
+					"summary":     "Submit structured answers or guidance to resume a blocked task.",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "Task resumed"}},
+				},
+			},
+			"/api/agent/v1/tasks/{id}/comments": map[string]interface{}{
+				"post": map[string]interface{}{
+					"operationId": "postTaskComment",
+					"summary":     "Post human guidance or discussion comment onto a task.",
+					"parameters":  []map[string]interface{}{{"name": "id", "in": "path", "required": true, "schema": map[string]interface{}{"type": "string"}}},
+					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "Comment posted"}},
 				},
 			},
 			"/api/agent/v1/tasks/{id}/cancel": map[string]interface{}{

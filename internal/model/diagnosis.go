@@ -386,6 +386,10 @@ type DiagnosisJob struct {
 	IdempotencyKey             string                            `json:"idempotency_key,omitempty"`
 	CallbackURL                string                            `json:"callback_url,omitempty"`
 	CallbackSecret             string                            `json:"callback_secret,omitempty"`
+	ExternalChannel            string                            `json:"external_channel,omitempty"`
+	ExternalGroupID            string                            `json:"external_group_id,omitempty"`
+	ExternalThreadID           string                            `json:"external_thread_id,omitempty"`
+	ExternalMessageID          string                            `json:"external_message_id,omitempty"`
 }
 
 // SoloTurn records one conversational turn of a standalone single-expert task.

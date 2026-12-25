@@ -447,23 +447,38 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusUnauthorized)
 		return
 	}
+	s.handleUploadArchiveForUser(w, r, currentUser, false, false)
+}
+
+func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Request, currentUser *model.User, autoGenerateTag bool, jsonErrors bool) {
+	writeErr := func(status int, code, msg string) {
+		if jsonErrors {
+			writeAgentJSON(w, status, map[string]string{"code": code, "error": msg})
+			return
+		}
+		http.Error(w, msg, status)
+	}
+	if currentUser == nil || currentUser.Status != "active" {
+		writeErr(http.StatusUnauthorized, "unauthorized", "无效的用户凭据")
+		return
+	}
 	if currentUser.Role == "guest" {
-		http.Error(w, "访客模式无权上传日志包", http.StatusForbidden)
+		writeErr(http.StatusForbidden, "forbidden", "访客模式无权上传日志包")
 		return
 	}
 	if !currentUser.HasPermission(model.PermArchiveUpload) {
-		http.Error(w, "缺少上传日志权限 (archive:upload)", http.StatusForbidden)
+		writeErr(http.StatusForbidden, "forbidden", "缺少上传日志权限 (archive:upload)")
 		return
 	}
 	if r.Method != http.MethodPost {
-		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		writeErr(http.StatusMethodNotAllowed, "method_not_allowed", "Method not allowed")
 		return
 	}
 
 	// 限制内存缓冲上限为 32MB，超出部分自动流式落入安全临时文件，杜绝大文件并发上传导致 OOM 崩溃
-	err = r.ParseMultipartForm(32 << 20)
+	err := r.ParseMultipartForm(32 << 20)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("上传文件解析失败: %v", err), http.StatusBadRequest)
+		writeErr(http.StatusBadRequest, "invalid_multipart", fmt.Sprintf("上传文件解析失败: %v", err))
 		return
 	}
 	defer func() {
@@ -481,7 +496,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if len(uploadedHeaders) == 0 {
-		http.Error(w, "请选择需要上传的日志文件压缩包", http.StatusBadRequest)
+		writeErr(http.StatusBadRequest, "missing_file", "请选择需要上传的日志文件压缩包")
 		return
 	}
 
@@ -492,7 +507,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 
 	// 存储配额校验
 	if err := s.store.CheckUserQuota(currentUser.Username, totalUploadSize); err != nil {
-		http.Error(w, err.Error(), http.StatusRequestEntityTooLarge)
+		writeErr(http.StatusRequestEntityTooLarge, "quota_exceeded", err.Error())
 		return
 	}
 
@@ -505,7 +520,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	if len(uploadedHeaders) == 1 {
 		f, err := uploadedHeaders[0].Open()
 		if err != nil {
-			http.Error(w, fmt.Sprintf("打开上传文件失败: %v", err), http.StatusInternalServerError)
+			writeErr(http.StatusInternalServerError, "open_failed", fmt.Sprintf("打开上传文件失败: %v", err))
 			return
 		}
 		defer f.Close()
@@ -517,7 +532,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		firstFilename := model.NormalizeFilename(uploadedHeaders[0].Filename)
 		mergeDir, err := os.MkdirTemp("", "manager-archive-merge-*")
 		if err != nil {
-			http.Error(w, fmt.Sprintf("创建临时合并空间失败: %v", err), http.StatusInternalServerError)
+			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("创建临时合并空间失败: %v", err))
 			return
 		}
 		defer func() {
@@ -529,20 +544,20 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 			partPath := filepath.Join(mergeDir, fmt.Sprintf("upload_%d_%s", idx, filepath.Base(fh.Filename)))
 			srcF, err := fh.Open()
 			if err != nil {
-				http.Error(w, fmt.Sprintf("读取上传分卷 [%s] 失败: %v", fh.Filename, err), http.StatusInternalServerError)
+				writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("读取上传分卷 [%s] 失败: %v", fh.Filename, err))
 				return
 			}
 			dstF, err := os.Create(partPath)
 			if err != nil {
 				_ = srcF.Close()
-				http.Error(w, fmt.Sprintf("写入临时分卷失败: %v", err), http.StatusInternalServerError)
+				writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("写入临时分卷失败: %v", err))
 				return
 			}
 			_, copyErr := io.Copy(dstF, srcF)
 			_ = srcF.Close()
 			_ = dstF.Close()
 			if copyErr != nil {
-				http.Error(w, fmt.Sprintf("保存临时分卷失败: %v", copyErr), http.StatusInternalServerError)
+				writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("保存临时分卷失败: %v", copyErr))
 				return
 			}
 			partPaths = append(partPaths, partPath)
@@ -550,20 +565,20 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 
 		mergedPath := filepath.Join(mergeDir, firstFilename)
 		if err := worker.MergeArchives(partPaths, mergedPath); err != nil {
-			http.Error(w, fmt.Sprintf("多压缩包解压合并打包失败: %v", err), http.StatusInternalServerError)
+			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("多压缩包解压合并打包失败: %v", err))
 			return
 		}
 
 		mergedFile, err := os.Open(mergedPath)
 		if err != nil {
-			http.Error(w, fmt.Sprintf("读取合并后归档包失败: %v", err), http.StatusInternalServerError)
+			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("读取合并后归档包失败: %v", err))
 			return
 		}
 		defer mergedFile.Close()
 
 		fi, err := mergedFile.Stat()
 		if err != nil {
-			http.Error(w, fmt.Sprintf("获取合并后归档包信息失败: %v", err), http.StatusInternalServerError)
+			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("获取合并后归档包信息失败: %v", err))
 			return
 		}
 
@@ -585,15 +600,19 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 		customPrefixes = retCfg.DefaultMergePrefixes
 	}
 
-	// 1. 标签必填且不可为空 (标签为唯一标识)
+	// 1. 标签必填且不可为空 (标签为唯一标识)；外部 Agent/Chat 上传允许自动生成唯一标签
 	if len(tags) == 0 {
-		http.Error(w, "必须输入日志归档标签，标签为归档唯一标识", http.StatusBadRequest)
-		return
+		if autoGenerateTag {
+			tags = []string{fmt.Sprintf("chat-%d", time.Now().UnixNano()%100000000)}
+		} else {
+			writeErr(http.StatusBadRequest, "missing_tag", "必须输入日志归档标签，标签为归档唯一标识")
+			return
+		}
 	}
 
 	// 2. 标签唯一性检查：不可与系统中任何已有归档标签重复
 	if dupTag, matchedArc := s.findDuplicateTag(tags, ""); dupTag != "" {
-		http.Error(w, fmt.Sprintf("标签 “%s” 已被归档包 [%s] 占用，归档标签必须保持全系统唯一", dupTag, matchedArc.Filename), http.StatusBadRequest)
+		writeErr(http.StatusBadRequest, "duplicate_tag", fmt.Sprintf("标签 “%s” 已被归档包 [%s] 占用，归档标签必须保持全系统唯一", dupTag, matchedArc.Filename))
 		return
 	}
 
@@ -601,7 +620,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 
 	// 检查目标存储节点：日志只能保存在业务存储上，严禁写入管理节点系统盘
 	if targetNodeID == "manager_primary" || targetNodeID == "local" {
-		http.Error(w, "禁止选择管理节点存储日志！日志包只能保存在业务存储节点上，避免管理节点系统盘被占满。", http.StatusBadRequest)
+		writeErr(http.StatusBadRequest, "invalid_target_node", "禁止选择管理节点存储日志！日志包只能保存在业务存储节点上，避免管理节点系统盘被占满。")
 		return
 	}
 
@@ -624,7 +643,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 
 	// 若无可用的在线业务节点，直接拒绝并报错，避免占用管理节点系统盘
 	if targetWorker == nil || targetWorker.Role != "worker" || targetWorker.Status != "online" {
-		http.Error(w, "当前无可用业务存储节点（无在线业务节点或业务节点剩余磁盘容量不足），日志只能保存在业务存储节点上，禁止存入管理节点系统盘以防占满系统盘。请先接入或启动业务存储节点。", http.StatusBadRequest)
+		writeErr(http.StatusBadRequest, "no_worker_available", "当前无可用业务存储节点（无在线业务节点或业务节点剩余磁盘容量不足），日志只能保存在业务存储节点上，禁止存入管理节点系统盘以防占满系统盘。请先接入或启动业务存储节点。")
 		return
 	}
 
@@ -637,7 +656,7 @@ func (s *Server) handleUploadArchive(w http.ResponseWriter, r *http.Request) {
 	skipVersionDetect := softwareVersion != ""
 	wRes, err := s.forwardUploadToWorker(targetWorker, uploadStream, uploadFilename, archiveID, currentUser.Username, currentUser.ID, ruleList, noiseRules, customPrefixes, skipVersionDetect)
 	if err != nil {
-		http.Error(w, fmt.Sprintf("上传至目标业务节点存储失败: %v", err), http.StatusInternalServerError)
+		writeErr(http.StatusInternalServerError, "worker_upload_failed", fmt.Sprintf("上传至目标业务节点存储失败: %v", err))
 		return
 	}
 

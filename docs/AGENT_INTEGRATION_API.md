@@ -30,6 +30,7 @@
   - `GET /api/agent/v1/health`：版本、HA 角色、在线节点、诊断运行时与活跃任务数
 - **日志原子工具（直接调用，无需创建异步任务）**
   - `GET /api/agent/v1/archives?tag=&keyword=&status=&limit=&offset=`
+  - `POST /api/agent/v1/archives/upload`（`multipart/form-data`，字段 `file`/`files`；未传 `tags` 时自动生成唯一标签）
   - `GET /api/agent/v1/archives/{id}`
   - `GET /api/agent/v1/archives/{id}/files?pattern=&limit=`
   - `GET /api/agent/v1/archives/{id}/report?severity=&limit=`
@@ -45,9 +46,13 @@
   - `GET /api/agent/v1/tasks/{id}/result?max_report_chars=16000`（面向 LLM 上下文窗口裁剪的结构化交付物）
   - `POST /api/agent/v1/tasks/{id}/wait`（服务端长轮询 `1..55s`，任务进入 `done`/`failed`/`cancelled`/`blocked` 立即返回）
   - `POST /api/agent/v1/tasks/{id}/turns`（`solo` 追加对话轮次；`squad` 发送评论或携带 `resume: true` / `answers` 回答阻塞问题恢复任务）
+  - `POST /api/agent/v1/tasks/{id}/answer`（提交结构化 `answers` 或 `guidance` 恢复 `blocked` 任务）
+  - `POST /api/agent/v1/tasks/{id}/comments`（向任务发表评论或人工指导）
   - `POST /api/agent/v1/tasks/{id}/cancel`
   - `POST /api/agent/v1/tasks/{id}/rerun`
   - `GET /api/agent/v1/tasks/{id}/events`（SSE 实时事件流）
+
+> 内部聊天软件群聊桥接（`/api/chat/v1/*` 与 `agent-cli chat-bridge` 可插拔适配层）请参见 [CHAT_BRIDGE_GUIDE.md](./CHAT_BRIDGE_GUIDE.md)。
 
 ## 4. MCP 工具与资源（`/api/mcp`）
 
