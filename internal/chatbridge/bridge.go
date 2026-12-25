@@ -32,8 +32,9 @@ type Bridge struct {
 	StateFile     string
 	Adapter       Adapter
 
-	httpClient *http.Client
-	sseClient  *http.Client
+	httpClient     *http.Client
+	sseClient      *http.Client
+	reconnectDelay time.Duration
 
 	stateMu sync.Mutex
 	lastSeq uint64
@@ -56,13 +57,14 @@ func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Ada
 		return nil, errors.New("adapter is required")
 	}
 	b := &Bridge{
-		ManagerURL:    base,
-		GatewaySecret: secret,
-		Channel:       strings.TrimSpace(channel),
-		StateFile:     strings.TrimSpace(stateFile),
-		Adapter:       adapter,
-		httpClient:    &http.Client{Timeout: 60 * time.Second},
-		sseClient:     &http.Client{Timeout: 0},
+		ManagerURL:     base,
+		GatewaySecret:  secret,
+		Channel:        strings.TrimSpace(channel),
+		StateFile:      strings.TrimSpace(stateFile),
+		Adapter:        adapter,
+		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		sseClient:      &http.Client{Timeout: 0},
+		reconnectDelay: 3 * time.Second,
 	}
 	b.loadState()
 	return b, nil
@@ -297,6 +299,10 @@ func (b *Bridge) sendAck(ctx context.Context, channel, groupID, threadID, botMsg
 }
 
 func (b *Bridge) consumeOutboundLoop(ctx context.Context) {
+	delay := b.reconnectDelay
+	if delay <= 0 {
+		delay = 3 * time.Second
+	}
 	for {
 		if ctx.Err() != nil {
 			return
@@ -306,12 +312,12 @@ func (b *Bridge) consumeOutboundLoop(ctx context.Context) {
 			return
 		}
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "[chat-bridge] outbound stream error: %v; reconnecting in 3s\n", err)
+			fmt.Fprintf(os.Stderr, "[chat-bridge] outbound stream error: %v; reconnecting in %s\n", err, delay)
 		}
 		select {
 		case <-ctx.Done():
 			return
-		case <-time.After(3 * time.Second):
+		case <-time.After(delay):
 		}
 	}
 }
@@ -345,13 +351,13 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 	scanner.Buffer(make([]byte, 32*1024), 4<<20)
 	var curID string
 	var curData strings.Builder
-	flushEvent := func() {
+	flushEvent := func() error {
 		raw := strings.TrimSpace(curData.String())
 		curData.Reset()
 		idStr := strings.TrimSpace(curID)
 		curID = ""
 		if raw == "" {
-			return
+			return nil
 		}
 		var ev struct {
 			Seq              uint64   `json:"seq"`
@@ -368,13 +374,13 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			WebURL           string   `json:"web_url"`
 		}
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
-			return
+			return nil
 		}
 		seq := ev.Seq
 		if seq == 0 && idStr != "" {
 			seq, _ = strconv.ParseUint(idStr, 10, 64)
 		}
-		botMsgID, sendErr := b.Adapter.Send(ctx, OutboundMessage{
+		outMsg := OutboundMessage{
 			DeliveryID:       fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1)),
 			Channel:          ev.Channel,
 			GroupID:          ev.GroupID,
@@ -387,10 +393,29 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			Title:            ev.Title,
 			Text:             ev.Text,
 			WebURL:           ev.WebURL,
-		})
+		}
+		var botMsgID string
+		var sendErr error
+		backoffs := []time.Duration{0, 150 * time.Millisecond, 300 * time.Millisecond}
+		for attempt, wait := range backoffs {
+			if wait > 0 {
+				select {
+				case <-ctx.Done():
+					return ctx.Err()
+				case <-time.After(wait):
+				}
+			}
+			botMsgID, sendErr = b.Adapter.Send(ctx, outMsg)
+			if sendErr == nil || errors.Is(sendErr, errAdapterClosed) {
+				break
+			}
+			if attempt < len(backoffs)-1 {
+				outMsg.DeliveryID = fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1))
+			}
+		}
 		if sendErr != nil {
 			fmt.Fprintf(os.Stderr, "[chat-bridge] outbound send seq=%d failed: %v\n", seq, sendErr)
-			return
+			return sendErr
 		}
 		if botMsgID != "" && (ev.BindingID != "" || ev.JobID != "") {
 			b.sendAck(ctx, ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.BindingID, ev.JobID, "", "")
@@ -398,12 +423,15 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 		if seq > 0 {
 			b.saveLastSeq(seq)
 		}
+		return nil
 	}
 
 	for scanner.Scan() {
 		line := scanner.Text()
 		if line == "" {
-			flushEvent()
+			if err := flushEvent(); err != nil {
+				return err
+			}
 			continue
 		}
 		if strings.HasPrefix(line, ":") {
@@ -418,6 +446,8 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			curData.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
 		}
 	}
-	flushEvent()
+	if err := flushEvent(); err != nil {
+		return err
+	}
 	return scanner.Err()
 }

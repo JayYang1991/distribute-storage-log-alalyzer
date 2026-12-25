@@ -19,15 +19,17 @@ type WSJSONAdapter struct {
 	cfg        WSJSONConfig
 	httpClient *http.Client
 
-	mu     sync.Mutex
-	conn   *WSConn
-	closed bool
+	mu      sync.Mutex
+	conn    *WSConn
+	closed  bool
+	readyCh chan struct{}
 }
 
 func NewWSJSONAdapter(cfg WSJSONConfig) *WSJSONAdapter {
 	return &WSJSONAdapter{
 		cfg:        cfg,
 		httpClient: &http.Client{Timeout: 30 * time.Second},
+		readyCh:    make(chan struct{}),
 	}
 }
 
@@ -65,11 +67,18 @@ func (a *WSJSONAdapter) runOnce(ctx context.Context, onInbound func(InboundMessa
 	}
 	a.mu.Lock()
 	a.conn = conn
+	if a.readyCh != nil {
+		close(a.readyCh)
+		a.readyCh = nil
+	}
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
 		if a.conn == conn {
 			a.conn = nil
+			if !a.closed && a.readyCh == nil {
+				a.readyCh = make(chan struct{})
+			}
 		}
 		a.mu.Unlock()
 		_ = conn.Close()
@@ -184,12 +193,6 @@ func (a *WSJSONAdapter) Send(ctx context.Context, msg OutboundMessage) (string, 
 		return "", nil
 	}
 
-	a.mu.Lock()
-	conn := a.conn
-	a.mu.Unlock()
-	if conn == nil {
-		return "", errors.New("ws-json adapter is not connected")
-	}
 	var out string
 	if strings.TrimSpace(a.cfg.OutboundWSTemplate) != "" {
 		out = renderJSONTemplate(a.cfg.OutboundWSTemplate, msg)
@@ -197,7 +200,34 @@ func (a *WSJSONAdapter) Send(ctx context.Context, msg OutboundMessage) (string, 
 		raw, _ := json.Marshal(msg)
 		out = string(raw)
 	}
-	return "", conn.WriteText(out)
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return "", errAdapterClosed
+		}
+		conn := a.conn
+		if conn != nil {
+			a.mu.Unlock()
+			return "", conn.WriteText(out)
+		}
+		if a.readyCh == nil {
+			a.readyCh = make(chan struct{})
+		}
+		waitCh := a.readyCh
+		a.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "", errors.New("ws-json adapter is not connected")
+		}
+	}
 }
 
 func (a *WSJSONAdapter) isClosed() bool {
@@ -211,6 +241,10 @@ func (a *WSJSONAdapter) Close() error {
 	a.closed = true
 	conn := a.conn
 	a.conn = nil
+	if a.readyCh != nil {
+		close(a.readyCh)
+		a.readyCh = nil
+	}
 	a.mu.Unlock()
 	if conn != nil {
 		return conn.Close()

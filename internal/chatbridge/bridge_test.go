@@ -373,3 +373,146 @@ func TestBridgeEndToEndStdioUploadAckAndCursor(t *testing.T) {
 		t.Fatalf("expected state file with last_seq=7, got %q err=%v", string(rawState), err)
 	}
 }
+
+func TestStdioAdapterSendWaitsForStartupReadiness(t *testing.T) {
+	tmp := t.TempDir()
+	attPath := filepath.Join(tmp, "dummy.tar.gz")
+	_ = os.WriteFile(attPath, []byte("x"), 0644)
+	t.Setenv("GO_CHATBRIDGE_STDIO_HELPER", "1")
+	t.Setenv("GO_CHATBRIDGE_HELPER_ATT", attPath)
+
+	adapter := NewStdioAdapter(os.Args[0], []string{"-test.run=^TestStdioAdapterHelperProcess$"})
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	type sendResult struct {
+		botID string
+		err   error
+	}
+	resCh := make(chan sendResult, 1)
+	go func() {
+		id, err := adapter.Send(ctx, OutboundMessage{
+			DeliveryID: "del-early-1",
+			GroupID:    "g-stdio",
+			Text:       "sent before Start spawned child",
+		})
+		resCh <- sendResult{botID: id, err: err}
+	}()
+
+	// Delay Start so Send definitely executes before stdin pipe exists.
+	time.Sleep(80 * time.Millisecond)
+	go func() { _ = adapter.Start(ctx, nil) }()
+	defer adapter.Close()
+
+	select {
+	case res := <-resCh:
+		if res.err != nil {
+			t.Fatalf("expected Send to wait for startup readiness and succeed, got error: %v", res.err)
+		}
+		if res.botID == "" {
+			t.Fatalf("expected non-empty bot_message_id ack, got empty string")
+		}
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for early Send to complete")
+	}
+}
+
+type flakyReplayAdapter struct {
+	mu       sync.Mutex
+	attempts int
+	failUpTo int
+	lastText string
+}
+
+func (a *flakyReplayAdapter) Start(ctx context.Context, _ func(InboundMessage)) error {
+	<-ctx.Done()
+	return nil
+}
+
+func (a *flakyReplayAdapter) Send(_ context.Context, msg OutboundMessage) (string, error) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.attempts++
+	if a.attempts <= a.failUpTo {
+		return "", fmt.Errorf("transient failure #%d", a.attempts)
+	}
+	a.lastText = msg.Text
+	return "bot-ok-1", nil
+}
+
+func (a *flakyReplayAdapter) Close() error { return nil }
+
+func TestBridgeOutboundSendFailureTriggersReconnectReplay(t *testing.T) {
+	tmp := t.TempDir()
+	stateFile := filepath.Join(tmp, "state.json")
+
+	var mu sync.Mutex
+	var afterSeqs []string
+	sseHits := 0
+
+	mgr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/v1/outbound/stream":
+			mu.Lock()
+			sseHits++
+			afterSeqs = append(afterSeqs, r.URL.Query().Get("after_seq"))
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = fmt.Fprintf(w, "id: 42\nevent: outbound\ndata: {\"seq\":42,\"channel\":\"im\",\"group_id\":\"g1\",\"job_id\":\"job-42\",\"status\":\"done\",\"text\":\"replay ok\"}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/chat/v1/ack":
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer mgr.Close()
+
+	// Fail all 3 attempts on the first SSE connection, then succeed on the reconnected replay.
+	adapter := &flakyReplayAdapter{failUpTo: 3}
+	br, err := NewBridge(mgr.URL, "gw-sec", "im", stateFile, adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.reconnectDelay = 30 * time.Millisecond
+
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	go func() { _ = br.Run(ctx) }()
+
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		if br.getLastSeq() == 42 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+
+	adapter.mu.Lock()
+	attempts, lastText := adapter.attempts, adapter.lastText
+	adapter.mu.Unlock()
+	mu.Lock()
+	hits, seqs := sseHits, append([]string(nil), afterSeqs...)
+	mu.Unlock()
+
+	if hits < 2 {
+		t.Fatalf("expected SSE reconnect after Send failures, got %d connections (after_seqs=%v)", hits, seqs)
+	}
+	if len(seqs) < 2 || seqs[0] != "0" || seqs[1] != "0" {
+		t.Fatalf("expected replay from after_seq=0 on reconnect, got %v", seqs)
+	}
+	if attempts != 4 || lastText != "replay ok" {
+		t.Fatalf("expected 4 attempts with final text 'replay ok', got attempts=%d text=%q", attempts, lastText)
+	}
+	if br.getLastSeq() != 42 {
+		t.Fatalf("expected persisted last_seq=42 after replay success, got %d", br.getLastSeq())
+	}
+	rawState, err := os.ReadFile(stateFile)
+	if err != nil || !strings.Contains(string(rawState), `"last_seq":42`) {
+		t.Fatalf("expected state file with last_seq=42, got %q err=%v", string(rawState), err)
+	}
+}

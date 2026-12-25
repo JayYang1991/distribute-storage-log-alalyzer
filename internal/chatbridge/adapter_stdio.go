@@ -28,6 +28,7 @@ type StdioAdapter struct {
 	stdin     io.WriteCloser
 	cmd       *exec.Cmd
 	closed    bool
+	readyCh   chan struct{}
 	pendingMu sync.Mutex
 	pending   map[string]chan stdioAckResult
 }
@@ -36,6 +37,7 @@ func NewStdioAdapter(command string, args []string) *StdioAdapter {
 	return &StdioAdapter{
 		Command: command,
 		Args:    append([]string(nil), args...),
+		readyCh: make(chan struct{}),
 		pending: make(map[string]chan stdioAckResult),
 	}
 }
@@ -85,12 +87,19 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 	a.mu.Lock()
 	a.cmd = cmd
 	a.stdin = stdin
+	if a.readyCh != nil {
+		close(a.readyCh)
+		a.readyCh = nil
+	}
 	a.mu.Unlock()
 
 	defer func() {
 		a.mu.Lock()
 		if a.stdin == stdin {
 			a.stdin = nil
+			if !a.closed && a.readyCh == nil {
+				a.readyCh = make(chan struct{})
+			}
 		}
 		if a.cmd == cmd {
 			a.cmd = nil
@@ -190,16 +199,35 @@ func (a *StdioAdapter) Send(ctx context.Context, msg OutboundMessage) (string, e
 	}
 	raw = append(raw, '\n')
 
-	a.mu.Lock()
-	w := a.stdin
-	if w == nil {
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return "", errAdapterClosed
+		}
+		if a.stdin != nil {
+			_, err = a.stdin.Write(raw)
+			a.mu.Unlock()
+			if err != nil {
+				return "", err
+			}
+			break
+		}
+		if a.readyCh == nil {
+			a.readyCh = make(chan struct{})
+		}
+		waitCh := a.readyCh
 		a.mu.Unlock()
-		return "", errors.New("stdio adapter not running")
-	}
-	_, err = w.Write(raw)
-	a.mu.Unlock()
-	if err != nil {
-		return "", err
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "", errors.New("stdio adapter not running")
+		}
 	}
 
 	timeout := 15 * time.Second
@@ -238,6 +266,10 @@ func (a *StdioAdapter) Close() error {
 	cmd := a.cmd
 	stdin := a.stdin
 	a.stdin = nil
+	if a.readyCh != nil {
+		close(a.readyCh)
+		a.readyCh = nil
+	}
 	a.mu.Unlock()
 	if stdin != nil {
 		_ = stdin.Close()
