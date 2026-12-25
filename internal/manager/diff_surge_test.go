@@ -194,16 +194,6 @@ func TestDiff_InFlightCancellation(t *testing.T) {
 		t.Errorf("期望错误包含 context.Canceled，实际得到: %v", err)
 	}
 	t.Logf("✔ 差分中途取消校验成功，及时拦截并返回: %v", err)
-
-	// 2. 验证 adapter 经由信号量限流在 ctx 取消时同样能快速退出
-	canceledCtx, immediateCancel := context.WithCancel(context.Background())
-	immediateCancel()
-	adapter := &serverDiffAdapter{srv: srv}
-	_, aErr := adapter.CompareArchiveScopes(canceledCtx, arcA.ID, arcB.ID)
-	if aErr == nil {
-		t.Fatalf("adapter 在已取消 context 下期望返回错误，实际为 nil")
-	}
-	t.Logf("✔ 差分适配器信号量在已取消 context 下成功拦截: %v", aErr)
 }
 
 func TestGetArchiveFilesContext_InFlightCancellation(t *testing.T) {

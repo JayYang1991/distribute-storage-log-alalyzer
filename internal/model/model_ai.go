@@ -16,22 +16,6 @@ type SuggestedAction struct {
 	DryRun      bool   `json:"dry_run"`     // 是否支持预检/无害化检测
 }
 
-// CausalAnchor 带物理证据锚点的因果断言
-type CausalAnchor struct {
-	Claim    string `json:"claim"`    // 结论/假设 (如 "网络连接中断")
-	Evidence string `json:"evidence"` // 物理锚点 (如 "osd.0#L120", "/dev/sdb#L45")
-}
-
-// TroubleshootingStateMachine 故障排查因果状态机 (严格控制在 100~150 Tokens 预算内)
-type TroubleshootingStateMachine struct {
-	ConfirmedFacts   []CausalAnchor `json:"confirmed_facts"`   // 已确认事实（硬上限: 3 条）
-	RuledOutCauses   []CausalAnchor `json:"ruled_out_causes"`  // 已排除项（硬上限: 3 条）
-	ActiveHypotheses []CausalAnchor `json:"active_hypotheses"` // 存疑/待证假设（硬上限: 3 条）
-	PendingActions   []string       `json:"pending_actions"`   // 建议下一步行动（硬上限: 2 条）
-	Version          int64          `json:"version"`           // 状态自增版本
-	UpdatedAt        time.Time      `json:"updated_at"`
-}
-
 // MetricAnomaly 描述特定时段内的底层硬件/系统指标突变区段 (用于多模态时空对齐)
 type MetricAnomaly struct {
 	SourceFile string  `json:"source_file,omitempty"` // Archive-relative source; same disk name on different nodes is not the same device.

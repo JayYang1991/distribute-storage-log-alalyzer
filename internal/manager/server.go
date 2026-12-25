@@ -622,28 +622,3 @@ func (s *Server) haStateGuardMiddleware(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
-
-// startSessionCleanup 定时清理过期的登录 Session Token (默认 24h 有效期)
-
-type serverDiffAdapter struct {
-	srv *Server
-}
-
-func (a *serverDiffAdapter) CompareArchiveScopes(ctx context.Context, archiveIDA, archiveIDB string) (*model.DiffReport, error) {
-	if a.srv == nil {
-		return nil, fmt.Errorf("差分服务未初始化")
-	}
-
-	// 1. 获取并发执行令牌，受 ctx 取消与最大并发 3 严格管控
-	if a.srv.diffSem != nil {
-		select {
-		case a.srv.diffSem <- struct{}{}:
-			defer func() { <-a.srv.diffSem }()
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		}
-	}
-
-	// 2. 将 context 贯通传递至底层差分比对引擎，支持计算实时中止
-	return a.srv.CompareArchiveScopesWithOptionsContext(ctx, archiveIDA, "", archiveIDB, "", nil)
-}

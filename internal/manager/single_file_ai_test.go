@@ -422,7 +422,7 @@ func TestAISingleFileStream_ExternalLLMInteraction(t *testing.T) {
 	}
 }
 
-// TestAISingleFileStream_OptionsAndChat 验证选项过滤与 Copilot 对话追问接口
+// TestAISingleFileStream_OptionsAndChat 验证单文件 AI 流式选项过滤
 func TestAISingleFileStream_OptionsAndChat(t *testing.T) {
 	tmpDir, err := os.MkdirTemp("", "single_file_ai_chat_test_*")
 	if err != nil {
