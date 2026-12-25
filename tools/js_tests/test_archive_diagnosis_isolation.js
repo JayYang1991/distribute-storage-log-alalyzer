@@ -274,12 +274,49 @@ async function testRenderTimeScopeGuard() {
   console.log('✔ 测试 4 通过: Layer 4 运行时守卫成功拦截非法跨归档任务渲染');
 }
 
+async function testStandaloneSquadWorkbenchNotBlockedByStaleArchiveId() {
+  const { app } = setupTestEnvironment();
+
+  // 模拟用户在日志查看器浏览过归档 arc-viewer-stale，且之前打开了“新建任务”表单
+  app.currentArchiveId = 'arc-viewer-stale';
+  app.currentDiagnosisArchiveID = null;
+  app.squadWorkbench = true;
+  app.newDiagnosisFormVisible = true;
+  app.renderMultiAgentJob = () => {};
+  app.updateMultiAgentJobControls = () => {};
+  app.updateMultiAgentLiveProgress = () => {};
+  app.isMultiAgentCenterVisible = () => false;
+
+  app.multiAgentRequest = async (path) => {
+    if (path.startsWith('jobs/squad-job-other')) {
+      return {
+        id: 'squad-job-other',
+        kind: 'squad',
+        archive_id: 'arc-other',
+        status: 'in_progress',
+        title: '来自 AI 任务中心的小队任务',
+        issues: [{ id: 'root-1', kind: 'root', status: 'in_progress' }],
+        runs: []
+      };
+    }
+    return null;
+  };
+
+  await app.selectMultiAgentJob('squad-job-other');
+
+  assert.ok(app.multiAgentJob, '独立小队工作台不得被浏览页残留的 currentArchiveId 误拦');
+  assert.equal(app.multiAgentJob.id, 'squad-job-other', '必须成功挂载目标小队任务');
+  assert.equal(app.newDiagnosisFormVisible, false, '进入独立小队工作台时必须收起新建任务卡片');
+  console.log('✔ 测试 5 通过: 独立小队工作台不受残留 currentArchiveId 误拦并自动收起新建任务表单');
+}
+
 async function main() {
   console.log('[TestArchiveDiagnosisIsolation] 启动 Agent 协同工作台日志包归档隔离自动化看护测试...');
   await testArchiveSwitchSanitization();
   await testEmptyArchiveNoCrossFallback();
   await testDropdownAndHistoryListScoping();
   await testRenderTimeScopeGuard();
+  await testStandaloneSquadWorkbenchNotBlockedByStaleArchiveId();
   console.log('🎉 [TestArchiveDiagnosisIsolation] 全部看护测试用例 100% 通过！');
 }
 

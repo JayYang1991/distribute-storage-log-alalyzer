@@ -378,14 +378,17 @@ async function run() {
   assert.equal(injectSubmitted, true, '人工插单应已通过 API 提交');
   assert.equal(cockpitBody.hidden, true, '人工插单派发成功后，指挥舱主体必须自动收起以释放垂直空间');
 
-  // 8.8 验证 openSquadWorkbench 重置 currentDiagnosisArchiveID
+  // 8.8 验证 openSquadWorkbench 重置 currentDiagnosisArchiveID 并收起新建任务卡片
   app.currentDiagnosisArchiveID = 'old-archive-123';
+  let newFormToggleArg = null;
+  app.toggleNewDiagnosisForm = (show) => { newFormToggleArg = show; };
   app.openModal = () => {};
   app.switchDiagnosisTab = () => {};
   app.multiAgentRequest = async () => genericJob;
   app.selectMultiAgentJob = async () => {};
   await app.openSquadWorkbench('generic-task-1');
   assert.equal(app.currentDiagnosisArchiveID, null, '打开通用小队任务时必须将 currentDiagnosisArchiveID 清空为 null');
+  assert.equal(newFormToggleArg, false, '打开小队工作台时必须显式收起新建任务表单');
 
   // 9. 专项回归：小队任务档案点击行其他区域 (无 issues 的精简 job) 绝不崩溃
   const summaryOnlyJob = {

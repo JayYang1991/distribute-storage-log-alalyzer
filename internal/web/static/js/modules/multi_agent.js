@@ -2962,12 +2962,18 @@
         if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
 
         // Layer 4 归档作用域守卫：若当前工作台绑定了特定归档，且目标任务显式属于其他归档，拦截挂载与渲染
-        const expectedArchiveID = this.currentDiagnosisArchiveID || this.currentArchiveId;
+        // 独立小队工作台（从 AI 任务中心直达具体任务，currentDiagnosisArchiveID 为空）不受浏览页残留 currentArchiveId 误拦
+        const isStandaloneSquad = Boolean(this.squadWorkbench && !this.currentDiagnosisArchiveID);
+        const expectedArchiveID = isStandaloneSquad ? "" : (this.currentDiagnosisArchiveID || this.currentArchiveId);
         if (expectedArchiveID && job.archive_id && job.archive_id !== expectedArchiveID) {
           console.warn(`[ScopeGuard] 拦截跨归档任务挂载: currentArchive=${expectedArchiveID}, targetJob=${job.id}, jobArchive=${job.archive_id}`);
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
           return;
+        }
+
+        if (isStandaloneSquad && !isPoll && typeof this.toggleNewDiagnosisForm === "function") {
+          this.toggleNewDiagnosisForm(false);
         }
 
         this.multiAgentJob = job;

@@ -627,6 +627,9 @@
       const select = el("ma-job-select"); const option = text("option", id); option.value = id; select.replaceChildren(option); select.value = id;
       if (el("ma-view")) el("ma-view").value = "tree";
       this.setMultiAgentWorkbenchMode(true);
+      if (typeof this.toggleNewDiagnosisForm === "function") {
+        this.toggleNewDiagnosisForm(false);
+      }
       this.openModal("modal-diagnosis");
       if (preferredMode === 'report') {
         const modal = el("modal-diagnosis");
