@@ -1470,6 +1470,9 @@
       if (endpointEl) endpointEl.textContent = endpoint;
       this.selectMCPClientTab(this.mcpSelectedClient || "claude");
       this.renderMCPConnectSnippets(endpoint);
+      if (typeof this.loadChatGatewayConfig === "function") {
+        this.loadChatGatewayConfig();
+      }
       try {
         const headers = authHeaders(true);
         const [listResp, resResp] = await Promise.all([
@@ -1547,6 +1550,267 @@
       if (resEl) {
         resEl.innerHTML = (this.mcpResources || []).map(r => `<span class="mc-var-chip" title="${esc(r.name)}">${esc(r.uri)}</span>`).join(" ");
       }
+    },
+
+    chatGatewayConfig: null,
+    _chatGatewaySnippets: null,
+
+    async loadChatGatewayConfig() {
+      const origin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "";
+      const endpointEl = el("mc-chat-gw-endpoint-url");
+      if (endpointEl) endpointEl.textContent = `${origin}/api/chat/v1/inbound`;
+
+      const statusBadge = el("mc-chat-gw-status-badge");
+      const sourceBadge = el("mc-chat-gw-source-badge");
+      const readonlyTip = el("mc-chat-gw-readonly-tip");
+      const formWrap = el("mc-chat-gw-form-wrap");
+      const msgEl = el("mc-chat-gw-save-msg");
+      if (msgEl) msgEl.style.display = "none";
+
+      if (this.currentUser && this.currentUser.role !== "admin") {
+        if (readonlyTip) readonlyTip.style.display = "block";
+        if (formWrap) formWrap.style.display = "none";
+        if (statusBadge) {
+          statusBadge.className = "badge badge-muted";
+          statusBadge.textContent = "仅管理员可管理";
+        }
+        if (sourceBadge) sourceBadge.style.display = "none";
+        return;
+      }
+
+      if (readonlyTip) readonlyTip.style.display = "none";
+      if (formWrap) formWrap.style.display = "flex";
+
+      try {
+        const res = await fetch("/api/chat/config", { method: "GET", headers: authHeaders(false) });
+        if (res.status === 403) {
+          if (readonlyTip) readonlyTip.style.display = "block";
+          if (formWrap) formWrap.style.display = "none";
+          if (statusBadge) {
+            statusBadge.className = "badge badge-muted";
+            statusBadge.textContent = "仅管理员可管理";
+          }
+          if (sourceBadge) sourceBadge.style.display = "none";
+          return;
+        }
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(txt || `HTTP ${res.status}`);
+        }
+        const cfg = await res.json();
+        this.chatGatewayConfig = cfg;
+        this.renderChatGatewayConfig(cfg);
+      } catch (err) {
+        if (statusBadge) {
+          statusBadge.className = "badge badge-danger";
+          statusBadge.textContent = "加载失败";
+        }
+        this.showChatGatewayMessage(`加载 IM 聊天网关配置失败：${err.message}`, true);
+      }
+    },
+
+    renderChatGatewayConfig(cfg) {
+      if (!cfg) return;
+      const statusBadge = el("mc-chat-gw-status-badge");
+      const sourceBadge = el("mc-chat-gw-source-badge");
+      const envBanner = el("mc-chat-gw-env-banner");
+      const secretMasked = el("mc-chat-gw-secret-masked");
+      const secretInput = el("mc-chat-gw-secret");
+      const enabledCb = el("mc-chat-gw-enabled");
+      const pubUrlInput = el("mc-chat-gw-public-url");
+      const effUrlTip = el("mc-chat-gw-effective-url-tip");
+      const maxActiveInput = el("mc-chat-gw-max-active");
+      const draftTTLInput = el("mc-chat-gw-draft-ttl");
+      const confirmCb = el("mc-chat-gw-confirm-squad");
+
+      if (statusBadge) {
+        if (cfg.active) {
+          statusBadge.className = "badge badge-success";
+          statusBadge.textContent = "已启用并生效";
+        } else if (cfg.enabled && !cfg.secret_configured) {
+          statusBadge.className = "badge badge-warning";
+          statusBadge.textContent = "缺少密钥";
+        } else if (!cfg.secret_configured) {
+          statusBadge.className = "badge badge-muted";
+          statusBadge.textContent = "未配置";
+        } else {
+          statusBadge.className = "badge badge-muted";
+          statusBadge.textContent = "已禁用";
+        }
+      }
+
+      const sourceLabels = {
+        env: "来源：环境变量",
+        database: "来源：界面配置（已持久化）",
+        config: "来源：config.json",
+        none: ""
+      };
+      if (sourceBadge) {
+        const label = sourceLabels[cfg.secret_source] || "";
+        if (label) {
+          sourceBadge.textContent = label;
+          sourceBadge.style.display = "inline-block";
+          sourceBadge.className = cfg.secret_source === "env" ? "badge badge-warning" : "badge badge-info";
+        } else {
+          sourceBadge.style.display = "none";
+        }
+      }
+
+      if (envBanner) {
+        const overrides = [];
+        if (cfg.env_secret_override) overrides.push("CHAT_GATEWAY_SECRET");
+        if (cfg.env_public_web_url_override) overrides.push("CHAT_GATEWAY_PUBLIC_WEB_URL");
+        if (overrides.length > 0) {
+          envBanner.style.display = "block";
+          envBanner.textContent = `⚠️ 检测到服务端环境变量 ${overrides.join("、")}，环境变量优先级高于界面配置。若需由界面接管，请移除对应环境变量并重启 Manager。`;
+        } else {
+          envBanner.style.display = "none";
+        }
+      }
+
+      if (secretMasked) {
+        secretMasked.textContent = cfg.secret_configured ? `已配置：${cfg.secret_masked || "••••"}` : "未设置";
+      }
+      if (secretInput && !secretInput.dataset?.preserveFresh) {
+        secretInput.value = "";
+      }
+      if (enabledCb) enabledCb.checked = Boolean(cfg.enabled);
+      if (pubUrlInput) pubUrlInput.value = cfg.public_web_url || "";
+      if (effUrlTip) {
+        effUrlTip.textContent = cfg.effective_public_web_url
+          ? `当前实际生效跳转地址：${cfg.effective_public_web_url}`
+          : "留空时将自动使用 Manager 节点地址作为群消息跳转链接。";
+      }
+      if (maxActiveInput) maxActiveInput.value = String(cfg.max_active_tasks_per_user || 2);
+      if (draftTTLInput) draftTTLInput.value = String(cfg.draft_ttl_minutes || 15);
+      if (confirmCb) confirmCb.checked = Boolean(cfg.require_confirm_for_squad);
+
+      this.renderChatGatewaySnippets();
+    },
+
+    showChatGatewayMessage(textMsg, isError = false) {
+      const msgEl = el("mc-chat-gw-save-msg");
+      if (!msgEl) return;
+      msgEl.textContent = textMsg;
+      msgEl.style.display = "block";
+      msgEl.style.color = isError ? "var(--danger)" : "var(--success)";
+      msgEl.style.background = isError ? "rgba(239, 68, 68, 0.08)" : "rgba(16, 185, 129, 0.08)";
+      msgEl.style.border = isError ? "1px solid rgba(239, 68, 68, 0.25)" : "1px solid rgba(16, 185, 129, 0.25)";
+    },
+
+    toggleChatGatewaySecretVisibility() {
+      const input = el("mc-chat-gw-secret");
+      const btn = el("btn-chat-gw-toggle-secret");
+      if (!input) return;
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      if (btn) btn.textContent = show ? "🙈" : "👁";
+    },
+
+    generateChatGatewaySecret() {
+      let secret = "";
+      if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+        const bytes = new Uint8Array(24);
+        crypto.getRandomValues(bytes);
+        secret = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+      } else {
+        secret = `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}${Math.random().toString(16).slice(2)}`;
+      }
+      const input = el("mc-chat-gw-secret");
+      if (input) {
+        input.value = secret;
+        input.type = "text";
+        if (input.dataset) input.dataset.preserveFresh = "1";
+      }
+      const btn = el("btn-chat-gw-toggle-secret");
+      if (btn) btn.textContent = "🙈";
+      const enabledCb = el("mc-chat-gw-enabled");
+      if (enabledCb) enabledCb.checked = true;
+      this.renderChatGatewaySnippets();
+      this.showChatGatewayMessage("已生成新密钥并自动勾选启用，请点击「保存并立即生效」，并将该密钥配置到桥接端。", false);
+      return secret;
+    },
+
+    copyChatGatewaySecret() {
+      const val = (el("mc-chat-gw-secret")?.value || "").trim();
+      if (!val) {
+        if (typeof this.showNotification === "function") {
+          this.showNotification("输入框为空（已保存的密钥不会明文回显），请先输入或点击生成新密钥", "warning");
+        }
+        return;
+      }
+      return copyTextSafe(val, "已复制 IM 聊天网关密钥");
+    },
+
+    async saveChatGatewayConfig() {
+      const btn = el("btn-chat-gw-save");
+      const enabled = Boolean(el("mc-chat-gw-enabled")?.checked);
+      const secretInput = el("mc-chat-gw-secret");
+      const secret = (secretInput?.value || "").trim();
+      const publicWebURL = (el("mc-chat-gw-public-url")?.value || "").trim();
+      const maxActive = Number(el("mc-chat-gw-max-active")?.value || 2);
+      const draftTTL = Number(el("mc-chat-gw-draft-ttl")?.value || 15);
+      const requireConfirm = Boolean(el("mc-chat-gw-confirm-squad")?.checked);
+
+      if (enabled && !secret && !this.chatGatewayConfig?.secret_configured) {
+        this.showChatGatewayMessage("请先输入或点击「🎲 生成」设置共享密钥后再启用。", true);
+        return;
+      }
+
+      const payload = {
+        enabled,
+        public_web_url: publicWebURL,
+        max_active_tasks_per_user: Number.isFinite(maxActive) && maxActive > 0 ? Math.floor(maxActive) : 2,
+        draft_ttl_minutes: Number.isFinite(draftTTL) && draftTTL > 0 ? Math.floor(draftTTL) : 15,
+        require_confirm_for_squad: requireConfirm
+      };
+      if (secret) payload.secret = secret;
+
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch("/api/chat/config", {
+          method: "PUT",
+          headers: authHeaders(true),
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(txt || `HTTP ${res.status}`);
+        }
+        const saved = await res.json();
+        this.chatGatewayConfig = saved;
+        if (secretInput?.dataset) delete secretInput.dataset.preserveFresh;
+        this.renderChatGatewayConfig(saved);
+        if (secret && secretInput) {
+          secretInput.value = "";
+          secretInput.type = "password";
+          const toggleBtn = el("btn-chat-gw-toggle-secret");
+          if (toggleBtn) toggleBtn.textContent = "👁";
+        }
+        this.showChatGatewayMessage(saved.active ? "✅ 配置已保存并立即生效，/api/chat/v1/* 已就绪。" : "✅ 配置已保存（当前网关未处于启用状态）。", false);
+        if (typeof this.showNotification === "function") {
+          this.showNotification("IM 聊天网关配置已保存", "success");
+        }
+      } catch (err) {
+        this.showChatGatewayMessage(`保存失败：${err.message}`, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
+
+    renderChatGatewaySnippets() {
+      const origin = (typeof window !== "undefined" && window.location && window.location.origin) ? window.location.origin : "http://127.0.0.1:8080";
+      const secretVal = (el("mc-chat-gw-secret")?.value || "").trim() || "<YOUR_CHAT_GATEWAY_SECRET>";
+      const bridgeCmd = `export CHAT_GATEWAY_SECRET="${secretVal}"\nagent-cli chat-bridge \\\n  --manager-url ${origin} \\\n  --adapter-mode stdio \\\n  --adapter-cmd python3 \\\n  --adapter-arg /path/to/your_im_adapter.py \\\n  --channel internal-im`;
+      const curlCmd = `curl -i -X POST ${origin}/api/chat/v1/inbound \\\n  -H "Content-Type: application/json" \\\n  -H "X-Chat-Gateway-Secret: ${secretVal}" \\\n  -d '{"group_id":"test","message_id":"m1","sender_id":"admin","text":"ping","mentioned":false}'`;
+      if (el("mc-chat-gw-snippet-bridge")) el("mc-chat-gw-snippet-bridge").textContent = bridgeCmd;
+      if (el("mc-chat-gw-snippet-curl")) el("mc-chat-gw-snippet-curl").textContent = curlCmd;
+      this._chatGatewaySnippets = { bridge: bridgeCmd, curl: curlCmd };
+    },
+
+    copyChatGatewaySnippet(kind) {
+      const val = this._chatGatewaySnippets?.[kind] || "";
+      return copyTextSafe(val, "已复制 Chat Gateway 命令片段");
     }
   });
 })();

@@ -198,6 +198,20 @@ func TestJavaScript_ReActPolicyUI(t *testing.T) {
 	t.Logf("✔ 前端 ReAct 策略与参数配置看护测试 100%% 通过:\n%s", string(output))
 }
 
+// TestJavaScript_ChatGatewayUI 看护 IM 聊天网关管理界面配置、脱敏回显、管理员权限与环境变量覆盖提示
+func TestJavaScript_ChatGatewayUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_chat_gateway_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Chat Gateway frontend test failed: %v\n%s", err, output)
+	}
+	t.Logf("✔ IM 聊天网关界面配置看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_ChartGroupAdjustGuards 看护前端 PUMP 分组微调保存 (undefined split 防御) 与 0ms 纯前端瞬切
 func TestJavaScript_ChartGroupAdjustGuards(t *testing.T) {
 	node, err := exec.LookPath("node")

@@ -2321,6 +2321,97 @@
                   </div>
                 </div>
               </div>
+
+              <!-- IM 聊天网关配置卡片（仅管理员可修改，持久化至 bbolt，环境变量优先级更高） -->
+              <div class="card" id="mc-chat-gateway-card" style="margin-top: 16px;">
+                <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <span class="card-title">💬 IM 聊天网关（Chat Gateway）</span>
+                    <span id="mc-chat-gw-status-badge" class="badge badge-muted" style="font-size: 11px;">加载中...</span>
+                    <span id="mc-chat-gw-source-badge" class="badge" style="font-size: 11px; display: none;"></span>
+                  </div>
+                  <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                    <code id="mc-chat-gw-endpoint-url" style="font-size: 12px; padding: 4px 8px; border-radius: 6px; background: var(--bg-subtle); border: 1px solid var(--border-color);">/api/chat/v1/inbound</code>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.loadChatGatewayConfig()">🔄 刷新状态</button>
+                  </div>
+                </div>
+                <div class="card-body" style="display: flex; flex-direction: column; gap: 14px;">
+                  <div id="mc-chat-gw-readonly-tip" style="display: none; font-size: 12.5px; color: var(--text-muted); padding: 10px 12px; background: var(--bg-subtle); border: 1px solid var(--border-color); border-radius: 6px;">
+                    🔒 IM 聊天网关涉及全局共享密钥与用户身份映射（<code>sender_id</code>），仅管理员可查看和修改配置。
+                  </div>
+
+                  <div id="mc-chat-gw-env-banner" style="display: none; font-size: 12px; color: var(--warning); padding: 8px 12px; background: rgba(245, 158, 11, 0.08); border: 1px solid rgba(245, 158, 11, 0.35); border-radius: 6px;"></div>
+
+                  <div id="mc-chat-gw-form-wrap" style="display: flex; flex-direction: column; gap: 14px;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                      <div>
+                        <label for="mc-chat-gw-enabled" style="display: inline-flex; align-items: center; gap: 8px; font-weight: 600; font-size: 13px; cursor: pointer; margin: 0;">
+                          <input type="checkbox" id="mc-chat-gw-enabled" style="width: 16px; height: 16px;">
+                          <span>启用 IM 聊天网关（<code>/api/chat/v1/*</code>）</span>
+                        </label>
+                        <div style="font-size: 11.5px; color: var(--text-muted); margin-top: 2px;">启用后，内部 IM 桥接端（<code>agent-cli chat-bridge</code>）可使用共享密钥转发群消息与接收任务结果推送。</div>
+                      </div>
+                      <button type="button" id="btn-chat-gw-save" class="btn btn-primary btn-sm" onclick="app.saveChatGatewayConfig()">💾 保存并立即生效</button>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px;">
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-secret" style="display: flex; justify-content: space-between; align-items: center; gap: 8px;">
+                          <span>共享密钥（<code>secret</code>）</span>
+                          <span id="mc-chat-gw-secret-masked" style="font-size: 11px; color: var(--text-muted); font-family: monospace;"></span>
+                        </label>
+                        <div style="display: flex; gap: 6px; align-items: center;">
+                          <input type="password" id="mc-chat-gw-secret" class="form-control form-control-sm" placeholder="留空则保留已保存的密钥" autocomplete="new-password" oninput="app.renderChatGatewaySnippets()">
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-chat-gw-toggle-secret" onclick="app.toggleChatGatewaySecretVisibility()" title="显示或隐藏密钥">👁</button>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.generateChatGatewaySecret()" title="随机生成 32 字节高强度密钥">🎲 生成</button>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySecret()" title="复制当前输入框中的密钥">复制</button>
+                        </div>
+                        <div style="font-size: 11px; color: var(--text-muted); margin-top: 4px;">已保存的密钥不会明文回显；点击「🎲 生成」后请及时复制给桥接端并点击保存。</div>
+                      </div>
+
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-public-url">Web 跳转根地址（<code>public_web_url</code>）</label>
+                        <input type="url" id="mc-chat-gw-public-url" class="form-control form-control-sm" placeholder="留空默认使用 ManagerURL" oninput="app.renderChatGatewaySnippets()">
+                        <div id="mc-chat-gw-effective-url-tip" style="font-size: 11px; color: var(--text-muted); margin-top: 4px;"></div>
+                      </div>
+                    </div>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end;">
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-max-active">每用户并发任务上限</label>
+                        <input type="number" id="mc-chat-gw-max-active" class="form-control form-control-sm" min="1" max="50" value="2">
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-draft-ttl">草稿过期时间（分钟）</label>
+                        <input type="number" id="mc-chat-gw-draft-ttl" class="form-control form-control-sm" min="1" max="1440" value="15">
+                      </div>
+                      <label for="mc-chat-gw-confirm-squad" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-subtle); margin: 0;">
+                        <input type="checkbox" id="mc-chat-gw-confirm-squad">
+                        <span>发起小队任务需群内二次确认</span>
+                      </label>
+                    </div>
+
+                    <div id="mc-chat-gw-save-msg" style="display: none; font-size: 12px; padding: 6px 10px; border-radius: 6px;"></div>
+
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px;">
+                      <div class="mc-mcp-card">
+                        <div class="mc-mcp-card-head">
+                          <strong>桥接端启动示例（agent-cli chat-bridge）</strong>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('bridge')">复制</button>
+                        </div>
+                        <pre class="mc-code-block" id="mc-chat-gw-snippet-bridge" style="font-size: 11.5px;"></pre>
+                      </div>
+                      <div class="mc-mcp-card">
+                        <div class="mc-mcp-card-head">
+                          <strong>连通性自检（curl /api/chat/v1/inbound）</strong>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('curl')">复制</button>
+                        </div>
+                        <pre class="mc-code-block" id="mc-chat-gw-snippet-curl" style="font-size: 11.5px;"></pre>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
             </div>
           </section>
         </section>

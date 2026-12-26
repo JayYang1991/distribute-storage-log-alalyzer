@@ -399,3 +399,117 @@ func TestAgentV1UploadAnswerAndComments(t *testing.T) {
 		t.Fatalf("expected JSON 400 no_worker_available after auto-tag, got %d: %s", uw3.Code, uw3.Body.String())
 	}
 }
+
+func TestChatGatewayConfigAPI(t *testing.T) {
+	srv, _, adminTok, userTok, _ := newAgentGatewayTestServer(t)
+	mux := srv.buildMux()
+
+	doCfgReq := func(method, tok string, body interface{}) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			b, _ := json.Marshal(body)
+			rdr = bytes.NewReader(b)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, "/api/chat/config", rdr)
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. Unauthenticated -> 401, non-admin -> 403.
+	if w := doCfgReq(http.MethodGet, "", nil); w.Code != http.StatusUnauthorized {
+		t.Fatalf("expected 401 unauthenticated GET, got %d", w.Code)
+	}
+	if w := doCfgReq(http.MethodGet, userTok, nil); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 non-admin GET, got %d", w.Code)
+	}
+	if w := doCfgReq(http.MethodPut, userTok, map[string]interface{}{"enabled": true, "secret": "x"}); w.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 non-admin PUT, got %d", w.Code)
+	}
+
+	// 2. Enabling without secret -> 400.
+	if w := doCfgReq(http.MethodPut, adminTok, map[string]interface{}{"enabled": true}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 when enabling without secret, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. Before configuring, inbound returns 503 chat_gateway_disabled.
+	wIn := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "ui-secret-1234", nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m0", SenderID: "admin", Text: "ping", Mentioned: false,
+	})
+	if wIn.Code != http.StatusServiceUnavailable || !strings.Contains(wIn.Body.String(), "chat_gateway_disabled") {
+		t.Fatalf("expected 503 chat_gateway_disabled before config, got %d %s", wIn.Code, wIn.Body.String())
+	}
+
+	// 4. Admin saves config -> immediately active, secret masked (never leaked in plaintext).
+	wPut := doCfgReq(http.MethodPut, adminTok, map[string]interface{}{
+		"enabled":                   true,
+		"secret":                    "ui-secret-1234",
+		"public_web_url":            "https://log.internal.example.com/",
+		"max_active_tasks_per_user": 4,
+		"require_confirm_for_squad": true,
+		"draft_ttl_minutes":         30,
+	})
+	if wPut.Code != http.StatusOK {
+		t.Fatalf("expected 200 on admin PUT, got %d %s", wPut.Code, wPut.Body.String())
+	}
+	if strings.Contains(wPut.Body.String(), "ui-secret-1234") {
+		t.Fatalf("response must never expose plaintext secret: %s", wPut.Body.String())
+	}
+	if !strings.Contains(wPut.Body.String(), `"active":true`) || !strings.Contains(wPut.Body.String(), `"secret_source":"database"`) {
+		t.Fatalf("unexpected PUT response: %s", wPut.Body.String())
+	}
+
+	// Inbound now accepts ui-secret-1234 immediately without restart!
+	wIn = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "ui-secret-1234", nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m1", SenderID: "admin", Text: "ping", Mentioned: false,
+	})
+	if wIn.Code != http.StatusOK {
+		t.Fatalf("expected 200 on inbound after UI config, got %d %s", wIn.Code, wIn.Body.String())
+	}
+
+	// 5. Updating non-secret fields with blank secret preserves existing secret.
+	wPut2 := doCfgReq(http.MethodPut, adminTok, map[string]interface{}{
+		"enabled":                   true,
+		"secret":                    "",
+		"public_web_url":            "https://log2.internal.example.com",
+		"max_active_tasks_per_user": 3,
+		"require_confirm_for_squad": false,
+		"draft_ttl_minutes":         20,
+	})
+	if wPut2.Code != http.StatusOK || !strings.Contains(wPut2.Body.String(), `"secret_configured":true`) {
+		t.Fatalf("expected secret preserved on blank update, got %d %s", wPut2.Code, wPut2.Body.String())
+	}
+	wIn = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "ui-secret-1234", nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m2", SenderID: "admin", Text: "ping", Mentioned: false,
+	})
+	if wIn.Code != http.StatusOK {
+		t.Fatalf("expected preserved secret to still work, got %d %s", wIn.Code, wIn.Body.String())
+	}
+
+	// 6. Explicit disable turns inbound back to 503.
+	if w := doCfgReq(http.MethodPut, adminTok, map[string]interface{}{"enabled": false}); w.Code != http.StatusOK {
+		t.Fatalf("expected 200 on disable PUT, got %d %s", w.Code, w.Body.String())
+	}
+	wIn = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", "ui-secret-1234", nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m3", SenderID: "admin", Text: "ping", Mentioned: false,
+	})
+	if wIn.Code != http.StatusServiceUnavailable || !strings.Contains(wIn.Body.String(), "chat_gateway_disabled") {
+		t.Fatalf("expected 503 after explicit disable, got %d %s", wIn.Code, wIn.Body.String())
+	}
+
+	// 7. Environment override is reported cleanly.
+	t.Setenv("CHAT_GATEWAY_SECRET", "env-secret-9999")
+	wGet := doCfgReq(http.MethodGet, adminTok, nil)
+	if wGet.Code != http.StatusOK || !strings.Contains(wGet.Body.String(), `"env_secret_override":true`) || !strings.Contains(wGet.Body.String(), `"secret_source":"env"`) {
+		t.Fatalf("expected env_secret_override=true, got %d %s", wGet.Code, wGet.Body.String())
+	}
+	if strings.Contains(wGet.Body.String(), "env-secret-9999") {
+		t.Fatalf("GET must never expose env plaintext secret: %s", wGet.Body.String())
+	}
+}

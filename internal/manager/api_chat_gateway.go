@@ -17,32 +17,220 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-func (s *Server) effectiveChatGatewayConfig() model.ChatGatewayConfig {
+type chatGatewayConfigMeta struct {
+	Config                model.ChatGatewayConfig
+	Stored                *model.ChatGatewayConfig
+	SecretSource          string
+	PublicWebURLSource    string
+	EnvSecretOverride     bool
+	EnvPublicWebOverride  bool
+	EffectivePublicWebURL string
+}
+
+func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
+	meta := chatGatewayConfigMeta{
+		SecretSource:       "none",
+		PublicWebURLSource: "none",
+	}
 	var cfg model.ChatGatewayConfig
 	if s.cfg != nil {
 		cfg = s.cfg.ChatGateway
+		if strings.TrimSpace(cfg.Secret) != "" {
+			meta.SecretSource = "config"
+		}
+		if strings.TrimSpace(cfg.PublicWebURL) != "" {
+			meta.PublicWebURLSource = "config"
+		}
+	}
+	if s.store != nil {
+		if stored, err := s.store.GetChatGatewayConfig(); err == nil && stored != nil {
+			meta.Stored = stored
+			cfg = *stored
+			if strings.TrimSpace(cfg.Secret) != "" {
+				meta.SecretSource = "database"
+			} else {
+				meta.SecretSource = "none"
+			}
+			if strings.TrimSpace(cfg.PublicWebURL) != "" {
+				meta.PublicWebURLSource = "database"
+			} else {
+				meta.PublicWebURLSource = "none"
+			}
+		}
 	}
 	if envSecret := strings.TrimSpace(os.Getenv("CHAT_GATEWAY_SECRET")); envSecret != "" {
 		cfg.Secret = envSecret
+		meta.SecretSource = "env"
+		meta.EnvSecretOverride = true
 	}
 	if envWeb := strings.TrimSpace(os.Getenv("CHAT_GATEWAY_PUBLIC_WEB_URL")); envWeb != "" {
 		cfg.PublicWebURL = envWeb
+		meta.PublicWebURLSource = "env"
+		meta.EnvPublicWebOverride = true
 	}
 	cfg.Secret = strings.TrimSpace(cfg.Secret)
 	cfg.PublicWebURL = strings.TrimRight(strings.TrimSpace(cfg.PublicWebURL), "/")
-	if cfg.PublicWebURL == "" && s.cfg != nil && s.cfg.ManagerURL != "" {
-		cfg.PublicWebURL = strings.TrimRight(strings.TrimSpace(strings.Split(s.cfg.ManagerURL, ",")[0]), "/")
+	effectiveWeb := cfg.PublicWebURL
+	if effectiveWeb == "" && s.cfg != nil && s.cfg.ManagerURL != "" {
+		effectiveWeb = strings.TrimRight(strings.TrimSpace(strings.Split(s.cfg.ManagerURL, ",")[0]), "/")
 	}
+	cfg.PublicWebURL = effectiveWeb
+	meta.EffectivePublicWebURL = effectiveWeb
 	if cfg.MaxActiveTasksPerUser <= 0 {
 		cfg.MaxActiveTasksPerUser = 2
 	}
 	if cfg.DraftTTLMinutes <= 0 {
 		cfg.DraftTTLMinutes = 15
 	}
-	if cfg.Secret != "" {
+	// Preserve legacy auto-enable behavior when only config.json/env sets a secret (no explicit DB config).
+	if meta.Stored == nil && cfg.Secret != "" {
 		cfg.Enabled = true
 	}
-	return cfg
+	meta.Config = cfg
+	return meta
+}
+
+func (s *Server) effectiveChatGatewayConfig() model.ChatGatewayConfig {
+	return s.effectiveChatGatewayConfigMeta().Config
+}
+
+func maskChatGatewaySecret(secret string) string {
+	s := strings.TrimSpace(secret)
+	if s == "" {
+		return ""
+	}
+	if len(s) <= 4 {
+		return "••••"
+	}
+	return "••••••••" + s[len(s)-4:]
+}
+
+func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface{} {
+	cfg := meta.Config
+	rawPublicWeb := ""
+	if meta.EnvPublicWebOverride {
+		rawPublicWeb = strings.TrimRight(strings.TrimSpace(os.Getenv("CHAT_GATEWAY_PUBLIC_WEB_URL")), "/")
+	} else if meta.Stored != nil {
+		rawPublicWeb = strings.TrimRight(strings.TrimSpace(meta.Stored.PublicWebURL), "/")
+	} else if meta.PublicWebURLSource == "config" {
+		rawPublicWeb = meta.EffectivePublicWebURL
+	}
+	return map[string]interface{}{
+		"enabled":                     cfg.Enabled,
+		"active":                      cfg.Enabled && cfg.Secret != "",
+		"secret_configured":           cfg.Secret != "",
+		"secret_masked":               maskChatGatewaySecret(cfg.Secret),
+		"secret_source":               meta.SecretSource,
+		"public_web_url":              rawPublicWeb,
+		"public_web_url_source":       meta.PublicWebURLSource,
+		"effective_public_web_url":    meta.EffectivePublicWebURL,
+		"max_active_tasks_per_user":   cfg.MaxActiveTasksPerUser,
+		"require_confirm_for_squad":   cfg.RequireConfirmForSquad,
+		"draft_ttl_minutes":           cfg.DraftTTLMinutes,
+		"env_secret_override":         meta.EnvSecretOverride,
+		"env_public_web_url_override": meta.EnvPublicWebOverride,
+	}
+}
+
+func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request) {
+	u, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if u.Role != "admin" {
+		http.Error(w, "仅管理员可管理 IM 聊天网关配置", http.StatusForbidden)
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		meta := s.effectiveChatGatewayConfigMeta()
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(buildChatGatewayConfigView(meta))
+		return
+
+	case http.MethodPut, http.MethodPost:
+		start := time.Now()
+		var req struct {
+			Enabled                bool   `json:"enabled"`
+			Secret                 string `json:"secret"`
+			ClearSecret            bool   `json:"clear_secret"`
+			PublicWebURL           string `json:"public_web_url"`
+			MaxActiveTasksPerUser  int    `json:"max_active_tasks_per_user"`
+			RequireConfirmForSquad bool   `json:"require_confirm_for_squad"`
+			DraftTTLMinutes        int    `json:"draft_ttl_minutes"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
+			return
+		}
+
+		pubURL := strings.TrimRight(strings.TrimSpace(req.PublicWebURL), "/")
+		if pubURL != "" && !strings.HasPrefix(pubURL, "http://") && !strings.HasPrefix(pubURL, "https://") {
+			http.Error(w, "public_web_url 必须以 http:// 或 https:// 开头", http.StatusBadRequest)
+			return
+		}
+
+		prevMeta := s.effectiveChatGatewayConfigMeta()
+		nextSecret := strings.TrimSpace(req.Secret)
+		if req.ClearSecret {
+			nextSecret = ""
+		} else if nextSecret == "" {
+			// Preserve previously persisted secret when UI leaves input blank.
+			if prevMeta.Stored != nil {
+				nextSecret = strings.TrimSpace(prevMeta.Stored.Secret)
+			} else if s.cfg != nil {
+				nextSecret = strings.TrimSpace(s.cfg.ChatGateway.Secret)
+			}
+		}
+
+		envSecret := strings.TrimSpace(os.Getenv("CHAT_GATEWAY_SECRET"))
+		if req.Enabled && nextSecret == "" && envSecret == "" {
+			http.Error(w, "启用 IM 聊天网关前必须配置共享密钥 (secret)", http.StatusBadRequest)
+			return
+		}
+
+		maxActive := req.MaxActiveTasksPerUser
+		if maxActive <= 0 {
+			maxActive = 2
+		} else if maxActive > 50 {
+			maxActive = 50
+		}
+		draftTTL := req.DraftTTLMinutes
+		if draftTTL <= 0 {
+			draftTTL = 15
+		} else if draftTTL > 1440 {
+			draftTTL = 1440
+		}
+
+		toSave := &model.ChatGatewayConfig{
+			Enabled:                req.Enabled,
+			Secret:                 nextSecret,
+			PublicWebURL:           pubURL,
+			MaxActiveTasksPerUser:  maxActive,
+			RequireConfirmForSquad: req.RequireConfirmForSquad,
+			DraftTTLMinutes:        draftTTL,
+		}
+		if err := s.store.SaveChatGatewayConfig(toSave); err != nil {
+			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		meta := s.effectiveChatGatewayConfigMeta()
+		s.RecordAuditLog(r, u, "系统配置", "更新 IM 聊天网关", "chat_gateway",
+			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, max_active=%d, confirm_squad=%v, ttl=%dm)",
+				toSave.Enabled, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes),
+			"密钥变更已脱敏记录", "success", "", time.Since(start).Milliseconds())
+
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		_ = json.NewEncoder(w).Encode(buildChatGatewayConfigView(meta))
+		return
+
+	default:
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
 }
 
 func (s *Server) authenticateChatGateway(r *http.Request) error {

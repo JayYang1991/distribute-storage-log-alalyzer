@@ -25,6 +25,8 @@ const (
 	chatOutboundMaxEntries = 2000
 )
 
+var chatGatewayConfigKey = []byte("chat_gateway_config_v1")
+
 func chatBotMessageIndexKey(channel, groupID, botMsgID string) []byte {
 	return []byte("msg\x00" + strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.TrimSpace(botMsgID))
 }
@@ -322,6 +324,50 @@ func (s *Store) ListChatOutboundEventsAfter(afterSeq uint64, channel string, lim
 				break
 			}
 		}
+		return nil
+	})
+	return out, err
+}
+
+// SaveChatGatewayConfig persists the IM chat gateway configuration in bucketSettings
+// so it survives restarts and replicates across Active-Standby HA snapshots.
+func (s *Store) SaveChatGatewayConfig(cfg *model.ChatGatewayConfig) error {
+	if cfg == nil {
+		return errors.New("chat gateway config is required")
+	}
+	copyCfg := *cfg
+	copyCfg.Secret = strings.TrimSpace(copyCfg.Secret)
+	copyCfg.PublicWebURL = strings.TrimRight(strings.TrimSpace(copyCfg.PublicWebURL), "/")
+	return s.update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(bucketSettings)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(&copyCfg)
+		if err != nil {
+			return err
+		}
+		return b.Put(chatGatewayConfigKey, data)
+	})
+}
+
+// GetChatGatewayConfig returns the persisted IM chat gateway configuration, or nil if unset.
+func (s *Store) GetChatGatewayConfig() (*model.ChatGatewayConfig, error) {
+	var out *model.ChatGatewayConfig
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketSettings)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get(chatGatewayConfigKey)
+		if len(raw) == 0 {
+			return nil
+		}
+		var cfg model.ChatGatewayConfig
+		if err := json.Unmarshal(raw, &cfg); err != nil {
+			return err
+		}
+		out = &cfg
 		return nil
 	})
 	return out, err
