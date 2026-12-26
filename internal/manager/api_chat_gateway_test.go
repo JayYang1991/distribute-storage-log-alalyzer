@@ -566,3 +566,33 @@ func TestChatGatewayQuickQueryNaturalLanguageFormats(t *testing.T) {
 		t.Fatalf("unexpected logkb summary: %s", logkb)
 	}
 }
+
+func TestChatGatewayUploadOnlyIntent(t *testing.T) {
+	srv, _, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-upload-intent-sec"
+	srv.cfg.ChatGateway.Secret = gwSecret
+
+	// 1. Upload-only intent with NO attachment -> explicit missing_attachment guidance.
+	wMissing := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "u-miss-1", SenderID: "admin",
+		Text: "@bot 帮我上传这个日志包", Mentioned: true,
+	})
+	if wMissing.Code != http.StatusOK || !strings.Contains(wMissing.Body.String(), `"action":"missing_attachment"`) || !strings.Contains(wMissing.Body.String(), "未检测到可上传的日志包附件") {
+		t.Fatalf("expected missing_attachment reply, got %d: %s", wMissing.Code, wMissing.Body.String())
+	}
+
+	// 2. Upload-only intent WITH uploaded attachment -> immediate upload_ack confirmation.
+	wAck := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "u-ack-1", SenderID: "admin",
+		Text: "@bot 帮我上传这个日志包", Mentioned: true,
+		Attachments: []model.ChatAttachment{{Name: "node1.tar.gz", ArchiveID: "arc-uploaded-1"}},
+	})
+	if wAck.Code != http.StatusOK || !strings.Contains(wAck.Body.String(), `"action":"upload_ack"`) || !strings.Contains(wAck.Body.String(), "arc-uploaded-1") {
+		t.Fatalf("expected upload_ack reply with archive id, got %d: %s", wAck.Code, wAck.Body.String())
+	}
+
+	// 3. Upload + diagnose phrase must NOT be swallowed by upload-only shortcut.
+	if isUploadOnlyIntent("帮我上传并分析这个日志包的报错") {
+		t.Fatalf("expected upload+analyze phrase to route to intent router")
+	}
+}

@@ -874,10 +874,42 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleExplicitCommandTask(u, req, "squad", strings.TrimSpace(text[len("/squad "):]), attachedArchiveID)
 	case strings.HasPrefix(low, "/solo "):
 		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
+	case isUploadOnlyIntent(text):
+		if attachedArchiveID != "" {
+			webURL := s.chatWebURL("archive", attachedArchiveID)
+			reply := fmt.Sprintf("✅ 日志包已上传成功（归档 ID：%s）。\n你可以直接发送“查看报告 %s”，或使用 /squad <小队ID> <问题描述> 开始分析。", attachedArchiveID, attachedArchiveID)
+			if webURL != "" {
+				reply += "\n详情：" + webURL
+			}
+			return model.ChatInboundResponse{OK: true, Action: "upload_ack", ReplyText: reply, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "missing_attachment",
+			ReplyText:      "未检测到可上传的日志包附件。请确认桥接端 Adapter 已将附件（或引用消息中的文件）下载到本地，并通过 attachments[].local_path 上报。",
+			MentionUserIDs: []string{req.SenderID},
+		}
 	}
 
 	// Natural-language LLM intent routing.
 	return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
+}
+
+func isUploadOnlyIntent(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	hasUpload := strings.Contains(low, "上传") || strings.Contains(low, "upload")
+	if !hasUpload {
+		return false
+	}
+	for _, kw := range []string{"分析", "排查", "诊断", "报错", "错误", "异常", "原因", "报告", "检索", "搜索", "analyze", "diagnose", "report", "search", "error", "triage"} {
+		if strings.Contains(low, kw) {
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Server) handleExplicitCommandTask(u *model.User, req model.ChatInboundRequest, kind, body, attachedArchiveID string) model.ChatInboundResponse {
