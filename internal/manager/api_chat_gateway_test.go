@@ -513,3 +513,56 @@ func TestChatGatewayConfigAPI(t *testing.T) {
 		t.Fatalf("GET must never expose env plaintext secret: %s", wGet.Body.String())
 	}
 }
+
+func TestChatGatewayQuickQueryNaturalLanguageFormats(t *testing.T) {
+	health := formatChatHealthSummary(map[string]interface{}{
+		"status":  "ok",
+		"version": "v1.1.8",
+		"ha":      map[string]interface{}{"mode": "standalone", "role": "active"},
+		"nodes":   map[string]interface{}{"total": 2, "online": 2, "offline": 0},
+		"runtimes": map[string]interface{}{
+			"total": 1, "online": 1, "approved": 1, "executors": []string{"codex", "claude"},
+		},
+		"jobs": map[string]interface{}{"total": 5, "active": 1, "blocked": 0},
+	})
+	if strings.Contains(health, "{") || !strings.Contains(health, "系统健康状态：正常") || !strings.Contains(health, "2 / 2 在线") || !strings.Contains(health, "codex、claude") {
+		t.Fatalf("unexpected health summary: %s", health)
+	}
+
+	archives := formatChatArchivesSummary(map[string]interface{}{
+		"total": 2,
+		"items": []map[string]interface{}{
+			{"id": "arc-1", "filename": "osd.tar.gz", "remark": "主节点抖动日志", "category": "ceph", "size": int64(2048), "file_count": 3, "tags": []string{"prod"}},
+		},
+	})
+	if strings.Contains(archives, "{") || !strings.Contains(archives, "主节点抖动日志") || !strings.Contains(archives, "2.0 KB") {
+		t.Fatalf("unexpected archives summary: %s", archives)
+	}
+
+	report := formatChatReportSummary("arc-1", map[string]interface{}{
+		"archive_name":     "osd.tar.gz",
+		"health_score":     65,
+		"total_events":     12,
+		"severity_summary": map[string]int{"FATAL": 1, "CRITICAL": 2},
+		"summary_text":     "发现 OSD 心跳超时",
+		"root_causes":      []model.DiagnosisEvent{{RuleName: "OSD_HB_TIMEOUT"}},
+	})
+	if strings.Contains(report, "{") || !strings.Contains(report, "健康分：65") || !strings.Contains(report, "FATAL 1 / CRITICAL 2") || !strings.Contains(report, "OSD_HB_TIMEOUT") {
+		t.Fatalf("unexpected report summary: %s", report)
+	}
+
+	search := formatChatSearchSummary("arc-1", "timeout", &model.SearchResponse{
+		TotalHits: 1,
+		Hits:      []model.SearchHit{{FilePath: "osd.0.log", LineNumber: 42, Content: "heartbeat timeout"}},
+	})
+	if strings.Contains(search, "{") || !strings.Contains(search, "osd.0.log:42 heartbeat timeout") {
+		t.Fatalf("unexpected search summary: %s", search)
+	}
+
+	logkb := formatChatLogKBSummary("quorum", map[string]interface{}{
+		"hits": []model.LogKBSearchHit{{CardID: "c1", Components: []string{"mon"}, DirectTrigger: "Quorum lost"}},
+	})
+	if strings.Contains(logkb, "{") || !strings.Contains(logkb, "[mon] Quorum lost") {
+		t.Fatalf("unexpected logkb summary: %s", logkb)
+	}
+}

@@ -1080,15 +1080,13 @@ func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req m
 		if err != nil {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询系统状态失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
-		b, _ := json.Marshal(res)
-		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "系统健康状态：\n" + truncateChatText(string(b), 900), MentionUserIDs: []string{req.SenderID}}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: formatChatHealthSummary(res), MentionUserIDs: []string{req.SenderID}}
 	case "list_archives":
 		res, err := s.agentListArchives(u, "", query, "ready", 5, 0)
 		if err != nil {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询归档列表失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
-		raw, _ := json.Marshal(res)
-		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "最近就绪归档：\n" + truncateChatText(string(raw), 900), MentionUserIDs: []string{req.SenderID}}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: formatChatArchivesSummary(res), MentionUserIDs: []string{req.SenderID}}
 	case "report":
 		if archiveID == "" {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "请提供要查看报告的归档 ID。", MentionUserIDs: []string{req.SenderID}}
@@ -1097,9 +1095,8 @@ func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req m
 		if err != nil {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "读取归档报告失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
-		raw, _ := json.Marshal(res)
 		webURL := s.chatWebURL("archive", archiveID)
-		reply := fmt.Sprintf("归档 %s 报告摘要：\n%s", archiveID, truncateChatText(string(raw), 900))
+		reply := formatChatReportSummary(archiveID, res)
 		if webURL != "" {
 			reply += "\n详情：" + webURL
 		}
@@ -1112,9 +1109,8 @@ func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req m
 		if err != nil {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "检索日志失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
-		raw, _ := json.Marshal(res)
 		webURL := s.chatWebURL("archive", archiveID)
-		reply := fmt.Sprintf("归档 %s 检索结果（关键词：%s）：\n%s", archiveID, query, truncateChatText(string(raw), 900))
+		reply := formatChatSearchSummary(archiveID, query, res)
 		if webURL != "" {
 			reply += "\n详情：" + webURL
 		}
@@ -1124,11 +1120,225 @@ func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req m
 		if err != nil {
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "检索 LogKB 失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
-		raw, _ := json.Marshal(res)
-		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: "LogKB 检索结果：\n" + truncateChatText(string(raw), 900), MentionUserIDs: []string{req.SenderID}}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: formatChatLogKBSummary(query, res), MentionUserIDs: []string{req.SenderID}}
 	default:
 		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 	}
+}
+
+func chatMap(v interface{}) map[string]interface{} {
+	if m, ok := v.(map[string]interface{}); ok {
+		return m
+	}
+	return nil
+}
+
+func chatInt(m map[string]interface{}, key string) int {
+	if m == nil {
+		return 0
+	}
+	switch v := m[key].(type) {
+	case int:
+		return v
+	case int64:
+		return int(v)
+	case float64:
+		return int(v)
+	}
+	return 0
+}
+
+func chatString(m map[string]interface{}, key string) string {
+	if m == nil {
+		return ""
+	}
+	if s, ok := m[key].(string); ok {
+		return strings.TrimSpace(s)
+	}
+	return ""
+}
+
+func formatChatBytes(b int64) string {
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case b >= gb:
+		return fmt.Sprintf("%.2f GB", float64(b)/float64(gb))
+	case b >= mb:
+		return fmt.Sprintf("%.1f MB", float64(b)/float64(mb))
+	case b >= kb:
+		return fmt.Sprintf("%.1f KB", float64(b)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", b)
+	}
+}
+
+func formatChatHealthSummary(res map[string]interface{}) string {
+	statusLabel := "正常"
+	if st := strings.ToLower(chatString(res, "status")); st != "" && st != "ok" {
+		statusLabel = st
+	}
+	version := firstNonEmpty(chatString(res, "version"), "未知")
+
+	ha := chatMap(res["ha"])
+	haMode := chatString(ha, "mode")
+	haRole := chatString(ha, "role")
+	modeLabel := "单机模式"
+	if haMode != "" && haMode != "standalone" {
+		modeLabel = fmt.Sprintf("高可用 (%s)", haMode)
+	}
+	roleLabel := "主节点 (Active)"
+	if strings.EqualFold(haRole, "standby") {
+		roleLabel = "备节点 (Standby)"
+	}
+
+	nodes := chatMap(res["nodes"])
+	nodeOnline := chatInt(nodes, "online")
+	nodeTotal := chatInt(nodes, "total")
+	nodeOffline := chatInt(nodes, "offline")
+	nodeLine := fmt.Sprintf("- 存储节点：%d / %d 在线", nodeOnline, nodeTotal)
+	if nodeOffline > 0 {
+		nodeLine += fmt.Sprintf("（%d 离线）", nodeOffline)
+	}
+
+	rts := chatMap(res["runtimes"])
+	rtOnline := chatInt(rts, "online")
+	rtTotal := chatInt(rts, "total")
+	rtApproved := chatInt(rts, "approved")
+	rtLine := fmt.Sprintf("- 诊断运行时：%d / %d 在线（已批准 %d）", rtOnline, rtTotal, rtApproved)
+	if execs, ok := rts["executors"].([]string); ok && len(execs) > 0 {
+		rtLine += "，可用执行器：" + strings.Join(execs, "、")
+	}
+
+	jobs := chatMap(res["jobs"])
+	jobsActive := chatInt(jobs, "active")
+	jobsBlocked := chatInt(jobs, "blocked")
+	jobsTotal := chatInt(jobs, "total")
+	jobsLine := fmt.Sprintf("- 诊断任务：活跃 %d 个，阻塞 %d 个，累计 %d 个", jobsActive, jobsBlocked, jobsTotal)
+
+	return strings.Join([]string{
+		fmt.Sprintf("系统健康状态：%s", statusLabel),
+		fmt.Sprintf("- 版本：%s", version),
+		fmt.Sprintf("- 运行模式：%s · %s", modeLabel, roleLabel),
+		nodeLine,
+		rtLine,
+		jobsLine,
+	}, "\n")
+}
+
+func formatChatArchivesSummary(res map[string]interface{}) string {
+	total := chatInt(res, "total")
+	items, _ := res["items"].([]map[string]interface{})
+	if len(items) == 0 {
+		return "最近没有就绪的日志归档。"
+	}
+	lines := []string{fmt.Sprintf("最近就绪归档（共 %d 个，展示前 %d 个）：", total, len(items))}
+	for i, it := range items {
+		id := chatString(it, "id")
+		name := firstNonEmpty(chatString(it, "remark"), chatString(it, "filename"), id)
+		var sizeBytes int64
+		if v, ok := it["size"].(int64); ok {
+			sizeBytes = v
+		} else if v, ok := it["size"].(int); ok {
+			sizeBytes = int64(v)
+		} else if v, ok := it["size"].(float64); ok {
+			sizeBytes = int64(v)
+		}
+		meta := make([]string, 0, 4)
+		if cat := chatString(it, "category"); cat != "" {
+			meta = append(meta, cat)
+		}
+		if sizeBytes > 0 {
+			meta = append(meta, formatChatBytes(sizeBytes))
+		}
+		if fc := chatInt(it, "file_count"); fc > 0 {
+			meta = append(meta, fmt.Sprintf("%d 文件", fc))
+		}
+		if tags, ok := it["tags"].([]string); ok && len(tags) > 0 {
+			meta = append(meta, "标签:"+strings.Join(tags, ","))
+		}
+		line := fmt.Sprintf("%d. %s (%s)", i+1, name, id)
+		if len(meta) > 0 {
+			line += " — " + strings.Join(meta, " · ")
+		}
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatChatReportSummary(archiveID string, res map[string]interface{}) string {
+	name := firstNonEmpty(chatString(res, "archive_name"), archiveID)
+	score := chatInt(res, "health_score")
+	totalEvents := chatInt(res, "total_events")
+	lines := []string{
+		fmt.Sprintf("归档 %s 诊断报告摘要：", name),
+		fmt.Sprintf("- 健康分：%d", score),
+		fmt.Sprintf("- 检出事件：%d 条", totalEvents),
+	}
+	if sev, ok := res["severity_summary"].(map[string]int); ok && len(sev) > 0 {
+		parts := make([]string, 0, 4)
+		for _, k := range []string{"FATAL", "CRITICAL", "WARNING", "INFO"} {
+			if c := sev[k]; c > 0 {
+				parts = append(parts, fmt.Sprintf("%s %d", k, c))
+			}
+		}
+		if len(parts) > 0 {
+			lines = append(lines, "- 级别分布："+strings.Join(parts, " / "))
+		}
+	}
+	if summary := chatString(res, "summary_text"); summary != "" {
+		lines = append(lines, "- 摘要："+truncateChatText(summary, 280))
+	}
+	if roots, ok := res["root_causes"].([]model.DiagnosisEvent); ok && len(roots) > 0 {
+		parts := make([]string, 0, len(roots))
+		for _, rc := range roots {
+			label := firstNonEmpty(rc.RuleName, rc.Description, rc.RuleID)
+			if label != "" {
+				parts = append(parts, label)
+			}
+		}
+		if len(parts) > 0 {
+			lines = append(lines, "- 疑似根因："+truncateChatText(strings.Join(parts, "；"), 240))
+		}
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatChatSearchSummary(archiveID, query string, res *model.SearchResponse) string {
+	if res == nil || len(res.Hits) == 0 {
+		return fmt.Sprintf("归档 %s 中未检索到关键词「%s」的匹配日志。", archiveID, query)
+	}
+	lines := []string{fmt.Sprintf("归档 %s 检索结果（关键词：%s，共命中 %d 条，展示前 %d 条）：", archiveID, query, res.TotalHits, len(res.Hits))}
+	limit := len(res.Hits)
+	if limit > 5 {
+		limit = 5
+	}
+	for i := 0; i < limit; i++ {
+		h := res.Hits[i]
+		lines = append(lines, fmt.Sprintf("%d. %s:%d %s", i+1, h.FilePath, h.LineNumber, truncateChatText(strings.TrimSpace(h.Content), 140)))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatChatLogKBSummary(query string, res map[string]interface{}) string {
+	hits, _ := res["hits"].([]model.LogKBSearchHit)
+	if len(hits) == 0 {
+		return fmt.Sprintf("LogKB 未检索到与「%s」相关的知识条目。", query)
+	}
+	lines := []string{fmt.Sprintf("LogKB 检索结果（关键词：%s，命中 %d 条）：", query, len(hits))}
+	for i, h := range hits {
+		comp := h.Module
+		if len(h.Components) > 0 {
+			comp = strings.Join(h.Components, ",")
+		}
+		label := firstNonEmpty(h.DirectTrigger, h.RawFormat, h.CardID)
+		line := fmt.Sprintf("%d. [%s] %s", i+1, firstNonEmpty(comp, "通用"), truncateChatText(label, 140))
+		lines = append(lines, line)
+	}
+	return strings.Join(lines, "\n")
 }
 
 func (s *Server) executeChatTaskControl(u *model.User, req model.ChatInboundRequest, op, jobID string) model.ChatInboundResponse {
