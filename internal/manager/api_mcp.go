@@ -207,6 +207,30 @@ func mcpToolDefinitions() []mcpToolDef {
 			InputSchema: map[string]interface{}{"type": "object"},
 		},
 		{
+			Name:        "export_system_config",
+			Description: "Export full user-defined system configuration backup (v2, including rules, scripts, version rules, autopilots, squad templates, diagnosis config, AI config, and chat gateway). Defaults to masked mode; encrypted mode requires password (>=6 chars). Requires admin or user:export permission.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"mode":     map[string]interface{}{"type": "string", "enum": []string{"masked", "encrypted"}, "description": "masked (default) or encrypted"},
+					"password": map[string]interface{}{"type": "string", "description": "Encryption passphrase (>=6 chars) required when mode=encrypted"},
+				},
+			},
+		},
+		{
+			Name:        "import_system_config",
+			Description: "Validate (dry_run=true) or restore a v2 full_system_config backup package (plaintext backup or encrypted envelope + password). Requires admin role.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"backup":   map[string]interface{}{"type": "object", "description": "v2 FullConfigBackupPackage object"},
+					"envelope": map[string]interface{}{"type": "object", "description": "Encrypted BackupEnvelope object"},
+					"password": map[string]interface{}{"type": "string", "description": "Decryption passphrase when envelope is provided"},
+					"dry_run":  map[string]interface{}{"type": "boolean", "description": "If true, validate and return summary without writing changes"},
+				},
+			},
+		},
+		{
 			Name:        "list_archives",
 			Description: "List accessible log archives with optional tag, keyword, status filters and pagination.",
 			InputSchema: map[string]interface{}{
@@ -913,6 +937,18 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}, nil
 	case "get_system_health":
 		return s.agentGetSystemHealth(u)
+	case "export_system_config":
+		return s.agentExportSystemConfig(u, mcpArgString(args, "mode"), mcpArgString(args, "password"))
+	case "import_system_config":
+		var req agentImportConfigRequest
+		raw, err := json.Marshal(args)
+		if err != nil {
+			return nil, newAgentError(http.StatusBadRequest, "invalid_arguments", "invalid arguments: "+err.Error())
+		}
+		if err := json.Unmarshal(raw, &req); err != nil {
+			return nil, newAgentError(http.StatusBadRequest, "invalid_arguments", "invalid arguments: "+err.Error())
+		}
+		return s.agentImportSystemConfig(u, req)
 	case "list_archives":
 		return s.agentListArchives(u, mcpArgString(args, "tag"), mcpArgString(args, "keyword"), mcpArgString(args, "status"), mcpArgInt(args, "limit", 30), mcpArgInt(args, "offset", 0))
 	case "get_archive":

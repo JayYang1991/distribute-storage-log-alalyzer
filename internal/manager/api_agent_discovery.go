@@ -388,6 +388,20 @@ func (s *Server) handleAgentOpenAPI(w http.ResponseWriter, r *http.Request) {
 					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "text/event-stream"}},
 				},
 			},
+			"/api/agent/v1/config/export": map[string]interface{}{
+				"post": map[string]interface{}{
+					"operationId": "exportSystemConfig",
+					"summary":     "Export v2 full user-defined system configuration backup (masked or encrypted). Requires admin or user:export.",
+					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "FullConfigBackupPackage (masked) or BackupEnvelope (encrypted)"}},
+				},
+			},
+			"/api/agent/v1/config/import": map[string]interface{}{
+				"post": map[string]interface{}{
+					"operationId": "importSystemConfig",
+					"summary":     "Validate (dry_run=true) or restore a v2 full_system_config backup package. Requires admin role.",
+					"responses":   map[string]interface{}{"200": map[string]interface{}{"description": "Dry-run preview or restore summary"}},
+				},
+			},
 		},
 	}
 	diagnosisJSON(w, http.StatusOK, spec)

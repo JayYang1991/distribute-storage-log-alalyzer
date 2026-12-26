@@ -2,19 +2,24 @@ package manager
 
 import (
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/model"
 )
 
-// collectFullConfigurations 收集全量非默认系统配置 (包含用户、Token、规则、工具、清洗/解压脚本、图表聚类、AI知识库与战队定义)
+const fullConfigBackupVersion = 2
+
+// collectFullConfigurations 收集全量非默认系统配置 (v2)
 func (s *Server) collectFullConfigurations(mode string, operator string) (*model.FullConfigBackupPackage, error) {
 	pkg := &model.FullConfigBackupPackage{
-		Version:    1,
+		Version:    fullConfigBackupVersion,
 		AppVersion: config.DisplayVersion(),
 		BackupType: "full_system_config",
 		Scope:      "full",
@@ -164,13 +169,83 @@ func (s *Server) collectFullConfigurations(mode string, operator string) (*model
 		pkg.Summary.DiagnosisConfig = true
 	}
 
+	// 14. 软件版本识别规则
+	if verRules, err := s.store.ListVersionRules(); err == nil {
+		pkg.Configurations.VersionRules = verRules
+		pkg.Summary.VersionRules = len(verRules)
+	}
+
+	// 15. 自动化巡检策略 (Autopilots)
+	if autopilots, err := s.store.ListAutopilots(); err == nil {
+		for _, ap := range autopilots {
+			cloned := ap
+			if mode == "masked" && cloned.WebhookSecret != "" {
+				cloned.WebhookSecret = maskChatGatewaySecret(cloned.WebhookSecret)
+			}
+			pkg.Configurations.Autopilots = append(pkg.Configurations.Autopilots, cloned)
+		}
+		pkg.Summary.Autopilots = len(pkg.Configurations.Autopilots)
+	}
+
+	// 16. 小队规划模板
+	if templates, err := s.store.ListSquadTemplates(); err == nil {
+		pkg.Configurations.SquadTemplates = templates
+		pkg.Summary.SquadTemplates = len(templates)
+	}
+
+	// 17. IM 聊天网关配置
+	if gwCfg, err := s.store.GetChatGatewayConfig(); err == nil && gwCfg != nil {
+		cloned := *gwCfg
+		if mode == "masked" && cloned.Secret != "" {
+			cloned.Secret = maskChatGatewaySecret(cloned.Secret)
+		}
+		pkg.Configurations.ChatGateway = &cloned
+		pkg.Summary.ChatGateway = true
+	}
+
 	return pkg, nil
 }
 
-// applyFullConfigurations 恢复还原全量非默认系统配置
+func summarizeFullConfigurations(pkg *model.FullConfigBackupPackage) map[string]int {
+	if pkg == nil {
+		return map[string]int{}
+	}
+	c := pkg.Configurations
+	boolInt := func(b bool) int {
+		if b {
+			return 1
+		}
+		return 0
+	}
+	return map[string]int{
+		"users":            len(c.Users),
+		"api_tokens":       len(c.APITokens),
+		"rules":            len(c.Rules),
+		"tools":            len(c.Tools),
+		"preprocess_rules": len(c.PreprocessRules),
+		"extract_scripts":  len(c.ExtractScripts),
+		"chart_scripts":    len(c.ChartScripts),
+		"version_rules":    len(c.VersionRules),
+		"config_profiles":  len(c.ConfigProfiles),
+		"categories":       len(c.Categories),
+		"noise_rules":      len(c.NoiseRules),
+		"noise_proposals":  len(c.NoiseProposals),
+		"glossary_terms":   len(c.Glossary),
+		"autopilots":       len(c.Autopilots),
+		"squad_templates":  len(c.SquadTemplates),
+		"system_ai":        boolInt(c.SystemAI != nil && c.SystemAI.IsConfigured()),
+		"diagnosis_config": boolInt(c.DiagnosisConfig != nil),
+		"chat_gateway":     boolInt(c.ChatGateway != nil),
+	}
+}
+
+// applyFullConfigurations 恢复还原全量非默认系统配置 (严格要求 v2 格式，不兼容旧版)
 func (s *Server) applyFullConfigurations(pkg *model.FullConfigBackupPackage) (map[string]interface{}, error) {
 	if pkg == nil {
 		return nil, fmt.Errorf("配置备份载荷为空")
+	}
+	if pkg.Version != fullConfigBackupVersion || pkg.BackupType != "full_system_config" {
+		return nil, fmt.Errorf("不支持的备份包格式或版本 (当前仅支持 full_system_config v%d，实际 version=%d, backup_type=%q)", fullConfigBackupVersion, pkg.Version, pkg.BackupType)
 	}
 
 	restoredStats := map[string]int{
@@ -181,10 +256,14 @@ func (s *Server) applyFullConfigurations(pkg *model.FullConfigBackupPackage) (ma
 		"preprocess_rules": 0,
 		"extract_scripts":  0,
 		"chart_scripts":    0,
+		"version_rules":    0,
 		"config_profiles":  0,
 		"categories":       0,
 		"noise_rules":      0,
 		"glossary_terms":   0,
+		"autopilots":       0,
+		"squad_templates":  0,
+		"chat_gateway":     0,
 	}
 
 	// 1. 还原用户
@@ -342,10 +421,157 @@ func (s *Server) applyFullConfigurations(pkg *model.FullConfigBackupPackage) (ma
 		_ = s.store.SaveDiagnosisConfig(*pkg.Configurations.DiagnosisConfig)
 	}
 
+	// 14. 还原软件版本识别规则
+	for _, vr := range pkg.Configurations.VersionRules {
+		if vr != nil && vr.ID != "" {
+			_ = s.store.SaveVersionRule(vr)
+			restoredStats["version_rules"]++
+		}
+	}
+
+	// 15. 还原自动化巡检策略 (Autopilots)
+	for _, ap := range pkg.Configurations.Autopilots {
+		if ap.ID != "" {
+			_ = s.store.SaveAutopilot(ap)
+			restoredStats["autopilots"]++
+		}
+	}
+
+	// 16. 还原小队规划模板
+	for _, tpl := range pkg.Configurations.SquadTemplates {
+		if tpl.Key != "" {
+			_ = s.store.SaveSquadTemplate(tpl)
+			restoredStats["squad_templates"]++
+		}
+	}
+
+	// 17. 还原 IM 聊天网关配置
+	if pkg.Configurations.ChatGateway != nil {
+		_ = s.store.SaveChatGatewayConfig(pkg.Configurations.ChatGateway)
+		restoredStats["chat_gateway"] = 1
+	}
+
 	return map[string]interface{}{
 		"status": "ok",
-		"message": fmt.Sprintf("全量系统配置恢复完成: 恢复用户 %d 个, Token %d 个, 规则 %d 条, 工具 %d 个, 预处理 %d 条, 解压脚本 %d 条, 图表 %d 条, 模版 %d 条, 分类 %d 个, 误报规则 %d 条, 术语 %d 条",
-			restoredStats["users"], restoredStats["api_tokens"], restoredStats["rules"], restoredStats["tools"], restoredStats["preprocess_rules"], restoredStats["extract_scripts"], restoredStats["chart_scripts"], restoredStats["config_profiles"], restoredStats["categories"], restoredStats["noise_rules"], restoredStats["glossary_terms"]),
+		"message": fmt.Sprintf("全量系统配置恢复完成: 恢复用户 %d 个, Token %d 个, 规则 %d 条, 工具 %d 个, 预处理 %d 条, 解压脚本 %d 条, 图表 %d 条, 版本规则 %d 条, 模版 %d 条, 分类 %d 个, 误报规则 %d 条, 术语 %d 条, 巡检 %d 个, 小队模板 %d 个, 聊天网关 %d 项",
+			restoredStats["users"], restoredStats["api_tokens"], restoredStats["rules"], restoredStats["tools"], restoredStats["preprocess_rules"], restoredStats["extract_scripts"], restoredStats["chart_scripts"], restoredStats["version_rules"], restoredStats["config_profiles"], restoredStats["categories"], restoredStats["noise_rules"], restoredStats["glossary_terms"], restoredStats["autopilots"], restoredStats["squad_templates"], restoredStats["chat_gateway"]),
 		"summary": restoredStats,
 	}, nil
+}
+
+type agentImportConfigRequest struct {
+	Backup   *model.FullConfigBackupPackage `json:"backup,omitempty"`
+	Envelope *EncryptedBackupEnvelope       `json:"envelope,omitempty"`
+	Password string                         `json:"password,omitempty"`
+	DryRun   bool                           `json:"dry_run,omitempty"`
+}
+
+func (s *Server) agentExportSystemConfig(u *model.User, mode, password string) (interface{}, error) {
+	if u == nil {
+		return nil, newAgentError(http.StatusUnauthorized, "unauthorized", "未登录")
+	}
+	if u.Role != model.RoleAdmin && !u.HasPermission(model.PermUserExport) {
+		return nil, newAgentError(http.StatusForbidden, "forbidden", "缺少导出系统配置权限 (user:export 或管理员)")
+	}
+	mode = strings.ToLower(strings.TrimSpace(mode))
+	if mode == "" {
+		mode = "masked"
+	}
+	if mode != "masked" && mode != "encrypted" {
+		return nil, newAgentError(http.StatusBadRequest, "invalid_mode", "mode 仅支持 masked 或 encrypted")
+	}
+	password = strings.TrimSpace(password)
+	if mode == "encrypted" && len(password) < 6 {
+		return nil, newAgentError(http.StatusBadRequest, "weak_password", "encrypted 模式下口令长度不得少于 6 位")
+	}
+
+	operator := u.Username
+	if u.IsAPIToken {
+		operator += " (token)"
+	}
+	pkg, err := s.collectFullConfigurations(mode, operator)
+	if err != nil {
+		return nil, newAgentError(http.StatusInternalServerError, "export_failed", "收集全量配置失败: "+err.Error())
+	}
+	if mode == "encrypted" {
+		rawPlain, err := json.MarshalIndent(pkg, "", "  ")
+		if err != nil {
+			return nil, newAgentError(http.StatusInternalServerError, "export_failed", "序列化配置失败: "+err.Error())
+		}
+		totalItems := pkg.Summary.Users + pkg.Summary.APITokens + pkg.Summary.Rules + pkg.Summary.Tools +
+			pkg.Summary.PreprocessRules + pkg.Summary.ExtractScripts + pkg.Summary.ChartScripts +
+			pkg.Summary.VersionRules + pkg.Summary.Autopilots + pkg.Summary.SquadTemplates
+		envelope, err := EncryptBackupPayloadWithMagic(rawPlain, password, totalItems, BackupMagicConfig)
+		if err != nil {
+			return nil, newAgentError(http.StatusInternalServerError, "export_failed", "加密配置备份失败: "+err.Error())
+		}
+		return map[string]interface{}{
+			"mode":     "encrypted",
+			"version":  fullConfigBackupVersion,
+			"envelope": envelope,
+			"summary":  pkg.Summary,
+		}, nil
+	}
+	return map[string]interface{}{
+		"mode":    "masked",
+		"version": fullConfigBackupVersion,
+		"backup":  pkg,
+		"summary": pkg.Summary,
+	}, nil
+}
+
+func (s *Server) agentImportSystemConfig(u *model.User, req agentImportConfigRequest) (map[string]interface{}, error) {
+	if u == nil {
+		return nil, newAgentError(http.StatusUnauthorized, "unauthorized", "未登录")
+	}
+	if u.Role != model.RoleAdmin {
+		return nil, newAgentError(http.StatusForbidden, "forbidden", "仅系统管理员可执行全量配置导入")
+	}
+
+	var pkg *model.FullConfigBackupPackage
+	if req.Envelope != nil {
+		pwd := strings.TrimSpace(req.Password)
+		if pwd == "" {
+			return nil, newAgentError(http.StatusBadRequest, "missing_password", "导入加密备份信封时必须提供 password")
+		}
+		decrypted, err := DecryptBackupPayload(req.Envelope, pwd)
+		if err != nil {
+			return nil, newAgentError(http.StatusBadRequest, "decrypt_failed", err.Error())
+		}
+		var parsed model.FullConfigBackupPackage
+		if err := json.Unmarshal(decrypted, &parsed); err != nil {
+			return nil, newAgentError(http.StatusBadRequest, "invalid_backup", "解密后的配置备份格式无效: "+err.Error())
+		}
+		pkg = &parsed
+	} else if req.Backup != nil {
+		pkg = req.Backup
+	} else {
+		return nil, newAgentError(http.StatusBadRequest, "missing_payload", "请提供 backup 或 envelope 字段")
+	}
+
+	if pkg.Version != fullConfigBackupVersion || pkg.BackupType != "full_system_config" {
+		return nil, newAgentError(
+			http.StatusBadRequest,
+			"unsupported_backup_version",
+			fmt.Sprintf("不支持的备份包格式或版本 (仅支持 full_system_config v%d，实际 version=%d, backup_type=%q)", fullConfigBackupVersion, pkg.Version, pkg.BackupType),
+		)
+	}
+
+	if req.DryRun {
+		return map[string]interface{}{
+			"status":  "dry_run",
+			"dry_run": true,
+			"version": pkg.Version,
+			"summary": summarizeFullConfigurations(pkg),
+			"message": "预检通过，未修改任何配置",
+		}, nil
+	}
+
+	res, err := s.applyFullConfigurations(pkg)
+	if err != nil {
+		return nil, newAgentError(http.StatusBadRequest, "import_failed", err.Error())
+	}
+	res["dry_run"] = false
+	res["version"] = pkg.Version
+	return res, nil
 }

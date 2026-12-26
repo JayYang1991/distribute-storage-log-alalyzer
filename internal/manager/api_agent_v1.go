@@ -148,6 +148,59 @@ func (s *Server) handleAgentV1(w http.ResponseWriter, r *http.Request) {
 	case "tasks":
 		s.handleAgentV1Tasks(w, r, u, parts[1:])
 
+	case "config":
+		if len(parts) != 2 || r.Method != http.MethodPost {
+			writeAgentJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "method_not_allowed", "error": "Method not allowed"})
+			return
+		}
+		switch parts[1] {
+		case "export":
+			var req struct {
+				Mode     string `json:"mode,omitempty"`
+				Password string `json:"password,omitempty"`
+			}
+			if err := decodeAgentJSON(w, r, &req); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			if req.Password == "" {
+				req.Password = r.Header.Get("X-Backup-Password")
+			}
+			res, err := s.agentExportSystemConfig(u, req.Mode, req.Password)
+			if err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			s.RecordAuditLog(r, u, "系统配置", "智能体导出配置备份", "full_system_config",
+				fmt.Sprintf("外部智能体导出全量系统配置 v%d (mode=%s)", fullConfigBackupVersion, strings.ToLower(strings.TrimSpace(req.Mode))),
+				"", "success", "", 0)
+			writeAgentJSON(w, http.StatusOK, res)
+		case "import":
+			var req agentImportConfigRequest
+			if err := decodeAgentJSON(w, r, &req); err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			if req.Password == "" {
+				req.Password = r.Header.Get("X-Backup-Password")
+			}
+			res, err := s.agentImportSystemConfig(u, req)
+			if err != nil {
+				writeAgentError(w, err)
+				return
+			}
+			action := "智能体导入配置备份"
+			if req.DryRun {
+				action = "智能体预检配置备份"
+			}
+			s.RecordAuditLog(r, u, "系统配置", action, "full_system_config",
+				fmt.Sprintf("%s v%d (dry_run=%v)", action, fullConfigBackupVersion, req.DryRun),
+				"", "success", "", 0)
+			writeAgentJSON(w, http.StatusOK, res)
+		default:
+			writeAgentJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "error": "endpoint not found"})
+		}
+
 	default:
 		writeAgentJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "error": "endpoint not found"})
 	}
