@@ -8,7 +8,7 @@
 | --- | --- | --- | --- |
 | A2A Agent Card | `GET /.well-known/agent.json`、`GET /.well-known/agent-card.json` | 公开基础视图；携带 Bearer Token 时附加可见小队与专家 `skills` | A2A / Agent 自动能力发现 |
 | OpenAPI 3.1.0 | `GET /api/agent/openapi.json` | 无需认证 | 生成 SDK / Function Calling 工具定义 |
-| MCP Streamable HTTP | `GET/POST /api/mcp`（协议 `2025-03-26`） | 严格 Header `Authorization: Bearer <token>` | 27 个工具、动态资源模板与 3 个 SRE Prompt |
+| MCP Streamable HTTP | `GET/POST /api/mcp`（协议 `2025-03-26`） | 严格 Header `Authorization: Bearer <token>` | 29 个工具、动态资源模板与 3 个 SRE Prompt |
 | MCP Stdio 桥接 | `agent-cli mcp --manager-url URL --api-token TOKEN` | Bearer Token（转发至 `/api/mcp`，超时 120s） | 接入仅支持 stdio 的桌面/CLI Agent |
 | REST Agent Gateway v1 | `/api/agent/v1/*` | 严格 Header `Authorization: Bearer <token>` | 稳定 JSON 契约、幂等创建、长轮询与 SSE 事件 |
 
@@ -21,6 +21,7 @@
   - `archive:view`：列举/查看归档、文件列表与诊断报告
   - `search:query`：执行日志检索
   - `diff:view`：执行基准差分对比
+  - `user:export`：导出系统全量配置备份（导入仅限 `admin`）
   - 专家与小队可见性、A2A 调用策略同样严格生效。
 
 ## 3. REST API v1 路径清单
@@ -28,6 +29,9 @@
 - **能力与健康**
   - `GET /api/agent/v1/capabilities`：协议端点、平台健康摘要及当前凭证可见的 `agents` / `squads` / `skills`
   - `GET /api/agent/v1/health`：版本、HA 角色、在线节点、诊断运行时与活跃任务数
+- **全量配置备份与恢复（v2）**
+  - `POST /api/agent/v1/config/export`（`masked` / `encrypted`，口令通过 Body 或 `X-Backup-Password` 传递，详见 [AGENT_CONFIG_BACKUP_GUIDE.md](./AGENT_CONFIG_BACKUP_GUIDE.md)）
+  - `POST /api/agent/v1/config/import`（仅 `admin`，支持 `dry_run: true` 预检，严格校验 `version: 2`）
 - **日志原子工具（直接调用，无需创建异步任务）**
   - `GET /api/agent/v1/archives?tag=&keyword=&status=&limit=&offset=`
   - `POST /api/agent/v1/archives/upload`（`multipart/form-data`，字段 `file`/`files`；未传 `tags` 时自动生成唯一标签）
@@ -56,9 +60,10 @@
 
 ## 4. MCP 工具与资源（`/api/mcp`）
 
-### 工具列表（共 27 个）
+### 工具列表（共 29 个）
 - **任务检索与生命周期（13）**：`search_tasks`、`get_task`、`get_task_result`、`wait_for_task`、`list_task_runs`、`get_run_messages`、`create_squad_task`、`create_solo_task`、`send_solo_turn`、`post_task_comment`、`cancel_task`、`rerun_task`、`answer_blocking_question`
 - **平台与日志情报（11）**：`list_agents_and_squads`、`get_system_health`、`list_archives`、`get_archive`、`list_archive_files`、`get_archive_report`、`search_logs`、`read_log_lines`、`read_log_by_time`、`compare_archives`、`search_logkb`
+- **配置备份与恢复（2）**：`export_system_config`、`import_system_config`（详见 [AGENT_CONFIG_BACKUP_GUIDE.md](./AGENT_CONFIG_BACKUP_GUIDE.md)）
 - **自动化与通知（3）**：`list_autopilots`、`trigger_autopilot`、`list_inbox`
 
 ### Resources 与 Resource Templates
