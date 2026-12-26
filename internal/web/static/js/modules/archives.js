@@ -209,13 +209,17 @@
         }
 
         if (isRecentOnly) {
+          const tags = Array.isArray(a.tags) ? a.tags.map(t => String(t || "").trim()).filter(Boolean) : [];
+          const recentPrimaryHtml = tags.length > 0
+            ? `<div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;" title="${this.escape(`标签: ${tags.join(', ')}${a.filename ? ` | 包名: ${a.filename}` : ''}`)}">${tags.map(t => `<span class="badge-tag" onclick="app.setArchiveTagFilter('${this.escape(t)}')" title="点击筛选标签: ${this.escape(t)}">🏷️ ${this.escape(t)}</span>`).join("")}</div>`
+            : `<div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
+                <strong class="archive-filename" title="${this.escape(a.filename)}">${this.escape(a.filename)}</strong>
+                ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
+              </div>`;
           tr.innerHTML = `
             <td>
               <div class="archive-name-cell">
-                <div style="display: flex; align-items: center; gap: 4px; flex-wrap: wrap;">
-                  <strong class="archive-filename" title="${this.escape(a.filename)}">${this.escape(a.filename)}</strong>
-                  ${a.format ? `<code class="archive-format-tag">.${this.escape(a.format)}</code>` : ""}
-                </div>
+                ${recentPrimaryHtml}
                 ${versionBadge}
               </div>
             </td>

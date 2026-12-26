@@ -67,4 +67,17 @@ assert.ok(recentTbody.rows[0].innerHTML.includes('newest-7.tar.gz'), 'first row 
 assert.ok(recentTbody.rows[4].innerHTML.includes('mid-3.tar.gz'), 'fifth row in recent archives must be mid-3.tar.gz');
 assert.ok(!recentTbody.rows.some((r) => r.innerHTML.includes('oldest-1.tar.gz')), 'oldest-1.tar.gz must not appear in recent 5');
 
+// Verify tagged archives show tag name(s) instead of package filename, while untagged archives fall back to filename.
+app.archives = [
+  { id: 'arc_tag', filename: 'internal-pkg-99.tar.gz', tags: ['prod-osd-timeout'], upload_time: '2026-11-08T00:00:00Z', status: 'ready' },
+  { id: 'arc_notag', filename: 'untagged-pkg-100.tar.gz', tags: [], upload_time: '2026-11-07T00:00:00Z', status: 'ready' }
+];
+app.renderArchives();
+const taggedFirstCell = recentTbody.rows[0].innerHTML.split('</td>')[0];
+const taggedText = taggedFirstCell.replace(/<[^>]+>/g, ' ');
+assert.ok(taggedText.includes('prod-osd-timeout'), 'tagged recent archive must display tag name');
+assert.ok(!taggedText.includes('internal-pkg-99.tar.gz'), 'tagged recent archive must not display package filename');
+const untaggedFirstCell = recentTbody.rows[1].innerHTML.split('</td>')[0];
+assert.ok(untaggedFirstCell.replace(/<[^>]+>/g, ' ').includes('untagged-pkg-100.tar.gz'), 'untagged recent archive must fall back to filename');
+
 console.log('PASS: test_recent_archives_order.js');

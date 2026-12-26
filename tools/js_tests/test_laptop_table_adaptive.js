@@ -20,7 +20,7 @@ async function run() {
   const recentTableBlock = html.substring(html.indexOf('id="table-recent-archives"'), html.indexOf('</table>', html.indexOf('id="table-recent-archives"')));
   const recentThMatches = recentTableBlock.match(/<th>/g);
   assert.ok(recentThMatches && recentThMatches.length >= 6, 'recent archives table must have compacted columns');
-  assert.ok(recentTableBlock.includes('归档包名称'), 'recent table must have 归档包名称');
+  assert.ok(recentTableBlock.includes('<th>标签</th>'), 'recent table must have 标签');
   assert.ok(recentTableBlock.includes('数据规模'), 'recent table must have 数据规模');
   assert.ok(recentTableBlock.includes('上传信息'), 'recent table must have 上传信息');
 
@@ -136,6 +136,13 @@ async function run() {
   const recentRowHtml = recentTbody.children[0].innerHTML;
   const recentCellCount = (recentRowHtml.match(/<td/g) || []).length;
   assert.equal(recentCellCount, 7, `recent row must have exactly 7 cells, got ${recentCellCount}`);
+  const recentFirstCell = recentRowHtml.split('</td>')[0];
+  const recentFirstCellText = recentFirstCell.replace(/<[^>]+>/g, ' ');
+  assert.ok(recentFirstCellText.includes('p0') && recentFirstCellText.includes('osd_down') && recentFirstCellText.includes('critical'),
+    'recent row must display tag names when archive has tags');
+  assert.ok(!recentFirstCellText.includes('ceph_cluster_osd3_failure.tar.gz'),
+    'recent row must not display archive filename when archive has tags');
+  assert.ok(recentFirstCell.includes('badge-tag'), 'recent row tags should use badge-tag');
 
   // (2) 校验归档全量管理 allTbody 渲染 (8 列)
   assert.equal(allTbody.children.length, 1, 'allTbody must have 1 row');
