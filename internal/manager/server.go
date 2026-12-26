@@ -73,6 +73,7 @@ type Server struct {
 	chatOutboundMu       sync.Mutex
 	chatOutboundCh       chan struct{}
 	chatIntentCompleter  func(ctx context.Context, username, system, prompt string) (string, error)
+	chatVisionCompleter  func(ctx context.Context, username, system, prompt string, images []ai.VisionImage) (string, error)
 	clientReleaseCacheMu sync.RWMutex
 	clientReleaseCache   map[string]cachedClientRelease
 }

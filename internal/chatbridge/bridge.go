@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -334,8 +335,8 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 			reqBody["candidate_files"] = candFiles
 		}
 	}
-	if len(msg.Images) > 0 {
-		reqBody["images"] = msg.Images
+	if imgs := b.prepareInboundImages(ctx, msg); len(imgs) > 0 {
+		reqBody["images"] = imgs
 	}
 
 	raw, _ := json.Marshal(reqBody)
@@ -983,4 +984,120 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 		return err
 	}
 	return scanner.Err()
+}
+
+const (
+	maxInlineImages     = 3
+	maxInlineImageBytes = 2 << 20 // 2 MB
+)
+
+func isImageFileRef(r FileRef) bool {
+	if strings.EqualFold(strings.TrimSpace(r.Kind), "image") {
+		return true
+	}
+	lowMime := strings.ToLower(strings.TrimSpace(r.MimeType))
+	if strings.HasPrefix(lowMime, "image/") {
+		return true
+	}
+	lowName := strings.ToLower(strings.TrimSpace(r.Name))
+	for _, ext := range []string{".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"} {
+		if strings.HasSuffix(lowName, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+func inferImageMime(r FileRef) string {
+	if m := strings.TrimSpace(r.MimeType); strings.HasPrefix(strings.ToLower(m), "image/") {
+		return m
+	}
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(r.Name))) {
+	case ".jpg", ".jpeg":
+		return "image/jpeg"
+	case ".webp":
+		return "image/webp"
+	case ".gif":
+		return "image/gif"
+	case ".bmp":
+		return "image/bmp"
+	default:
+		return "image/png"
+	}
+}
+
+func (b *Bridge) prepareInboundImages(ctx context.Context, msg InboundMessage) []ImageAttachment {
+	out := make([]ImageAttachment, 0, len(msg.Images)+maxInlineImages)
+	seen := make(map[string]struct{})
+	for _, img := range msg.Images {
+		out = append(out, img)
+		if img.RefID != "" {
+			seen[img.RefID] = struct{}{}
+		}
+	}
+
+	var candidates []FileRef
+	candidates = append(candidates, msg.FileRefs...)
+	if msg.QuotedMessage != nil {
+		candidates = append(candidates, msg.QuotedMessage.FileRefs...)
+	}
+
+	inlineCount := len(out)
+	for _, r := range candidates {
+		if inlineCount >= maxInlineImages {
+			break
+		}
+		if !isImageFileRef(r) {
+			continue
+		}
+		if r.RefID != "" {
+			if _, dup := seen[r.RefID]; dup {
+				continue
+			}
+		}
+		if r.Size > maxInlineImageBytes {
+			continue
+		}
+		var lp string
+		var shouldClean bool
+		if found := b.lookupLocalFile(r); found != "" {
+			lp = found
+		} else if fetcher, ok := b.Adapter.(FileFetcher); ok && r.Size >= 0 {
+			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			res, err := fetcher.FetchFile(fCtx, FetchFileRequest{
+				ReqID:     fmt.Sprintf("img-%d", b.actSeq.Add(1)),
+				GroupID:   msg.GroupID,
+				MessageID: r.MessageID,
+				FileRef:   r,
+			})
+			cancel()
+			if err != nil || strings.TrimSpace(res.Error) != "" || strings.TrimSpace(res.LocalPath) == "" {
+				continue
+			}
+			lp = res.LocalPath
+			shouldClean = res.Cleanup
+		} else {
+			continue
+		}
+
+		data, err := os.ReadFile(lp)
+		if shouldClean {
+			_ = os.Remove(lp)
+		}
+		if err != nil || len(data) == 0 || len(data) > maxInlineImageBytes {
+			continue
+		}
+		out = append(out, ImageAttachment{
+			RefID:      r.RefID,
+			MessageID:  r.MessageID,
+			Name:       r.Name,
+			MimeType:   inferImageMime(r),
+			Base64Data: base64.StdEncoding.EncodeToString(data),
+		})
+		if r.RefID != "" {
+			seen[r.RefID] = struct{}{}
+		}
+		inlineCount++
+	}
+	return out
 }

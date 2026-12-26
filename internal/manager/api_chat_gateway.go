@@ -425,6 +425,11 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 				ArchiveID:        arc.ID,
 				CreatedAt:        time.Now().UTC(),
 			})
+			if arc.HasReport {
+				if rep, rErr := s.store.GetReport(arc.ID); rErr == nil && rep != nil {
+					s.maybePublishChatArchivePrecheckAlert(&arc, rep)
+				}
+			}
 		}
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -565,7 +566,8 @@ func (s *Server) executeChatIncidentSummary(
 		}
 	}
 
-	sum := s.extractChatIncidentSummary(ctx, u, req, filteredMsgs, filePool, nil)
+	imageNotes := s.extractChatImageObservations(ctx, u, req)
+	sum := s.extractChatIncidentSummary(ctx, u, req, filteredMsgs, filePool, imageNotes)
 	card := formatChatIncidentCard(sum, "")
 	remark := buildArchiveRemark(sum, req.Text)
 	swVersion := ""
@@ -607,4 +609,50 @@ func (s *Server) executeChatIncidentSummary(
 		ReplyText:      card + "\n\n未检测到待上传的日志包附件。",
 		MentionUserIDs: []string{req.SenderID},
 	}
+}
+
+func (s *Server) extractChatImageObservations(ctx context.Context, u *model.User, req model.ChatInboundRequest) []string {
+	if len(req.Images) == 0 {
+		return nil
+	}
+	var notes []string
+	var visionImgs []ai.VisionImage
+	for _, img := range req.Images {
+		if ocr := strings.TrimSpace(img.OCRText); ocr != "" {
+			notes = append(notes, sanitizeChatTextForLLM(ocr))
+		}
+		if len(visionImgs) < 3 && strings.TrimSpace(img.Base64Data) != "" {
+			mime := strings.TrimSpace(img.MimeType)
+			if mime == "" {
+				mime = "image/png"
+			}
+			visionImgs = append(visionImgs, ai.VisionImage{
+				Name:       img.Name,
+				MimeType:   mime,
+				Base64Data: img.Base64Data,
+			})
+		}
+	}
+	if len(visionImgs) == 0 || (s.chatVisionCompleter == nil && s.aiSvc == nil) {
+		return notes
+	}
+	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	sysPrompt := "你是分布式存储 SRE 专家。请精准提取截图中的报错码、异常栈、节点/IP、时间点与指标异常，输出简洁中文要点，严禁编造截图中不存在的内容。"
+	userPrompt := "请识别并提取这些故障截图中的关键错误信息。"
+	var out string
+	var err error
+	if s.chatVisionCompleter != nil {
+		out, err = s.chatVisionCompleter(callCtx, u.Username, sysPrompt, userPrompt, visionImgs)
+	} else {
+		out, _, err = s.aiSvc.CompleteVisionAnalysis(callCtx, u.Username, sysPrompt, userPrompt, visionImgs)
+	}
+	if err != nil {
+		log.Printf("[ChatGateway] vision extraction degraded gracefully user=%s msg=%s err=%v", u.Username, req.MessageID, err)
+		return notes
+	}
+	if trimmed := strings.TrimSpace(out); trimmed != "" {
+		notes = append(notes, sanitizeChatTextForLLM(trimmed))
+	}
+	return notes
 }

@@ -1,0 +1,209 @@
+[
+  {
+    "id": "quoted_upload_explicit",
+    "description": "Explicit quoted archive upload routes via L0 fast path with zero LLM calls",
+    "expect_no_llm": true,
+    "expect_action": "upload_pending",
+    "expect_bridge_action_count": 1,
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-1",
+      "reply_to_message_id": "m-file-1",
+      "sender_id": "alice",
+      "text": "@bot 上传这个日志包",
+      "mentioned": true,
+      "quoted_message": {
+        "message_id": "m-file-1",
+        "sender_id": "bob",
+        "text": "osd 日志",
+        "file_refs": [
+          {"ref_id": "f-1", "im_file_key": "k-eval-1", "name": "osd_node1.tar.gz", "size": 4096, "kind": "archive"}
+        ]
+      }
+    }
+  },
+  {
+    "id": "quoted_upload_colloquial",
+    "description": "Colloquial synonym '入库' on quoted log archive triggers L0 upload",
+    "expect_no_llm": true,
+    "expect_action": "upload_pending",
+    "expect_bridge_action_count": 1,
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-2",
+      "reply_to_message_id": "m-file-2",
+      "sender_id": "alice",
+      "text": "@bot 帮我入库",
+      "mentioned": true,
+      "quoted_message": {
+        "message_id": "m-file-2",
+        "sender_id": "bob",
+        "file_refs": [
+          {"ref_id": "f-2", "im_file_key": "k-eval-2", "name": "mon.log", "size": 1024, "kind": "log"}
+        ]
+      }
+    }
+  },
+  {
+    "id": "negated_diagnose_upload",
+    "description": "Negated diagnose phrasing ('不用分析，只上传这个报错包') must upload without creating diagnosis task",
+    "expect_no_llm": true,
+    "expect_action": "upload_pending",
+    "expect_bridge_action_count": 1,
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-3",
+      "reply_to_message_id": "m-file-3",
+      "sender_id": "alice",
+      "text": "@bot 不用分析，只上传这个报错包",
+      "mentioned": true,
+      "quoted_message": {
+        "message_id": "m-file-3",
+        "sender_id": "bob",
+        "file_refs": [
+          {"ref_id": "f-3", "im_file_key": "k-eval-3", "name": "err_bundle.tgz", "size": 2048, "kind": "archive"}
+        ]
+      }
+    }
+  },
+  {
+    "id": "unsupported_file_reject",
+    "description": "Unsupported executable/doc attachment is rejected cleanly before fetch",
+    "expect_no_llm": true,
+    "expect_action": "unsupported_file",
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-4",
+      "reply_to_message_id": "m-file-4",
+      "sender_id": "alice",
+      "text": "@bot 上传",
+      "mentioned": true,
+      "quoted_message": {
+        "message_id": "m-file-4",
+        "file_refs": [
+          {"ref_id": "f-4", "im_file_key": "k-eval-4", "name": "tool.exe", "size": 512}
+        ]
+      }
+    }
+  },
+  {
+    "id": "compound_summarize_and_upload",
+    "description": "Compound summarize + upload strips hallucinated msg_id/ref_id and populates semantic metadata",
+    "mock_llm_responses": [
+      "{\"action\":\"summarize_and_upload\",\"target_ref_ids\":[\"f-5\"],\"merge_archives\":false}",
+      "{\"incident_title\":\"node-09 OSD 慢盘\",\"severity_hint\":\"high\",\"time_window\":{\"start\":\"10:01\",\"end\":\"10:15\",\"evidence_msgs\":[\"m-ok\",\"m-bad\"]},\"affected_scope\":{\"nodes\":[\"node-09\"],\"components\":[\"osd.3\"],\"software_version\":\"v5.0.1\"},\"symptoms\":[{\"fact\":\"write latency > 3s\",\"by\":\"alice\",\"msg_id\":\"m-ok\"}],\"related_files\":[{\"ref_id\":\"f-5\",\"filename\":\"node09.tar.gz\",\"role\":\"主节点日志\",\"msg_id\":\"m-ok\"},{\"ref_id\":\"f-ghost\",\"filename\":\"ghost.tar.gz\"}]}"
+    ],
+    "expect_action": "upload_pending",
+    "expect_bridge_action_count": 1,
+    "expect_reply_contains": ["node-09", "m-ok"],
+    "expect_reply_excludes": ["m-bad", "f-ghost"],
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-5",
+      "sender_id": "alice",
+      "text": "@bot 总结群里故障并把刚才日志传上去",
+      "mentioned": true,
+      "recent_messages": [
+        {"message_id": "m-ok", "sender_id": "alice", "text": "10:01 node-09 osd.3 write latency > 3s password=secretValue99"}
+      ],
+      "candidate_files": [
+        {"ref_id": "f-5", "im_file_key": "k-eval-5", "name": "node09.tar.gz", "size": 8192, "kind": "archive", "source": "recent"}
+      ]
+    }
+  },
+  {
+    "id": "compound_upload_and_diagnose",
+    "description": "Upload and diagnose sets follow_up squad metadata on BridgeAction",
+    "mock_llm_responses": [
+      "{\"action\":\"upload_and_diagnose\",\"target_ref_ids\":[\"f-6\"],\"squad_id\":\"sq-1\",\"title\":\"排查慢盘\"}"
+    ],
+    "expect_action": "upload_pending",
+    "expect_bridge_action_count": 1,
+    "expect_has_follow_up": true,
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-6",
+      "reply_to_message_id": "m-file-6",
+      "sender_id": "alice",
+      "text": "@bot 上传并用存储小队排查",
+      "mentioned": true,
+      "quoted_message": {
+        "message_id": "m-file-6",
+        "file_refs": [
+          {"ref_id": "f-6", "im_file_key": "k-eval-6", "name": "slow_disk.tar.gz", "size": 4096, "kind": "archive"}
+        ]
+      }
+    }
+  },
+  {
+    "id": "ambiguous_multi_file_clarify",
+    "description": "Ambiguous upload with multiple recent files triggers confirm_upload draft",
+    "mock_llm_responses": [
+      "{\"action\":\"upload_archive\"}"
+    ],
+    "expect_action": "confirm_upload",
+    "expect_reply_contains": ["a1.tar.gz", "b2.tar.gz"],
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-7",
+      "sender_id": "alice",
+      "text": "@bot 把刚才的日志包传上去",
+      "mentioned": true,
+      "candidate_files": [
+        {"ref_id": "fa", "im_file_key": "ka", "name": "a1.tar.gz", "size": 100, "kind": "archive", "source": "recent"},
+        {"ref_id": "fb", "im_file_key": "kb", "name": "b2.tar.gz", "size": 200, "kind": "archive", "source": "recent"}
+      ]
+    }
+  },
+  {
+    "id": "multimodal_screenshot_extraction",
+    "description": "Screenshot errors extracted by vision LLM merge into incident summary",
+    "mock_llm_responses": [
+      "{\"action\":\"summarize_incident\"}",
+      "{\"incident_title\":\"OSD 崩溃截图摘要\",\"severity_hint\":\"critical\",\"error_signals\":[\"CRITICAL: osd.4 heartbeat lost on 10.2.3.4\"]}"
+    ],
+    "mock_vision_response": "检测到 CRITICAL 告警：osd.4 heartbeat lost on 10.2.3.4",
+    "expect_action": "incident_summary",
+    "expect_reply_contains": ["osd.4 heartbeat lost", "10.2.3.4"],
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-8",
+      "sender_id": "alice",
+      "text": "@bot 总结这个报错截图",
+      "mentioned": true,
+      "images": [
+        {"ref_id": "img-1", "name": "panic.png", "mime_type": "image/png", "base64_data": "iVBORw0KGgo="}
+      ]
+    }
+  },
+  {
+    "id": "multimodal_vision_degrade_graceful",
+    "description": "Vision model failure degrades gracefully without failing summary request",
+    "mock_llm_responses": [
+      "{\"action\":\"summarize_incident\"}",
+      "{\"incident_title\":\"降级摘要成功\",\"severity_hint\":\"medium\",\"error_signals\":[\"OCR兜底错误\"]}"
+    ],
+    "mock_vision_error": "model does not support image_url",
+    "expect_action": "incident_summary",
+    "expect_reply_contains": ["降级摘要成功"],
+    "request": {
+      "channel": "im",
+      "group_id": "g-eval",
+      "message_id": "eval-9",
+      "sender_id": "alice",
+      "text": "@bot 总结这个报错截图",
+      "mentioned": true,
+      "images": [
+        {"ref_id": "img-2", "name": "err.png", "mime_type": "image/png", "base64_data": "iVBORw0KGgo=", "ocr_text": "OCR兜底错误"}
+      ]
+    }
+  }
+]

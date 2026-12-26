@@ -750,3 +750,32 @@ func TestBridgeStdioLazyFetchAndComplete(t *testing.T) {
 		t.Fatalf("expected fetched temp file with cleanup=true to be removed, stat err=%v", statErr)
 	}
 }
+
+func TestBridgePrepareInboundImages(t *testing.T) {
+	dir := t.TempDir()
+	small := filepath.Join(dir, "err.png")
+	big := filepath.Join(dir, "huge.png")
+	if err := os.WriteFile(small, []byte("fake-png-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(big, make([]byte, maxInlineImageBytes+10), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := NewConsoleAdapter(strings.NewReader(""), io.Discard, "g1")
+	br, err := NewBridge("http://127.0.0.1:18080", "gw-sec", "im", "", adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	imgs := br.prepareInboundImages(context.Background(), InboundMessage{
+		GroupID: "g1",
+		FileRefs: []FileRef{
+			{RefID: "i1", Name: "err.png", LocalPath: small, Size: 14, Kind: "image"},
+			{RefID: "i2", Name: "huge.png", LocalPath: big, Size: maxInlineImageBytes + 10, Kind: "image"},
+			{RefID: "doc", Name: "note.txt", LocalPath: small, Size: 14, Kind: "log"},
+		},
+	})
+	if len(imgs) != 1 || imgs[0].RefID != "i1" || imgs[0].MimeType != "image/png" || imgs[0].Base64Data == "" {
+		t.Fatalf("expected exactly 1 inline png image (skipping oversize & non-image), got %+v", imgs)
+	}
+}

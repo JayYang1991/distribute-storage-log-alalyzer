@@ -54,7 +54,8 @@
 | `POST /api/chat/v1/inbound` | 接收标准化群消息；自动执行降噪门禁（仅处理 `mentioned=true` 或引用机器人消息）、`channel + message_id` 幂等去重、`sender_id` 鉴权、引用分流与自然语言路由 |
 | `GET /api/chat/v1/outbound/stream?after_seq=<N>&channel=<C>` | 持久化出站 SSE 事件流（支持 `Last-Event-ID` 断点续传，每 25s 发送 `: keepalive`） |
 | `POST /api/chat/v1/ack` | 回写内部 IM 返回的真实 `bot_message_id`，绑定到 `binding_id` / `job_id` / `draft_id`，支撑群内“引用回复”自动续聊与确认 |
-| `POST /api/chat/v1/archives/upload` | 由桥接端代传群日志压缩包（表单字段 `file`/`files` + `sender_id` 或请求头 `X-Chat-Sender-ID`），按该用户的存储配额与 `archive:upload` 权限入库并自动生成唯一标签 |
+| `POST /api/chat/v1/archives/upload` | 由桥接端流式代传群日志压缩包（表单字段 `file`/`files`、`tags`、`remark`、`software_version` + 请求头 `X-Chat-Sender-ID` / `X-Chat-Channel` / `X-Chat-Group-ID` / `X-Chat-File-Key`），按该用户的存储配额与 `archive:upload` 权限入库并记录去重索引 |
+| `POST /api/chat/v1/uploads/complete` | 桥接端执行完异步 `bridge_actions`（按需拉取 + 流式上传）后回传归档 ID、SHA256 与错误状态；Manager 自动持久化去重记录、推送完成通知，并按需衔接诊断任务 |
 
 ## 4. `agent-cli chat-bridge` 三种适配模式
 
@@ -75,19 +76,46 @@ agent-cli chat-bridge \
 #### NDJSON 协议
 
 1. **Adapter → Bridge（stdout 每行一条 JSON）**
-   - 入站消息：
+   - 群聊旁路上下文（仅写入桥接端环形缓存，不上传 Manager、不触发 LLM，也不提前下载大文件）：
      ```json
-     {"type":"inbound","group_id":"grp-1","thread_id":"","message_id":"m-100","reply_to_message_id":"","sender_id":"zhangsan","sender_name":"张三","text":"@bot 帮我看下最近归档的报错","mentioned":true,"attachments":[{"name":"node1.tar.gz","local_path":"/tmp/node1.tar.gz"}]}
+     {"type":"context_event","group_id":"grp-1","message_id":"m-099","sender_id":"lisi","sender_name":"李四","text":"node-03 osd.12 延迟飙升到 800ms","timestamp":"2026-12-26T10:00:00Z","file_refs":[{"ref_id":"f-1","im_file_key":"imk-1","name":"node03.tar.gz","size":268435456,"kind":"archive"}]}
+     ```
+   - 入站触发消息（支持 `quoted_message`、`file_refs` 按需拉取，以及向后兼容的 `attachments`）：
+     ```json
+     {"type":"inbound","group_id":"grp-1","thread_id":"","message_id":"m-100","reply_to_message_id":"m-099","sender_id":"zhangsan","sender_name":"张三","text":"@bot 上传一下","mentioned":true,"file_refs":[]}
      ```
    - 发送回执（用于绑定引用回复）：
      ```json
      {"type":"sent_ack","delivery_id":"del-1","bot_message_id":"bot-900","error":""}
+     ```
+   - 按需文件拉取结果（响应 `fetch_file`，`cleanup=true` 时上传完毕后由桥接端自动删除临时文件）：
+     ```json
+     {"type":"fetch_file_result","req_id":"ff-1","local_path":"/tmp/node03.tar.gz","name":"node03.tar.gz","size":268435456,"cleanup":true,"error":""}
+     ```
+   - 按需历史消息回查结果（响应 `fetch_message`，本地缓存未命中引用消息时使用）：
+     ```json
+     {"type":"fetch_message_result","req_id":"fm-1","message":{"message_id":"m-099","sender_id":"lisi","text":"node-03 logs","file_refs":[{"ref_id":"f-1","im_file_key":"imk-1","name":"node03.tar.gz"}]},"error":""}
      ```
 2. **Bridge → Adapter（stdin 每行一条 JSON）**
    - 出站消息：
      ```json
      {"type":"outbound","delivery_id":"del-1","group_id":"grp-1","reply_to_message_id":"m-100","mention_user_ids":["zhangsan"],"job_id":"diag-xxx","binding_id":"cbind-xxx","status":"done","text":"...","web_url":"https://..."}
      ```
+   - 反向按需拉取文件指令（仅在意图识别命中上传或分析小型截图时触发）：
+     ```json
+     {"type":"fetch_file","req_id":"ff-1","group_id":"grp-1","message_id":"m-099","file_ref":{"ref_id":"f-1","im_file_key":"imk-1","name":"node03.tar.gz"}}
+     ```
+   - 反向回查被引用消息指令：
+     ```json
+     {"type":"fetch_message","req_id":"fm-1","group_id":"grp-1","message_id":"m-099"}
+     ```
+
+### 进阶能力说明（Phase 1–3）
+- **流式大文件上传与幂等去重**：`chat-bridge` 使用 `io.Pipe()` 流式上传并实时计算 SHA256，内存恒定且并发受控；同一群内重复引用相同 `im_file_key` / SHA256 直接秒回已有归档链接。
+- **引用上传 L0 快路径**：引用日志压缩包且表达简短上传意图（含“传一下 / 入库 / 不用分析，只上传”）时，零 Token 消耗直接下发 `bridge_actions` 异步拉取上传。
+- **群聊故障摘要与语义元数据**：`/summary` 或自然语言“总结刚才故障并把日志包传上去”会自动清洗噪音、脱敏敏感信息、合并连续碎片消息，输出强绑定 `msg_id`/`ref_id` 证据的故障摘要卡，并将语义化 `tags`、`remark`、`software_version` 写入归档。
+- **多模态截图报错提取**：当前/引用消息含小型图片（≤ 2MB，最多 3 张）时自动内联提交视觉模型提取报错要点；若模型不支持多模态则优雅降级，不阻塞摘要输出。
+- **初筛高危告警回推**：IM 上传的日志包在 Worker 初筛报告检出 `FATAL` / `CRITICAL`、健康分 `< 80` 或疑似根因时，自动向原群推送一次 `precheck_alert`（支持直接引用回复“分析”拉起专家小队）。
 
 #### Python 本地适配器最小骨架（约 50 行，放本地不入库）
 

@@ -433,6 +433,9 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf("保存归档状态失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if req.Report != nil {
+		s.maybePublishChatArchivePrecheckAlert(archive, req.Report)
+	}
 
 	log.Printf("[Manager Callback] 归档包 %s 状态已成功更新为 %s (总行数: %d, 文件数: %d)",
 		archive.ID, archive.Status, archive.TotalLines, archive.FileCount)
