@@ -20,6 +20,7 @@ function browser() {
     get firstChild() { return this.children[0]; }
     get childElementCount() { return this.children.length; }
     append(...nodes) { this.children.push(...nodes); }
+    appendChild(node) { this.children.push(node); return node; }
     replaceChildren(...nodes) { this.children = [...nodes]; this._textContent = ""; }
     setAttribute(name, value) { this.attributes[name] = value; }
     scrollIntoView() {} focus() {}
@@ -171,6 +172,25 @@ async function run() {
   assert.strictEqual(downloadConfig.state_dir, "custom-state");
   assert.strictEqual(downloadConfig.manager_url, "https://manager.test");
   assert.strictEqual(savedTemplate.manager_url, undefined);
+
+  // loadMultiAgentRuntimes must not wait on a slow/stalled config-template request.
+  {
+    const fast = browser();
+    let resolveTemplate;
+    fast.app.loadAgentCliConfigSettings = () => new Promise(resolve => { resolveTemplate = resolve; });
+    let runtimeCalls = 0;
+    fast.app.multiAgentRequest = async (path) => {
+      assert.strictEqual(path, "runtimes");
+      runtimeCalls++;
+      return [{ id: "rt-fast", name: "Fast Node", platform: "linux/amd64", approved: true, online: true, agents: [{ id: "opencode", name: "OpenCode", kind: "opencode", available: true }] }];
+    };
+    await fast.app.loadMultiAgentRuntimes();
+    assert.strictEqual(runtimeCalls, 1, "runtimes must be fetched without waiting for config-template");
+    assert.strictEqual(fast.app.multiAgentRuntimes.length, 1);
+    assert.strictEqual(fast.get("ma-runtime-kpi-total").textContent, "1");
+    assert.strictEqual(fast.get("ma-runtime-kpi-executors").textContent, "1");
+    resolveTemplate({});
+  }
 
   // 验证步骤 3 命令与步骤 2 配置模板保持一致 (默认 opencode)
   assert.ok(template.get("agent-cli-test-cmd-win").textContent.includes("--id opencode"), "win test cmd should default to opencode");

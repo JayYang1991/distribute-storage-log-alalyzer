@@ -66,6 +66,14 @@ func clientVersionsMatch(v1, v2 string) bool {
 	return n1 == n2
 }
 
+type cachedClientRelease struct {
+	path    string
+	size    int64
+	modTime time.Time
+	release model.ClientRelease
+	err     error
+}
+
 func (s *Server) latestClientRelease(platform string) (model.ClientRelease, string, error) {
 	target := strings.ReplaceAll(platform, "/", "-")
 	if !clientupdate.ValidTarget(target) {
@@ -75,16 +83,38 @@ func (s *Server) latestClientRelease(platform string) (model.ClientRelease, stri
 	if strings.HasPrefix(target, "windows-") {
 		ext = ".zip"
 	}
-	file, _, err := s.searchClientPackageFile("agent-cli-" + target + ext)
+	file, fi, err := s.searchClientPackageFile("agent-cli-" + target + ext)
 	if err != nil {
 		return model.ClientRelease{}, "", err
 	}
+	if fi != nil {
+		s.clientReleaseCacheMu.RLock()
+		cached, ok := s.clientReleaseCache[target]
+		s.clientReleaseCacheMu.RUnlock()
+		if ok && cached.path == file && cached.size == fi.Size() && cached.modTime.Equal(fi.ModTime()) {
+			return cached.release, file, cached.err
+		}
+	}
 	release, err := clientupdate.Inspect(file, target, nil)
+	if fi != nil {
+		s.clientReleaseCacheMu.Lock()
+		if s.clientReleaseCache == nil {
+			s.clientReleaseCache = make(map[string]cachedClientRelease)
+		}
+		s.clientReleaseCache[target] = cachedClientRelease{
+			path:    file,
+			size:    fi.Size(),
+			modTime: fi.ModTime(),
+			release: release,
+			err:     err,
+		}
+		s.clientReleaseCacheMu.Unlock()
+	}
 	return release, file, err
 }
 
-// Called with diagnosisMu held. Persisted records only carry current upgrade state;
-// the currently published release is calculated from validated server packages.
+// Persisted records only carry current upgrade state;
+// the currently published release is calculated from validated (and cached) server packages.
 func (s *Server) decorateClientVersions(runtimes []model.DiagnosisRuntime) {
 	releases := map[string]model.ClientRelease{}
 	for i := range runtimes {
@@ -371,9 +401,8 @@ func (s *Server) handleClientUpgradePackage(w http.ResponseWriter, r *http.Reque
 
 func (s *Server) handleRuntimeUpgradeLogsGet(w http.ResponseWriter, r *http.Request, runtimeID string, u *model.User) {
 	s.diagnosisMu.Lock()
-	defer s.diagnosisMu.Unlock()
-
 	rt, err := s.store.GetDiagnosisRuntime(runtimeID)
+	s.diagnosisMu.Unlock()
 	if err != nil {
 		http.NotFound(w, r)
 		return

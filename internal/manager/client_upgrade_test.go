@@ -263,6 +263,45 @@ func TestClientVersionMatchingWithCommitID(t *testing.T) {
 	}
 }
 
+func TestLatestClientRelease_CacheAndInvalidation(t *testing.T) {
+	s, _ := diagnosisServer(t)
+	upgradePackageFixture(t, s, "v1.1.7-aaa1111")
+
+	rel1, path1, err := s.latestClientRelease("linux/amd64")
+	if err != nil {
+		t.Fatalf("first latestClientRelease failed: %v", err)
+	}
+	if rel1.Version != "v1.1.7-aaa1111" {
+		t.Fatalf("unexpected version: %s", rel1.Version)
+	}
+
+	// Second call must hit the cache and preserve the exact release metadata.
+	s.clientReleaseCacheMu.RLock()
+	cached, ok := s.clientReleaseCache["linux-amd64"]
+	s.clientReleaseCacheMu.RUnlock()
+	if !ok || cached.path != path1 || cached.release.Version != "v1.1.7-aaa1111" {
+		t.Fatalf("expected cache entry for linux-amd64, got ok=%v entry=%+v", ok, cached)
+	}
+	rel2, _, err := s.latestClientRelease("linux/amd64")
+	if err != nil || rel2.Version != rel1.Version || rel2.SHA256 != rel1.SHA256 {
+		t.Fatalf("cached latestClientRelease mismatch: %+v err=%v", rel2, err)
+	}
+
+	// Replacing the package with a newer version must invalidate cache via modTime/size.
+	future := cached.modTime.Add(2 * time.Second)
+	upgradePackageFixture(t, s, "v1.1.8-bbb2222")
+	if err := os.Chtimes(path1, future, future); err != nil {
+		t.Fatalf("chtimes failed: %v", err)
+	}
+	rel3, _, err := s.latestClientRelease("linux/amd64")
+	if err != nil {
+		t.Fatalf("latestClientRelease after update failed: %v", err)
+	}
+	if rel3.Version != "v1.1.8-bbb2222" {
+		t.Fatalf("expected invalidated version v1.1.8-bbb2222, got %s", rel3.Version)
+	}
+}
+
 func TestApplyClientUpgradeReportLogsRejectionsAndTransitions(t *testing.T) {
 	var buf bytes.Buffer
 	origOut := log.Writer()

@@ -8844,8 +8844,23 @@
     },
 
     async loadMultiAgentRuntimes() {
-      await this.loadAgentCliConfigSettings().catch(() => {});
-      const runtimes = await this.multiAgentRequest("runtimes");
+      // Do not block executor/runtime display on the config template editor request.
+      if (typeof this.loadAgentCliConfigSettings === "function") {
+        Promise.resolve(this.loadAgentCliConfigSettings()).catch(() => {});
+      }
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
+      let runtimes;
+      try {
+        runtimes = await this.multiAgentRequest("runtimes", "GET", null, controller ? { signal: controller.signal } : {});
+      } catch (error) {
+        if (error && error.name === "AbortError") {
+          throw new Error("读取执行环境超时（超过 15 秒），请稍后重试或检查 Manager 负载");
+        }
+        throw error;
+      } finally {
+        if (timer) clearTimeout(timer);
+      }
       this.multiAgentRuntimes = runtimes;
       this.clientUpgradeSelection ||= new Set();
       const eligibleIDs = new Set(runtimes.filter(runtime => this.clientUpgradeEligible(runtime)).map(runtime => runtime.id));

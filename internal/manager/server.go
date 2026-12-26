@@ -69,6 +69,8 @@ type Server struct {
 	chatOutboundMu       sync.Mutex
 	chatOutboundCh       chan struct{}
 	chatIntentCompleter  func(ctx context.Context, username, system, prompt string) (string, error)
+	clientReleaseCacheMu sync.RWMutex
+	clientReleaseCache   map[string]cachedClientRelease
 }
 
 // ListenAddr returns the actual bound TCP address after Start binds the listener.

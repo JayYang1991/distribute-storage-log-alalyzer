@@ -717,17 +717,17 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		diagnosisJSON(w, 200, cfg)
 		return
 	}
-	s.diagnosisMu.Lock()
-	defer s.diagnosisMu.Unlock()
-	runtimes, err := s.store.ListDiagnosisRuntimes()
-	if err != nil {
-		diagnosisError(w, err)
-		return
-	}
 	if len(parts) == 1 {
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
 			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		s.diagnosisMu.Lock()
+		runtimes, err := s.store.ListDiagnosisRuntimes()
+		s.diagnosisMu.Unlock()
+		if err != nil {
+			diagnosisError(w, err)
 			return
 		}
 		now := time.Now().UTC()
@@ -737,6 +737,13 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 		}
 		s.decorateClientVersions(runtimes)
 		diagnosisJSON(w, 200, runtimes)
+		return
+	}
+	s.diagnosisMu.Lock()
+	defer s.diagnosisMu.Unlock()
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		diagnosisError(w, err)
 		return
 	}
 	if len(parts) == 2 && r.Method == http.MethodPut {
