@@ -30,8 +30,14 @@
     if (viewRules) viewRules.style.display = isRules ? "block" : "none";
 
     if (isMA) {
-      if (this.currentDiagnosisArchiveID && this.multiAgentJob && this.multiAgentJob.archive_id && this.multiAgentJob.archive_id !== this.currentDiagnosisArchiveID) {
+      if (this.currentDiagnosisArchiveID && this.multiAgentJob && this.multiAgentJob.archive_id !== this.currentDiagnosisArchiveID) {
         this.multiAgentJob = null;
+        this.multiAgentPreferredView = null;
+        this.multiAgentWorkbenchView = "board";
+        const modal = document.getElementById("modal-diagnosis");
+        if (modal?.classList?.remove) {
+          modal.classList.remove("ma-modal-report-mode", "ma-modal-squad-standalone", "ma-modal-squad-workbench", "ma-modal-solo-workbench", "ma-modal-solo-raw-open");
+        }
         if (typeof this.renderMultiAgentJob === "function") this.renderMultiAgentJob();
         if (typeof this.loadArchiveMultiAgentHistory === "function") this.loadArchiveMultiAgentHistory(this.currentDiagnosisArchiveID);
       }
@@ -61,6 +67,17 @@
   async loadRulesDiagnosisReport(archiveID) {
     const container = document.getElementById("diag-rules-report-content");
     if (!container) return;
+    if (!archiveID) {
+      container.dataset.loadedArchiveID = "";
+      container.innerHTML = `
+        <div style="text-align: center; padding: 48px 20px;">
+          <div style="font-size: 36px; margin-bottom: 12px;">🛡️</div>
+          <p style="font-size: 14px; font-weight: 600; color: var(--text-primary); margin-bottom: 6px;">当前任务未绑定具体日志包归档</p>
+          <p style="font-size: 12px; color: var(--text-muted); max-width: 480px; margin: 0 auto 16px;">规则特征匹配报告是针对具体日志包的静态模式分析，请在主页日志包列表打开特定归档的智能诊断。</p>
+        </div>
+      `;
+      return;
+    }
     const loadID = (this.diagnosisReportLoadID || 0) + 1;
     this.diagnosisReportLoadID = loadID;
     const isCurrent = () => this.currentDiagnosisArchiveID === archiveID && this.diagnosisReportLoadID === loadID;
@@ -70,7 +87,7 @@
     container.innerHTML = "<p style='color: var(--text-muted); padding: 20px;'>正在加载规则特征匹配诊断报告...</p>";
     container.dataset.loadedArchiveID = "";
     try {
-      const res = await this.api(`/api/reports/${archiveID}`);
+      const res = await this.api(`/api/reports/${encodeURIComponent(archiveID)}`);
       if (!isCurrent()) return;
       if (!res.ok) {
         container.innerHTML = `
@@ -84,7 +101,18 @@
         return;
       }
       const rep = await res.json();
-      if (!isCurrent() || rep.archive_id !== archiveID) return;
+      if (!isCurrent()) return;
+      if (!rep || rep.archive_id !== archiveID) {
+        container.innerHTML = `
+          <div style="text-align: center; padding: 40px 20px;">
+            <p style='color: var(--warning); font-size: 14px; margin-bottom: 16px;'>⚠️ 规则诊断报告数据异常或与当前日志包不匹配。</p>
+            <button class="btn btn-primary" onclick="app.reDiagnoseCurrentReport()" style="display: inline-flex; align-items: center; gap: 6px;">
+              <span>🔄</span> 立即执行诊断
+            </button>
+          </div>
+        `;
+        return;
+      }
       container.dataset.loadedArchiveID = archiveID;
       this.renderDiagnosisReport(rep);
     } catch (e) {
@@ -94,27 +122,34 @@
   },
 
   async viewDiagnosis(archiveID, showNewForm = false) {
-    if (this.setMultiAgentWorkbenchMode) this.setMultiAgentWorkbenchMode(false);
-
-    // Layer 1 归档作用域上下文原子清洗：若切换日志归档或当前内存任务不属于此归档，彻底重置任务状态
+    // Layer 1 归档作用域上下文原子清洗：若切换日志归档、从独立小队工作台返回或当前内存任务不属于此归档（含无 archive_id 的通用小队任务），彻底重置任务状态
     const prevArchiveID = this.currentDiagnosisArchiveID;
-    const isArchiveChanged = prevArchiveID && prevArchiveID !== archiveID;
-    const isJobMismatched = this.multiAgentJob && this.multiAgentJob.archive_id && this.multiAgentJob.archive_id !== archiveID;
+    const wasStandalone = Boolean(this.squadWorkbench && !prevArchiveID);
+    const isArchiveChanged = Boolean(prevArchiveID && prevArchiveID !== archiveID);
+    const isJobMismatched = Boolean(this.multiAgentJob && this.multiAgentJob.archive_id !== archiveID);
 
-    if (isArchiveChanged || isJobMismatched) {
+    const modal = document.getElementById("modal-diagnosis");
+
+    if (wasStandalone || isArchiveChanged || isJobMismatched) {
       if (this.multiAgentTimer) {
         clearTimeout(this.multiAgentTimer);
         this.multiAgentTimer = null;
       }
+      this.squadTaskID = null;
       this.multiAgentJob = null;
       this.multiAgentDetailID = null;
       this.multiAgentFilterAgentID = null;
       this.multiAgentSelectedRunID = null;
       this.multiAgentUserSelectedRun = false;
+      this.multiAgentPreferredView = null;
+      this.multiAgentWorkbenchView = "board";
       this.multiAgentJobsList = [];
       this.multiAgentAllJobsList = [];
       if (typeof this.updateMultiAgentJobControls === "function") {
         this.updateMultiAgentJobControls(null);
+      }
+      if (modal?.classList?.remove) {
+        modal.classList.remove("ma-modal-report-mode", "ma-modal-squad-standalone", "ma-modal-squad-workbench", "ma-modal-solo-workbench", "ma-modal-solo-raw-open");
       }
       const panel = document.getElementById("ma-final-diagnosis-panel");
       if (panel) panel.style.display = "none";
@@ -139,7 +174,10 @@
     this.currentDiagnosisArchiveID = archiveID;
     this.currentArchiveId = archiveID;
 
-    const modal = document.getElementById("modal-diagnosis");
+    if (this.setMultiAgentWorkbenchMode) this.setMultiAgentWorkbenchMode(false);
+    const rulesTabBtn = document.getElementById("diag-tab-btn-rules");
+    if (rulesTabBtn) rulesTabBtn.hidden = false;
+
     if (modal) {
       modal.classList.add("maximized");
       const icon = document.getElementById("icon-diag-maximize");

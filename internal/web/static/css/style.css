@@ -2239,6 +2239,13 @@ tr:hover td {
   display: none !important;
 }
 
+/* 日志归档绑定的报告模式下，在顶部工具栏保留紧凑的“发起新任务”入口，避免隐藏子页签栏后无新建入口 */
+#modal-diagnosis.ma-modal-report-mode:not(.ma-modal-squad-standalone):not(.ma-modal-solo-workbench) #btn-ma-topbar-new-task {
+  display: inline-flex !important;
+  align-items: center;
+  gap: 4px;
+}
+
 /* 报告模式精简工作台顶部状态栏与工具栏紧凑排列 */
 #modal-diagnosis.ma-modal-report-mode #ma-subpane-active > div:first-child {
   margin-bottom: 6px !important;

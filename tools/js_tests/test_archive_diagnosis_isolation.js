@@ -310,6 +310,163 @@ async function testStandaloneSquadWorkbenchNotBlockedByStaleArchiveId() {
   console.log('✔ 测试 5 通过: 独立小队工作台不受残留 currentArchiveId 误拦并自动收起新建任务表单');
 }
 
+async function testStandaloneGenericSquadDoesNotLeakIntoArchiveDiagnosis() {
+  const { app, elements } = setupTestEnvironment();
+
+  const modal = elements.get('modal-diagnosis');
+  const rulesBtn = elements.get('diag-tab-btn-rules');
+  const panel = elements.get('ma-final-diagnosis-panel');
+
+  // 模拟从 AI 任务中心打开了一个无 archive_id 的通用小队任务（且停留在全屏报告模式）
+  app.currentDiagnosisArchiveID = null;
+  app.currentArchiveId = null;
+  app.squadWorkbench = true;
+  app.squadTaskID = 'squad-generic-1';
+  app.multiAgentWorkbenchView = 'report';
+  app.multiAgentPreferredView = 'report';
+  app.multiAgentJob = {
+    id: 'squad-generic-1',
+    kind: 'squad',
+    archive_id: '',
+    status: 'done',
+    title: '上一次通用 AI 小队任务',
+    issues: [{ id: 'root-g', kind: 'root', status: 'done' }]
+  };
+  modal.classList.add('ma-modal-report-mode');
+  modal.classList.add('ma-modal-squad-standalone');
+  modal.classList.add('ma-modal-squad-workbench');
+  rulesBtn.hidden = true;
+  panel.style.display = 'block';
+
+  let rulesRenderedFor = null;
+  app.renderDiagnosisReport = (rep) => {
+    rulesRenderedFor = rep.archive_id;
+    elements.get('diag-rules-report-content').innerHTML = `<div class="ok">${rep.archive_id}</div>`;
+  };
+  app.api = async (url) => {
+    if (url === '/api/reports/arc-clean') {
+      return { ok: true, json: async () => ({ archive_id: 'arc-clean', health_score: 90, events: [] }) };
+    }
+    return { ok: false, json: async () => ({}) };
+  };
+  app.multiAgentRequest = async (path) => {
+    if (path.startsWith('jobs?') || path.startsWith('squad-tasks?')) return [];
+    return null;
+  };
+  app.setMultiAgentWorkbenchMode = function (isSquad) {
+    this.squadWorkbench = Boolean(isSquad);
+    modal.classList.toggle('ma-modal-squad-workbench', Boolean(isSquad));
+    modal.classList.toggle('ma-modal-squad-standalone', Boolean(isSquad && !this.currentDiagnosisArchiveID));
+    rulesBtn.hidden = Boolean(isSquad && !this.currentDiagnosisArchiveID);
+  };
+
+  await app.viewDiagnosis('arc-clean', false);
+  await new Promise(resolve => setImmediate(resolve));
+
+  assert.equal(app.currentDiagnosisArchiveID, 'arc-clean', '必须绑定目标日志归档 ID');
+  assert.equal(app.squadTaskID, null, '必须清除残留的独立小队 task ID');
+  assert.equal(app.multiAgentJob, null, '无任务日志包绝不能残留上一次通用 AI 小队任务');
+  assert.equal(app.multiAgentWorkbenchView, 'board', '必须重置残留的 report 视图为 board');
+  assert.equal(modal.classList.contains('ma-modal-report-mode'), false, '必须移除残留的 ma-modal-report-mode');
+  assert.equal(modal.classList.contains('ma-modal-squad-standalone'), false, '必须移除残留的 ma-modal-squad-standalone');
+  assert.equal(modal.classList.contains('ma-modal-squad-workbench'), false, '必须移除残留的 ma-modal-squad-workbench');
+  assert.equal(rulesBtn.hidden, false, '必须恢复显示规则特征匹配报告页签按钮');
+  assert.equal(panel.style.display, 'none', '必须隐藏上一次小队任务的报告面板');
+  assert.equal(app.newDiagnosisFormVisible, true, '无任务日志包进入后必须显示新建任务表单');
+  assert.equal(rulesRenderedFor, 'arc-clean', '规则特征匹配报告必须成功渲染而非卡在加载中');
+  console.log('✔ 测试 6 通过: 独立通用 AI 小队任务不会泄漏至日志包诊断并恢复规则报告与新建表单');
+}
+
+async function testSwitchTabAndScopeGuardRejectGenericTaskInArchiveMode() {
+  const { app, elements } = setupTestEnvironment();
+  const modal = elements.get('modal-diagnosis');
+
+  app.currentDiagnosisArchiveID = 'arc-bound';
+  app.currentArchiveId = 'arc-bound';
+  app.squadWorkbench = false;
+  app.multiAgentWorkbenchView = 'report';
+  app.multiAgentJob = {
+    id: 'squad-generic-stale',
+    kind: 'squad',
+    archive_id: '',
+    status: 'done',
+    issues: []
+  };
+  modal.classList.add('ma-modal-report-mode');
+  app.loadArchiveMultiAgentHistory = async () => {};
+
+  app.switchDiagnosisTab('multi-agent');
+  assert.equal(app.multiAgentJob, null, 'switchDiagnosisTab(multi-agent) 必须清理无 archive_id 的残留通用任务');
+  assert.equal(app.multiAgentWorkbenchView, 'board', 'switchDiagnosisTab(multi-agent) 必须退出残留 report 视图');
+  assert.equal(modal.classList.contains('ma-modal-report-mode'), false, '必须移除残留 ma-modal-report-mode');
+
+  app.multiAgentRequest = async () => ({
+    id: 'squad-generic-stale',
+    kind: 'squad',
+    archive_id: '',
+    status: 'done',
+    issues: [{ id: 'root-1', kind: 'root', status: 'done' }],
+    runs: []
+  });
+  await app.selectMultiAgentJob('squad-generic-stale');
+  assert.equal(app.multiAgentJob, null, 'Layer 4 守卫必须拦截无 archive_id 的通用任务挂载进归档工作台');
+  console.log('✔ 测试 7 通过: switchDiagnosisTab 与 Layer 4 守卫均拦截无 archive_id 通用任务');
+}
+
+async function testRulesReportNeverHangsOnEmptyOrMismatchedPayload() {
+  const { app, elements } = setupTestEnvironment();
+  const container = elements.get('diag-rules-report-content');
+
+  // 场景 A: archiveID 为空
+  await app.loadRulesDiagnosisReport('');
+  assert.ok(!container.innerHTML.includes('正在加载规则特征匹配诊断报告'), '空 archiveID 不得卡在加载提示');
+  assert.ok(container.innerHTML.includes('未绑定具体日志包归档'), '空 archiveID 必须展示清晰空状态提示');
+
+  // 场景 B: 接口返回 200 但 archive_id 不匹配
+  app.currentDiagnosisArchiveID = 'arc-expected';
+  app.api = async () => ({
+    ok: true,
+    json: async () => ({ archive_id: 'arc-other', events: [] })
+  });
+  await app.loadRulesDiagnosisReport('arc-expected');
+  assert.ok(!container.innerHTML.includes('正在加载规则特征匹配诊断报告'), '不匹配的报告载荷不得卡在加载提示');
+  assert.ok(container.innerHTML.includes('立即执行诊断'), '不匹配的报告载荷应提供重新诊断入口');
+  console.log('✔ 测试 8 通过: 规则特征匹配报告对空/不匹配载荷不再永久卡在加载提示');
+}
+
+async function testReportModeExposesNewTaskEntryAndExitsReportView() {
+  const { app, elements } = setupTestEnvironment();
+  const modal = elements.get('modal-diagnosis');
+  const html = fs.readFileSync(path.join(__dirname, '../../internal/web/static/index.html'), 'utf8');
+  const css = fs.readFileSync(path.join(__dirname, '../../internal/web/static/css/style.css'), 'utf8');
+
+  assert.ok(html.includes('id="btn-ma-topbar-new-task"'), 'index.html 必须在工作台顶栏提供新建任务按钮');
+  assert.ok(
+    css.includes('#modal-diagnosis.ma-modal-report-mode:not(.ma-modal-squad-standalone):not(.ma-modal-solo-workbench) #btn-ma-topbar-new-task'),
+    'style.css 必须在归档绑定的报告模式下显示顶栏新建任务按钮'
+  );
+
+  app.currentDiagnosisArchiveID = 'arc-1';
+  app.multiAgentWorkbenchView = 'report';
+  modal.classList.add('ma-modal-report-mode');
+  let switchedTo = null;
+  app.switchMultiAgentWorkbenchView = (mode) => {
+    switchedTo = mode;
+    app.multiAgentWorkbenchView = mode;
+    modal.classList.toggle('ma-modal-report-mode', mode === 'report');
+  };
+  app.switchWorkbenchSubTab = () => {};
+  app.populateSquadDispatchOptions = () => {};
+  app.detectAndFillArchiveTimeWindow = () => {};
+
+  elements.get('wf-ai-symptom-input').focus = () => {};
+  app.switchToNewDiagnosis();
+  assert.equal(switchedTo, 'board', '报告模式下点击发起新任务必须先切换回 board 视图');
+  assert.equal(modal.classList.contains('ma-modal-report-mode'), false, '切换至新建任务表单后必须移除 ma-modal-report-mode');
+  assert.equal(app.newDiagnosisFormVisible, true, '必须展开新建任务表单');
+  console.log('✔ 测试 9 通过: 归档报告模式保留发起新任务入口并正确切回表单视图');
+}
+
 async function main() {
   console.log('[TestArchiveDiagnosisIsolation] 启动 Agent 协同工作台日志包归档隔离自动化看护测试...');
   await testArchiveSwitchSanitization();
@@ -317,6 +474,10 @@ async function main() {
   await testDropdownAndHistoryListScoping();
   await testRenderTimeScopeGuard();
   await testStandaloneSquadWorkbenchNotBlockedByStaleArchiveId();
+  await testStandaloneGenericSquadDoesNotLeakIntoArchiveDiagnosis();
+  await testSwitchTabAndScopeGuardRejectGenericTaskInArchiveMode();
+  await testRulesReportNeverHangsOnEmptyOrMismatchedPayload();
+  await testReportModeExposesNewTaskEntryAndExitsReportView();
   console.log('🎉 [TestArchiveDiagnosisIsolation] 全部看护测试用例 100% 通过！');
 }
 

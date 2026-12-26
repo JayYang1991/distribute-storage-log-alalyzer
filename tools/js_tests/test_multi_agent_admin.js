@@ -352,7 +352,7 @@ async function run() {
   };
   await tabs.app.openMultiAgentCenter();
   assert.equal(tabs.get("modal-diagnosis").classes.has("active"), true);
-  const job = { id: "job", revision: 1, issues: [{ status: "in_progress" }] };
+  const job = { id: "job", archive_id: "archive-1", revision: 1, issues: [{ status: "in_progress" }] };
   const option = { value: "job", selected: false }; tabs.get("ma-job-select").append(option);
   tabs.app.multiAgentRequest = async () => job; tabs.app.renderMultiAgentJob = () => {};
   await tabs.app.selectMultiAgentJob("job"); assert.equal(tabs.timers.size, 1);

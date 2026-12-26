@@ -4162,6 +4162,7 @@
                   <button type="button" class="ma-workbench-view-btn active" id="btn-ma-view-board" onclick="app.switchMultiAgentWorkbenchView('board')" title="查看 SRE 因果拓扑、任务看板与实时工作区">🧭 协同工作台</button>
                   <button type="button" class="ma-workbench-view-btn" id="btn-ma-view-console" onclick="app.switchMultiAgentWorkbenchView('console')" title="全屏查看推演控制台与多轮历程" style="display: none;">🖥️ 控制台</button>
                 </div>
+                <button type="button" class="btn btn-primary btn-sm" id="btn-ma-topbar-new-task" onclick="app.switchToNewDiagnosis()" title="为当前日志包发起新的协同诊断或小队任务" style="display: none; background: linear-gradient(135deg, #0ea5e9, #6366f1); border: none; color: #fff; font-weight: 500;">🚀 发起新任务</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-shortcut-help" onclick="app.showWorkbenchShortcutsHelp()" title="快捷键: J/K 上下切换任务 · 1~5 切换页签 · Shift+Enter 换行 · Esc 关抽屉" aria-label="查看工作台快捷键">?</button>

@@ -2667,6 +2667,13 @@
         this.switchDiagnosisTab("multi-agent");
       }
       this.switchWorkbenchSubTab("active");
+      if (this.multiAgentWorkbenchView === "report" && typeof this.switchMultiAgentWorkbenchView === "function") {
+        this.switchMultiAgentWorkbenchView("board");
+      } else {
+        this.multiAgentWorkbenchView = "board";
+        const modal = el("modal-diagnosis");
+        if (modal?.classList?.remove) modal.classList.remove("ma-modal-report-mode");
+      }
       this.populateSquadDispatchOptions();
       this.toggleNewDiagnosisForm(true);
       this.detectAndFillArchiveTimeWindow();
@@ -3222,6 +3229,12 @@
         if (!this.multiAgentJobsList || this.multiAgentJobsList.length === 0) {
           if (deleteBtn) deleteBtn.disabled = true;
           this.multiAgentJob = null;
+          this.multiAgentPreferredView = null;
+          this.multiAgentWorkbenchView = "board";
+          const modal = el("modal-diagnosis");
+          if (modal?.classList?.remove) {
+            modal.classList.remove("ma-modal-report-mode");
+          }
           this.renderMultiAgentJob();
           const emptyTip = archiveID
             ? "当前日志包暂无 Agent 诊断任务记录。您可以在下方输入故障现象或排查目标，发起多 Agent 协同诊断。"
@@ -3249,6 +3262,10 @@
           this.updateMultiAgentJobControls(null);
         }
         if (showNewForm) {
+          this.multiAgentPreferredView = "board";
+          this.multiAgentWorkbenchView = "board";
+          const modal = el("modal-diagnosis");
+          if (modal?.classList?.remove) modal.classList.remove("ma-modal-report-mode");
           this.toggleNewDiagnosisForm(true);
         } else {
           this.toggleNewDiagnosisForm(false);
@@ -3414,12 +3431,12 @@
         const prevJob = this.multiAgentJob;
         if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
 
-        // Layer 4 归档作用域守卫：若当前工作台绑定了特定归档，且目标任务显式属于其他归档，拦截挂载与渲染
+        // Layer 4 归档作用域守卫：若当前工作台绑定了特定归档，且目标任务不属于此归档（含无 archive_id 的通用任务），拦截挂载与渲染
         // 独立小队工作台（从 AI 任务中心直达具体任务，currentDiagnosisArchiveID 为空）不受浏览页残留 currentArchiveId 误拦
         const isStandaloneSquad = Boolean(this.squadWorkbench && !this.currentDiagnosisArchiveID);
         const expectedArchiveID = isStandaloneSquad ? "" : (this.currentDiagnosisArchiveID || this.currentArchiveId);
-        if (expectedArchiveID && job.archive_id && job.archive_id !== expectedArchiveID) {
-          console.warn(`[ScopeGuard] 拦截跨归档任务挂载: currentArchive=${expectedArchiveID}, targetJob=${job.id}, jobArchive=${job.archive_id}`);
+        if (expectedArchiveID && job.archive_id !== expectedArchiveID) {
+          console.warn(`[ScopeGuard] 拦截跨归档任务挂载: currentArchive=${expectedArchiveID}, targetJob=${job.id}, jobArchive=${job.archive_id || "(none)"}`);
           this.multiAgentJob = null;
           this.renderMultiAgentJob();
           return;
