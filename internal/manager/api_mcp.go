@@ -467,17 +467,37 @@ func mcpWriteError(w http.ResponseWriter, id json.RawMessage, code int, msg stri
 }
 
 func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
-	u, err := s.authenticateStrictHeader(r)
-	if err != nil {
-		http.Error(w, "需要有效登录凭据或个人 API Token", http.StatusUnauthorized)
+	if r.URL.Query().Get("token") != "" || r.URL.Query().Get("api_token") != "" {
+		http.Error(w, "禁止在 URL Query 中传递 Token，必须使用 Authorization: Bearer <token> 请求头", http.StatusUnauthorized)
 		return
+	}
+	var (
+		u      *model.User
+		imSess *chatEphemeralMCPSession
+		err    error
+	)
+	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
+	rawBearer := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+	if strings.HasPrefix(rawBearer, chatEphemeralTokenPrefix) {
+		u, imSess, err = s.authenticateChatEphemeralMCPToken(rawBearer)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusUnauthorized)
+			return
+		}
+		r = r.WithContext(withChatMCPSession(r.Context(), imSess))
+	} else {
+		u, err = s.authenticateStrictHeader(r)
+		if err != nil {
+			http.Error(w, "需要有效登录凭据或个人 API Token", http.StatusUnauthorized)
+			return
+		}
 	}
 	if u.Status != "active" || u.Role == "guest" {
 		http.Error(w, "无权访问 MCP 接口", http.StatusForbidden)
 		return
 	}
 	if r.Method == http.MethodGet {
-		tools := mcpToolDefinitions()
+		tools := filterMCPToolsForIMSession(mcpToolDefinitions(), u, imSess)
 		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
 			"name":            "dist-log-analyzer-mcp",
 			"version":         config.DisplayVersion(),
@@ -527,7 +547,7 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		mcpWriteResult(w, req.ID, map[string]interface{}{})
 	case "tools/list":
 		mcpWriteResult(w, req.ID, map[string]interface{}{
-			"tools": mcpToolDefinitions(),
+			"tools": filterMCPToolsForIMSession(mcpToolDefinitions(), u, imSess),
 		})
 	case "tools/call":
 		var params struct {
@@ -537,6 +557,16 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		if err := json.Unmarshal(req.Params, &params); err != nil {
 			mcpWriteError(w, req.ID, -32602, "invalid tools/call params: "+err.Error())
 			return
+		}
+		if !isMCPToolAllowedForIMSession(u, imSess, params.Name) {
+			mcpWriteResult(w, req.ID, map[string]interface{}{
+				"content": []map[string]interface{}{{"type": "text", "text": fmt.Sprintf("工具 %s 不在当前 IM 会话允许调用的白名单内", params.Name)}},
+				"isError": true,
+			})
+			return
+		}
+		if imSess != nil {
+			imSess.recordToolCall(params.Name)
 		}
 		res, callErr := s.executeMCPTool(r.Context(), u, params.Name, params.Arguments)
 		if callErr != nil {

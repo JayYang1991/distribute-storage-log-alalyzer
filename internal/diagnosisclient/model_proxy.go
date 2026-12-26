@@ -148,7 +148,20 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 			}
 		}
 		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
-		res, err := c.commandCompleteDetailedIn(context.WithValue(ctx, modelProxyContextKey{}, true), executor, request.System, request.Prompt, dir, nil, guardedOnChunk)
+		execCopy := executor
+		if len(request.ExtraEnv) > 0 {
+			clonedEnv := make(map[string]string, len(executor.Env)+len(request.ExtraEnv))
+			for k, v := range executor.Env {
+				clonedEnv[k] = v
+			}
+			for k, v := range request.ExtraEnv {
+				if strings.TrimSpace(k) != "" {
+					clonedEnv[k] = v
+				}
+			}
+			execCopy.Env = clonedEnv
+		}
+		res, err := c.commandCompleteDetailedIn(context.WithValue(ctx, modelProxyContextKey{}, true), execCopy, request.System, request.Prompt, dir, nil, guardedOnChunk)
 		if len(res.Text) > model.MaxExecutionModelOutputBytes {
 			return "", res.Usage, errors.New("model proxy output exceeds limit")
 		}

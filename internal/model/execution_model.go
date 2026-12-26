@@ -19,6 +19,7 @@ type ExecutionModelRequest struct {
 	System    string              `json:"system"`
 	Prompt    string              `json:"prompt"`
 	MaxTokens int                 `json:"max_tokens,omitempty"`
+	ExtraEnv  map[string]string   `json:"extra_env,omitempty"`
 }
 
 // ExecutionAPITarget is an ephemeral API request destination, never a CLI prompt.

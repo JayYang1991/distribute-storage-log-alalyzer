@@ -1198,6 +1198,14 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 	cfg, _ := s.store.GetDiagnosisConfig()
 	filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
 
+	gwCfg := s.effectiveChatGatewayConfig()
+	if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
+		(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "") {
+		if resp, handled := s.routeViaBoundExecutor(ctx, u, gwCfg, req, text, attachedArchiveID, filtered.Squads, filtered.Agents); handled {
+			return resp
+		}
+	}
+
 	archives := s.listCompactArchivesForRouter(u, 15)
 	recentJobs := s.listCompactJobsForRouter(u, 5)
 	filePool := collectChatFilePool(req)

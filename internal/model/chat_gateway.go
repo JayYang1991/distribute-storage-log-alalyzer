@@ -9,17 +9,33 @@ import (
 // Authentication uses a dedicated shared secret (never ordinary dlat_* tokens)
 // so sender_id may map directly to the matching platform User for RBAC.
 type ChatGatewayConfig struct {
-	Enabled                bool     `json:"enabled"`
-	Secret                 string   `json:"secret,omitempty"`
-	PublicWebURL           string   `json:"public_web_url,omitempty"`
-	MaxActiveTasksPerUser  int      `json:"max_active_tasks_per_user,omitempty"`
-	RequireConfirmForSquad bool     `json:"require_confirm_for_squad,omitempty"`
-	DraftTTLMinutes        int      `json:"draft_ttl_minutes,omitempty"`
-	GroupContextEnabled    *bool    `json:"group_context_enabled,omitempty"`
-	ContextWindowMinutes   int      `json:"context_window_minutes,omitempty"`
-	MaxUploadSizeMB        int      `json:"max_upload_size_mb,omitempty"`
-	AutoPushPrecheckAlerts *bool    `json:"auto_push_precheck_alerts,omitempty"`
-	AllowedGroups          []string `json:"allowed_groups,omitempty"`
+	Enabled                   bool     `json:"enabled"`
+	Secret                    string   `json:"secret,omitempty"`
+	PublicWebURL              string   `json:"public_web_url,omitempty"`
+	MaxActiveTasksPerUser     int      `json:"max_active_tasks_per_user,omitempty"`
+	RequireConfirmForSquad    bool     `json:"require_confirm_for_squad,omitempty"`
+	DraftTTLMinutes           int      `json:"draft_ttl_minutes,omitempty"`
+	GroupContextEnabled       *bool    `json:"group_context_enabled,omitempty"`
+	ContextWindowMinutes      int      `json:"context_window_minutes,omitempty"`
+	MaxUploadSizeMB           int      `json:"max_upload_size_mb,omitempty"`
+	AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts,omitempty"`
+	AllowedGroups             []string `json:"allowed_groups,omitempty"`
+	RoutingMode               string   `json:"routing_mode,omitempty"` // builtin | executor_mcp
+	ExecutorRuntimeID         string   `json:"executor_runtime_id,omitempty"`
+	ExecutorRuntimeGroup      string   `json:"executor_runtime_group,omitempty"`
+	ExecutorID                string   `json:"executor_id,omitempty"`
+	ExecutorTimeoutSec        int      `json:"executor_timeout_sec,omitempty"`
+	ExecutorFallbackToBuiltin *bool    `json:"executor_fallback_to_builtin,omitempty"`
+	CustomSystemPrompt        string   `json:"custom_system_prompt,omitempty"`
+	AllowedMCPTools           []string `json:"allowed_mcp_tools,omitempty"`
+}
+
+// ShouldFallbackToBuiltin returns true unless fallback to builtin routing is explicitly disabled.
+func (c ChatGatewayConfig) ShouldFallbackToBuiltin() bool {
+	if c.ExecutorFallbackToBuiltin == nil {
+		return true
+	}
+	return *c.ExecutorFallbackToBuiltin
 }
 
 // IsGroupContextEnabled returns true unless explicitly disabled.
@@ -287,4 +303,29 @@ type ChatOutboundEvent struct {
 	Text             string    `json:"text"`
 	WebURL           string    `json:"web_url,omitempty"`
 	CreatedAt        time.Time `json:"created_at"`
+}
+
+// ChatBridgeRPCRequest asks a connected chat-bridge instance to perform a lightweight synchronous
+// lookup (fetch_history, fetch_message, or list_files) over the existing SSE channel.
+type ChatBridgeRPCRequest struct {
+	RPCID         string    `json:"rpc_id"`
+	Channel       string    `json:"channel,omitempty"`
+	GroupID       string    `json:"group_id"`
+	Method        string    `json:"method"` // fetch_history | fetch_message | list_files
+	MessageID     string    `json:"message_id,omitempty"`
+	WindowMinutes int       `json:"window_minutes,omitempty"`
+	Limit         int       `json:"limit,omitempty"`
+	Keyword       string    `json:"keyword,omitempty"`
+	CreatedAt     time.Time `json:"created_at"`
+}
+
+// ChatBridgeRPCReply carries the synchronous response posted by chat-bridge to /api/chat/v1/rpc/reply.
+type ChatBridgeRPCReply struct {
+	RPCID         string               `json:"rpc_id"`
+	Channel       string               `json:"channel,omitempty"`
+	GroupID       string               `json:"group_id"`
+	Messages      []ChatContextMessage `json:"messages,omitempty"`
+	QuotedMessage *ChatQuotedMessage   `json:"quoted_message,omitempty"`
+	Files         []ChatFileRef        `json:"files,omitempty"`
+	Error         string               `json:"error,omitempty"`
 }
