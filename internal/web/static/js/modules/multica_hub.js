@@ -1696,8 +1696,37 @@
       if (allowedInput) {
         allowedInput.value = Array.isArray(cfg.allowed_groups) ? cfg.allowed_groups.join(", ") : "";
       }
+      const modeSelect = el("mc-chat-gw-routing-mode");
+      if (modeSelect) modeSelect.value = cfg.routing_mode === "executor_mcp" ? "executor_mcp" : "builtin";
+      const rtIdInput = el("mc-chat-gw-executor-runtime-id");
+      if (rtIdInput) rtIdInput.value = cfg.executor_runtime_id || "";
+      const rtGrpInput = el("mc-chat-gw-executor-runtime-group");
+      if (rtGrpInput) rtGrpInput.value = cfg.executor_runtime_group || "";
+      const execIdInput = el("mc-chat-gw-executor-id");
+      if (execIdInput) execIdInput.value = cfg.executor_id || "";
+      const execTimeoutInput = el("mc-chat-gw-executor-timeout");
+      if (execTimeoutInput) execTimeoutInput.value = String(cfg.executor_timeout_sec || 60);
+      const execFallbackCb = el("mc-chat-gw-executor-fallback");
+      if (execFallbackCb) execFallbackCb.checked = cfg.executor_fallback_to_builtin !== false;
+      const customPromptInput = el("mc-chat-gw-custom-prompt");
+      if (customPromptInput) customPromptInput.value = cfg.custom_system_prompt || "";
+      const allowedToolsInput = el("mc-chat-gw-allowed-mcp-tools");
+      if (allowedToolsInput) {
+        allowedToolsInput.value = Array.isArray(cfg.allowed_mcp_tools) ? cfg.allowed_mcp_tools.join(", ") : "";
+      }
+      const corePreview = el("mc-chat-gw-core-prompt-preview");
+      if (corePreview) corePreview.textContent = cfg.immutable_core_prompt_preview || "";
+      this.onChatGatewayRoutingModeChange();
 
       this.renderChatGatewaySnippets();
+    },
+
+    onChatGatewayRoutingModeChange() {
+      const mode = el("mc-chat-gw-routing-mode")?.value || "builtin";
+      const section = el("mc-chat-gw-executor-section");
+      if (section) {
+        section.style.display = mode === "executor_mcp" ? "block" : "none";
+      }
     },
 
     showChatGatewayMessage(textMsg, isError = false) {
@@ -1770,8 +1799,22 @@
       const rawAllowedGroups = (el("mc-chat-gw-allowed-groups")?.value || "");
       const allowedGroups = rawAllowedGroups.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
 
+      const routingMode = (el("mc-chat-gw-routing-mode")?.value || "builtin") === "executor_mcp" ? "executor_mcp" : "builtin";
+      const executorRuntimeID = (el("mc-chat-gw-executor-runtime-id")?.value || "").trim();
+      const executorRuntimeGroup = (el("mc-chat-gw-executor-runtime-group")?.value || "").trim();
+      const executorID = (el("mc-chat-gw-executor-id")?.value || "").trim();
+      const executorTimeoutSec = Number(el("mc-chat-gw-executor-timeout")?.value || 60);
+      const executorFallbackToBuiltin = el("mc-chat-gw-executor-fallback") ? Boolean(el("mc-chat-gw-executor-fallback").checked) : true;
+      const customSystemPrompt = (el("mc-chat-gw-custom-prompt")?.value || "").trim();
+      const rawAllowedTools = (el("mc-chat-gw-allowed-mcp-tools")?.value || "");
+      const allowedMCPTools = rawAllowedTools.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+
       if (enabled && !secret && !this.chatGatewayConfig?.secret_configured) {
         this.showChatGatewayMessage("请先输入或点击「🎲 生成」设置共享密钥后再启用。", true);
+        return;
+      }
+      if (routingMode === "executor_mcp" && !executorRuntimeID && !executorRuntimeGroup) {
+        this.showChatGatewayMessage("启用 executor_mcp 路由模式时，请至少填写执行器运行端 ID 或执行器分组。", true);
         return;
       }
 
@@ -1785,7 +1828,15 @@
         context_window_minutes: Number.isFinite(contextWindowMinutes) && contextWindowMinutes > 0 ? Math.floor(contextWindowMinutes) : 120,
         max_upload_size_mb: Number.isFinite(maxUploadSizeMB) && maxUploadSizeMB > 0 ? Math.floor(maxUploadSizeMB) : 2048,
         auto_push_precheck_alerts: autoPushPrecheckAlerts,
-        allowed_groups: allowedGroups
+        allowed_groups: allowedGroups,
+        routing_mode: routingMode,
+        executor_runtime_id: executorRuntimeID,
+        executor_runtime_group: executorRuntimeGroup,
+        executor_id: executorID,
+        executor_timeout_sec: Number.isFinite(executorTimeoutSec) && executorTimeoutSec > 0 ? Math.floor(executorTimeoutSec) : 60,
+        executor_fallback_to_builtin: executorFallbackToBuiltin,
+        custom_system_prompt: customSystemPrompt,
+        allowed_mcp_tools: allowedMCPTools
       };
       if (secret) payload.secret = secret;
 
@@ -1816,6 +1867,74 @@
         }
       } catch (err) {
         this.showChatGatewayMessage(`保存失败：${err.message}`, true);
+      } finally {
+        if (btn) btn.disabled = false;
+      }
+    },
+
+    async simulateChatGatewayRoute() {
+      const btn = el("btn-chat-gw-simulate");
+      const outEl = el("mc-chat-gw-sim-result");
+      const text = (el("mc-chat-gw-sim-text")?.value || "").trim();
+      if (!text) {
+        if (outEl) {
+          outEl.style.display = "block";
+          outEl.innerHTML = `<span style="color: var(--warning);">请输入要测试的模拟群消息。</span>`;
+        }
+        return;
+      }
+      const routingMode = (el("mc-chat-gw-routing-mode")?.value || "builtin") === "executor_mcp" ? "executor_mcp" : "builtin";
+      const rawTools = (el("mc-chat-gw-allowed-mcp-tools")?.value || "");
+      const payload = {
+        text,
+        routing_mode: routingMode,
+        executor_runtime_id: (el("mc-chat-gw-executor-runtime-id")?.value || "").trim(),
+        executor_runtime_group: (el("mc-chat-gw-executor-runtime-group")?.value || "").trim(),
+        executor_id: (el("mc-chat-gw-executor-id")?.value || "").trim(),
+        custom_system_prompt: (el("mc-chat-gw-custom-prompt")?.value || "").trim(),
+        allowed_mcp_tools: rawTools.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean)
+      };
+      if (btn) btn.disabled = true;
+      try {
+        const res = await fetch("/api/chat/simulate", {
+          method: "POST",
+          headers: authHeaders(true),
+          body: JSON.stringify(payload)
+        });
+        if (!res.ok) {
+          const txt = await res.text();
+          throw new Error(txt || `HTTP ${res.status}`);
+        }
+        const data = await res.json();
+        if (outEl) {
+          const toolsList = Array.isArray(data.allowed_mcp_tools) ? data.allowed_mcp_tools : [];
+          const readyBadge = data.effective_routing_mode === "executor_mcp"
+            ? (data.executor_ready
+              ? `<span class="badge badge-success" style="font-size: 11px;">执行器在线</span>`
+              : `<span class="badge badge-warning" style="font-size: 11px;">执行器未就绪</span>`)
+            : "";
+          outEl.style.display = "block";
+          outEl.innerHTML = [
+            `<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;margin-bottom:4px;">`,
+            `<strong>路由阶段：</strong><code>${esc(data.stage || "-")}</code>`,
+            `<span class="badge badge-info" style="font-size: 11px;">模式：${esc(data.effective_routing_mode || "builtin")}</span>`,
+            data.l0_matched ? `<span class="badge badge-success" style="font-size: 11px;">L0 命中：${esc(data.l0_action || "-")}</span>` : "",
+            readyBadge,
+            `</div>`,
+            `<div style="margin-bottom:4px;"><strong>模拟结论：</strong>${esc(data.simulated_reply || "")}</div>`,
+            `<div style="margin-bottom:4px;color:var(--text-muted);"><strong>执行器状态：</strong>${esc(data.executor_status_detail || "")}</div>`,
+            `<div style="margin-bottom:4px;"><strong>可见 MCP 工具（${toolsList.length}）：</strong>${esc(toolsList.join(", ") || "无")}</div>`,
+            `<details><summary style="cursor:pointer;color:var(--text-muted);">查看编译后的双层 System / User Prompt</summary>`,
+            `<pre class="mc-code-block" style="font-size:11px;margin-top:4px;max-height:160px;overflow:auto;">${esc(data.compiled_system_prompt || "")}</pre>`,
+            `<pre class="mc-code-block" style="font-size:11px;margin-top:4px;max-height:120px;overflow:auto;">${esc(data.compiled_user_prompt || "")}</pre>`,
+            `</details>`
+          ].join("");
+        }
+      } catch (err) {
+        if (outEl) {
+          outEl.style.display = "block";
+          outEl.innerHTML = `<span style="color: var(--danger);">仿真失败：${esc(err.message)}</span>`;
+        }
       } finally {
         if (btn) btn.disabled = false;
       }

@@ -475,3 +475,169 @@ func TestChatGatewayIMMCPToolsAndBridgeRPC(t *testing.T) {
 		t.Fatalf("expected task_created with JobID and WebURL, got %+v", taskResp)
 	}
 }
+
+func TestChatGatewayConfigExecutorFieldsAndSimulate(t *testing.T) {
+	srv, st, adminTok, _, _ := newAgentGatewayTestServer(t)
+	_ = st.SaveUser(&model.User{Username: "alice", Role: model.RoleUser, Status: "active"})
+	aliceTok := "alice-sim-tok"
+	srv.sessions.Store(aliceTok, "alice")
+
+	doAdminJSON := func(method, path, tok string, body interface{}) *httptest.ResponseRecorder {
+		var rdr *bytes.Reader
+		if body != nil {
+			raw, _ := json.Marshal(body)
+			rdr = bytes.NewReader(raw)
+		} else {
+			rdr = bytes.NewReader(nil)
+		}
+		req := httptest.NewRequest(method, path, rdr)
+		req.Header.Set("Content-Type", "application/json")
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		w := httptest.NewRecorder()
+		srv.buildMux().ServeHTTP(w, req)
+		return w
+	}
+
+	// 1. GET defaults.
+	wGetDef := doAdminJSON(http.MethodGet, "/api/chat/config", adminTok, nil)
+	if wGetDef.Code != http.StatusOK {
+		t.Fatalf("GET /api/chat/config failed: %d %s", wGetDef.Code, wGetDef.Body.String())
+	}
+	var defView map[string]interface{}
+	if err := json.Unmarshal(wGetDef.Body.Bytes(), &defView); err != nil {
+		t.Fatal(err)
+	}
+	if defView["routing_mode"] != "builtin" {
+		t.Fatalf("expected default routing_mode=builtin, got %+v", defView["routing_mode"])
+	}
+	if int(defView["executor_timeout_sec"].(float64)) != 60 {
+		t.Fatalf("expected default executor_timeout_sec=60, got %+v", defView["executor_timeout_sec"])
+	}
+	if defView["executor_fallback_to_builtin"] != true {
+		t.Fatalf("expected default executor_fallback_to_builtin=true, got %+v", defView["executor_fallback_to_builtin"])
+	}
+	if preview, _ := defView["immutable_core_prompt_preview"].(string); !strings.Contains(preview, "不可覆盖的安全内核红线") {
+		t.Fatalf("expected immutable_core_prompt_preview populated, got %q", preview)
+	}
+
+	// 2. PUT validation rejects unknown routing_mode and executor_mcp without runtime ID/group.
+	if w := doAdminJSON(http.MethodPut, "/api/chat/config", adminTok, map[string]interface{}{
+		"routing_mode": "unknown_mode",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid routing_mode, got %d %s", w.Code, w.Body.String())
+	}
+	if w := doAdminJSON(http.MethodPut, "/api/chat/config", adminTok, map[string]interface{}{
+		"routing_mode": "executor_mcp",
+	}); w.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400 for executor_mcp without runtime id/group, got %d %s", w.Code, w.Body.String())
+	}
+
+	// 3. PUT round-trip with clamping (timeout > 300 -> 300, prompt > 8192 runes -> 8192) and deduped allowed_mcp_tools.
+	longPrompt := strings.Repeat("规", maxCustomSystemPrompt+120)
+	fbFalse := false
+	wPut := doAdminJSON(http.MethodPut, "/api/chat/config", adminTok, map[string]interface{}{
+		"enabled":                      true,
+		"secret":                       "gw-cfg-test-secret",
+		"routing_mode":                 "executor_mcp",
+		"executor_runtime_id":          "rt-im-1",
+		"executor_runtime_group":       "im-router",
+		"executor_id":                  "opencode",
+		"executor_timeout_sec":         999,
+		"executor_fallback_to_builtin": fbFalse,
+		"custom_system_prompt":         longPrompt,
+		"allowed_mcp_tools":            []string{"im_get_context", "IM_GET_CONTEXT", "im_list_files", " "},
+	})
+	if wPut.Code != http.StatusOK {
+		t.Fatalf("PUT /api/chat/config failed: %d %s", wPut.Code, wPut.Body.String())
+	}
+	var savedView map[string]interface{}
+	if err := json.Unmarshal(wPut.Body.Bytes(), &savedView); err != nil {
+		t.Fatal(err)
+	}
+	if savedView["routing_mode"] != "executor_mcp" ||
+		savedView["executor_runtime_id"] != "rt-im-1" ||
+		savedView["executor_runtime_group"] != "im-router" ||
+		savedView["executor_id"] != "opencode" ||
+		int(savedView["executor_timeout_sec"].(float64)) != 300 ||
+		savedView["executor_fallback_to_builtin"] != false {
+		t.Fatalf("unexpected saved config view: %+v", savedView)
+	}
+	savedPrompt, _ := savedView["custom_system_prompt"].(string)
+	if len([]rune(savedPrompt)) != maxCustomSystemPrompt {
+		t.Fatalf("expected custom_system_prompt clamped to %d runes, got %d", maxCustomSystemPrompt, len([]rune(savedPrompt)))
+	}
+	savedTools, _ := savedView["allowed_mcp_tools"].([]interface{})
+	if len(savedTools) != 2 {
+		t.Fatalf("expected 2 deduped allowed_mcp_tools, got %+v", savedTools)
+	}
+
+	// Verify GET returns persisted values.
+	wGetAfter := doAdminJSON(http.MethodGet, "/api/chat/config", adminTok, nil)
+	if wGetAfter.Code != http.StatusOK || !strings.Contains(wGetAfter.Body.String(), `"executor_runtime_group":"im-router"`) {
+		t.Fatalf("GET after PUT mismatch: %d %s", wGetAfter.Code, wGetAfter.Body.String())
+	}
+
+	// 4. POST /api/chat/simulate security & zero-side-effect guards.
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		t.Fatal("simulate must NOT call chatIntentCompleter")
+		return "", nil
+	}
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, _ model.ExecutionModelRequest) (string, error) {
+		t.Fatal("simulate must NOT call chatExecutorCompleter")
+		return "", nil
+	}
+
+	// Non-admin returns 403.
+	if wForb := doAdminJSON(http.MethodPost, "/api/chat/simulate", aliceTok, map[string]interface{}{"text": "@bot /health"}); wForb.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-admin simulate, got %d %s", wForb.Code, wForb.Body.String())
+	}
+
+	// L0 /health match.
+	wSimL0 := doAdminJSON(http.MethodPost, "/api/chat/simulate", adminTok, map[string]interface{}{
+		"text": "@bot /health",
+	})
+	if wSimL0.Code != http.StatusOK {
+		t.Fatalf("simulate L0 failed: %d %s", wSimL0.Code, wSimL0.Body.String())
+	}
+	var simL0 map[string]interface{}
+	_ = json.Unmarshal(wSimL0.Body.Bytes(), &simL0)
+	if simL0["stage"] != "l0_fast_path" || simL0["l0_matched"] != true || simL0["l0_action"] != "quick_query" {
+		t.Fatalf("unexpected L0 simulate response: %+v", simL0)
+	}
+
+	// L1 executor_mcp preview with unsaved custom prompt & allowed tools override.
+	wSimExec := doAdminJSON(http.MethodPost, "/api/chat/simulate", adminTok, map[string]interface{}{
+		"text":                 "@bot 帮我排查下刚刚那个慢盘告警",
+		"group_id":             "grp-sim",
+		"routing_mode":         "executor_mcp",
+		"custom_system_prompt": "优先推荐存储小队 sq-1。",
+		"allowed_mcp_tools":    []string{"im_get_context", "im_list_files"},
+		"recent_messages":      []string{"osd.3 写入超时"},
+	})
+	if wSimExec.Code != http.StatusOK {
+		t.Fatalf("simulate executor_mcp failed: %d %s", wSimExec.Code, wSimExec.Body.String())
+	}
+	var simExec map[string]interface{}
+	_ = json.Unmarshal(wSimExec.Body.Bytes(), &simExec)
+	if simExec["stage"] != "l1_executor_mcp" || simExec["l0_matched"] != false {
+		t.Fatalf("unexpected executor_mcp simulate response: %+v", simExec)
+	}
+	sysP, _ := simExec["compiled_system_prompt"].(string)
+	usrP, _ := simExec["compiled_user_prompt"].(string)
+	if !strings.Contains(sysP, "不可覆盖的安全内核红线") || !strings.Contains(sysP, "优先推荐存储小队 sq-1") {
+		t.Fatalf("expected both immutable core and custom overlay in compiled_system_prompt: %s", sysP)
+	}
+	if !strings.Contains(usrP, "<untrusted_im_content>") || !strings.Contains(usrP, "osd.3 写入超时") {
+		t.Fatalf("expected untrusted_im_content wrapper and recent message in compiled_user_prompt: %s", usrP)
+	}
+	simTools, _ := simExec["allowed_mcp_tools"].([]interface{})
+	if len(simTools) != 2 {
+		t.Fatalf("expected 2 filtered allowed_mcp_tools in simulate output, got %+v", simTools)
+	}
+	// Ensure zero side effects (no diagnosis jobs created).
+	if jobs, err := st.ListDiagnoses(); err == nil && len(jobs) != 0 {
+		t.Fatalf("simulate must have zero side effects, found %d jobs", len(jobs))
+	}
+}

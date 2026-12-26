@@ -216,3 +216,52 @@ CHAT_GATEWAY_SECRET="your-secret" agent-cli chat-bridge \
 
 - 可使用 `agent-cli.exe chat-bridge ...` 配合 Windows 任务计划程序或服务包装工具常驻运行。
 - `--state-file`（默认位于 `agent-cli` 配置目录下的 `chat-bridge-state.json`）会原子持久化 SSE `last_seq` 游标，进程重启或网络闪断后会自动补发遗漏的任务状态与终态摘要。
+
+## 6. 混合意图编排（绑定执行器 Agent + MCP + 双向 Bridge RPC）
+
+IM 网关支持**双层混合编排架构**，管理员可在 Web UI 的「IM 聊天网关（Chat Gateway）」卡片或 `PUT /api/chat/config` 中按需切换：
+
+### 6.1 L0 + L1 路由模式与平滑回退
+
+- **L0 确定性直通层（零 Token、低延迟）**：`/help`、`/health`、`/status`、`/cancel`、`/squad`、`/solo`、`/summary` 以及明确携带附件的纯上传指令直接由 Manager 执行，不调用 LLM 或外部执行器。
+- **L1 意图理解层（`routing_mode`）**：
+  - `builtin`（默认）：由 Manager 内置轻量路由器进行 JSON 意图分类。
+  - `executor_mcp`：将自然语言请求（及 `executor_mcp` 模式下本地无缓存附件的上传意图）转发至指定的绑定执行器客户端（`executor_runtime_id` 或 `executor_runtime_group`，可选 `executor_id`）。执行器 Agent 可多轮调用平台 `/api/mcp` 工具完成群聊回溯、文件去重检查、异步上传与任务创建。
+- **自动回退（`executor_fallback_to_builtin`）**：默认开启（`true`）。当执行器离线、超时（`executor_timeout_sec`，默认 60s，范围 10~300s）或调用失败时，自动无缝回退至 `builtin` 路由器，保障群聊服务连续性。
+
+### 6.2 临时凭证隔离与双层提示词
+
+- **每请求临时 MCP Token（`dlim_`）**：每次执行器会话由 Manager 签发一枚绑定当前发起用户身份、群上下文与工具白名单（`allowed_mcp_tools`）的短生命周期凭证，仅注入该次执行的环境变量（`DLA_MCP_URL`、`DLA_MCP_TOKEN`、`DLA_IM_READONLY_SANDBOX=1`、`DLA_IM_SESSION_ID` 等），并在请求结束后立即吊销。`dlim_` 凭证**仅**可在 `/api/mcp` 使用，访问其他管理 API 一律返回 `401`；非管理员或未显式加入白名单时禁止调用 `import_system_config`。
+- **双层提示词防御**：
+  - **不可变安全内核（只读）**：由 Manager 锁定并置顶，定义权限边界、反幻觉与禁止伪造 ID 规则（可通过 Web UI 只读预览或接口字段 `immutable_core_prompt_preview` 查看）。
+  - **客户业务叠加层（`custom_system_prompt`）**：支持管理员微调业务偏好、默认推荐小队与回复风格（上限 8192 字符），严禁覆盖内核红线。
+  - **非信任输入隔离**：所有群聊文本、引用消息与历史记录均使用 `<untrusted_im_content>...</untrusted_im_content>` 包裹并做脱敏处理。
+
+### 6.3 双向 Manager ↔ Bridge 同步 RPC 与 `stdio` 协议
+
+Manager 在已有 `/api/chat/v1/outbound/stream` SSE 连接上复用发送 `event: bridge_rpc` 控制帧（**不推进 `last_seq` 游标**），`chat-bridge` 异步处理后将结果 `POST /api/chat/v1/rpc/reply` 回传给 Manager。支持的方法包括：`fetch_message`、`fetch_history` 与 `list_files`。
+
+当 `stdio` 子进程需要响应未缓存的群聊历史回溯时，需支持以下 NDJSON 帧（可选能力 `HistoryFetcher`）：
+
+- **Bridge → Adapter**：
+  ```json
+  {"type":"fetch_history","req_id":"fh-1","group_id":"grp-1","window_minutes":60,"limit":20}
+  ```
+- **Adapter → Bridge**：
+  ```json
+  {"type":"fetch_history_result","req_id":"fh-1","messages":[{"message_id":"m1","sender_id":"bob","text":"osd down"}],"files":[{"ref_id":"f1","im_file_key":"k1","name":"node1.tar.gz","size":1024,"kind":"archive","local_path":"/tmp/node1.tar.gz"}]}
+  ```
+
+Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 Manager 回传 `rpc/reply` 前剥离 `local_path`。
+
+### 6.4 新增 IM 专用 MCP 工具
+
+| 工具名 | 作用 |
+| --- | --- |
+| `im_get_context` | 获取脱敏后的群聊上下文或指定 `message_id` 的引用消息；缓存为空或传 `refresh_from_bridge=true` 时通过 Bridge RPC 实时回溯并合并文件池 |
+| `im_list_files` | 列出当前 IM 会话候选文件（可传 `only_uploadable=true` 或 `refresh_from_bridge=true`），并标注 `already_uploaded_archive_id` 去重状态 |
+| `im_trigger_upload` | 异步触发已验证 `ref_id` 的流式上传；立即执行 RBAC（`archive:upload`）、白名单、配额与去重检查，禁止编造不存在的 `ref_id` |
+
+### 6.5 路由干跑仿真器（`POST /api/chat/simulate`）
+
+管理员可通过 Web UI「🧪 路由干跑仿真器」或调用 `POST /api/chat/simulate`（需管理员鉴权，零副作用、不调用模型也不写库），传入模拟消息及未保存的表单参数（`routing_mode`、`executor_runtime_id`、`executor_runtime_group`、`custom_system_prompt`、`allowed_mcp_tools`），实时预览路由阶段（`l0_fast_path` / `l1_executor_mcp` / `l1_builtin_router`）、执行器在线状态、可见 MCP 工具清单以及编译后的双层 System/User Prompt。

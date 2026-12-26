@@ -394,6 +394,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/agent/openapi.json", s.handleAgentOpenAPI)
 	mux.HandleFunc("/api/agent/v1/", s.handleAgentV1)
 	mux.HandleFunc("/api/chat/config", s.handleChatGatewayConfig)
+	mux.HandleFunc("/api/chat/simulate", s.handleChatGatewaySimulate)
 	mux.HandleFunc("/api/chat/v1/inbound", s.handleChatInbound)
 	mux.HandleFunc("/api/chat/v1/outbound/stream", s.handleChatOutboundStream)
 	mux.HandleFunc("/api/chat/v1/ack", s.handleChatAck)

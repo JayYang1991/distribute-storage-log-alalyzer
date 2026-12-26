@@ -90,6 +90,22 @@ func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
 	if cfg.MaxUploadSizeMB <= 0 {
 		cfg.MaxUploadSizeMB = 2048
 	}
+	mode := strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+	if mode != "executor_mcp" {
+		mode = "builtin"
+	}
+	cfg.RoutingMode = mode
+	cfg.ExecutorRuntimeID = strings.TrimSpace(cfg.ExecutorRuntimeID)
+	cfg.ExecutorRuntimeGroup = strings.TrimSpace(cfg.ExecutorRuntimeGroup)
+	cfg.ExecutorID = strings.TrimSpace(cfg.ExecutorID)
+	cfg.CustomSystemPrompt = strings.TrimSpace(cfg.CustomSystemPrompt)
+	if cfg.ExecutorTimeoutSec <= 0 {
+		cfg.ExecutorTimeoutSec = 60
+	} else if cfg.ExecutorTimeoutSec < 10 {
+		cfg.ExecutorTimeoutSec = 10
+	} else if cfg.ExecutorTimeoutSec > 300 {
+		cfg.ExecutorTimeoutSec = 300
+	}
 	// Preserve legacy auto-enable behavior when only config.json/env sets a secret (no explicit DB config).
 	if meta.Stored == nil && cfg.Secret != "" {
 		cfg.Enabled = true
@@ -127,25 +143,38 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 	if allowed == nil {
 		allowed = []string{}
 	}
+	allowedTools := cfg.AllowedMCPTools
+	if allowedTools == nil {
+		allowedTools = []string{}
+	}
 	return map[string]interface{}{
-		"enabled":                     cfg.Enabled,
-		"active":                      cfg.Enabled && cfg.Secret != "",
-		"secret_configured":           cfg.Secret != "",
-		"secret_masked":               maskChatGatewaySecret(cfg.Secret),
-		"secret_source":               meta.SecretSource,
-		"public_web_url":              rawPublicWeb,
-		"public_web_url_source":       meta.PublicWebURLSource,
-		"effective_public_web_url":    meta.EffectivePublicWebURL,
-		"max_active_tasks_per_user":   cfg.MaxActiveTasksPerUser,
-		"require_confirm_for_squad":   cfg.RequireConfirmForSquad,
-		"draft_ttl_minutes":           cfg.DraftTTLMinutes,
-		"group_context_enabled":       cfg.IsGroupContextEnabled(),
-		"context_window_minutes":      cfg.ContextWindowMinutes,
-		"max_upload_size_mb":          cfg.MaxUploadSizeMB,
-		"auto_push_precheck_alerts":   cfg.IsPrecheckAlertsEnabled(),
-		"allowed_groups":              allowed,
-		"env_secret_override":         meta.EnvSecretOverride,
-		"env_public_web_url_override": meta.EnvPublicWebOverride,
+		"enabled":                       cfg.Enabled,
+		"active":                        cfg.Enabled && cfg.Secret != "",
+		"secret_configured":             cfg.Secret != "",
+		"secret_masked":                 maskChatGatewaySecret(cfg.Secret),
+		"secret_source":                 meta.SecretSource,
+		"public_web_url":                rawPublicWeb,
+		"public_web_url_source":         meta.PublicWebURLSource,
+		"effective_public_web_url":      meta.EffectivePublicWebURL,
+		"max_active_tasks_per_user":     cfg.MaxActiveTasksPerUser,
+		"require_confirm_for_squad":     cfg.RequireConfirmForSquad,
+		"draft_ttl_minutes":             cfg.DraftTTLMinutes,
+		"group_context_enabled":         cfg.IsGroupContextEnabled(),
+		"context_window_minutes":        cfg.ContextWindowMinutes,
+		"max_upload_size_mb":            cfg.MaxUploadSizeMB,
+		"auto_push_precheck_alerts":     cfg.IsPrecheckAlertsEnabled(),
+		"allowed_groups":                allowed,
+		"routing_mode":                  cfg.RoutingMode,
+		"executor_runtime_id":           cfg.ExecutorRuntimeID,
+		"executor_runtime_group":        cfg.ExecutorRuntimeGroup,
+		"executor_id":                   cfg.ExecutorID,
+		"executor_timeout_sec":          cfg.ExecutorTimeoutSec,
+		"executor_fallback_to_builtin":  cfg.ShouldFallbackToBuiltin(),
+		"custom_system_prompt":          cfg.CustomSystemPrompt,
+		"allowed_mcp_tools":             allowedTools,
+		"immutable_core_prompt_preview": immutableIMCoreSystemPrompt(),
+		"env_secret_override":           meta.EnvSecretOverride,
+		"env_public_web_url_override":   meta.EnvPublicWebOverride,
 	}
 }
 
@@ -170,18 +199,26 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 	case http.MethodPut, http.MethodPost:
 		start := time.Now()
 		var req struct {
-			Enabled                bool     `json:"enabled"`
-			Secret                 string   `json:"secret"`
-			ClearSecret            bool     `json:"clear_secret"`
-			PublicWebURL           string   `json:"public_web_url"`
-			MaxActiveTasksPerUser  int      `json:"max_active_tasks_per_user"`
-			RequireConfirmForSquad bool     `json:"require_confirm_for_squad"`
-			DraftTTLMinutes        int      `json:"draft_ttl_minutes"`
-			GroupContextEnabled    *bool    `json:"group_context_enabled"`
-			ContextWindowMinutes   int      `json:"context_window_minutes"`
-			MaxUploadSizeMB        int      `json:"max_upload_size_mb"`
-			AutoPushPrecheckAlerts *bool    `json:"auto_push_precheck_alerts"`
-			AllowedGroups          []string `json:"allowed_groups"`
+			Enabled                   bool     `json:"enabled"`
+			Secret                    string   `json:"secret"`
+			ClearSecret               bool     `json:"clear_secret"`
+			PublicWebURL              string   `json:"public_web_url"`
+			MaxActiveTasksPerUser     int      `json:"max_active_tasks_per_user"`
+			RequireConfirmForSquad    bool     `json:"require_confirm_for_squad"`
+			DraftTTLMinutes           int      `json:"draft_ttl_minutes"`
+			GroupContextEnabled       *bool    `json:"group_context_enabled"`
+			ContextWindowMinutes      int      `json:"context_window_minutes"`
+			MaxUploadSizeMB           int      `json:"max_upload_size_mb"`
+			AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts"`
+			AllowedGroups             []string `json:"allowed_groups"`
+			RoutingMode               string   `json:"routing_mode"`
+			ExecutorRuntimeID         string   `json:"executor_runtime_id"`
+			ExecutorRuntimeGroup      string   `json:"executor_runtime_group"`
+			ExecutorID                string   `json:"executor_id"`
+			ExecutorTimeoutSec        int      `json:"executor_timeout_sec"`
+			ExecutorFallbackToBuiltin *bool    `json:"executor_fallback_to_builtin"`
+			CustomSystemPrompt        string   `json:"custom_system_prompt"`
+			AllowedMCPTools           []string `json:"allowed_mcp_tools"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
@@ -191,6 +228,22 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		pubURL := strings.TrimRight(strings.TrimSpace(req.PublicWebURL), "/")
 		if pubURL != "" && !strings.HasPrefix(pubURL, "http://") && !strings.HasPrefix(pubURL, "https://") {
 			http.Error(w, "public_web_url 必须以 http:// 或 https:// 开头", http.StatusBadRequest)
+			return
+		}
+
+		routingMode := strings.ToLower(strings.TrimSpace(req.RoutingMode))
+		if routingMode == "" {
+			routingMode = "builtin"
+		}
+		if routingMode != "builtin" && routingMode != "executor_mcp" {
+			http.Error(w, "routing_mode 仅支持 builtin 或 executor_mcp", http.StatusBadRequest)
+			return
+		}
+		execRTID := strings.TrimSpace(req.ExecutorRuntimeID)
+		execRTGroup := strings.TrimSpace(req.ExecutorRuntimeGroup)
+		execID := strings.TrimSpace(req.ExecutorID)
+		if routingMode == "executor_mcp" && execRTID == "" && execRTGroup == "" {
+			http.Error(w, "启用 executor_mcp 路由模式时必须指定 executor_runtime_id 或 executor_runtime_group", http.StatusBadRequest)
 			return
 		}
 
@@ -241,6 +294,36 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		} else if maxUploadMB > 20480 {
 			maxUploadMB = 20480
 		}
+		execTimeout := req.ExecutorTimeoutSec
+		if execTimeout <= 0 {
+			execTimeout = 60
+		} else if execTimeout < 10 {
+			execTimeout = 10
+		} else if execTimeout > 300 {
+			execTimeout = 300
+		}
+		execFallback := req.ExecutorFallbackToBuiltin
+		if execFallback == nil {
+			v := prevMeta.Config.ShouldFallbackToBuiltin()
+			execFallback = &v
+		}
+		customPrompt := strings.TrimSpace(req.CustomSystemPrompt)
+		if runes := []rune(customPrompt); len(runes) > maxCustomSystemPrompt {
+			customPrompt = string(runes[:maxCustomSystemPrompt])
+		}
+		var cleanTools []string
+		seenTool := make(map[string]struct{})
+		for _, t := range req.AllowedMCPTools {
+			tt := strings.TrimSpace(t)
+			if tt == "" {
+				continue
+			}
+			lowTool := strings.ToLower(tt)
+			if _, ok := seenTool[lowTool]; !ok {
+				seenTool[lowTool] = struct{}{}
+				cleanTools = append(cleanTools, tt)
+			}
+		}
 		grpCtxEnabled := req.GroupContextEnabled
 		if grpCtxEnabled == nil {
 			v := prevMeta.Config.IsGroupContextEnabled()
@@ -265,17 +348,25 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		}
 
 		toSave := &model.ChatGatewayConfig{
-			Enabled:                req.Enabled,
-			Secret:                 nextSecret,
-			PublicWebURL:           pubURL,
-			MaxActiveTasksPerUser:  maxActive,
-			RequireConfirmForSquad: req.RequireConfirmForSquad,
-			DraftTTLMinutes:        draftTTL,
-			GroupContextEnabled:    grpCtxEnabled,
-			ContextWindowMinutes:   ctxWindow,
-			MaxUploadSizeMB:        maxUploadMB,
-			AutoPushPrecheckAlerts: precheckEnabled,
-			AllowedGroups:          cleanGroups,
+			Enabled:                   req.Enabled,
+			Secret:                    nextSecret,
+			PublicWebURL:              pubURL,
+			MaxActiveTasksPerUser:     maxActive,
+			RequireConfirmForSquad:    req.RequireConfirmForSquad,
+			DraftTTLMinutes:           draftTTL,
+			GroupContextEnabled:       grpCtxEnabled,
+			ContextWindowMinutes:      ctxWindow,
+			MaxUploadSizeMB:           maxUploadMB,
+			AutoPushPrecheckAlerts:    precheckEnabled,
+			AllowedGroups:             cleanGroups,
+			RoutingMode:               routingMode,
+			ExecutorRuntimeID:         execRTID,
+			ExecutorRuntimeGroup:      execRTGroup,
+			ExecutorID:                execID,
+			ExecutorTimeoutSec:        execTimeout,
+			ExecutorFallbackToBuiltin: execFallback,
+			CustomSystemPrompt:        customPrompt,
+			AllowedMCPTools:           cleanTools,
 		}
 		if err := s.store.SaveChatGatewayConfig(toSave); err != nil {
 			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -284,8 +375,8 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 
 		meta := s.effectiveChatGatewayConfigMeta()
 		s.RecordAuditLog(r, u, "系统配置", "更新 IM 聊天网关", "chat_gateway",
-			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, max_active=%d, confirm_squad=%v, ttl=%dm, ctx=%v/%dm, max_upload=%dMB, precheck=%v)",
-				toSave.Enabled, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes,
+			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, mode=%s, max_active=%d, confirm_squad=%v, ttl=%dm, ctx=%v/%dm, max_upload=%dMB, precheck=%v)",
+				toSave.Enabled, toSave.RoutingMode, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes,
 				toSave.IsGroupContextEnabled(), toSave.ContextWindowMinutes, toSave.MaxUploadSizeMB, toSave.IsPrecheckAlertsEnabled()),
 			"密钥变更已脱敏记录", "success", "", time.Since(start).Milliseconds())
 

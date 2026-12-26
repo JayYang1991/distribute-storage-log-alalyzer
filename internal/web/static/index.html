@@ -2415,6 +2415,72 @@
                       <input type="text" id="mc-chat-gw-allowed-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
                     </div>
 
+                    <div style="border-top: 1px dashed var(--border-color); padding-top: 12px; display: flex; flex-direction: column; gap: 10px;">
+                      <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
+                        <div class="form-group" style="margin: 0; min-width: 260px; flex: 1;">
+                          <label class="form-label" for="mc-chat-gw-routing-mode">意图路由引擎（混合架构 L0 + L1）</label>
+                          <select id="mc-chat-gw-routing-mode" class="form-control form-control-sm" onchange="app.onChatGatewayRoutingModeChange()">
+                            <option value="builtin">内置轻量路由器（builtin，低延迟 JSON 分类）</option>
+                            <option value="executor_mcp">绑定执行器 Agent + MCP 工具（executor_mcp，支持按需回溯群聊）</option>
+                          </select>
+                        </div>
+                        <div style="font-size: 11.5px; color: var(--text-muted); max-width: 440px;">
+                          L0 确定性指令（<code>/help</code>、<code>/health</code>、<code>/squad</code> 等）始终零 Token 直通；L1 自然语言消息按所选引擎路由。
+                        </div>
+                      </div>
+
+                      <div id="mc-chat-gw-executor-section" style="display: none; padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; align-items: end;">
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-executor-runtime-id">执行器运行端 ID（<code>executor_runtime_id</code>）</label>
+                            <input type="text" id="mc-chat-gw-executor-runtime-id" class="form-control form-control-sm" placeholder="例如：rt-im-01（与分组二选一）">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-executor-runtime-group">执行器分组（<code>executor_runtime_group</code>）</label>
+                            <input type="text" id="mc-chat-gw-executor-runtime-group" class="form-control form-control-sm" placeholder="例如：im-router">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-executor-id">CLI 执行器 ID（可选）</label>
+                            <input type="text" id="mc-chat-gw-executor-id" class="form-control form-control-sm" placeholder="例如：opencode / claude / codex">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-executor-timeout">执行超时（秒，10~300）</label>
+                            <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="300" value="60">
+                          </div>
+                        </div>
+
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; align-items: end;">
+                          <label for="mc-chat-gw-executor-fallback" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
+                            <input type="checkbox" id="mc-chat-gw-executor-fallback" checked>
+                            <span>执行器离线或失败时自动回退内置路由器</span>
+                          </label>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-allowed-mcp-tools">允许的 MCP 工具白名单（逗号分隔，留空使用安全默认）</label>
+                            <input type="text" id="mc-chat-gw-allowed-mcp-tools" class="form-control form-control-sm" placeholder="例如：im_get_context, im_list_files, im_trigger_upload, list_archives">
+                          </div>
+                        </div>
+
+                        <div class="form-group" style="margin: 10px 0 0 0;">
+                          <label class="form-label" for="mc-chat-gw-custom-prompt">客户业务叠加提示词（<code>custom_system_prompt</code>，仅可微调业务偏好，无法覆盖安全红线）</label>
+                          <textarea id="mc-chat-gw-custom-prompt" class="form-control form-control-sm" rows="3" placeholder="例如：遇到慢盘或 OSD 报错时优先推荐 storage-squad 小队，回答保持精简并附上归档链接。"></textarea>
+                        </div>
+
+                        <details style="margin-top: 10px;">
+                          <summary style="font-size: 12px; color: var(--text-muted); cursor: pointer;">🔒 查看 Manager 锁定的不可变安全内核提示词（只读）</summary>
+                          <pre class="mc-code-block" id="mc-chat-gw-core-prompt-preview" style="font-size: 11px; margin-top: 6px; max-height: 180px; overflow: auto;"></pre>
+                        </details>
+                      </div>
+
+                      <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">🧪 路由干跑仿真器（Dry-Run，零副作用、不调用模型）</div>
+                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                          <input type="text" id="mc-chat-gw-sim-text" class="form-control form-control-sm" style="flex: 1; min-width: 220px;" placeholder="输入模拟群消息，例如：@bot 帮我把刚才群里的日志包上传并排查慢盘">
+                          <button type="button" id="btn-chat-gw-simulate" class="btn btn-secondary btn-sm" onclick="app.simulateChatGatewayRoute()">▶ 仿真测试路由</button>
+                        </div>
+                        <div id="mc-chat-gw-sim-result" style="display: none; margin-top: 8px; font-size: 12px; line-height: 1.5; padding: 8px 10px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border-color);"></div>
+                      </div>
+                    </div>
+
                     <div id="mc-chat-gw-save-msg" style="display: none; font-size: 12px; padding: 6px 10px; border-radius: 6px;"></div>
 
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px;">

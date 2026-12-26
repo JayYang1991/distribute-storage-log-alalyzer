@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -427,4 +428,243 @@ func (s *Server) routeViaBoundExecutor(
 		ArchiveIDs:     archiveIDs,
 		MentionUserIDs: []string{req.SenderID},
 	}, true
+}
+
+// matchChatDeterministicL0 mirrors handleNewChatRequest's zero-LLM L0 shortcuts for dry-run simulation.
+func matchChatDeterministicL0(text string, hasDirectUploadable bool) (matched bool, action string, reply string) {
+	clean := stripLeadingMentions(text)
+	if clean == "" {
+		return true, "help", "消息为空，将返回帮助说明。"
+	}
+	low := strings.ToLower(clean)
+	switch {
+	case low == "/help" || low == "help" || clean == "帮助":
+		return true, "help", "命中 L0 帮助指令，零 Token 直接返回帮助说明。"
+	case low == "/health" || clean == "系统状态" || clean == "健康检查":
+		return true, "quick_query", "命中 L0 健康检查快捷指令，直接查询集群与运行端状态。"
+	case strings.HasPrefix(low, "/status"):
+		return true, "task_control", "命中 L0 /status 指令，直接查询任务状态。"
+	case strings.HasPrefix(low, "/cancel "):
+		return true, "task_control", "命中 L0 /cancel 指令，直接校验权限并取消任务。"
+	case strings.HasPrefix(low, "/squad "):
+		return true, "create_squad_task", "命中 L0 /squad 指令，直接校验权限并创建专家小队任务。"
+	case strings.HasPrefix(low, "/solo "):
+		return true, "create_solo_task", "命中 L0 /solo 指令，直接校验权限并创建 Solo 专家任务。"
+	case low == "/summary" || strings.HasPrefix(low, "/summary "):
+		return true, "summarize_incident", "命中 L0 /summary 指令，直接提取群聊故障摘要。"
+	case isUploadOnlyIntent(clean) || (hasDirectUploadable && isShortQuotedUploadIntent(clean)):
+		return true, "upload_archive", "命中 L0 纯上传快捷意图，将直接规划上传或提示缺少附件。"
+	}
+	return false, "", ""
+}
+
+func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Request) {
+	u, err := s.authenticate(r)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusUnauthorized)
+		return
+	}
+	if u.Role != model.RoleAdmin {
+		http.Error(w, "仅管理员可执行 IM 路由仿真", http.StatusForbidden)
+		return
+	}
+	if r.Method != http.MethodPost {
+		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var req struct {
+		Text                 string   `json:"text"`
+		GroupID              string   `json:"group_id"`
+		SenderID             string   `json:"sender_id"`
+		QuotedText           string   `json:"quoted_text"`
+		FileNames            []string `json:"file_names"`
+		RecentMessages       []string `json:"recent_messages"`
+		RoutingMode          string   `json:"routing_mode"`
+		ExecutorRuntimeID    string   `json:"executor_runtime_id"`
+		ExecutorRuntimeGroup string   `json:"executor_runtime_group"`
+		ExecutorID           string   `json:"executor_id"`
+		CustomSystemPrompt   string   `json:"custom_system_prompt"`
+		AllowedMCPTools      []string `json:"allowed_mcp_tools"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
+		return
+	}
+
+	simCfg := s.effectiveChatGatewayConfig()
+	if mode := strings.ToLower(strings.TrimSpace(req.RoutingMode)); mode != "" {
+		if mode != "builtin" && mode != "executor_mcp" {
+			http.Error(w, "routing_mode 仅支持 builtin 或 executor_mcp", http.StatusBadRequest)
+			return
+		}
+		simCfg.RoutingMode = mode
+	}
+	if v := strings.TrimSpace(req.ExecutorRuntimeID); v != "" {
+		simCfg.ExecutorRuntimeID = v
+	}
+	if v := strings.TrimSpace(req.ExecutorRuntimeGroup); v != "" {
+		simCfg.ExecutorRuntimeGroup = v
+	}
+	if v := strings.TrimSpace(req.ExecutorID); v != "" {
+		simCfg.ExecutorID = v
+	}
+	if strings.TrimSpace(req.CustomSystemPrompt) != "" {
+		cp := strings.TrimSpace(req.CustomSystemPrompt)
+		if runes := []rune(cp); len(runes) > maxCustomSystemPrompt {
+			cp = string(runes[:maxCustomSystemPrompt])
+		}
+		simCfg.CustomSystemPrompt = cp
+	}
+	if req.AllowedMCPTools != nil {
+		var clean []string
+		for _, t := range req.AllowedMCPTools {
+			if tt := strings.TrimSpace(t); tt != "" {
+				clean = append(clean, tt)
+			}
+		}
+		simCfg.AllowedMCPTools = clean
+	}
+
+	simUser := u
+	if sid := strings.TrimSpace(req.SenderID); sid != "" {
+		if resolved, rErr := s.resolveChatUser(sid); rErr == nil && resolved != nil {
+			simUser = resolved
+		}
+	}
+
+	groupID := strings.TrimSpace(req.GroupID)
+	if groupID == "" {
+		groupID = "sim-group"
+	}
+	var fileRefs []model.ChatFileRef
+	for i, fn := range req.FileNames {
+		fn = strings.TrimSpace(fn)
+		if fn == "" {
+			continue
+		}
+		fileRefs = append(fileRefs, model.ChatFileRef{
+			RefID:  fmt.Sprintf("sim-f-%d", i+1),
+			Name:   fn,
+			Kind:   "archive",
+			Source: "current",
+		})
+	}
+	var recentMsgs []model.ChatContextMessage
+	for i, rm := range req.RecentMessages {
+		rm = strings.TrimSpace(rm)
+		if rm == "" {
+			continue
+		}
+		recentMsgs = append(recentMsgs, model.ChatContextMessage{
+			MessageID: fmt.Sprintf("sim-m-%d", i+1),
+			SenderID:  "member",
+			Text:      rm,
+			Timestamp: time.Now().UTC(),
+		})
+	}
+	inbound := model.ChatInboundRequest{
+		Channel:        "sim",
+		GroupID:        groupID,
+		MessageID:      "sim-msg-1",
+		SenderID:       simUser.Username,
+		Text:           req.Text,
+		Mentioned:      true,
+		FileRefs:       fileRefs,
+		RecentMessages: recentMsgs,
+	}
+	if qt := strings.TrimSpace(req.QuotedText); qt != "" {
+		inbound.QuotedMessage = &model.ChatQuotedMessage{
+			MessageID: "sim-quote-1",
+			SenderID:  "quoted-user",
+			Text:      qt,
+		}
+	}
+
+	cleanText := stripLeadingMentions(req.Text)
+	hasDirectUploadable := len(filterUploadableRefs(fileRefs)) > 0
+	l0Matched, l0Action, l0Reply := matchChatDeterministicL0(req.Text, hasDirectUploadable)
+
+	// In executor_mcp mode, upload intents without local files defer to the executor so it can call bridge RPC.
+	if l0Matched && l0Action == "upload_archive" && !hasDirectUploadable &&
+		simCfg.RoutingMode == "executor_mcp" && (simCfg.ExecutorRuntimeID != "" || simCfg.ExecutorRuntimeGroup != "") {
+		l0Matched = false
+		l0Action = ""
+		l0Reply = ""
+	}
+
+	executorReady := false
+	executorDetail := "未启用 executor_mcp 路由模式"
+	if simCfg.RoutingMode == "executor_mcp" {
+		if simCfg.ExecutorRuntimeID == "" && simCfg.ExecutorRuntimeGroup == "" {
+			executorDetail = "未配置 executor_runtime_id 或 executor_runtime_group"
+		} else {
+			execCfg := model.AIConfig{
+				Provider:     model.AIProviderExecutionClient,
+				RuntimeID:    simCfg.ExecutorRuntimeID,
+				RuntimeGroup: simCfg.ExecutorRuntimeGroup,
+				ExecutorID:   simCfg.ExecutorID,
+			}
+			if rtErr := s.executionRuntime(execCfg, true); rtErr != nil {
+				executorDetail = rtErr.Error()
+			} else {
+				executorReady = true
+				executorDetail = "在线且支持模型代理，可接收 IM MCP 会话"
+			}
+		}
+	}
+
+	simSess := &chatEphemeralMCPSession{
+		User:            simUser,
+		AllowedMCPTools: simCfg.AllowedMCPTools,
+	}
+	allowedTools := make([]string, 0)
+	for _, def := range mcpToolDefinitions() {
+		if isMCPToolAllowedForIMSession(simUser, simSess, def.Name) {
+			allowedTools = append(allowedTools, def.Name)
+		}
+	}
+
+	var squads []model.AgentSquad
+	var agents []model.DiagnosisAgent
+	if s.store != nil {
+		if dCfg, dErr := s.store.GetDiagnosisConfig(); dErr == nil {
+			filtered := diagnosis.FilterDiagnosisConfigForUser(dCfg, simUser)
+			squads = filtered.Squads
+			agents = filtered.Agents
+		}
+	}
+	filteredMsgs := filterAndMergeContextMessages(inbound.RecentMessages, simCfg.ContextWindowMinutes, 40)
+	sysPrompt, usrPrompt := buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents)
+
+	stage := "l1_builtin_router"
+	simReply := "将交由 Manager 内置意图路由器（L1）进行 JSON 分类与执行。"
+	if l0Matched {
+		stage = "l0_fast_path"
+		simReply = l0Reply
+	} else if simCfg.RoutingMode == "executor_mcp" {
+		stage = "l1_executor_mcp"
+		if executorReady {
+			simReply = "将签发临时 dlim_ MCP 凭证并交由绑定执行器 Agent 自主调用 MCP 工具完成处理。"
+		} else if simCfg.ShouldFallbackToBuiltin() {
+			simReply = fmt.Sprintf("执行器当前未就绪（%s），运行时将自动平滑回退至内置路由器。", executorDetail)
+		} else {
+			simReply = fmt.Sprintf("执行器当前未就绪（%s），且已关闭自动回退，运行时将直接返回错误。", executorDetail)
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+		"ok":                     true,
+		"stage":                  stage,
+		"effective_routing_mode": simCfg.RoutingMode,
+		"l0_matched":             l0Matched,
+		"l0_action":              l0Action,
+		"executor_ready":         executorReady,
+		"executor_status_detail": executorDetail,
+		"allowed_mcp_tools":      allowedTools,
+		"compiled_system_prompt": sysPrompt,
+		"compiled_user_prompt":   usrPrompt,
+		"simulated_reply":        simReply,
+	})
 }

@@ -50,6 +50,19 @@ function setup() {
     'mc-chat-gw-max-upload-mb',
     'mc-chat-gw-precheck-alerts',
     'mc-chat-gw-allowed-groups',
+    'mc-chat-gw-routing-mode',
+    'mc-chat-gw-executor-section',
+    'mc-chat-gw-executor-runtime-id',
+    'mc-chat-gw-executor-runtime-group',
+    'mc-chat-gw-executor-id',
+    'mc-chat-gw-executor-timeout',
+    'mc-chat-gw-executor-fallback',
+    'mc-chat-gw-allowed-mcp-tools',
+    'mc-chat-gw-custom-prompt',
+    'mc-chat-gw-core-prompt-preview',
+    'mc-chat-gw-sim-text',
+    'btn-chat-gw-simulate',
+    'mc-chat-gw-sim-result',
     'mc-chat-gw-save-msg',
     'mc-chat-gw-snippet-bridge',
     'mc-chat-gw-snippet-curl'
@@ -117,7 +130,7 @@ async function main() {
   assert.equal(elements.get('mc-chat-gw-form-wrap').style.display, 'none');
   assert.equal(calls.length, 0, 'non-admin should not call GET /api/chat/config');
 
-  // 2. Admin loads config with env override banner and masked secret.
+  // 2. Admin loads config with env override banner, masked secret, and executor_mcp settings.
   app.currentUser = { username: 'admin', role: 'admin' };
   setNextResponse({
     ok: true,
@@ -138,6 +151,15 @@ async function main() {
       max_upload_size_mb: 1024,
       auto_push_precheck_alerts: false,
       allowed_groups: ['grp-1', 'grp-2'],
+      routing_mode: 'executor_mcp',
+      executor_runtime_id: 'rt-im-01',
+      executor_runtime_group: 'im-router',
+      executor_id: 'opencode',
+      executor_timeout_sec: 90,
+      executor_fallback_to_builtin: true,
+      custom_system_prompt: '优先使用存储小队 sq-1',
+      allowed_mcp_tools: ['im_get_context', 'im_list_files'],
+      immutable_core_prompt_preview: '不可覆盖的安全内核红线',
       env_secret_override: true,
       env_public_web_url_override: false
     })
@@ -157,8 +179,26 @@ async function main() {
   assert.equal(elements.get('mc-chat-gw-max-upload-mb').value, '1024');
   assert.equal(elements.get('mc-chat-gw-precheck-alerts').checked, false);
   assert.equal(elements.get('mc-chat-gw-allowed-groups').value, 'grp-1, grp-2');
+  assert.equal(elements.get('mc-chat-gw-routing-mode').value, 'executor_mcp');
+  assert.equal(elements.get('mc-chat-gw-executor-section').style.display, 'block');
+  assert.equal(elements.get('mc-chat-gw-executor-runtime-id').value, 'rt-im-01');
+  assert.equal(elements.get('mc-chat-gw-executor-runtime-group').value, 'im-router');
+  assert.equal(elements.get('mc-chat-gw-executor-id').value, 'opencode');
+  assert.equal(elements.get('mc-chat-gw-executor-timeout').value, '90');
+  assert.equal(elements.get('mc-chat-gw-executor-fallback').checked, true);
+  assert.equal(elements.get('mc-chat-gw-custom-prompt').value, '优先使用存储小队 sq-1');
+  assert.equal(elements.get('mc-chat-gw-allowed-mcp-tools').value, 'im_get_context, im_list_files');
+  assert.equal(elements.get('mc-chat-gw-core-prompt-preview').textContent, '不可覆盖的安全内核红线');
 
-  // 3. Save with blank secret omits `secret` so server preserves it.
+  // 2b. Client-side validation rejects executor_mcp without runtime ID or group.
+  const callsBeforeInvalid = calls.length;
+  elements.get('mc-chat-gw-executor-runtime-id').value = '';
+  elements.get('mc-chat-gw-executor-runtime-group').value = '';
+  await app.saveChatGatewayConfig();
+  assert.equal(calls.length, callsBeforeInvalid, 'must not PUT when executor_mcp lacks runtime ID/group');
+  assert.ok(elements.get('mc-chat-gw-save-msg').textContent.includes('executor_mcp'));
+
+  // 3. Save with blank secret omits `secret` and includes all executor_mcp fields.
   setNextResponse({
     ok: true,
     status: 200,
@@ -178,6 +218,15 @@ async function main() {
       max_upload_size_mb: 512,
       auto_push_precheck_alerts: true,
       allowed_groups: ['grp-ops'],
+      routing_mode: 'executor_mcp',
+      executor_runtime_id: 'rt-im-02',
+      executor_runtime_group: 'im-grp',
+      executor_id: 'claude',
+      executor_timeout_sec: 120,
+      executor_fallback_to_builtin: false,
+      custom_system_prompt: '叠加业务提示词',
+      allowed_mcp_tools: ['im_get_context', 'im_trigger_upload'],
+      immutable_core_prompt_preview: '不可覆盖的安全内核红线',
       env_secret_override: false,
       env_public_web_url_override: false
     })
@@ -190,6 +239,13 @@ async function main() {
   elements.get('mc-chat-gw-max-upload-mb').value = '512';
   elements.get('mc-chat-gw-precheck-alerts').checked = true;
   elements.get('mc-chat-gw-allowed-groups').value = 'grp-ops, grp-sre';
+  elements.get('mc-chat-gw-executor-runtime-id').value = 'rt-im-02';
+  elements.get('mc-chat-gw-executor-runtime-group').value = 'im-grp';
+  elements.get('mc-chat-gw-executor-id').value = 'claude';
+  elements.get('mc-chat-gw-executor-timeout').value = '120';
+  elements.get('mc-chat-gw-executor-fallback').checked = false;
+  elements.get('mc-chat-gw-custom-prompt').value = '叠加业务提示词';
+  elements.get('mc-chat-gw-allowed-mcp-tools').value = 'im_get_context, im_trigger_upload';
   await app.saveChatGatewayConfig();
   const putCall1 = calls[calls.length - 1];
   assert.equal(putCall1.url, '/api/chat/config');
@@ -202,8 +258,53 @@ async function main() {
   assert.equal(putBody1.max_upload_size_mb, 512);
   assert.equal(putBody1.auto_push_precheck_alerts, true);
   assert.deepEqual(putBody1.allowed_groups, ['grp-ops', 'grp-sre']);
+  assert.equal(putBody1.routing_mode, 'executor_mcp');
+  assert.equal(putBody1.executor_runtime_id, 'rt-im-02');
+  assert.equal(putBody1.executor_runtime_group, 'im-grp');
+  assert.equal(putBody1.executor_id, 'claude');
+  assert.equal(putBody1.executor_timeout_sec, 120);
+  assert.equal(putBody1.executor_fallback_to_builtin, false);
+  assert.equal(putBody1.custom_system_prompt, '叠加业务提示词');
+  assert.deepEqual(putBody1.allowed_mcp_tools, ['im_get_context', 'im_trigger_upload']);
 
-  // 4. Generate secret creates 48-char hex, checks enabled, updates snippet, and clears input after save.
+  // 4. Switching routing_mode back to builtin hides executor section.
+  elements.get('mc-chat-gw-routing-mode').value = 'builtin';
+  app.onChatGatewayRoutingModeChange();
+  assert.equal(elements.get('mc-chat-gw-executor-section').style.display, 'none');
+
+  // 5. Dry-run simulator POSTs unsaved overrides and renders escaped HTML safely.
+  elements.get('mc-chat-gw-routing-mode').value = 'executor_mcp';
+  elements.get('mc-chat-gw-sim-text').value = '@bot 帮我排查刚才的 <script>alert(1)</script> 慢盘问题';
+  setNextResponse({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      stage: 'l1_executor_mcp',
+      effective_routing_mode: 'executor_mcp',
+      l0_matched: false,
+      executor_ready: true,
+      executor_status_detail: '在线且支持模型代理',
+      allowed_mcp_tools: ['im_get_context', 'im_list_files'],
+      compiled_system_prompt: '核心<b>安全</b>红线',
+      compiled_user_prompt: '<untrusted_im_content>test</untrusted_im_content>',
+      simulated_reply: '将交由绑定执行器处理'
+    })
+  });
+  await app.simulateChatGatewayRoute();
+  const simCall = calls[calls.length - 1];
+  assert.equal(simCall.url, '/api/chat/simulate');
+  assert.equal(simCall.opts.method, 'POST');
+  const simBody = JSON.parse(simCall.opts.body);
+  assert.equal(simBody.routing_mode, 'executor_mcp');
+  assert.equal(simBody.executor_runtime_id, 'rt-im-02');
+  const simHTML = elements.get('mc-chat-gw-sim-result').innerHTML;
+  assert.ok(simHTML.includes('l1_executor_mcp'));
+  assert.ok(simHTML.includes('执行器在线'));
+  assert.ok(simHTML.includes('im_get_context, im_list_files'));
+  assert.ok(simHTML.includes('&lt;untrusted_im_content&gt;'), 'compiled prompt must be HTML-escaped');
+
+  // 6. Generate secret creates 48-char hex, checks enabled, updates snippet, and clears input after save.
   const gen = app.generateChatGatewaySecret();
   assert.match(gen, /^[0-9a-f]{48}$/);
   assert.equal(elements.get('mc-chat-gw-secret').type, 'text');
