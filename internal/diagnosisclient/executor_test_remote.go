@@ -132,23 +132,40 @@ func (c *Client) triggerExecutorTestPoll(ctx context.Context) {
 	if c == nil || c.Token == "" {
 		return
 	}
+	c.executorTestRequested.Store(true)
 	if !c.isPollingExecutorTest.CompareAndSwap(false, true) {
-		// Re-arm flag so the active poller or next loop iteration re-checks.
-		c.executorTestRequested.Store(true)
 		return
 	}
 	go func() {
-		defer c.isPollingExecutorTest.Store(false)
+		holding := true
+		defer func() {
+			if holding {
+				c.isPollingExecutorTest.Store(false)
+			}
+		}()
 		for ctx.Err() == nil {
-			var req *model.RuntimeExecutorTestRequest
-			if err := c.call(ctx, "executor-test-claim", struct{}{}, &req); err != nil {
-				c.logf("[AgentClient] claim executor test failed: %v", err)
-				return
+			c.executorTestRequested.Store(false)
+			for ctx.Err() == nil {
+				var req *model.RuntimeExecutorTestRequest
+				if err := c.call(ctx, "executor-test-claim", struct{}{}, &req); err != nil {
+					c.logf("[AgentClient] claim executor test failed: %v", err)
+					break
+				}
+				if req == nil || req.RequestID == "" {
+					break
+				}
+				go c.runRemoteExecutorTest(ctx, *req)
 			}
-			if req == nil || req.RequestID == "" {
-				return
+			if c.executorTestRequested.Load() {
+				continue
 			}
-			go c.runRemoteExecutorTest(ctx, *req)
+			holding = false
+			c.isPollingExecutorTest.Store(false)
+			if ctx.Err() == nil && c.executorTestRequested.Load() && c.isPollingExecutorTest.CompareAndSwap(false, true) {
+				holding = true
+				continue
+			}
+			return
 		}
 	}()
 }

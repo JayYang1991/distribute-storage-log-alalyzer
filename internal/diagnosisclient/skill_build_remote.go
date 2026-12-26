@@ -98,22 +98,40 @@ func (c *Client) triggerSkillBuildPoll(ctx context.Context) {
 	if c == nil || c.Token == "" {
 		return
 	}
+	c.skillBuildRequested.Store(true)
 	if !c.isPollingSkillBuild.CompareAndSwap(false, true) {
-		c.skillBuildRequested.Store(true)
 		return
 	}
 	go func() {
-		defer c.isPollingSkillBuild.Store(false)
+		holding := true
+		defer func() {
+			if holding {
+				c.isPollingSkillBuild.Store(false)
+			}
+		}()
 		for ctx.Err() == nil {
-			var req *model.RuntimeSkillBuildRequest
-			if err := c.call(ctx, "skill-build-claim", struct{}{}, &req); err != nil {
-				c.logf("[AgentClient] claim skill build failed: %v", err)
-				return
+			c.skillBuildRequested.Store(false)
+			for ctx.Err() == nil {
+				var req *model.RuntimeSkillBuildRequest
+				if err := c.call(ctx, "skill-build-claim", struct{}{}, &req); err != nil {
+					c.logf("[AgentClient] claim skill build failed: %v", err)
+					break
+				}
+				if req == nil || req.RequestID == "" {
+					break
+				}
+				go c.runRemoteSkillBuild(ctx, *req)
 			}
-			if req == nil || req.RequestID == "" {
-				return
+			if c.skillBuildRequested.Load() {
+				continue
 			}
-			go c.runRemoteSkillBuild(ctx, *req)
+			holding = false
+			c.isPollingSkillBuild.Store(false)
+			if ctx.Err() == nil && c.skillBuildRequested.Load() && c.isPollingSkillBuild.CompareAndSwap(false, true) {
+				holding = true
+				continue
+			}
+			return
 		}
 	}()
 }

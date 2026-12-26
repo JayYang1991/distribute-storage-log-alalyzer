@@ -304,3 +304,113 @@ func TestRemoteExecutorTestClaimStreamReportAndCancel(t *testing.T) {
 	_ = reported
 	mu.Unlock()
 }
+
+func TestTriggerExecutorTestPollDoesNotLoseWakeupDuringInFlightClaim(t *testing.T) {
+	firstClaimStarted := make(chan struct{})
+	releaseFirstClaim := make(chan struct{})
+	secondClaimed := make(chan struct{}, 1)
+
+	var mu sync.Mutex
+	claimCount := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/diagnosis/client/executor-test-claim", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		claimCount++
+		n := claimCount
+		mu.Unlock()
+		if n == 1 {
+			close(firstClaimStarted)
+			<-releaseFirstClaim
+			_, _ = w.Write([]byte("null"))
+			return
+		}
+		if n == 2 {
+			select {
+			case secondClaimed <- struct{}{}:
+			default:
+			}
+		}
+		_, _ = w.Write([]byte("null"))
+	})
+
+	mgr := httptest.NewServer(mux)
+	defer mgr.Close()
+
+	c := &Client{
+		ManagerURL: mgr.URL,
+		Token:      "tok-wakeup",
+	}
+
+	c.triggerExecutorTestPoll(context.Background())
+
+	select {
+	case <-firstClaimStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first executor-test-claim was never initiated")
+	}
+
+	// Second wakeup arrives while the first empty claim is still in-flight.
+	c.triggerExecutorTestPoll(context.Background())
+	close(releaseFirstClaim)
+
+	select {
+	case <-secondClaimed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("wakeup during in-flight executor-test-claim was lost")
+	}
+}
+
+func TestTriggerSkillBuildPollDoesNotLoseWakeupDuringInFlightClaim(t *testing.T) {
+	firstClaimStarted := make(chan struct{})
+	releaseFirstClaim := make(chan struct{})
+	secondClaimed := make(chan struct{}, 1)
+
+	var mu sync.Mutex
+	claimCount := 0
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/diagnosis/client/skill-build-claim", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		claimCount++
+		n := claimCount
+		mu.Unlock()
+		if n == 1 {
+			close(firstClaimStarted)
+			<-releaseFirstClaim
+			_, _ = w.Write([]byte("null"))
+			return
+		}
+		if n == 2 {
+			select {
+			case secondClaimed <- struct{}{}:
+			default:
+			}
+		}
+		_, _ = w.Write([]byte("null"))
+	})
+
+	mgr := httptest.NewServer(mux)
+	defer mgr.Close()
+
+	c := &Client{
+		ManagerURL: mgr.URL,
+		Token:      "tok-wakeup",
+	}
+
+	c.triggerSkillBuildPoll(context.Background())
+
+	select {
+	case <-firstClaimStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("first skill-build-claim was never initiated")
+	}
+
+	// Second wakeup arrives while the first empty claim is still in-flight.
+	c.triggerSkillBuildPoll(context.Background())
+	close(releaseFirstClaim)
+
+	select {
+	case <-secondClaimed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("wakeup during in-flight skill-build-claim was lost")
+	}
+}
