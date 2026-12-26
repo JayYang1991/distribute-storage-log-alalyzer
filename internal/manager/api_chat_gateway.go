@@ -84,6 +84,12 @@ func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
 	if cfg.DraftTTLMinutes <= 0 {
 		cfg.DraftTTLMinutes = 15
 	}
+	if cfg.ContextWindowMinutes <= 0 {
+		cfg.ContextWindowMinutes = 120
+	}
+	if cfg.MaxUploadSizeMB <= 0 {
+		cfg.MaxUploadSizeMB = 2048
+	}
 	// Preserve legacy auto-enable behavior when only config.json/env sets a secret (no explicit DB config).
 	if meta.Stored == nil && cfg.Secret != "" {
 		cfg.Enabled = true
@@ -117,6 +123,10 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 	} else if meta.PublicWebURLSource == "config" {
 		rawPublicWeb = meta.EffectivePublicWebURL
 	}
+	allowed := cfg.AllowedGroups
+	if allowed == nil {
+		allowed = []string{}
+	}
 	return map[string]interface{}{
 		"enabled":                     cfg.Enabled,
 		"active":                      cfg.Enabled && cfg.Secret != "",
@@ -129,6 +139,11 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		"max_active_tasks_per_user":   cfg.MaxActiveTasksPerUser,
 		"require_confirm_for_squad":   cfg.RequireConfirmForSquad,
 		"draft_ttl_minutes":           cfg.DraftTTLMinutes,
+		"group_context_enabled":       cfg.IsGroupContextEnabled(),
+		"context_window_minutes":      cfg.ContextWindowMinutes,
+		"max_upload_size_mb":          cfg.MaxUploadSizeMB,
+		"auto_push_precheck_alerts":   cfg.IsPrecheckAlertsEnabled(),
+		"allowed_groups":              allowed,
 		"env_secret_override":         meta.EnvSecretOverride,
 		"env_public_web_url_override": meta.EnvPublicWebOverride,
 	}
@@ -155,13 +170,18 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 	case http.MethodPut, http.MethodPost:
 		start := time.Now()
 		var req struct {
-			Enabled                bool   `json:"enabled"`
-			Secret                 string `json:"secret"`
-			ClearSecret            bool   `json:"clear_secret"`
-			PublicWebURL           string `json:"public_web_url"`
-			MaxActiveTasksPerUser  int    `json:"max_active_tasks_per_user"`
-			RequireConfirmForSquad bool   `json:"require_confirm_for_squad"`
-			DraftTTLMinutes        int    `json:"draft_ttl_minutes"`
+			Enabled                bool     `json:"enabled"`
+			Secret                 string   `json:"secret"`
+			ClearSecret            bool     `json:"clear_secret"`
+			PublicWebURL           string   `json:"public_web_url"`
+			MaxActiveTasksPerUser  int      `json:"max_active_tasks_per_user"`
+			RequireConfirmForSquad bool     `json:"require_confirm_for_squad"`
+			DraftTTLMinutes        int      `json:"draft_ttl_minutes"`
+			GroupContextEnabled    *bool    `json:"group_context_enabled"`
+			ContextWindowMinutes   int      `json:"context_window_minutes"`
+			MaxUploadSizeMB        int      `json:"max_upload_size_mb"`
+			AutoPushPrecheckAlerts *bool    `json:"auto_push_precheck_alerts"`
+			AllowedGroups          []string `json:"allowed_groups"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
@@ -205,6 +225,44 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		} else if draftTTL > 1440 {
 			draftTTL = 1440
 		}
+		ctxWindow := req.ContextWindowMinutes
+		if ctxWindow <= 0 {
+			ctxWindow = 120
+		} else if ctxWindow < 10 {
+			ctxWindow = 10
+		} else if ctxWindow > 1440 {
+			ctxWindow = 1440
+		}
+		maxUploadMB := req.MaxUploadSizeMB
+		if maxUploadMB <= 0 {
+			maxUploadMB = 2048
+		} else if maxUploadMB < 10 {
+			maxUploadMB = 10
+		} else if maxUploadMB > 20480 {
+			maxUploadMB = 20480
+		}
+		grpCtxEnabled := req.GroupContextEnabled
+		if grpCtxEnabled == nil {
+			v := prevMeta.Config.IsGroupContextEnabled()
+			grpCtxEnabled = &v
+		}
+		precheckEnabled := req.AutoPushPrecheckAlerts
+		if precheckEnabled == nil {
+			v := prevMeta.Config.IsPrecheckAlertsEnabled()
+			precheckEnabled = &v
+		}
+		var cleanGroups []string
+		seenGrp := make(map[string]struct{})
+		for _, g := range req.AllowedGroups {
+			gt := strings.TrimSpace(g)
+			if gt == "" {
+				continue
+			}
+			if _, ok := seenGrp[gt]; !ok {
+				seenGrp[gt] = struct{}{}
+				cleanGroups = append(cleanGroups, gt)
+			}
+		}
 
 		toSave := &model.ChatGatewayConfig{
 			Enabled:                req.Enabled,
@@ -213,6 +271,11 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			MaxActiveTasksPerUser:  maxActive,
 			RequireConfirmForSquad: req.RequireConfirmForSquad,
 			DraftTTLMinutes:        draftTTL,
+			GroupContextEnabled:    grpCtxEnabled,
+			ContextWindowMinutes:   ctxWindow,
+			MaxUploadSizeMB:        maxUploadMB,
+			AutoPushPrecheckAlerts: precheckEnabled,
+			AllowedGroups:          cleanGroups,
 		}
 		if err := s.store.SaveChatGatewayConfig(toSave); err != nil {
 			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -221,8 +284,9 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 
 		meta := s.effectiveChatGatewayConfigMeta()
 		s.RecordAuditLog(r, u, "系统配置", "更新 IM 聊天网关", "chat_gateway",
-			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, max_active=%d, confirm_squad=%v, ttl=%dm)",
-				toSave.Enabled, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes),
+			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, max_active=%d, confirm_squad=%v, ttl=%dm, ctx=%v/%dm, max_upload=%dMB, precheck=%v)",
+				toSave.Enabled, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes,
+				toSave.IsGroupContextEnabled(), toSave.ContextWindowMinutes, toSave.MaxUploadSizeMB, toSave.IsPrecheckAlertsEnabled()),
 			"密钥变更已脱敏记录", "success", "", time.Since(start).Milliseconds())
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -957,6 +1021,8 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleExplicitCommandTask(u, req, "squad", strings.TrimSpace(text[len("/squad "):]), attachedArchiveID)
 	case strings.HasPrefix(low, "/solo "):
 		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
+	case low == "/summary" || strings.HasPrefix(low, "/summary "):
+		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
 	case isUploadOnlyIntent(text) || (len(qUploadable) > 0 && isShortQuotedUploadIntent(text)) || (len(currUploadable) > 0 && isShortQuotedUploadIntent(text)):
 		if attachedArchiveID != "" {
 			webURL := s.chatWebURL("archive", attachedArchiveID)
@@ -1215,9 +1281,37 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 	}
 
 	action := strings.ToLower(strings.TrimSpace(decision.Action))
+	if decision.NeedSummary && decision.NeedUpload && action != "summarize_and_upload" {
+		action = "summarize_and_upload"
+	} else if decision.NeedSummary && action == "" {
+		action = "summarize_incident"
+	}
 	switch action {
 	case "quick_query":
 		return s.executeChatQuickQuery(ctx, u, req, decision.QueryKind, decision.ArchiveID, decision.Query)
+	case "summarize_incident":
+		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
+	case "summarize_and_upload":
+		var fu *model.ChatBridgeUploadFollowUp
+		if decision.NeedDiagnose {
+			if decision.SquadID != "" {
+				fu = &model.ChatBridgeUploadFollowUp{
+					Kind:         "squad",
+					SquadID:      decision.SquadID,
+					Title:        firstNonEmpty(decision.Title, truncateChatText(text, 60)),
+					Description:  firstNonEmpty(decision.Description, text),
+					WorkflowType: decision.WorkflowType,
+				}
+			} else if decision.AgentID != "" {
+				fu = &model.ChatBridgeUploadFollowUp{
+					Kind:        "solo",
+					AgentID:     decision.AgentID,
+					Title:       firstNonEmpty(decision.Title, truncateChatText(text, 60)),
+					Description: firstNonEmpty(decision.Description, text),
+				}
+			}
+		}
+		return s.executeChatIncidentSummary(ctx, u, req, true, decision.MergeArchives, decision.TargetRefIDs, fu)
 	case "upload_archive":
 		chosen := resolveDecisionTargetRefs(decision.TargetRefIDs, filePool, req)
 		if len(chosen) > 0 {

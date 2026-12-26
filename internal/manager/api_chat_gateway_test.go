@@ -812,3 +812,134 @@ func TestChatGatewayPhase1QuotedUploadAndDedup(t *testing.T) {
 		t.Fatalf("expected merged upload_pending for 2 files, got %+v", pickResp)
 	}
 }
+
+func TestChatGatewayPhase2ContextAndIncidentSummary(t *testing.T) {
+	// 1. PII redaction and head+tail truncation.
+	rawText := "password=superSecret123 Bearer abcdefghijklmnop phone 13812345678\nCookie: sid=xyz123\n-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n" + strings.Repeat("x", 1500)
+	redacted := sanitizeChatTextForLLM(rawText)
+	if strings.Contains(redacted, "superSecret123") || strings.Contains(redacted, "abcdefghijklmnop") || strings.Contains(redacted, "13812345678") || strings.Contains(redacted, "sid=xyz123") || strings.Contains(redacted, "BEGIN RSA PRIVATE KEY") {
+		t.Fatalf("PII not fully redacted: %s", redacted)
+	}
+	if !strings.Contains(redacted, "[...已省略中间内容...]") {
+		t.Fatalf("expected head+tail truncation marker, got len=%d", len([]rune(redacted)))
+	}
+
+	// 2. Low-signal filler drop + 30s same-sender merge.
+	now := time.Now().UTC()
+	filtered := filterAndMergeContextMessages([]model.ChatContextMessage{
+		{MessageID: "m1", SenderID: "alice", Text: "收到", Timestamp: now.Add(-5 * time.Minute)},
+		{MessageID: "m2", SenderID: "alice", Text: "osd.12 出现 slow ops", Timestamp: now.Add(-2 * time.Minute)},
+		{MessageID: "m3", SenderID: "alice", Text: "node-03 延迟 800ms", Timestamp: now.Add(-110 * time.Second)},
+		{MessageID: "m4", SenderID: "bob", Text: "好的", Timestamp: now.Add(-100 * time.Second), FileRefs: []model.ChatFileRef{{RefID: "f1", Name: "node03.tar.gz"}}},
+	}, 120, 20)
+	if len(filtered) != 2 {
+		t.Fatalf("expected 2 merged/kept messages, got %d: %+v", len(filtered), filtered)
+	}
+	if !strings.Contains(filtered[0].Text, "osd.12") || !strings.Contains(filtered[0].Text, "node-03") {
+		t.Fatalf("expected merged alice text, got %q", filtered[0].Text)
+	}
+	if filtered[1].MessageID != "m4" {
+		t.Fatalf("expected filler message WITH FileRef to be preserved, got %+v", filtered[1])
+	}
+
+	// 3. End-to-end summarize_and_upload with anti-hallucination validation & semantic metadata propagation.
+	srv, st, adminTok, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-phase2-sec"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled: true,
+		Secret:  gwSecret,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleAdmin, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermArchiveUpload, model.PermSearchQuery},
+	})
+	callCount := 0
+	srv.chatIntentCompleter = func(_ context.Context, _, systemPrompt, _ string) (string, error) {
+		callCount++
+		if callCount == 1 {
+			return `{"action":"summarize_and_upload","target_ref_ids":["f-node3"],"merge_archives":false}`, nil
+		}
+		// Second call (L2 incident extractor) intentionally includes hallucinated msg_id and ref_id.
+		return `{
+			"incident_title": "node-03 osd.12 心跳超时",
+			"severity_hint": "high",
+			"time_window": {"start": "14:10", "end": "14:30", "evidence_msgs": ["m-real-1", "m-fake-99"]},
+			"affected_scope": {"nodes": ["node-03"], "components": ["osd.12"], "software_version": "v4.2.1"},
+			"symptoms": [{"fact": "IO 延迟飙升", "by": "alice", "msg_id": "m-real-1"}, {"fact": "幻觉证据", "msg_id": "m-hallucinated"}],
+			"related_files": [
+				{"ref_id": "f-node3", "filename": "node03.tar.gz", "role": "主节点日志", "msg_id": "m-real-2"},
+				{"ref_id": "f-fake-ref", "filename": "fake.tar.gz", "role": "幻觉"}
+			]
+		}`, nil
+	}
+	wSum := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-ops", MessageID: "sum-1", SenderID: "alice",
+		Text: "@bot 总结刚才故障并把日志包传上去", Mentioned: true,
+		RecentMessages: []model.ChatContextMessage{
+			{MessageID: "m-real-1", SenderID: "alice", Text: "14:10 node-03 osd.12 心跳超时", Timestamp: now.Add(-2 * time.Minute)},
+			{MessageID: "m-real-2", SenderID: "bob", Text: "日志包放这里", Timestamp: now.Add(-1 * time.Minute), FileRefs: []model.ChatFileRef{{RefID: "f-node3", IMFileKey: "k-n3", Name: "node03.tar.gz", Size: 1024, Kind: "archive"}}},
+		},
+		CandidateFiles: []model.ChatFileRef{
+			{RefID: "f-node3", IMFileKey: "k-n3", Name: "node03.tar.gz", Size: 1024, Kind: "archive", Source: "recent"},
+		},
+	})
+	var sumResp model.ChatInboundResponse
+	if err := json.Unmarshal(wSum.Body.Bytes(), &sumResp); err != nil {
+		t.Fatal(err)
+	}
+	if sumResp.Action != "upload_pending" || len(sumResp.BridgeActions) != 1 {
+		t.Fatalf("expected upload_pending with bridge action, got %+v", sumResp)
+	}
+	act := sumResp.BridgeActions[0]
+	if act.SoftwareVersion != "v4.2.1" || !strings.Contains(act.Remark, "node-03") || len(act.Tags) == 0 || !strings.Contains(act.Tags[0], "node-03") {
+		t.Fatalf("expected semantic tag/remark/version on bridge action, got %+v", act)
+	}
+	if strings.Contains(sumResp.ReplyText, "m-fake-99") || strings.Contains(sumResp.ReplyText, "m-hallucinated") || strings.Contains(sumResp.ReplyText, "f-fake-ref") {
+		t.Fatalf("hallucinated msg_id/ref_id leaked into reply:\n%s", sumResp.ReplyText)
+	}
+
+	// 4. Deterministic fallback summary on LLM error.
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return "", fmt.Errorf("llm down")
+	}
+	wFB := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-ops", MessageID: "sum-fb", SenderID: "alice",
+		Text: "@bot /summary", Mentioned: true,
+		RecentMessages: []model.ChatContextMessage{
+			{MessageID: "m-fb-1", SenderID: "alice", Text: "15:02 node-05 osd.7 fatal panic v4.3.0", Timestamp: now.Add(-1 * time.Minute)},
+		},
+	})
+	if !strings.Contains(wFB.Body.String(), "node-05") || !strings.Contains(wFB.Body.String(), "v4.3.0") || !strings.Contains(wFB.Body.String(), "HIGH") {
+		t.Fatalf("expected deterministic fallback summary with node-05/v4.3.0/HIGH, got %s", wFB.Body.String())
+	}
+
+	// 5. Admin config API round-trip + allowed_groups enforcement.
+	putW := httptest.NewRequest(http.MethodPut, "/api/chat/config", strings.NewReader(`{
+		"enabled": true,
+		"secret": "gw-phase2-sec",
+		"max_active_tasks_per_user": 3,
+		"draft_ttl_minutes": 20,
+		"group_context_enabled": false,
+		"context_window_minutes": 90,
+		"max_upload_size_mb": 512,
+		"auto_push_precheck_alerts": true,
+		"allowed_groups": ["grp-allowed"]
+	}`))
+	putW.Header.Set("Authorization", "Bearer "+adminTok)
+	putW.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(rec, putW)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("PUT /api/chat/config failed: %d %s", rec.Code, rec.Body.String())
+	}
+	saved := srv.effectiveChatGatewayConfig()
+	if saved.IsGroupContextEnabled() || saved.ContextWindowMinutes != 90 || saved.MaxUploadSizeMB != 512 || !saved.IsPrecheckAlertsEnabled() || len(saved.AllowedGroups) != 1 || saved.AllowedGroups[0] != "grp-allowed" {
+		t.Fatalf("unexpected persisted config: %+v", saved)
+	}
+	wDeniedGrp := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-blocked", MessageID: "blk-1", SenderID: "alice", Text: "@bot /health", Mentioned: true,
+	})
+	if !strings.Contains(wDeniedGrp.Body.String(), `"ignored":true`) {
+		t.Fatalf("expected non-allowlisted group ignored, got %s", wDeniedGrp.Body.String())
+	}
+}

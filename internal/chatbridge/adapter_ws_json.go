@@ -137,15 +137,66 @@ func (a *WSJSONAdapter) runOnce(ctx context.Context, onInbound func(InboundMessa
 		if !mentioned && a.cfg.MentionContains != "" && strings.Contains(text, a.cfg.MentionContains) {
 			mentioned = true
 		}
+		replyTo := jsonPathString(doc, a.cfg.ReplyToPath)
+		if replyTo == "" && a.cfg.QuotedMessageIDPath != "" {
+			replyTo = jsonPathString(doc, a.cfg.QuotedMessageIDPath)
+		}
 		msg := InboundMessage{
 			GroupID:          jsonPathString(doc, a.cfg.GroupIDPath),
 			ThreadID:         jsonPathString(doc, a.cfg.ThreadIDPath),
 			MessageID:        jsonPathString(doc, a.cfg.MessageIDPath),
-			ReplyToMessageID: jsonPathString(doc, a.cfg.ReplyToPath),
+			ReplyToMessageID: replyTo,
 			SenderID:         jsonPathString(doc, a.cfg.SenderIDPath),
 			SenderName:       jsonPathString(doc, a.cfg.SenderNamePath),
 			Text:             text,
 			Mentioned:        mentioned,
+		}
+		if a.cfg.AttachmentsPath != "" {
+			if rawAtts, ok := extractJSONPath(doc, a.cfg.AttachmentsPath).([]interface{}); ok {
+				for idx, item := range rawAtts {
+					m, ok := item.(map[string]interface{})
+					if !ok {
+						continue
+					}
+					name := jsonPathString(m, "name")
+					if name == "" {
+						name = jsonPathString(m, "filename")
+					}
+					key := jsonPathString(m, "im_file_key")
+					if key == "" {
+						key = jsonPathString(m, "file_key")
+					}
+					if key == "" {
+						key = jsonPathString(m, "id")
+					}
+					dlURL := jsonPathString(m, "download_url")
+					if dlURL == "" {
+						dlURL = jsonPathString(m, "url")
+					}
+					if dlURL == "" && a.cfg.FileDownloadURLTemplate != "" && key != "" {
+						dlURL = strings.ReplaceAll(a.cfg.FileDownloadURLTemplate, "{{file_key}}", key)
+						dlURL = strings.ReplaceAll(dlURL, "{{name}}", name)
+					}
+					var sz int64
+					if v, ok := m["size"].(float64); ok {
+						sz = int64(v)
+					}
+					if name == "" && key == "" {
+						continue
+					}
+					msg.FileRefs = append(msg.FileRefs, FileRef{
+						RefID:       fmt.Sprintf("f-%s-%d", sanitizeRefToken(msg.MessageID), idx+1),
+						IMFileKey:   key,
+						DownloadURL: dlURL,
+						MessageID:   msg.MessageID,
+						Name:        name,
+						Size:        sz,
+						MimeType:    jsonPathString(m, "mime_type"),
+						SenderID:    msg.SenderID,
+						SenderName:  msg.SenderName,
+					})
+				}
+			}
 		}
 		if msg.GroupID == "" || msg.MessageID == "" || msg.SenderID == "" {
 			continue

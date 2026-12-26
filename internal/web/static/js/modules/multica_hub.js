@@ -1684,6 +1684,18 @@
       if (maxActiveInput) maxActiveInput.value = String(cfg.max_active_tasks_per_user || 2);
       if (draftTTLInput) draftTTLInput.value = String(cfg.draft_ttl_minutes || 15);
       if (confirmCb) confirmCb.checked = Boolean(cfg.require_confirm_for_squad);
+      const grpCtxCb = el("mc-chat-gw-group-context");
+      if (grpCtxCb) grpCtxCb.checked = cfg.group_context_enabled !== false;
+      const ctxWinInput = el("mc-chat-gw-context-window");
+      if (ctxWinInput) ctxWinInput.value = String(cfg.context_window_minutes || 120);
+      const maxUploadInput = el("mc-chat-gw-max-upload-mb");
+      if (maxUploadInput) maxUploadInput.value = String(cfg.max_upload_size_mb || 2048);
+      const precheckCb = el("mc-chat-gw-precheck-alerts");
+      if (precheckCb) precheckCb.checked = cfg.auto_push_precheck_alerts !== false;
+      const allowedInput = el("mc-chat-gw-allowed-groups");
+      if (allowedInput) {
+        allowedInput.value = Array.isArray(cfg.allowed_groups) ? cfg.allowed_groups.join(", ") : "";
+      }
 
       this.renderChatGatewaySnippets();
     },
@@ -1751,6 +1763,12 @@
       const maxActive = Number(el("mc-chat-gw-max-active")?.value || 2);
       const draftTTL = Number(el("mc-chat-gw-draft-ttl")?.value || 15);
       const requireConfirm = Boolean(el("mc-chat-gw-confirm-squad")?.checked);
+      const groupContextEnabled = el("mc-chat-gw-group-context") ? Boolean(el("mc-chat-gw-group-context").checked) : true;
+      const contextWindowMinutes = Number(el("mc-chat-gw-context-window")?.value || 120);
+      const maxUploadSizeMB = Number(el("mc-chat-gw-max-upload-mb")?.value || 2048);
+      const autoPushPrecheckAlerts = el("mc-chat-gw-precheck-alerts") ? Boolean(el("mc-chat-gw-precheck-alerts").checked) : true;
+      const rawAllowedGroups = (el("mc-chat-gw-allowed-groups")?.value || "");
+      const allowedGroups = rawAllowedGroups.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
 
       if (enabled && !secret && !this.chatGatewayConfig?.secret_configured) {
         this.showChatGatewayMessage("请先输入或点击「🎲 生成」设置共享密钥后再启用。", true);
@@ -1762,7 +1780,12 @@
         public_web_url: publicWebURL,
         max_active_tasks_per_user: Number.isFinite(maxActive) && maxActive > 0 ? Math.floor(maxActive) : 2,
         draft_ttl_minutes: Number.isFinite(draftTTL) && draftTTL > 0 ? Math.floor(draftTTL) : 15,
-        require_confirm_for_squad: requireConfirm
+        require_confirm_for_squad: requireConfirm,
+        group_context_enabled: groupContextEnabled,
+        context_window_minutes: Number.isFinite(contextWindowMinutes) && contextWindowMinutes > 0 ? Math.floor(contextWindowMinutes) : 120,
+        max_upload_size_mb: Number.isFinite(maxUploadSizeMB) && maxUploadSizeMB > 0 ? Math.floor(maxUploadSizeMB) : 2048,
+        auto_push_precheck_alerts: autoPushPrecheckAlerts,
+        allowed_groups: allowedGroups
       };
       if (secret) payload.secret = secret;
 

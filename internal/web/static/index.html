@@ -2391,6 +2391,30 @@
                       </label>
                     </div>
 
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; align-items: end;">
+                      <label for="mc-chat-gw-group-context" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-subtle); margin: 0;">
+                        <input type="checkbox" id="mc-chat-gw-group-context" checked>
+                        <span>启用群聊上下文故障摘要</span>
+                      </label>
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-context-window">上下文窗口（分钟）</label>
+                        <input type="number" id="mc-chat-gw-context-window" class="form-control form-control-sm" min="10" max="1440" value="120">
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-max-upload-mb">单文件上传上限（MB）</label>
+                        <input type="number" id="mc-chat-gw-max-upload-mb" class="form-control form-control-sm" min="10" max="20480" value="2048">
+                      </div>
+                      <label for="mc-chat-gw-precheck-alerts" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-subtle); margin: 0;">
+                        <input type="checkbox" id="mc-chat-gw-precheck-alerts" checked>
+                        <span>初筛高危事件自动推群</span>
+                      </label>
+                    </div>
+
+                    <div class="form-group" style="margin: 0;">
+                      <label class="form-label" for="mc-chat-gw-allowed-groups">允许接入的群聊 ID 白名单（逗号分隔，留空允许全部群）</label>
+                      <input type="text" id="mc-chat-gw-allowed-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
+                    </div>
+
                     <div id="mc-chat-gw-save-msg" style="display: none; font-size: 12px; padding: 6px 10px; border-radius: 6px;"></div>
 
                     <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px;">

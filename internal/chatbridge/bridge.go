@@ -62,6 +62,7 @@ type Bridge struct {
 
 	localFilesMu sync.RWMutex
 	localFiles   map[string]string // ref_id -> local_path
+	contextCache *GroupContextCache
 
 	stateMu sync.Mutex
 	lastSeq uint64
@@ -96,6 +97,7 @@ func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Ada
 		reconnectDelay: 3 * time.Second,
 		uploadSem:      make(chan struct{}, 2),
 		localFiles:     make(map[string]string),
+		contextCache:   NewGroupContextCache(),
 	}
 	b.loadState()
 	return b, nil
@@ -238,8 +240,33 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 			b.rememberLocalFiles(msg.QuotedMessage.ParentQuote.FileRefs)
 		}
 	}
-	if msg.IsContextOnly {
+	if b.contextCache != nil {
+		b.contextCache.Record(msg)
+	}
+	// Noise suppression: context-only or non-mentioned non-reply messages stay local in ring buffer.
+	if msg.IsContextOnly || (!msg.Mentioned && strings.TrimSpace(msg.ReplyToMessageID) == "") {
 		return
+	}
+
+	// Resolve quoted message locally (2-hop chain) or backfill via optional MessageFetcher.
+	if msg.QuotedMessage == nil && strings.TrimSpace(msg.ReplyToMessageID) != "" {
+		if b.contextCache != nil {
+			msg.QuotedMessage = b.contextCache.ResolveQuote(msg.Channel, msg.GroupID, msg.ReplyToMessageID, 2)
+		}
+		if msg.QuotedMessage == nil {
+			if fetcher, ok := b.Adapter.(MessageFetcher); ok {
+				fCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+				q, err := fetcher.FetchMessage(fCtx, msg.GroupID, msg.ReplyToMessageID)
+				cancel()
+				if err == nil && q != nil {
+					msg.QuotedMessage = q
+					b.rememberLocalFiles(q.FileRefs)
+					if q.ParentQuote != nil {
+						b.rememberLocalFiles(q.ParentQuote.FileRefs)
+					}
+				}
+			}
+		}
 	}
 
 	// Upload any legacy pre-downloaded attachments using the sender's identity before forwarding.
@@ -297,6 +324,15 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 	}
 	if msg.QuotedMessage != nil {
 		reqBody["quoted_message"] = stripLocalPathFromQuote(msg.QuotedMessage)
+	}
+	if b.contextCache != nil {
+		recentMsgs, candFiles := b.contextCache.Snapshot(msg.Channel, msg.GroupID, msg.ThreadID, msg.MessageID, 180, 60, 20)
+		if len(recentMsgs) > 0 {
+			reqBody["recent_messages"] = recentMsgs
+		}
+		if len(candFiles) > 0 {
+			reqBody["candidate_files"] = candFiles
+		}
 	}
 	if len(msg.Images) > 0 {
 		reqBody["images"] = msg.Images

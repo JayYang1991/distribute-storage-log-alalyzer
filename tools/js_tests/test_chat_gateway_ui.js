@@ -45,6 +45,11 @@ function setup() {
     'mc-chat-gw-max-active',
     'mc-chat-gw-draft-ttl',
     'mc-chat-gw-confirm-squad',
+    'mc-chat-gw-group-context',
+    'mc-chat-gw-context-window',
+    'mc-chat-gw-max-upload-mb',
+    'mc-chat-gw-precheck-alerts',
+    'mc-chat-gw-allowed-groups',
     'mc-chat-gw-save-msg',
     'mc-chat-gw-snippet-bridge',
     'mc-chat-gw-snippet-curl'
@@ -128,6 +133,11 @@ async function main() {
       max_active_tasks_per_user: 3,
       require_confirm_for_squad: true,
       draft_ttl_minutes: 20,
+      group_context_enabled: false,
+      context_window_minutes: 180,
+      max_upload_size_mb: 1024,
+      auto_push_precheck_alerts: false,
+      allowed_groups: ['grp-1', 'grp-2'],
       env_secret_override: true,
       env_public_web_url_override: false
     })
@@ -142,6 +152,11 @@ async function main() {
   assert.equal(elements.get('mc-chat-gw-max-active').value, '3');
   assert.equal(elements.get('mc-chat-gw-draft-ttl').value, '20');
   assert.equal(elements.get('mc-chat-gw-confirm-squad').checked, true);
+  assert.equal(elements.get('mc-chat-gw-group-context').checked, false);
+  assert.equal(elements.get('mc-chat-gw-context-window').value, '180');
+  assert.equal(elements.get('mc-chat-gw-max-upload-mb').value, '1024');
+  assert.equal(elements.get('mc-chat-gw-precheck-alerts').checked, false);
+  assert.equal(elements.get('mc-chat-gw-allowed-groups').value, 'grp-1, grp-2');
 
   // 3. Save with blank secret omits `secret` so server preserves it.
   setNextResponse({
@@ -158,6 +173,11 @@ async function main() {
       max_active_tasks_per_user: 4,
       require_confirm_for_squad: false,
       draft_ttl_minutes: 15,
+      group_context_enabled: true,
+      context_window_minutes: 90,
+      max_upload_size_mb: 512,
+      auto_push_precheck_alerts: true,
+      allowed_groups: ['grp-ops'],
       env_secret_override: false,
       env_public_web_url_override: false
     })
@@ -165,6 +185,11 @@ async function main() {
   elements.get('mc-chat-gw-public-url').value = 'https://logs2.example.com';
   elements.get('mc-chat-gw-max-active').value = '4';
   elements.get('mc-chat-gw-confirm-squad').checked = false;
+  elements.get('mc-chat-gw-group-context').checked = true;
+  elements.get('mc-chat-gw-context-window').value = '90';
+  elements.get('mc-chat-gw-max-upload-mb').value = '512';
+  elements.get('mc-chat-gw-precheck-alerts').checked = true;
+  elements.get('mc-chat-gw-allowed-groups').value = 'grp-ops, grp-sre';
   await app.saveChatGatewayConfig();
   const putCall1 = calls[calls.length - 1];
   assert.equal(putCall1.url, '/api/chat/config');
@@ -172,6 +197,11 @@ async function main() {
   const putBody1 = JSON.parse(putCall1.opts.body);
   assert.equal('secret' in putBody1, false, 'blank secret input must omit secret field');
   assert.equal(putBody1.max_active_tasks_per_user, 4);
+  assert.equal(putBody1.group_context_enabled, true);
+  assert.equal(putBody1.context_window_minutes, 90);
+  assert.equal(putBody1.max_upload_size_mb, 512);
+  assert.equal(putBody1.auto_push_precheck_alerts, true);
+  assert.deepEqual(putBody1.allowed_groups, ['grp-ops', 'grp-sre']);
 
   // 4. Generate secret creates 48-char hex, checks enabled, updates snippet, and clears input after save.
   const gen = app.generateChatGatewaySecret();
