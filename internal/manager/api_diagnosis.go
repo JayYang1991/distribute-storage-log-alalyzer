@@ -1556,6 +1556,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			if s.hasPendingExecutorTest(rt.ID) {
 				w.Header().Set("X-Has-Executor-Test", "true")
 			}
+			if s.hasPendingSkillBuild(rt.ID) {
+				w.Header().Set("X-Has-Skill-Build", "true")
+			}
 			diagnosisJSON(w, 200, rt)
 			return
 		}
@@ -1836,6 +1839,18 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.handleClientExecutorTestReport(w, r, rt)
 		return
 	}
+	if parts[0] == "skill-build-claim" && r.Method == http.MethodPost {
+		s.handleClientSkillBuildClaim(w, r, rt)
+		return
+	}
+	if parts[0] == "skill-build-chunk" && r.Method == http.MethodPost {
+		s.handleClientSkillBuildChunk(w, r, rt)
+		return
+	}
+	if parts[0] == "skill-build-report" && r.Method == http.MethodPost {
+		s.handleClientSkillBuildReport(w, r, rt)
+		return
+	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
 		if rt.CleanRequest != nil {
@@ -1846,6 +1861,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		}
 		if s.hasPendingExecutorTest(rt.ID) {
 			w.Header().Set("X-Has-Executor-Test", "true")
+		}
+		if s.hasPendingSkillBuild(rt.ID) {
+			w.Header().Set("X-Has-Skill-Build", "true")
 		}
 		waitMs := 0
 		if v := r.Header.Get("X-Wait-MS"); v != "" {

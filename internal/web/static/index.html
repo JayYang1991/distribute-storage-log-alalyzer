@@ -8421,6 +8421,82 @@
         <button class="modal-close" onclick="app.closeMultiAgentSkillEditor()">&times;</button>
       </div>
       <div class="modal-body" style="padding: 20px 24px; max-height: calc(90vh - 140px); overflow-y: auto;">
+        <div id="ma-skill-mode-tabs" class="ma-skill-mode-tabs" role="tablist">
+          <button type="button" id="ma-skill-mode-tab-autobuild" class="ma-skill-mode-tab active" role="tab" onclick="app.switchSkillEditorMode('autobuild')">⚡ 专家自动生成并打包入库</button>
+          <button type="button" id="ma-skill-mode-tab-manual" class="ma-skill-mode-tab" role="tab" onclick="app.switchSkillEditorMode('manual')">🛠️ 手动编辑 / 文件工作台</button>
+        </div>
+
+        <!-- 极简模式：仅描述主要步骤 + 指定专家，由绑定执行器生成 SKILL.md 与配套脚本并自动打包入库 -->
+        <div id="ma-skill-mode-autobuild" class="ma-skill-build-card">
+          <p class="ma-hint" style="margin: 0 0 12px;">只需指定一位绑定远程执行器的专家并描述 Skill 的主要步骤，系统将派发至宿主机隔离工作区自动生成 <code>SKILL.md</code>、配套脚本及参考清单，打包为标准 <code>.zip</code> 并通过静态安全体检后自动上传入库。</p>
+          <div class="ma-drawer-field-row" style="margin-bottom: 10px;">
+            <label class="ma-field" style="margin: 0;">指定专家（仅绑定远程执行器） <span style="color: var(--danger-color, #ef4444);">*</span>
+              <select id="ma-skill-build-creator-agent" class="form-control" onchange="app.onSkillAutoBuildCreatorChange()">
+                <option value="">暂无绑定远程执行器的专家</option>
+              </select>
+            </label>
+            <p id="ma-skill-build-creator-hint" class="ma-hint" style="margin: 4px 0 0;"></p>
+            <div id="ma-skill-build-no-remote-actions" hidden style="display: none; gap: 8px; flex-wrap: wrap; margin: 6px 0 0; align-items: center;">
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.closeMultiAgentSkillEditor(); app.switchTab('runtimes');">🖥️ 前往执行器与环境</button>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.closeMultiAgentSkillEditor(); app.navigateMultiAgentTab('multi-agent-admin');">⚙️ 配置远程 Agent 专家</button>
+            </div>
+          </div>
+
+          <label class="ma-field" style="margin-bottom: 10px;">描述 Skill 的主要步骤 <span style="color: var(--danger-color, #ef4444);">*</span>
+            <textarea id="ma-skill-build-steps" class="form-control" rows="5" maxlength="8000" placeholder="例如：&#10;1. 检查 osd 日志中的 slow_op / heartbeat timeout 报错并提取时间窗口与 OSD 编号；&#10;2. 编写只读 Python 脚本统计各 OSD 慢请求分布与 P99 延迟；&#10;3. 交叉核对 iostat / dmesg 排除磁盘硬件故障与网络抖动；&#10;4. 输出包含根因证据、反证检查清单与处置建议的结构化结论。"></textarea>
+          </label>
+
+          <details id="ma-skill-build-options" class="ma-design-advanced" style="margin-bottom: 12px;">
+            <summary>可选设置（共享范围、建议技能 ID、构建超时）</summary>
+            <div class="ma-skill-meta-grid" style="margin-top: 8px;">
+              <label class="ma-field" style="margin: 0;">入库后共享范围
+                <select id="ma-skill-build-share-mode" class="form-control">
+                  <option value="global">全员默认共享（所有兼容智能体直接可用）</option>
+                  <option value="recommended">绑定给当前创建专家</option>
+                  <option value="all">显式绑定全部现有兼容智能体</option>
+                  <option value="library_only">仅放入共享技能库（按需分配）</option>
+                </select>
+              </label>
+              <label class="ma-field" style="margin: 0;">建议技能 ID（可选，留空自动推导）
+                <input id="ma-skill-build-skill-id" class="form-control" maxlength="64" placeholder="例如 osd-slow-op-check">
+              </label>
+              <label class="ma-field" style="margin: 0;">构建超时上限
+                <select id="ma-skill-build-timeout" class="form-control">
+                  <option value="180">3 分钟 (180s)</option>
+                  <option value="300" selected>5 分钟 (300s)</option>
+                  <option value="480">8 分钟 (480s)</option>
+                  <option value="600">10 分钟 (600s)</option>
+                </select>
+              </label>
+            </div>
+          </details>
+
+          <div class="ma-design-toolbar" style="margin-top: 4px;">
+            <button type="button" class="btn btn-primary btn-sm" id="ma-skill-build-start-btn" onclick="app.startSkillAutoBuild()">🚀 生成 SKILL.md、脚本并自动打包上传</button>
+            <button type="button" class="btn btn-danger btn-sm" id="ma-skill-build-stop-btn" onclick="app.cancelSkillAutoBuild()" hidden>⏹ 停止构建</button>
+          </div>
+
+          <div id="ma-skill-build-progress" hidden style="margin-top: 12px;">
+            <div id="ma-skill-build-stepper" class="ma-skill-build-stepper">
+              <div id="ma-skill-build-step-queued" class="ma-skill-build-step">1. 下发工作区</div>
+              <div id="ma-skill-build-step-generating" class="ma-skill-build-step">2. 执行器编写文件</div>
+              <div id="ma-skill-build-step-packaging" class="ma-skill-build-step">3. 自动打包 Zip</div>
+              <div id="ma-skill-build-step-published" class="ma-skill-build-step">4. 安全体检并入库</div>
+            </div>
+            <p id="ma-skill-build-status" role="status" aria-live="polite" style="margin: 8px 0 6px; font-size: 12.5px;"></p>
+            <div id="ma-skill-build-terminal-wrap" class="ma-exec-test-terminal-wrap">
+              <div class="ma-exec-test-terminal-bar">
+                <span>执行器工作区实时输出</span>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.copySkillAutoBuildLog()">📋 复制</button>
+              </div>
+              <pre id="ma-skill-build-terminal" class="ma-skill-build-terminal"></pre>
+            </div>
+          </div>
+
+          <div id="ma-skill-build-result" class="ma-skill-build-result-card" hidden style="margin-top: 12px;"></div>
+        </div>
+
+        <div id="ma-skill-mode-manual" hidden>
         <div class="card" style="margin-bottom: 16px; border: 1px solid rgba(99, 102, 241, 0.3);">
           <div class="card-header"><h4 class="card-title">由远程专家创建 Skill</h4><span class="badge">远程执行器驱动</span></div>
           <div class="card-body">
@@ -8613,10 +8689,11 @@
           <span class="ma-hint">勾选对应的 Agent 专家以共享此技能，新发起的诊断任务将自动分发该技能包。</span>
         </label>
         <p id="ma-skill-message" role="status" style="margin-top: 10px; font-size: 12.5px; color: var(--danger-color, #ef4444);"></p>
+        </div>
       </div>
       <div class="modal-footer" style="padding: 12px 24px; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
         <button type="button" class="btn btn-secondary btn-sm" onclick="app.closeMultiAgentSkillEditor()">取消</button>
-        <button type="button" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
+        <button type="button" id="ma-skill-save-btn" data-config-permission="diagnosis:manage" class="btn btn-primary btn-sm" onclick="app.saveMultiAgentSkill()">保存共享技能</button>
       </div>
     </div>
   </div>

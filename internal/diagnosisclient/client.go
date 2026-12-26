@@ -140,6 +140,10 @@ type Client struct {
 	isPollingExecutorTest   atomic.Bool
 	executorTestMu          sync.Mutex
 	executorTestCancels     map[string]executorTestCancelEntry
+	skillBuildRequested     atomic.Bool
+	isPollingSkillBuild     atomic.Bool
+	skillBuildMu            sync.Mutex
+	skillBuildCancels       map[string]executorTestCancelEntry
 }
 
 type completionValidationError struct{ detail string }
@@ -368,6 +372,9 @@ func (c *Client) call(ctx context.Context, op string, body interface{}, out inte
 		if resp.Header.Get("X-Has-Executor-Test") == "true" {
 			c.executorTestRequested.Store(true)
 		}
+		if resp.Header.Get("X-Has-Skill-Build") == "true" {
+			c.skillBuildRequested.Store(true)
+		}
 		if resp.StatusCode != 200 {
 			// Read bounded response body for diagnostic context instead of hiding the cause
 			// behind a bare HTTP status code; never include runtime credentials.
@@ -579,7 +586,7 @@ func (c *Client) Register(ctx context.Context) (model.DiagnosisRuntime, error) {
 		"client_version":       c.Version,
 		"agents":               capabilities,
 		"host_capability": &model.HostExecutionCapability{
-			ProtocolVersions: []string{"host_native/v1", "materialization_v2", "resumable_download", "local_scan_v1", "coverage_v2", "executor_test_v1"},
+			ProtocolVersions: []string{"host_native/v1", "materialization_v2", "resumable_download", "local_scan_v1", "coverage_v2", "executor_test_v1", "skill_build_v1"},
 			HostNative:       true,
 			OS:               runtime.GOOS,
 			Arch:             runtime.GOARCH,
@@ -724,6 +731,9 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 		if c.executorTestRequested.Swap(false) {
 			c.triggerExecutorTestPoll(ctx)
+		}
+		if c.skillBuildRequested.Swap(false) {
+			c.triggerSkillBuildPoll(ctx)
 		}
 		regInterval := 30 * time.Second
 		if c.UpgradeReport != nil {

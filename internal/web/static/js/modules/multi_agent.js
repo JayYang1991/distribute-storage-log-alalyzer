@@ -1176,10 +1176,463 @@
       const shareSel = el("ma-skill-design-share-mode");
       if (shareSel) shareSel.value = "global";
       this.onSkillDesignCreatorChange(true);
+      this.populateSkillAutoBuildCreators(agentID);
       setTimeout(() => {
+        const stepsEl = el("ma-skill-build-steps");
         const descEl = el("ma-skill-design-description");
-        if (descEl) descEl.focus?.();
+        const target = (stepsEl && !el("ma-skill-mode-autobuild")?.hidden) ? stepsEl : descEl;
+        if (target) target.focus?.();
       }, 60);
+    },
+
+    _runtimeSupportsSkillBuild(rt) {
+      const caps = rt?.host_capability?.protocol_versions;
+      if (!Array.isArray(caps) || caps.length === 0) return true;
+      return caps.includes("skill_build_v1");
+    },
+
+    _describeSkillBuildExpert(agent) {
+      const base = this._describeExpertExecutor(agent);
+      if (!agent || agent.executor !== "remote") {
+        return { ...base, canBuild: false, supportsSkillBuild: false };
+      }
+      const runtimes = this.multiAgentRuntimes || [];
+      let matched = [];
+      if (agent.runtime_group) {
+        matched = runtimes.filter(rt => Array.isArray(rt?.groups) ? rt.groups.includes(agent.runtime_group) : (typeof this.getRuntimeGroups === "function" && this.getRuntimeGroups(rt).includes(agent.runtime_group)));
+      } else if (Array.isArray(agent.runtime_ids) && agent.runtime_ids.length) {
+        matched = runtimes.filter(rt => agent.runtime_ids.includes(rt?.id));
+      } else {
+        matched = runtimes.slice();
+      }
+      const online = matched.filter(rt => rt && rt.online !== false && rt.approved !== false && rt.model_proxy !== false);
+      const capable = online.filter(rt => this._runtimeSupportsSkillBuild(rt));
+      const supportsSkillBuild = online.length === 0 || capable.length > 0;
+      const canBuild = base.onlineCount > 0 && supportsSkillBuild;
+      let detail = base.detail;
+      if (online.length > 0 && !supportsSkillBuild) {
+        detail = "该专家绑定的在线 agent-cli 版本暂不支持工作区自动打包构建 (skill_build_v1)，请先升级客户端。";
+      }
+      return { ...base, canBuild, supportsSkillBuild, detail };
+    },
+
+    _clearSkillBuildPollTimer() {
+      if (this._skillBuildPollTimer) {
+        clearTimeout(this._skillBuildPollTimer);
+        this._skillBuildPollTimer = null;
+      }
+    },
+
+    switchSkillEditorMode(mode) {
+      const normalized = mode === "manual" ? "manual" : "autobuild";
+      this._skillEditorMode = normalized;
+      const autoPanel = el("ma-skill-mode-autobuild");
+      const manualPanel = el("ma-skill-mode-manual");
+      const tabAuto = el("ma-skill-mode-tab-autobuild");
+      const tabManual = el("ma-skill-mode-tab-manual");
+      const saveBtn = el("ma-skill-save-btn");
+      if (autoPanel) autoPanel.hidden = normalized !== "autobuild";
+      if (manualPanel) manualPanel.hidden = normalized !== "manual";
+      if (tabAuto) tabAuto.className = "ma-skill-mode-tab" + (normalized === "autobuild" ? " active" : "");
+      if (tabManual) tabManual.className = "ma-skill-mode-tab" + (normalized === "manual" ? " active" : "");
+      if (saveBtn) saveBtn.hidden = normalized !== "manual";
+    },
+
+    populateSkillAutoBuildCreators(preferredAgentID) {
+      const sel = el("ma-skill-build-creator-agent");
+      if (!sel) return;
+      const prevVal = preferredAgentID || sel.value;
+      sel.replaceChildren();
+      const remoteAgents = (this.multiAgentConfig?.agents || []).filter(
+        agent => agent && agent.id && agent.executor === "remote"
+      );
+      if (remoteAgents.length === 0) {
+        const emptyOpt = text("option", "暂无绑定远程执行器的专家");
+        emptyOpt.value = "";
+        sel.append(emptyOpt);
+        sel.value = "";
+        sel.disabled = true;
+      } else {
+        sel.disabled = false;
+        remoteAgents.forEach(agent => {
+          const info = this._describeSkillBuildExpert(agent);
+          const opt = text("option", `${agent.name || agent.id}（${info.shortLabel}）`);
+          opt.value = agent.id;
+          sel.append(opt);
+        });
+        if (prevVal && remoteAgents.some(a => a.id === prevVal)) {
+          sel.value = prevVal;
+        } else {
+          const firstCapable = remoteAgents.find(a => this._describeSkillBuildExpert(a).canBuild);
+          const firstOnline = remoteAgents.find(a => this._describeExpertExecutor(a).onlineCount > 0);
+          sel.value = (firstCapable || firstOnline || remoteAgents[0]).id;
+        }
+      }
+      this.onSkillAutoBuildCreatorChange();
+    },
+
+    onSkillAutoBuildCreatorChange() {
+      const sel = el("ma-skill-build-creator-agent");
+      const hintEl = el("ma-skill-build-creator-hint");
+      const noRemoteBox = el("ma-skill-build-no-remote-actions");
+      const startBtn = el("ma-skill-build-start-btn");
+      const agentID = sel?.value || "";
+      const agent = agentID ? (this.multiAgentConfig?.agents || []).find(a => a && a.id === agentID && a.executor === "remote") : null;
+      if (!agent) {
+        if (hintEl) hintEl.textContent = "已移除内置 Manager 创建方式，请先在「执行器与环境」接入客户端并配置绑定远程执行器的专家智能体。";
+        if (noRemoteBox) {
+          noRemoteBox.hidden = false;
+          if (noRemoteBox.style) noRemoteBox.style.display = "flex";
+        }
+        if (startBtn && !this._skillBuildActiveRequestID) startBtn.disabled = true;
+        return;
+      }
+      const info = this._describeSkillBuildExpert(agent);
+      if (hintEl) hintEl.textContent = info.detail;
+      if (noRemoteBox) {
+        noRemoteBox.hidden = true;
+        if (noRemoteBox.style) noRemoteBox.style.display = "none";
+      }
+      if (startBtn && !this._skillBuildActiveRequestID) {
+        startBtn.disabled = !info.supportsSkillBuild;
+        startBtn.title = info.supportsSkillBuild ? "" : info.detail;
+      }
+    },
+
+    resetSkillAutoBuild(clearInputs = false) {
+      this._clearSkillBuildPollTimer();
+      this._skillBuildActiveRequestID = null;
+      this._skillBuildLastData = null;
+      if (clearInputs) {
+        if (el("ma-skill-build-steps")) el("ma-skill-build-steps").value = "";
+        if (el("ma-skill-build-skill-id")) el("ma-skill-build-skill-id").value = "";
+        if (el("ma-skill-build-share-mode")) el("ma-skill-build-share-mode").value = "global";
+        if (el("ma-skill-build-timeout")) el("ma-skill-build-timeout").value = "300";
+      }
+      const startBtn = el("ma-skill-build-start-btn");
+      const stopBtn = el("ma-skill-build-stop-btn");
+      const prog = el("ma-skill-build-progress");
+      const status = el("ma-skill-build-status");
+      const term = el("ma-skill-build-terminal");
+      const resBox = el("ma-skill-build-result");
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = "🚀 生成 SKILL.md、脚本并自动打包上传";
+      }
+      if (stopBtn) {
+        stopBtn.hidden = true;
+        stopBtn.disabled = false;
+      }
+      if (prog) prog.hidden = true;
+      if (status) status.textContent = "";
+      if (term) term.textContent = "";
+      if (resBox) {
+        resBox.hidden = true;
+        resBox.className = "ma-skill-build-result-card";
+        resBox.replaceChildren();
+      }
+      this._updateSkillBuildStepper("idle");
+    },
+
+    _updateSkillBuildStepper(stage) {
+      const stages = ["queued", "generating", "packaging", "published"];
+      const idxMap = { queued: 0, generating: 1, packaging: 2, uploading: 2, published: 4 };
+      const isErr = stage === "failed" || stage === "timeout" || stage === "canceled" || stage === "blocked_by_security";
+      const curIdx = idxMap[stage] ?? -1;
+      stages.forEach((s, i) => {
+        const node = el(`ma-skill-build-step-${s}`);
+        if (!node) return;
+        let cls = "ma-skill-build-step";
+        if (stage === "published") {
+          cls += " is-done";
+        } else if (stage === "blocked_by_security" && i < 3) {
+          cls += " is-done";
+        } else if (stage === "blocked_by_security" && i === 3) {
+          cls += " is-error";
+        } else if (isErr && i === 3) {
+          cls += " is-error";
+        } else if (!isErr && curIdx >= 0) {
+          if (i < curIdx) cls += " is-done";
+          else if (i === curIdx) cls += " is-active";
+        }
+        node.className = cls;
+      });
+    },
+
+    async copySkillAutoBuildLog() {
+      const content = el("ma-skill-build-terminal")?.textContent || "";
+      if (!content) return;
+      try {
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        if (nav && nav.clipboard && nav.clipboard.writeText) {
+          await nav.clipboard.writeText(content);
+        }
+        if (typeof this.showNotification === "function") {
+          this.showNotification("构建日志已复制到剪贴板", "success");
+        }
+      } catch (_) {}
+    },
+
+    async startSkillAutoBuild() {
+      if (this._skillBuildActiveRequestID) return;
+      const sel = el("ma-skill-build-creator-agent");
+      const creatorID = sel?.value || "";
+      const steps = (el("ma-skill-build-steps")?.value || "").trim();
+      const skillID = (el("ma-skill-build-skill-id")?.value || "").trim();
+      const shareMode = el("ma-skill-build-share-mode")?.value || "global";
+      const timeoutSec = Number(el("ma-skill-build-timeout")?.value || 300);
+      const statusEl = el("ma-skill-build-status");
+      const prog = el("ma-skill-build-progress");
+      const resBox = el("ma-skill-build-result");
+      const startBtn = el("ma-skill-build-start-btn");
+      const stopBtn = el("ma-skill-build-stop-btn");
+      const term = el("ma-skill-build-terminal");
+
+      if (!creatorID) {
+        if (prog) prog.hidden = false;
+        if (statusEl) statusEl.textContent = "请先选择一位绑定远程执行器的专家。";
+        return;
+      }
+      if (!steps) {
+        if (prog) prog.hidden = false;
+        if (statusEl) statusEl.textContent = "请先描述 Skill 的主要步骤。";
+        return;
+      }
+
+      this._clearSkillBuildPollTimer();
+      if (resBox) { resBox.hidden = true; resBox.replaceChildren(); }
+      if (prog) prog.hidden = false;
+      if (term) term.textContent = "正在向宿主机工作区下发构建任务...\n";
+      if (statusEl) statusEl.textContent = "⏳ 正在下发任务到专家绑定的远程执行器...";
+      if (startBtn) { startBtn.disabled = true; startBtn.textContent = "⏳ 构建中..."; }
+      if (stopBtn) { stopBtn.hidden = false; stopBtn.disabled = false; }
+      this._updateSkillBuildStepper("queued");
+
+      try {
+        const resp = await this.multiAgentRequest("skills/auto-build", "POST", {
+          creator_agent_id: creatorID,
+          steps,
+          skill_id: skillID || undefined,
+          share_mode: shareMode,
+          timeout_sec: timeoutSec,
+        });
+        const reqID = resp?.request_id || resp?.build?.request_id || "";
+        this._skillBuildActiveRequestID = reqID;
+        if (resp?.build) {
+          this._skillBuildLastData = resp.build;
+          this._updateSkillBuildStepper(resp.build.status || "queued");
+        }
+        if (reqID) {
+          this.pollSkillAutoBuild(reqID, 0);
+        }
+      } catch (err) {
+        this._skillBuildActiveRequestID = null;
+        if (startBtn) { startBtn.disabled = false; startBtn.textContent = "🚀 生成 SKILL.md、脚本并自动打包上传"; }
+        if (stopBtn) stopBtn.hidden = true;
+        this._updateSkillBuildStepper("failed");
+        if (statusEl) statusEl.textContent = `❌ 启动构建失败：${err.message || err}`;
+      }
+    },
+
+    pollSkillAutoBuild(requestID, attempt = 0) {
+      this._clearSkillBuildPollTimer();
+      if (this._skillBuildActiveRequestID !== requestID) return;
+      if (attempt >= 800) {
+        this._skillBuildActiveRequestID = null;
+        const startBtn = el("ma-skill-build-start-btn");
+        const stopBtn = el("ma-skill-build-stop-btn");
+        if (startBtn) { startBtn.disabled = false; startBtn.textContent = "🚀 生成 SKILL.md、脚本并自动打包上传"; }
+        if (stopBtn) stopBtn.hidden = true;
+        if (el("ma-skill-build-status")) el("ma-skill-build-status").textContent = "⚠️ 等待构建结果超时，请刷新技能库确认状态。";
+        return;
+      }
+      this._skillBuildPollTimer = setTimeout(async () => {
+        this._skillBuildPollTimer = null;
+        if (this._skillBuildActiveRequestID !== requestID) return;
+        try {
+          const data = await this.multiAgentRequest(`skills/auto-build/${encodeURIComponent(requestID)}`, "GET");
+          if (this._skillBuildActiveRequestID !== requestID) return;
+          const build = data?.build;
+          if (build) {
+            this._skillBuildLastData = build;
+            this._updateSkillBuildStepper(build.status);
+            const term = el("ma-skill-build-terminal");
+            if (term && build.live_output) term.textContent = build.live_output;
+            const statusEl = el("ma-skill-build-status");
+            const durStr = build.duration_ms ? `${(build.duration_ms / 1000).toFixed(1)}s` : "";
+            const runningLabels = {
+              queued: "⏳ 等待宿主机节点认领工作区任务...",
+              generating: `⚙️ 执行器 ${build.executor_id || ""} 正在工作区生成 SKILL.md 与配套脚本${durStr ? ` (${durStr})` : ""}...`,
+              packaging: "📦 正在收集生成文件并打包为标准 Skill Zip...",
+              uploading: "☁️ 正在上传 Zip 包至技能库并执行静态安全体检...",
+            };
+            if (runningLabels[build.status]) {
+              if (statusEl) statusEl.textContent = runningLabels[build.status];
+              this.pollSkillAutoBuild(requestID, attempt + 1);
+              return;
+            }
+            // Terminal state reached.
+            this._skillBuildActiveRequestID = null;
+            const startBtn = el("ma-skill-build-start-btn");
+            const stopBtn = el("ma-skill-build-stop-btn");
+            if (startBtn) { startBtn.disabled = false; startBtn.textContent = "🚀 生成 SKILL.md、脚本并自动打包上传"; }
+            if (stopBtn) { stopBtn.hidden = true; stopBtn.disabled = false; }
+            this._renderSkillAutoBuildResult(build);
+            return;
+          }
+        } catch (_) {
+          // Transient poll failure; retry within budget.
+        }
+        this.pollSkillAutoBuild(requestID, attempt + 1);
+      }, 800);
+    },
+
+    _renderSkillAutoBuildResult(build) {
+      const statusEl = el("ma-skill-build-status");
+      const resBox = el("ma-skill-build-result");
+      if (!resBox || !build) return;
+      resBox.replaceChildren();
+      resBox.hidden = false;
+
+      if (build.status === "published" && build.saved_skill) {
+        const saved = build.saved_skill;
+        resBox.className = "ma-skill-build-result-card is-published";
+        if (statusEl) statusEl.textContent = `✅ 已自动生成、打包并通过安全体检，成功入库：${saved.name} (${saved.id} v${saved.version || 1})`;
+        const cfg = this.multiAgentConfig;
+        if (cfg) {
+          cfg.skills ||= [];
+          const existIdx = cfg.skills.findIndex(item => item.id === saved.id);
+          if (existIdx >= 0) cfg.skills[existIdx] = saved;
+          else cfg.skills.push(saved);
+          if (Array.isArray(build.shared_agent_ids) && build.shared_agent_ids.length) {
+            const boundSet = new Set(build.shared_agent_ids);
+            (cfg.agents || []).forEach(ag => {
+              if (boundSet.has(ag.id)) {
+                ag.skill_ids = Array.isArray(ag.skill_ids) ? ag.skill_ids : [];
+                if (!ag.skill_ids.includes(saved.id)) ag.skill_ids.push(saved.id);
+              }
+            });
+          }
+        }
+        if (typeof this.renderMultiAgentSkills === "function") this.renderMultiAgentSkills();
+        if (typeof this.showNotification === "function") {
+          this.showNotification(`已自动生成并入库 Skill「${saved.name}」（${(build.files || []).length || (Object.keys(saved.files || {}).length + 1)} 个文件）`, "success");
+        }
+        const shaShort = build.zip_sha256 ? build.zip_sha256.slice(0, 12) : "—";
+        resBox.append(text("strong", `✅ 技能已入库：${saved.name} (${saved.id} · v${saved.version || 1})`));
+        resBox.append(text("div", `Zip 包：${saved.id}.zip · ${build.zip_bytes || 0} 字节 · SHA256: ${shaShort} · 耗时 ${this._formatExecutorTestDuration ? this._formatExecutorTestDuration(build.duration_ms || 0) : `${build.duration_ms || 0}ms`}`));
+        this._appendSkillBuildFileList(resBox, build.files, saved);
+        const actions = document.createElement("div");
+        actions.className = "ma-design-toolbar";
+        actions.style.cssText = "margin-top: 6px;";
+        const openBtn = button("📂 在工作台查看 / 微调", () => this.openSkillAutoBuildInWorkbench(saved, "SKILL.md"));
+        openBtn.id = "ma-skill-build-open-workbench-btn";
+        openBtn.className = "btn btn-primary btn-xs";
+        const expBtn = button("📦 导出 Zip", () => this.exportSkillZip?.(saved.id));
+        expBtn.className = "btn btn-secondary btn-xs";
+        const nextBtn = button("✨ 继续创建下一个", () => this.resetSkillAutoBuild(true));
+        nextBtn.className = "btn btn-secondary btn-xs";
+        actions.append(openBtn, expBtn, nextBtn);
+        resBox.append(actions);
+        return;
+      }
+
+      if (build.status === "blocked_by_security") {
+        resBox.className = "ma-skill-build-result-card is-blocked";
+        if (statusEl) statusEl.textContent = `⚠️ ${build.error || "静态安全检查未通过，已保留生成文件供人工修订"}`;
+        resBox.append(text("strong", "⚠️ 安全体检拦截（未自动入库，已保留全部生成文件）"));
+        if (build.static_check?.findings?.length) {
+          build.static_check.findings.forEach(f => {
+            resBox.append(text("div", `[${f.severity === "blocker" ? "阻断" : "警告"}] ${f.path ? `(${f.path}) ` : ""}${f.message}`));
+          });
+        }
+        if (build.draft_skill) {
+          this._appendSkillBuildFileList(resBox, build.files, build.draft_skill);
+          const fixBtn = button("📂 载入工作台人工修订", () => this.openSkillAutoBuildInWorkbench(build.draft_skill, build.static_check?.findings?.[0]?.path || "SKILL.md"));
+          fixBtn.id = "ma-skill-build-load-draft-btn";
+          fixBtn.className = "btn btn-warning btn-xs";
+          resBox.append(fixBtn);
+        }
+        return;
+      }
+
+      resBox.className = "ma-skill-build-result-card is-failed";
+      const label = build.status === "canceled" ? "⏹ 构建已取消" : (build.status === "timeout" ? "⏱ 构建超时" : "❌ 构建失败");
+      if (statusEl) statusEl.textContent = `${label}：${build.error || "未知错误"}`;
+      resBox.append(text("strong", `${label}：${build.error || "请检查执行器日志并重试"}`));
+    },
+
+    _appendSkillBuildFileList(container, fileEntries, skillObj) {
+      const list = Array.isArray(fileEntries) && fileEntries.length
+        ? fileEntries
+        : [
+            { path: "SKILL.md", bytes: (skillObj?.content || "").length },
+            ...Object.entries(skillObj?.files || {}).map(([p, c]) => ({ path: p, bytes: String(c || "").length, executable: p.startsWith("scripts/") })),
+          ];
+      if (!list.length) return;
+      const wrap = document.createElement("div");
+      wrap.className = "ma-skill-build-file-list";
+      list.forEach(entry => {
+        const row = document.createElement("div");
+        row.className = "ma-skill-build-file-row";
+        const icon = entry.path === "SKILL.md" ? "📝" : (entry.path.startsWith("scripts/") ? "⚙️" : "📄");
+        const left = text("span", `${icon} ${entry.path}${entry.executable ? " (可执行)" : ""}`);
+        const right = document.createElement("div");
+        right.style.cssText = "display:flex;align-items:center;gap:8px;";
+        right.append(text("span", `${entry.bytes || 0} B`));
+        if (skillObj) {
+          const viewBtn = button("查看", () => this.openSkillAutoBuildInWorkbench(skillObj, entry.path));
+          viewBtn.className = "btn btn-secondary btn-xs";
+          right.append(viewBtn);
+        }
+        row.append(left, right);
+        wrap.append(row);
+      });
+      container.append(wrap);
+    },
+
+    openSkillAutoBuildInWorkbench(skillObj, initialFile) {
+      if (!skillObj) return;
+      const isSaved = Boolean(skillObj.version && (this.multiAgentConfig?.skills || []).some(s => s.id === skillObj.id));
+      this.multiAgentEditingSkillID = isSaved ? skillObj.id : null;
+      if (el("ma-skill-id")) {
+        el("ma-skill-id").value = skillObj.id || "";
+        el("ma-skill-id").disabled = isSaved;
+      }
+      if (el("ma-skill-name")) el("ma-skill-name").value = skillObj.name || skillObj.id || "";
+      if (el("ma-skill-description")) el("ma-skill-description").value = skillObj.description || "";
+      if (el("ma-skill-content")) el("ma-skill-content").value = skillObj.content || "";
+      if (el("ma-skill-files")) el("ma-skill-files").value = JSON.stringify(skillObj.files || {}, null, 2);
+      if (el("ma-skill-status")) el("ma-skill-status").value = skillObj.status || "published";
+      if (el("ma-skill-compatibility")) el("ma-skill-compatibility").value = skillObj.compatibility || "all";
+      if (el("ma-skill-global-shared")) el("ma-skill-global-shared").checked = Boolean(skillObj.global_shared);
+      if (el("ma-skill-tags")) el("ma-skill-tags").value = (skillObj.tags || []).join(", ");
+      if (el("ma-skill-components")) el("ma-skill-components").value = (skillObj.components || []).join(", ");
+      if (el("ma-skill-requires-bins")) el("ma-skill-requires-bins").value = (skillObj.requires_bins || []).join(", ");
+      if (el("ma-skill-requires-tools")) el("ma-skill-requires-tools").value = (skillObj.requires_tools || []).join(", ");
+      this.multiAgentSkillActiveFile = initialFile || "SKILL.md";
+      if (typeof this.renderSkillFileWorkbench === "function") this.renderSkillFileWorkbench();
+      this.switchSkillEditorMode("manual");
+    },
+
+    async cancelSkillAutoBuild() {
+      const reqID = this._skillBuildActiveRequestID;
+      if (!reqID) return;
+      const stopBtn = el("ma-skill-build-stop-btn");
+      if (stopBtn) stopBtn.disabled = true;
+      try {
+        const resp = await this.multiAgentRequest(`skills/auto-build/${encodeURIComponent(reqID)}/cancel`, "POST");
+        this._clearSkillBuildPollTimer();
+        this._skillBuildActiveRequestID = null;
+        const startBtn = el("ma-skill-build-start-btn");
+        if (startBtn) { startBtn.disabled = false; startBtn.textContent = "🚀 生成 SKILL.md、脚本并自动打包上传"; }
+        if (stopBtn) { stopBtn.hidden = true; stopBtn.disabled = false; }
+        this._updateSkillBuildStepper("canceled");
+        this._renderSkillAutoBuildResult(resp?.build || { status: "canceled", error: "构建任务已被用户手动取消" });
+      } catch (err) {
+        if (stopBtn) stopBtn.disabled = false;
+        if (el("ma-skill-build-status")) el("ma-skill-build-status").textContent = `取消构建失败：${err.message || err}`;
+      }
     },
 
     collectMultiAgentDesignAdvancedOptions(kind) {
@@ -6352,6 +6805,9 @@
       this.renderSkillFileWorkbench();
       this.renderMultiAgentSkillAgentCheckboxes(id);
       this.populateMultiAgentDesignAdvancedOptions("skill");
+      this.resetSkillAutoBuild(false);
+      this.populateSkillAutoBuildCreators();
+      this.switchSkillEditorMode(skill ? "manual" : "autobuild");
       if (!this._aiConfigData && !this._effectiveAIConfigData && typeof this.loadEffectiveAIConfig === "function") {
         this.loadEffectiveAIConfig().then(() => this.populateMultiAgentDesignAdvancedOptions("skill")).catch(() => {});
       }
@@ -7002,6 +7458,7 @@
 
     closeMultiAgentSkillEditor() {
       this.resetMultiAgentSkillDesign();
+      this.resetSkillAutoBuild(false);
       this.multiAgentEditingSkillID = null;
       this._pendingSkillLinkForAgent = false;
       const skillModal = el("modal-skill-editor");

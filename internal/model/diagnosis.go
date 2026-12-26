@@ -1005,6 +1005,46 @@ type RuntimeExecutorTestResult struct {
 	Agents      []DiagnosisCapability `json:"agents,omitempty"`
 }
 
+// RuntimeSkillBuildRequest dispatches a workspace-backed skill authoring and zip-packaging task to agent-cli.
+type RuntimeSkillBuildRequest struct {
+	RequestID         string    `json:"request_id"`
+	ExecutorID        string    `json:"executor_id"`
+	AgentID           string    `json:"agent_id"`
+	AgentName         string    `json:"agent_name,omitempty"`
+	AgentInstructions string    `json:"agent_instructions,omitempty"`
+	AgentKnowledge    string    `json:"agent_knowledge,omitempty"`
+	Steps             string    `json:"steps"`
+	SuggestedSkillID  string    `json:"suggested_skill_id,omitempty"`
+	ShareMode         string    `json:"share_mode,omitempty"`
+	TimeoutSec        int       `json:"timeout_sec,omitempty"`
+	RequestedBy       string    `json:"requested_by,omitempty"`
+	CreatedAt         time.Time `json:"created_at"`
+}
+
+// SkillBuildFileEntry summarizes one generated file packaged into the skill zip bundle.
+type SkillBuildFileEntry struct {
+	Path       string `json:"path"`
+	Bytes      int    `json:"bytes"`
+	Executable bool   `json:"executable,omitempty"`
+}
+
+// RuntimeSkillBuildReport carries the packaged zip archive and execution telemetry from agent-cli to Manager.
+type RuntimeSkillBuildReport struct {
+	RequestID   string                `json:"request_id"`
+	ExecutorID  string                `json:"executor_id"`
+	Status      string                `json:"status"` // packaged, failed, timeout, canceled
+	ZipBase64   string                `json:"zip_base64,omitempty"`
+	ZipBytes    int                   `json:"zip_bytes,omitempty"`
+	ZipSHA256   string                `json:"zip_sha256,omitempty"`
+	Files       []SkillBuildFileEntry `json:"files,omitempty"`
+	Summary     string                `json:"summary,omitempty"`
+	LiveOutput  string                `json:"live_output,omitempty"`
+	Error       string                `json:"error,omitempty"`
+	DurationMs  int64                 `json:"duration_ms"`
+	StartedAt   time.Time             `json:"started_at,omitempty"`
+	CompletedAt time.Time             `json:"completed_at,omitempty"`
+}
+
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.
 type AnalysisCoverageRecord struct {
 	File                 string    `json:"file"`

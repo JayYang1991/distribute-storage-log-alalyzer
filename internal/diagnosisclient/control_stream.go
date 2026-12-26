@@ -139,6 +139,10 @@ func (c *Client) runControlStreamOnce(ctx context.Context, wakeCh chan<- struct{
 				c.triggerExecutorTestPoll(ctx)
 			case "executor.test.cancel":
 				c.cancelExecutorTest(ev.RequestID)
+			case "skill.build":
+				c.triggerSkillBuildPoll(ctx)
+			case "skill.build.cancel":
+				c.cancelSkillBuild(ev.RequestID)
 			}
 		}
 		curEvent = ""

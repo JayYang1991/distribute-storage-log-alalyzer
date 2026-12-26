@@ -908,6 +908,19 @@ func TestJavaScript_RuntimeExecutorTestUI(t *testing.T) {
 	t.Logf("✔ 单个执行器在线测试界面看护测试 100%% 通过:\n%s", string(output))
 }
 
+func TestJavaScript_SkillAutoBuildUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_skill_auto_build_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ Skill 自动生成并打包上传界面看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ Skill 自动生成并打包上传界面看护测试 100%% 通过:\n%s", string(output))
+}
+
 func TestJavaScript_RuntimeUpgradeLogsModal(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

@@ -122,6 +122,28 @@ func (s *Server) pushExecutorTestCancel(runtimeID, requestID, executorID string)
 	})
 }
 
+func (s *Server) pushSkillBuild(runtimeID, requestID, executorID string) {
+	if runtimeID == "" || requestID == "" {
+		return
+	}
+	s.notifyRuntimeControl(runtimeID, runtimeControlEvent{
+		Type:       "skill.build",
+		RequestID:  requestID,
+		ExecutorID: executorID,
+	})
+}
+
+func (s *Server) pushSkillBuildCancel(runtimeID, requestID, executorID string) {
+	if runtimeID == "" || requestID == "" {
+		return
+	}
+	s.notifyRuntimeControl(runtimeID, runtimeControlEvent{
+		Type:       "skill.build.cancel",
+		RequestID:  requestID,
+		ExecutorID: executorID,
+	})
+}
+
 func (s *Server) pushCancelledRunsDiff(before, after *model.DiagnosisJob, reason string) {
 	if before == nil || after == nil {
 		return

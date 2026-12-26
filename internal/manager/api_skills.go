@@ -203,6 +203,9 @@ func (s *Server) handleSkills(w http.ResponseWriter, r *http.Request, parts []st
 		}
 		s.handleImportSkillURL(w, r, u)
 		return
+	case "auto-build":
+		s.handleSkillAutoBuild(w, r, parts[2:], u)
+		return
 	}
 
 	skillID := parts[1]

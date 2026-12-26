@@ -58,6 +58,8 @@ type Server struct {
 	runtimeStreams       map[string]map[chan runtimeControlEvent]struct{}
 	executorTestMu       sync.Mutex
 	executorTests        map[string]*runtimeExecutorTestSession
+	skillBuildMu         sync.Mutex
+	skillBuilds          map[string]*runtimeSkillBuildSession
 	modelProxyMu         sync.Mutex
 	modelProxyRequests   map[string]*modelProxyRequest
 	taskNotifyMu         sync.Mutex
