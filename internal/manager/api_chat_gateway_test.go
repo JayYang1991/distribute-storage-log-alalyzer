@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -594,5 +595,60 @@ func TestChatGatewayUploadOnlyIntent(t *testing.T) {
 	// 3. Upload + diagnose phrase must NOT be swallowed by upload-only shortcut.
 	if isUploadOnlyIntent("帮我上传并分析这个日志包的报错") {
 		t.Fatalf("expected upload+analyze phrase to route to intent router")
+	}
+}
+
+func TestChatGatewayIntentFallbackReasons(t *testing.T) {
+	srv, _, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-fallback-reason-sec"
+	srv.cfg.ChatGateway.Secret = gwSecret
+
+	// 1. ai_call_failed surfaces concise error detail.
+	srv.chatIntentCompleter = func(ctx context.Context, username, systemPrompt, userPrompt string) (string, error) {
+		return "", fmt.Errorf("upstream 502 bad gateway")
+	}
+	wErr := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "fb-err", SenderID: "admin", Text: "@bot 测试", Mentioned: true,
+	})
+	if !strings.Contains(wErr.Body.String(), "AI 推理模型调用失败（upstream 502 bad gateway）") {
+		t.Fatalf("expected ai_call_failed hint with detail, got: %s", wErr.Body.String())
+	}
+
+	// 2. ai_timeout surfaces timeout hint.
+	srv.chatIntentCompleter = func(ctx context.Context, username, systemPrompt, userPrompt string) (string, error) {
+		return "", context.DeadlineExceeded
+	}
+	wTimeout := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "fb-timeout", SenderID: "admin", Text: "@bot 测试", Mentioned: true,
+	})
+	if !strings.Contains(wTimeout.Body.String(), "AI 意图识别超时") {
+		t.Fatalf("expected ai_timeout hint, got: %s", wTimeout.Body.String())
+	}
+
+	// 3. ai_invalid_json surfaces format error hint.
+	srv.chatIntentCompleter = func(ctx context.Context, username, systemPrompt, userPrompt string) (string, error) {
+		return "not json at all", nil
+	}
+	wBadJSON := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "fb-json", SenderID: "admin", Text: "@bot 测试", Mentioned: true,
+	})
+	if !strings.Contains(wBadJSON.Body.String(), "AI 模型返回格式异常") {
+		t.Fatalf("expected ai_invalid_json hint, got: %s", wBadJSON.Body.String())
+	}
+
+	// 4. missing_target surfaces target-selection hint.
+	srv.chatIntentCompleter = func(ctx context.Context, username, systemPrompt, userPrompt string) (string, error) {
+		return `{"action":"create_squad_task"}`, nil
+	}
+	wMissingTarget := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "fb-target", SenderID: "admin", Text: "@bot 测试", Mentioned: true,
+	})
+	if !strings.Contains(wMissingTarget.Body.String(), "AI 模型未能确定具体要执行的小队或专家") {
+		t.Fatalf("expected missing_target hint, got: %s", wMissingTarget.Body.String())
+	}
+
+	// 5. ai_unavailable header formatter.
+	if h := formatChatFallbackHeader("ai_unavailable", nil); !strings.Contains(h, "当前未配置可用的 AI 推理模型") {
+		t.Fatalf("unexpected ai_unavailable header: %s", h)
 	}
 }

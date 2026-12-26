@@ -4,7 +4,9 @@ import (
 	"context"
 	"crypto/subtle"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"os"
 	"regexp"
@@ -976,14 +978,26 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 
 	var raw string
 	var llmErr error
+	fallbackReason := ""
 	callCtx, cancel := context.WithTimeout(ctx, 25*time.Second)
 	defer cancel()
 	if s.chatIntentCompleter != nil {
 		raw, llmErr = s.chatIntentCompleter(callCtx, u.Username, systemPrompt, string(ctxJSON))
+		if llmErr != nil {
+			fallbackReason = "ai_call_failed"
+		}
 	} else if s.aiSvc != nil {
 		raw, _, llmErr = s.aiSvc.CompleteDiagnosis(callCtx, u.Username, systemPrompt, string(ctxJSON))
+		if llmErr != nil {
+			fallbackReason = "ai_call_failed"
+		}
 	} else {
 		llmErr = fmt.Errorf("AI service unavailable")
+		fallbackReason = "ai_unavailable"
+	}
+
+	if llmErr != nil && errors.Is(llmErr, context.DeadlineExceeded) {
+		fallbackReason = "ai_timeout"
 	}
 
 	var decision chatIntentDecision
@@ -991,12 +1005,14 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		cleaned := extractFirstJSONObject(raw)
 		if err := json.Unmarshal([]byte(cleaned), &decision); err != nil {
 			llmErr = err
+			fallbackReason = "ai_invalid_json"
 		}
 	}
 
 	if llmErr != nil {
+		log.Printf("[ChatGateway] intent route fallback user=%s msg=%s reason=%s err=%v", u.Username, req.MessageID, fallbackReason, llmErr)
 		// Graceful fallback when LLM is unavailable or returns unparseable output.
-		return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+		return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents, fallbackReason, llmErr)
 	}
 
 	if decision.ArchiveID == "" && attachedArchiveID != "" {
@@ -1008,7 +1024,8 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		return s.executeChatQuickQuery(ctx, u, req, decision.QueryKind, decision.ArchiveID, decision.Query)
 	case "create_squad_task":
 		if decision.SquadID == "" {
-			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+			log.Printf("[ChatGateway] intent route fallback user=%s msg=%s reason=missing_target action=create_squad_task", u.Username, req.MessageID)
+			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents, "missing_target", nil)
 		}
 		title := firstNonEmpty(decision.Title, truncateChatText(text, 60))
 		desc := firstNonEmpty(decision.Description, text)
@@ -1027,7 +1044,8 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		return s.createAndBindChatTask(u, req, "squad", decision.SquadID, "", decision.ArchiveID, title, desc, decision.WorkflowType)
 	case "create_solo_task":
 		if decision.AgentID == "" {
-			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents)
+			log.Printf("[ChatGateway] intent route fallback user=%s msg=%s reason=missing_target action=create_solo_task", u.Username, req.MessageID)
+			return s.fallbackChatRoute(ctx, u, req, text, attachedArchiveID, filtered.Squads, filtered.Agents, "missing_target", nil)
 		}
 		title := firstNonEmpty(decision.Title, truncateChatText(text, 60))
 		desc := firstNonEmpty(decision.Description, text)
@@ -1065,7 +1083,30 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 	}
 }
 
-func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent) model.ChatInboundResponse {
+func formatChatFallbackHeader(reason string, cause error) string {
+	switch reason {
+	case "ai_unavailable":
+		return "当前未配置可用的 AI 推理模型，未能自动识别意图。请选择要执行的入口："
+	case "ai_timeout":
+		return "AI 意图识别超时（>25s），未能自动确定执行方式。请选择要执行的入口："
+	case "ai_call_failed":
+		if cause != nil {
+			detail := truncateChatText(strings.TrimSpace(cause.Error()), 120)
+			if detail != "" {
+				return fmt.Sprintf("AI 推理模型调用失败（%s），未能自动确定执行方式。请选择要执行的入口：", detail)
+			}
+		}
+		return "AI 推理模型调用失败，未能自动确定执行方式。请选择要执行的入口："
+	case "ai_invalid_json":
+		return "AI 模型返回格式异常，未能解析执行意图。请选择要执行的入口："
+	case "missing_target":
+		return "AI 模型未能确定具体要执行的小队或专家。请选择要执行的入口："
+	default:
+		return "当前未能自动确定执行方式（AI 路由不可用或需你确认），请选择要执行的入口："
+	}
+}
+
+func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent, reason string, cause error) model.ChatInboundResponse {
 	low := strings.ToLower(text)
 	if strings.Contains(low, "归档") && (strings.Contains(low, "列表") || strings.Contains(low, "有哪些") || strings.Contains(low, "最近")) {
 		return s.executeChatQuickQuery(ctx, u, req, "list_archives", "", "")
@@ -1075,7 +1116,7 @@ func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model
 	}
 	if len(squads) > 0 || len(agents) > 0 {
 		opts := make([]model.ChatClarifyOption, 0, 5)
-		lines := []string{"当前未能自动确定执行方式（AI 路由不可用或需你确认），请选择要执行的入口："}
+		lines := []string{formatChatFallbackHeader(reason, cause)}
 		idx := 1
 		for _, sq := range squads {
 			if idx > 3 {
