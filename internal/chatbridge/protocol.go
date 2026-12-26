@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"time"
 )
 
 // InboundAttachment describes a local file downloaded by an adapter that chat-bridge
@@ -15,6 +16,101 @@ type InboundAttachment struct {
 	Name      string `json:"name,omitempty"`
 	LocalPath string `json:"local_path,omitempty"`
 	ArchiveID string `json:"archive_id,omitempty"`
+}
+
+// FileRef describes metadata for an IM file without requiring upfront download.
+type FileRef struct {
+	RefID       string    `json:"ref_id,omitempty"`
+	IMFileKey   string    `json:"im_file_key,omitempty"`
+	DownloadURL string    `json:"download_url,omitempty"`
+	LocalPath   string    `json:"local_path,omitempty"`
+	MessageID   string    `json:"message_id,omitempty"`
+	Name        string    `json:"name"`
+	Size        int64     `json:"size,omitempty"`
+	MimeType    string    `json:"mime_type,omitempty"`
+	Kind        string    `json:"kind,omitempty"` // archive | log | image | other
+	SenderID    string    `json:"sender_id,omitempty"`
+	SenderName  string    `json:"sender_name,omitempty"`
+	Timestamp   time.Time `json:"timestamp,omitempty"`
+	SHA256      string    `json:"sha256,omitempty"`
+	ArchiveID   string    `json:"archive_id,omitempty"`
+	Snippet     string    `json:"snippet,omitempty"`
+	Source      string    `json:"source,omitempty"` // current | quoted | recent
+}
+
+// QuotedMessage describes a replied-to/quoted message and optional nested parent quote.
+type QuotedMessage struct {
+	MessageID        string         `json:"message_id"`
+	ReplyToMessageID string         `json:"reply_to_message_id,omitempty"`
+	SenderID         string         `json:"sender_id,omitempty"`
+	SenderName       string         `json:"sender_name,omitempty"`
+	Text             string         `json:"text,omitempty"`
+	Timestamp        time.Time      `json:"timestamp,omitempty"`
+	FileRefs         []FileRef      `json:"file_refs,omitempty"`
+	ParentQuote      *QuotedMessage `json:"parent_quote,omitempty"`
+}
+
+// ContextMessage represents a buffered group message attached on demand to Manager requests.
+type ContextMessage struct {
+	MessageID        string    `json:"message_id"`
+	ReplyToMessageID string    `json:"reply_to_message_id,omitempty"`
+	SenderID         string    `json:"sender_id,omitempty"`
+	SenderName       string    `json:"sender_name,omitempty"`
+	Text             string    `json:"text,omitempty"`
+	Timestamp        time.Time `json:"timestamp,omitempty"`
+	FileRefs         []FileRef `json:"file_refs,omitempty"`
+}
+
+// ImageAttachment carries an inline image payload or OCR text for multimodal error extraction.
+type ImageAttachment struct {
+	RefID      string `json:"ref_id,omitempty"`
+	MessageID  string `json:"message_id,omitempty"`
+	Name       string `json:"name,omitempty"`
+	MimeType   string `json:"mime_type,omitempty"`
+	Base64Data string `json:"base64_data,omitempty"`
+	OCRText    string `json:"ocr_text,omitempty"`
+}
+
+// BridgeUploadFollowUp describes an optional follow-up diagnosis task after async upload finishes.
+type BridgeUploadFollowUp struct {
+	Kind         string `json:"kind,omitempty"` // squad | solo
+	SquadID      string `json:"squad_id,omitempty"`
+	AgentID      string `json:"agent_id,omitempty"`
+	Title        string `json:"title,omitempty"`
+	Description  string `json:"description,omitempty"`
+	WorkflowType string `json:"workflow_type,omitempty"`
+}
+
+// BridgeAction is an asynchronous instruction returned by Manager /api/chat/v1/inbound.
+type BridgeAction struct {
+	Type            string                `json:"type"` // upload_files
+	ActionID        string                `json:"action_id"`
+	SenderID        string                `json:"sender_id"`
+	FileRefs        []FileRef             `json:"file_refs"`
+	MergeArchives   bool                  `json:"merge_archives,omitempty"`
+	Tags            []string              `json:"tags,omitempty"`
+	Remark          string                `json:"remark,omitempty"`
+	SoftwareVersion string                `json:"software_version,omitempty"`
+	IncidentSummary string                `json:"incident_summary,omitempty"`
+	FollowUp        *BridgeUploadFollowUp `json:"follow_up,omitempty"`
+}
+
+// FetchFileRequest asks an adapter to download a remote IM file to a local temp path on demand.
+type FetchFileRequest struct {
+	ReqID     string  `json:"req_id"`
+	GroupID   string  `json:"group_id"`
+	MessageID string  `json:"message_id,omitempty"`
+	FileRef   FileRef `json:"file_ref"`
+}
+
+// FetchFileResult is returned by an adapter after fetching a file on demand.
+type FetchFileResult struct {
+	LocalPath string `json:"local_path"`
+	Name      string `json:"name,omitempty"`
+	Size      int64  `json:"size,omitempty"`
+	SHA256    string `json:"sha256,omitempty"`
+	Cleanup   bool   `json:"cleanup,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
 // InboundMessage is the normalized message emitted by any IM adapter.
@@ -27,8 +123,13 @@ type InboundMessage struct {
 	SenderID         string              `json:"sender_id"`
 	SenderName       string              `json:"sender_name,omitempty"`
 	Text             string              `json:"text"`
+	Timestamp        time.Time           `json:"timestamp,omitempty"`
 	Mentioned        bool                `json:"mentioned"`
 	Attachments      []InboundAttachment `json:"attachments,omitempty"`
+	FileRefs         []FileRef           `json:"file_refs,omitempty"`
+	QuotedMessage    *QuotedMessage      `json:"quoted_message,omitempty"`
+	Images           []ImageAttachment   `json:"images,omitempty"`
+	IsContextOnly    bool                `json:"is_context_only,omitempty"`
 }
 
 // OutboundMessage is delivered from chat-bridge to an IM adapter.
@@ -55,30 +156,44 @@ type Adapter interface {
 	Close() error
 }
 
+// FileFetcher is an optional adapter capability for lazy on-demand IM file downloads.
+type FileFetcher interface {
+	FetchFile(ctx context.Context, req FetchFileRequest) (FetchFileResult, error)
+}
+
+// MessageFetcher is an optional adapter capability for fetching uncached quoted messages.
+type MessageFetcher interface {
+	FetchMessage(ctx context.Context, groupID, messageID string) (*QuotedMessage, error)
+}
+
 // WSJSONConfig declaratively maps a standard JSON WebSocket protocol without modifying code.
 type WSJSONConfig struct {
-	WSURL                 string            `json:"ws_url"`
-	Headers               map[string]string `json:"headers,omitempty"`
-	InitFrames            []string          `json:"init_frames,omitempty"`
-	HeartbeatIntervalSec  int               `json:"heartbeat_interval_sec,omitempty"`
-	HeartbeatFrame        string            `json:"heartbeat_frame,omitempty"`
-	ReconnectDelaySec     int               `json:"reconnect_delay_sec,omitempty"`
-	EventTypePath         string            `json:"event_type_path,omitempty"`
-	EventTypeValue        string            `json:"event_type_value,omitempty"`
-	GroupIDPath           string            `json:"group_id_path"`
-	ThreadIDPath          string            `json:"thread_id_path,omitempty"`
-	MessageIDPath         string            `json:"message_id_path"`
-	ReplyToPath           string            `json:"reply_to_path,omitempty"`
-	SenderIDPath          string            `json:"sender_id_path"`
-	SenderNamePath        string            `json:"sender_name_path,omitempty"`
-	TextPath              string            `json:"text_path"`
-	MentionedPath         string            `json:"mentioned_path,omitempty"`
-	MentionContains       string            `json:"mention_contains,omitempty"`
-	OutboundWSTemplate    string            `json:"outbound_ws_template,omitempty"`
-	OutboundHTTPURL       string            `json:"outbound_http_url,omitempty"`
-	OutboundHTTPHeaders   map[string]string `json:"outbound_http_headers,omitempty"`
-	OutboundHTTPTemplate  string            `json:"outbound_http_template,omitempty"`
-	ResponseMessageIDPath string            `json:"response_msg_id_path,omitempty"`
+	WSURL                   string            `json:"ws_url"`
+	Headers                 map[string]string `json:"headers,omitempty"`
+	InitFrames              []string          `json:"init_frames,omitempty"`
+	HeartbeatIntervalSec    int               `json:"heartbeat_interval_sec,omitempty"`
+	HeartbeatFrame          string            `json:"heartbeat_frame,omitempty"`
+	ReconnectDelaySec       int               `json:"reconnect_delay_sec,omitempty"`
+	EventTypePath           string            `json:"event_type_path,omitempty"`
+	EventTypeValue          string            `json:"event_type_value,omitempty"`
+	GroupIDPath             string            `json:"group_id_path"`
+	ThreadIDPath            string            `json:"thread_id_path,omitempty"`
+	MessageIDPath           string            `json:"message_id_path"`
+	ReplyToPath             string            `json:"reply_to_path,omitempty"`
+	QuotedMessageIDPath     string            `json:"quoted_message_id_path,omitempty"`
+	SenderIDPath            string            `json:"sender_id_path"`
+	SenderNamePath          string            `json:"sender_name_path,omitempty"`
+	TextPath                string            `json:"text_path"`
+	AttachmentsPath         string            `json:"attachments_path,omitempty"`
+	FileDownloadURLTemplate string            `json:"file_download_url_template,omitempty"`
+	FileDownloadHeaders     map[string]string `json:"file_download_headers,omitempty"`
+	MentionedPath           string            `json:"mentioned_path,omitempty"`
+	MentionContains         string            `json:"mention_contains,omitempty"`
+	OutboundWSTemplate      string            `json:"outbound_ws_template,omitempty"`
+	OutboundHTTPURL         string            `json:"outbound_http_url,omitempty"`
+	OutboundHTTPHeaders     map[string]string `json:"outbound_http_headers,omitempty"`
+	OutboundHTTPTemplate    string            `json:"outbound_http_template,omitempty"`
+	ResponseMessageIDPath   string            `json:"response_msg_id_path,omitempty"`
 }
 
 // BridgeConfig configures agent-cli chat-bridge.

@@ -18,11 +18,13 @@ var (
 	chatDraftsBucket       = []byte("chat_drafts_v1")
 	chatInboundDedupBucket = []byte("chat_inbound_dedup_v1")
 	chatOutboundBucket     = []byte("chat_outbound_v1")
+	chatFileUploadsBucket  = []byte("chat_file_uploads_v1")
 )
 
 const (
-	chatDedupMaxEntries    = 2000
-	chatOutboundMaxEntries = 2000
+	chatDedupMaxEntries       = 2000
+	chatOutboundMaxEntries    = 2000
+	chatFileUploadsMaxEntries = 5000
 )
 
 var chatGatewayConfigKey = []byte("chat_gateway_config_v1")
@@ -371,4 +373,174 @@ func (s *Store) GetChatGatewayConfig() (*model.ChatGatewayConfig, error) {
 		return nil
 	})
 	return out, err
+}
+
+func chatFileUploadPrimaryKey(archiveID string) []byte {
+	return []byte("arc\x00" + strings.TrimSpace(archiveID))
+}
+
+func chatFileUploadKeyIndex(channel, groupID, imFileKey string) []byte {
+	return []byte("key\x00" + strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.TrimSpace(imFileKey))
+}
+
+func chatFileUploadSHAIndex(channel, groupID, sha256Hex string) []byte {
+	return []byte("sha\x00" + strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.ToLower(strings.TrimSpace(sha256Hex)))
+}
+
+// SaveChatFileUpload persists a mapping between an IM file identifier/hash and a platform archive ID.
+func (s *Store) SaveChatFileUpload(rec *model.ChatFileUploadRecord) error {
+	if rec == nil || strings.TrimSpace(rec.ArchiveID) == "" {
+		return errors.New("chat file upload archive_id is required")
+	}
+	copyRec := *rec
+	copyRec.Channel = strings.TrimSpace(copyRec.Channel)
+	if copyRec.Channel == "" {
+		copyRec.Channel = "internal"
+	}
+	copyRec.GroupID = strings.TrimSpace(copyRec.GroupID)
+	copyRec.IMFileKey = strings.TrimSpace(copyRec.IMFileKey)
+	copyRec.SHA256 = strings.ToLower(strings.TrimSpace(copyRec.SHA256))
+	copyRec.ArchiveID = strings.TrimSpace(copyRec.ArchiveID)
+	if copyRec.CreatedAt.IsZero() {
+		copyRec.CreatedAt = time.Now().UTC()
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(chatFileUploadsBucket)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(&copyRec)
+		if err != nil {
+			return err
+		}
+		if err := b.Put(chatFileUploadPrimaryKey(copyRec.ArchiveID), data); err != nil {
+			return err
+		}
+		if copyRec.IMFileKey != "" && copyRec.GroupID != "" {
+			if err := b.Put(chatFileUploadKeyIndex(copyRec.Channel, copyRec.GroupID, copyRec.IMFileKey), []byte(copyRec.ArchiveID)); err != nil {
+				return err
+			}
+		}
+		if copyRec.SHA256 != "" && copyRec.GroupID != "" {
+			if err := b.Put(chatFileUploadSHAIndex(copyRec.Channel, copyRec.GroupID, copyRec.SHA256), []byte(copyRec.ArchiveID)); err != nil {
+				return err
+			}
+		}
+		pruneBucketOldest(b, chatFileUploadsMaxEntries)
+		return nil
+	})
+}
+
+func (s *Store) findChatFileUploadByIndex(idxKey []byte) (*model.ChatFileUploadRecord, error) {
+	var out *model.ChatFileUploadRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatFileUploadsBucket)
+		if b == nil {
+			return nil
+		}
+		arcID := b.Get(idxKey)
+		if len(arcID) == 0 {
+			return nil
+		}
+		raw := b.Get(chatFileUploadPrimaryKey(string(arcID)))
+		if len(raw) == 0 {
+			return nil
+		}
+		var rec model.ChatFileUploadRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		out = &rec
+		return nil
+	})
+	return out, err
+}
+
+// FindChatFileUploadByKey looks up a previously uploaded archive by IM file key inside the same channel and group.
+func (s *Store) FindChatFileUploadByKey(channel, groupID, imFileKey string) (*model.ChatFileUploadRecord, error) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(imFileKey) == "" {
+		return nil, nil
+	}
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	return s.findChatFileUploadByIndex(chatFileUploadKeyIndex(ch, groupID, imFileKey))
+}
+
+// FindChatFileUploadBySHA256 looks up a previously uploaded archive by SHA256 inside the same channel and group.
+func (s *Store) FindChatFileUploadBySHA256(channel, groupID, sha256Hex string) (*model.ChatFileUploadRecord, error) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(sha256Hex) == "" {
+		return nil, nil
+	}
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	return s.findChatFileUploadByIndex(chatFileUploadSHAIndex(ch, groupID, sha256Hex))
+}
+
+// GetChatFileUploadByArchive returns the IM upload metadata record for a given archive ID, if it came from IM.
+func (s *Store) GetChatFileUploadByArchive(archiveID string) (*model.ChatFileUploadRecord, error) {
+	archiveID = strings.TrimSpace(archiveID)
+	if archiveID == "" {
+		return nil, nil
+	}
+	var out *model.ChatFileUploadRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatFileUploadsBucket)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get(chatFileUploadPrimaryKey(archiveID))
+		if len(raw) == 0 {
+			return nil
+		}
+		var rec model.ChatFileUploadRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		out = &rec
+		return nil
+	})
+	return out, err
+}
+
+// MarkChatFilePrecheckNotified atomically records that a precheck alert has been sent for archiveID.
+// Returns (true, nil) if this call transitioned PrecheckNotified from false to true.
+func (s *Store) MarkChatFilePrecheckNotified(archiveID string) (bool, error) {
+	archiveID = strings.TrimSpace(archiveID)
+	if archiveID == "" {
+		return false, nil
+	}
+	updated := false
+	err := s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatFileUploadsBucket)
+		if b == nil {
+			return nil
+		}
+		pk := chatFileUploadPrimaryKey(archiveID)
+		raw := b.Get(pk)
+		if len(raw) == 0 {
+			return nil
+		}
+		var rec model.ChatFileUploadRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		if rec.PrecheckNotified {
+			return nil
+		}
+		rec.PrecheckNotified = true
+		data, err := json.Marshal(&rec)
+		if err != nil {
+			return err
+		}
+		if err := b.Put(pk, data); err != nil {
+			return err
+		}
+		updated = true
+		return nil
+	})
+	return updated, err
 }

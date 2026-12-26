@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -19,26 +20,41 @@ type stdioAckResult struct {
 	err          error
 }
 
+type stdioFetchFileResult struct {
+	res FetchFileResult
+	err error
+}
+
+type stdioFetchMessageResult struct {
+	msg *QuotedMessage
+	err error
+}
+
 // StdioAdapter runs any private local IM adapter script/binary over stdin/stdout NDJSON.
 type StdioAdapter struct {
 	Command string
 	Args    []string
 
-	mu        sync.Mutex
-	stdin     io.WriteCloser
-	cmd       *exec.Cmd
-	closed    bool
-	readyCh   chan struct{}
-	pendingMu sync.Mutex
-	pending   map[string]chan stdioAckResult
+	mu           sync.Mutex
+	stdin        io.WriteCloser
+	cmd          *exec.Cmd
+	closed       bool
+	readyCh      chan struct{}
+	reqSeq       atomic.Int64
+	pendingMu    sync.Mutex
+	pending      map[string]chan stdioAckResult
+	pendingFiles map[string]chan stdioFetchFileResult
+	pendingMsgs  map[string]chan stdioFetchMessageResult
 }
 
 func NewStdioAdapter(command string, args []string) *StdioAdapter {
 	return &StdioAdapter{
-		Command: command,
-		Args:    append([]string(nil), args...),
-		readyCh: make(chan struct{}),
-		pending: make(map[string]chan stdioAckResult),
+		Command:      command,
+		Args:         append([]string(nil), args...),
+		readyCh:      make(chan struct{}),
+		pending:      make(map[string]chan stdioAckResult),
+		pendingFiles: make(map[string]chan stdioFetchFileResult),
+		pendingMsgs:  make(map[string]chan stdioFetchMessageResult),
 	}
 }
 
@@ -110,7 +126,7 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 	}()
 
 	scanner := bufio.NewScanner(stdout)
-	scanner.Buffer(make([]byte, 64*1024), 4<<20)
+	scanner.Buffer(make([]byte, 64*1024), 8<<20)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
@@ -118,6 +134,7 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 		}
 		var env struct {
 			Type             string              `json:"type"`
+			ReqID            string              `json:"req_id"`
 			DeliveryID       string              `json:"delivery_id"`
 			BotMessageID     string              `json:"bot_message_id"`
 			Error            string              `json:"error"`
@@ -129,16 +146,29 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 			SenderID         string              `json:"sender_id"`
 			SenderName       string              `json:"sender_name"`
 			Text             string              `json:"text"`
+			Timestamp        time.Time           `json:"timestamp"`
 			Mentioned        bool                `json:"mentioned"`
 			Attachments      []InboundAttachment `json:"attachments"`
+			FileRefs         []FileRef           `json:"file_refs"`
+			QuotedMessage    *QuotedMessage      `json:"quoted_message"`
+			Images           []ImageAttachment   `json:"images"`
+			// fetch_file_result fields
+			LocalPath string `json:"local_path"`
+			Name      string `json:"name"`
+			Size      int64  `json:"size"`
+			SHA256    string `json:"sha256"`
+			Cleanup   bool   `json:"cleanup"`
+			// fetch_message_result field
+			Message *QuotedMessage `json:"message"`
 		}
 		if err := json.Unmarshal([]byte(line), &env); err != nil {
 			fmt.Fprintf(os.Stderr, "[chat-bridge] ignoring malformed stdio adapter line: %v\n", err)
 			continue
 		}
 		switch strings.ToLower(strings.TrimSpace(env.Type)) {
-		case "inbound":
+		case "inbound", "context_event":
 			if onInbound != nil {
+				isContextOnly := strings.EqualFold(strings.TrimSpace(env.Type), "context_event")
 				go onInbound(InboundMessage{
 					Channel:          env.Channel,
 					GroupID:          env.GroupID,
@@ -148,8 +178,13 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 					SenderID:         env.SenderID,
 					SenderName:       env.SenderName,
 					Text:             env.Text,
-					Mentioned:        env.Mentioned,
+					Timestamp:        env.Timestamp,
+					Mentioned:        env.Mentioned && !isContextOnly,
 					Attachments:      env.Attachments,
+					FileRefs:         env.FileRefs,
+					QuotedMessage:    env.QuotedMessage,
+					Images:           env.Images,
+					IsContextOnly:    isContextOnly,
 				})
 			}
 		case "sent_ack":
@@ -166,6 +201,47 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 				}
 				ch <- stdioAckResult{botMessageID: strings.TrimSpace(env.BotMessageID), err: ackErr}
 			}
+		case "fetch_file_result":
+			a.pendingMu.Lock()
+			ch, ok := a.pendingFiles[env.ReqID]
+			if ok {
+				delete(a.pendingFiles, env.ReqID)
+			}
+			a.pendingMu.Unlock()
+			if ok {
+				var fetchErr error
+				if strings.TrimSpace(env.Error) != "" {
+					fetchErr = errors.New(env.Error)
+				}
+				ch <- stdioFetchFileResult{
+					res: FetchFileResult{
+						LocalPath: strings.TrimSpace(env.LocalPath),
+						Name:      strings.TrimSpace(env.Name),
+						Size:      env.Size,
+						SHA256:    strings.TrimSpace(env.SHA256),
+						Cleanup:   env.Cleanup,
+						Error:     strings.TrimSpace(env.Error),
+					},
+					err: fetchErr,
+				}
+			}
+		case "fetch_message_result":
+			a.pendingMu.Lock()
+			ch, ok := a.pendingMsgs[env.ReqID]
+			if ok {
+				delete(a.pendingMsgs, env.ReqID)
+			}
+			a.pendingMu.Unlock()
+			if ok {
+				var fetchErr error
+				if strings.TrimSpace(env.Error) != "" {
+					fetchErr = errors.New(env.Error)
+				}
+				ch <- stdioFetchMessageResult{
+					msg: env.Message,
+					err: fetchErr,
+				}
+			}
 		}
 	}
 	waitErr := cmd.Wait()
@@ -173,6 +249,42 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 		return err
 	}
 	return waitErr
+}
+
+func (a *StdioAdapter) writeFrame(ctx context.Context, payload interface{}) error {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	raw = append(raw, '\n')
+
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return errAdapterClosed
+		}
+		if a.stdin != nil {
+			_, err = a.stdin.Write(raw)
+			a.mu.Unlock()
+			return err
+		}
+		if a.readyCh == nil {
+			a.readyCh = make(chan struct{})
+		}
+		waitCh := a.readyCh
+		a.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-timer.C:
+			return errors.New("stdio adapter not running")
+		}
+	}
 }
 
 func (a *StdioAdapter) Send(ctx context.Context, msg OutboundMessage) (string, error) {
@@ -193,41 +305,8 @@ func (a *StdioAdapter) Send(ctx context.Context, msg OutboundMessage) (string, e
 		Type:            "outbound",
 		OutboundMessage: msg,
 	}
-	raw, err := json.Marshal(payload)
-	if err != nil {
+	if err := a.writeFrame(ctx, payload); err != nil {
 		return "", err
-	}
-	raw = append(raw, '\n')
-
-	timer := time.NewTimer(5 * time.Second)
-	defer timer.Stop()
-	for {
-		a.mu.Lock()
-		if a.closed {
-			a.mu.Unlock()
-			return "", errAdapterClosed
-		}
-		if a.stdin != nil {
-			_, err = a.stdin.Write(raw)
-			a.mu.Unlock()
-			if err != nil {
-				return "", err
-			}
-			break
-		}
-		if a.readyCh == nil {
-			a.readyCh = make(chan struct{})
-		}
-		waitCh := a.readyCh
-		a.mu.Unlock()
-
-		select {
-		case <-waitCh:
-		case <-ctx.Done():
-			return "", ctx.Err()
-		case <-timer.C:
-			return "", errors.New("stdio adapter not running")
-		}
 	}
 
 	timeout := 15 * time.Second
@@ -242,6 +321,79 @@ func (a *StdioAdapter) Send(ctx context.Context, msg OutboundMessage) (string, e
 	}
 }
 
+// FetchFile requests the external stdio adapter to lazily download a remote IM file to a local temp path.
+func (a *StdioAdapter) FetchFile(ctx context.Context, req FetchFileRequest) (FetchFileResult, error) {
+	if strings.TrimSpace(req.ReqID) == "" {
+		req.ReqID = fmt.Sprintf("ff-%d", a.reqSeq.Add(1))
+	}
+	ch := make(chan stdioFetchFileResult, 1)
+	a.pendingMu.Lock()
+	a.pendingFiles[req.ReqID] = ch
+	a.pendingMu.Unlock()
+	defer func() {
+		a.pendingMu.Lock()
+		delete(a.pendingFiles, req.ReqID)
+		a.pendingMu.Unlock()
+	}()
+
+	payload := struct {
+		Type string `json:"type"`
+		FetchFileRequest
+	}{
+		Type:             "fetch_file",
+		FetchFileRequest: req,
+	}
+	if err := a.writeFrame(ctx, payload); err != nil {
+		return FetchFileResult{}, err
+	}
+
+	timer := time.NewTimer(5 * time.Minute)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		return out.res, out.err
+	case <-ctx.Done():
+		return FetchFileResult{}, ctx.Err()
+	case <-timer.C:
+		return FetchFileResult{}, fmt.Errorf("fetch_file timed out for %s", req.FileRef.Name)
+	}
+}
+
+// FetchMessage requests the external stdio adapter to look up an uncached quoted message by ID.
+func (a *StdioAdapter) FetchMessage(ctx context.Context, groupID, messageID string) (*QuotedMessage, error) {
+	reqID := fmt.Sprintf("fm-%d", a.reqSeq.Add(1))
+	ch := make(chan stdioFetchMessageResult, 1)
+	a.pendingMu.Lock()
+	a.pendingMsgs[reqID] = ch
+	a.pendingMu.Unlock()
+	defer func() {
+		a.pendingMu.Lock()
+		delete(a.pendingMsgs, reqID)
+		a.pendingMu.Unlock()
+	}()
+
+	payload := map[string]string{
+		"type":       "fetch_message",
+		"req_id":     reqID,
+		"group_id":   groupID,
+		"message_id": messageID,
+	}
+	if err := a.writeFrame(ctx, payload); err != nil {
+		return nil, err
+	}
+
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		return out.msg, out.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-timer.C:
+		return nil, fmt.Errorf("fetch_message timed out for %s", messageID)
+	}
+}
+
 func (a *StdioAdapter) failAllPending(err error) {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
@@ -251,6 +403,20 @@ func (a *StdioAdapter) failAllPending(err error) {
 		default:
 		}
 		delete(a.pending, id)
+	}
+	for id, ch := range a.pendingFiles {
+		select {
+		case ch <- stdioFetchFileResult{err: err}:
+		default:
+		}
+		delete(a.pendingFiles, id)
+	}
+	for id, ch := range a.pendingMsgs {
+		select {
+		case ch <- stdioFetchMessageResult{err: err}:
+		default:
+		}
+		delete(a.pendingMsgs, id)
 	}
 }
 

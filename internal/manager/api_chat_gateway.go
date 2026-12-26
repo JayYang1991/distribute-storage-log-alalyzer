@@ -330,7 +330,39 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 		writeAgentError(w, err)
 		return
 	}
-	s.handleUploadArchiveForUser(w, r, u, true, true)
+	capW := newChatUploadResponseCapture()
+	s.handleUploadArchiveForUser(capW, r, u, true, true)
+	for k, vals := range capW.header {
+		for _, v := range vals {
+			w.Header().Add(k, v)
+		}
+	}
+	w.WriteHeader(capW.status)
+	_, _ = w.Write(capW.buf.Bytes())
+
+	if capW.status >= 200 && capW.status < 300 && s.store != nil {
+		var arc model.LogArchive
+		if json.Unmarshal(capW.buf.Bytes(), &arc) == nil && arc.ID != "" {
+			ch := firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Chat-Channel")), "internal")
+			groupID := strings.TrimSpace(r.Header.Get("X-Chat-Group-ID"))
+			threadID := strings.TrimSpace(r.Header.Get("X-Chat-Thread-ID"))
+			replyTo := strings.TrimSpace(r.Header.Get("X-Chat-Reply-To"))
+			fileKey := strings.TrimSpace(r.Header.Get("X-Chat-File-Key"))
+			fileSHA := strings.TrimSpace(r.Header.Get("X-Chat-File-SHA256"))
+			_ = s.store.SaveChatFileUpload(&model.ChatFileUploadRecord{
+				Channel:          ch,
+				GroupID:          groupID,
+				ThreadID:         threadID,
+				ReplyToMessageID: replyTo,
+				Owner:            u.Username,
+				IMFileKey:        fileKey,
+				SHA256:           fileSHA,
+				Filename:         arc.Filename,
+				ArchiveID:        arc.ID,
+				CreatedAt:        time.Now().UTC(),
+			})
+		}
+	}
 }
 
 func (s *Server) handleChatAck(w http.ResponseWriter, r *http.Request) {
@@ -491,6 +523,11 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 
 	// Noise gate: only process explicit @mentions or replies to bot messages.
 	if !req.Mentioned && req.ReplyToMessageID == "" {
+		writeAgentJSON(w, http.StatusOK, model.ChatInboundResponse{OK: true, Ignored: true, Action: "ignored"})
+		return
+	}
+
+	if !s.effectiveChatGatewayConfig().IsGroupAllowed(req.GroupID) {
 		writeAgentJSON(w, http.StatusOK, model.ChatInboundResponse{OK: true, Ignored: true, Action: "ignored"})
 		return
 	}
@@ -789,6 +826,28 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 				return s.executeChatQuickQuery(ctx, u, req, "report", chosen.Value, "")
 			}
 		}
+		if draft.Kind == "confirm_upload" {
+			indices, mergeHint, ok := parseUploadSelection(text, len(draft.FileRefs))
+			if !ok {
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "clarify_retry",
+					ReplyText:      "未识别到有效的文件编号，请回复如 `1`、`1,2`、`全部`（可附带“合并”），或回复“取消”。",
+					DraftID:        draft.ID,
+					BindingID:      binding.ID,
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			chosen := make([]model.ChatFileRef, 0, len(indices))
+			for _, idx := range indices {
+				chosen = append(chosen, draft.FileRefs[idx-1])
+			}
+			_ = s.store.DeleteChatDraft(draft.ID)
+			reqCopy := req
+			reqCopy.MessageID = draft.MessageID + ":upload"
+			merge := draft.MergeArchives || mergeHint
+			return s.planChatFileUpload(u, reqCopy, chosen, merge, "", draft.IncidentSummary, draft.SoftwareVersion, draft.IncidentSummary, draft.FollowUp, "")
+		}
 	}
 
 	// 2. Reply to a diagnosis job message.
@@ -842,6 +901,18 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 		return model.ChatInboundResponse{OK: true, Action: "comment_posted", ReplyText: fmt.Sprintf("[%s] 已将你的补充说明记录到任务中。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
 	}
 
+	// 3. Reply to an uploaded archive or precheck alert message.
+	if binding.ArchiveID != "" {
+		prompt := strings.TrimSpace(text)
+		if prompt == "" {
+			prompt = "请分析归档 " + binding.ArchiveID
+		}
+		if binding.IncidentSummary != "" && (prompt == "分析" || prompt == "排查" || prompt == "开始分析" || prompt == "开始排查") {
+			prompt = fmt.Sprintf("请分析归档 %s。\n【群聊故障背景】\n%s", binding.ArchiveID, binding.IncidentSummary)
+		}
+		return s.routeChatIntent(ctx, u, req, prompt, binding.ArchiveID)
+	}
+
 	return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 }
 
@@ -861,6 +932,16 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		}
 	}
 
+	qRefs := quotedFileRefs(req)
+	qUploadable := filterUploadableRefs(qRefs)
+	currRefs := make([]model.ChatFileRef, 0, len(req.FileRefs))
+	for i, r := range req.FileRefs {
+		currRefs = append(currRefs, normalizeChatFileRef(r, "current", req.MessageID, req.SenderID, i+1))
+	}
+	currUploadable := filterUploadableRefs(currRefs)
+	directRefs := append(append([]model.ChatFileRef(nil), currRefs...), qRefs...)
+	directUploadable := append(append([]model.ChatFileRef(nil), currUploadable...), qUploadable...)
+
 	low := strings.ToLower(text)
 	// Fast deterministic shortcuts (zero LLM cost).
 	switch {
@@ -876,19 +957,33 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleExplicitCommandTask(u, req, "squad", strings.TrimSpace(text[len("/squad "):]), attachedArchiveID)
 	case strings.HasPrefix(low, "/solo "):
 		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
-	case isUploadOnlyIntent(text):
+	case isUploadOnlyIntent(text) || (len(qUploadable) > 0 && isShortQuotedUploadIntent(text)) || (len(currUploadable) > 0 && isShortQuotedUploadIntent(text)):
 		if attachedArchiveID != "" {
 			webURL := s.chatWebURL("archive", attachedArchiveID)
 			reply := fmt.Sprintf("✅ 日志包已上传成功（归档 ID：%s）。\n你可以直接发送“查看报告 %s”，或使用 /squad <小队ID> <问题描述> 开始分析。", attachedArchiveID, attachedArchiveID)
 			if webURL != "" {
 				reply += "\n详情：" + webURL
 			}
-			return model.ChatInboundResponse{OK: true, Action: "upload_ack", ReplyText: reply, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+			return model.ChatInboundResponse{OK: true, Action: "upload_ack", ReplyText: reply, WebURL: webURL, ArchiveIDs: []string{attachedArchiveID}, MentionUserIDs: []string{req.SenderID}}
+		}
+		if len(directUploadable) > 0 {
+			mergeHint := strings.Contains(low, "合并") || strings.Contains(low, "merge")
+			return s.planChatFileUpload(u, req, directUploadable, mergeHint, "", "", "", "", nil, "")
+		}
+		if len(directRefs) > 0 {
+			return s.planChatFileUpload(u, req, directRefs, false, "", "", "", "", nil, "")
+		}
+		if candUploadable := filterUploadableRefs(req.CandidateFiles); len(candUploadable) > 0 {
+			// Let LLM pick if available and user hinted a file; otherwise ask user to clarify.
+			if s.chatIntentCompleter == nil && s.aiSvc == nil {
+				return s.promptConfirmUpload(u, req, candUploadable, false, "", "", nil, "")
+			}
+			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 		}
 		return model.ChatInboundResponse{
 			OK:             true,
 			Action:         "missing_attachment",
-			ReplyText:      "未检测到可上传的日志包附件。请确认桥接端 Adapter 已将附件（或引用消息中的文件）下载到本地，并通过 attachments[].local_path 上报。",
+			ReplyText:      "未检测到可上传的日志包附件。请确认桥接端 Adapter 已将附件（或引用消息中的文件）上报，或引用包含日志包的消息后再试。",
 			MentionUserIDs: []string{req.SenderID},
 		}
 	}
@@ -928,24 +1023,104 @@ func (s *Server) handleExplicitCommandTask(u *model.User, req model.ChatInboundR
 }
 
 type chatIntentDecision struct {
-	Action       string `json:"action"` // quick_query | create_squad_task | create_solo_task | task_control | clarify | help
-	QueryKind    string `json:"query_kind,omitempty"`
-	Query        string `json:"query,omitempty"`
-	ArchiveID    string `json:"archive_id,omitempty"`
-	SquadID      string `json:"squad_id,omitempty"`
-	AgentID      string `json:"agent_id,omitempty"`
-	WorkflowType string `json:"workflow_type,omitempty"`
-	Title        string `json:"title,omitempty"`
-	Description  string `json:"description,omitempty"`
-	JobID        string `json:"job_id,omitempty"`
-	ControlOp    string `json:"control_op,omitempty"` // status | cancel
-	Question     string `json:"question,omitempty"`
-	Options      []struct {
+	Action        string   `json:"action"` // quick_query | create_squad_task | create_solo_task | task_control | upload_archive | upload_and_diagnose | summarize_incident | summarize_and_upload | clarify | help
+	Intents       []string `json:"intents,omitempty"`
+	QueryKind     string   `json:"query_kind,omitempty"`
+	Query         string   `json:"query,omitempty"`
+	ArchiveID     string   `json:"archive_id,omitempty"`
+	TargetRefIDs  []string `json:"target_ref_ids,omitempty"`
+	MergeArchives bool     `json:"merge_archives,omitempty"`
+	NeedSummary   bool     `json:"need_summary,omitempty"`
+	NeedUpload    bool     `json:"need_upload,omitempty"`
+	NeedDiagnose  bool     `json:"need_diagnose,omitempty"`
+	SummaryScope  string   `json:"summary_scope,omitempty"`
+	TimeHint      string   `json:"time_hint,omitempty"`
+	Confidence    float64  `json:"confidence,omitempty"`
+	SquadID       string   `json:"squad_id,omitempty"`
+	AgentID       string   `json:"agent_id,omitempty"`
+	WorkflowType  string   `json:"workflow_type,omitempty"`
+	Title         string   `json:"title,omitempty"`
+	Description   string   `json:"description,omitempty"`
+	JobID         string   `json:"job_id,omitempty"`
+	ControlOp     string   `json:"control_op,omitempty"` // status | cancel
+	Question      string   `json:"question,omitempty"`
+	Options       []struct {
 		Label     string `json:"label"`
 		Kind      string `json:"kind"`
 		Value     string `json:"value"`
 		ArchiveID string `json:"archive_id,omitempty"`
+		FileRefID string `json:"file_ref_id,omitempty"`
 	} `json:"options,omitempty"`
+}
+
+func resolveDecisionTargetRefs(targetRefIDs []string, pool []model.ChatFileRef, req model.ChatInboundRequest) []model.ChatFileRef {
+	byID := make(map[string]model.ChatFileRef, len(pool))
+	for _, r := range pool {
+		if r.RefID != "" {
+			byID[r.RefID] = r
+		}
+	}
+	var chosen []model.ChatFileRef
+	seen := make(map[string]struct{})
+	for _, id := range targetRefIDs {
+		id = strings.TrimSpace(id)
+		if r, ok := byID[id]; ok {
+			if _, dup := seen[r.RefID]; !dup {
+				seen[r.RefID] = struct{}{}
+				chosen = append(chosen, r)
+			}
+		}
+	}
+	if len(chosen) > 0 {
+		return chosen
+	}
+	// Fallback to files directly attached to current or quoted message.
+	var direct []model.ChatFileRef
+	for _, r := range pool {
+		if r.Source == "current" || r.Source == "quoted" {
+			if isUploadableChatFile(r) {
+				direct = append(direct, r)
+			}
+		}
+	}
+	if len(direct) > 0 {
+		return direct
+	}
+	// If only a single uploadable candidate exists in recent context, allow it only if no ref_id hallucinated.
+	if len(targetRefIDs) == 0 {
+		uploadable := filterUploadableRefs(pool)
+		if len(uploadable) == 1 {
+			return uploadable
+		}
+	}
+	_ = req
+	return nil
+}
+
+func compactFilesForRouter(pool []model.ChatFileRef) []map[string]interface{} {
+	if len(pool) == 0 {
+		return nil
+	}
+	out := make([]map[string]interface{}, 0, len(pool))
+	for _, r := range pool {
+		item := map[string]interface{}{
+			"ref_id": r.RefID,
+			"name":   r.Name,
+			"kind":   r.Kind,
+			"source": r.Source,
+		}
+		if r.Size > 0 {
+			item["size_bytes"] = r.Size
+		}
+		if r.SenderID != "" {
+			item["sender"] = r.SenderID
+		}
+		if r.Snippet != "" {
+			item["snippet"] = truncateChatText(r.Snippet, 80)
+		}
+		out = append(out, item)
+	}
+	return out
 }
 
 func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string) model.ChatInboundResponse {
@@ -954,6 +1129,7 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 
 	archives := s.listCompactArchivesForRouter(u, 15)
 	recentJobs := s.listCompactJobsForRouter(u, 5)
+	filePool := collectChatFilePool(req)
 
 	ctxPayload := map[string]interface{}{
 		"user":                u.Username,
@@ -964,17 +1140,36 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		"recent_archives":     archives,
 		"recent_jobs":         recentJobs,
 	}
+	if req.QuotedMessage != nil {
+		ctxPayload["quoted_message"] = map[string]interface{}{
+			"message_id": req.QuotedMessage.MessageID,
+			"sender":     firstNonEmpty(req.QuotedMessage.SenderName, req.QuotedMessage.SenderID),
+			"text":       truncateChatText(req.QuotedMessage.Text, 240),
+			"file_count": len(req.QuotedMessage.FileRefs),
+		}
+	}
+	if len(filePool) > 0 {
+		ctxPayload["available_files"] = compactFilesForRouter(filePool)
+	}
+	if len(req.RecentMessages) > 0 {
+		ctxPayload["has_group_context"] = true
+		ctxPayload["group_context_count"] = len(req.RecentMessages)
+	}
 	ctxJSON, _ := json.Marshal(ctxPayload)
 
 	systemPrompt := `你是分布式存储日志分析平台的群聊意图路由器。请严格只输出一个 JSON 对象，不要包含 markdown 代码块或多余文字。
 可选 action：
 1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "search_logs" | "logkb"），填 archive_id / query。
-2. "create_squad_task": 创建多 Agent 专家小队排查任务，填 squad_id, archive_id(可空), title, description, workflow_type(可选 generic|diagnostic)。
-3. "create_solo_task": 创建单专家 Solo 任务，填 agent_id, archive_id(可空), title, description。
-4. "task_control": 查询状态或取消任务，填 control_op ("status"|"cancel"), job_id(可空表示最近任务)。
-5. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队），填 question 和最多 5 个 options[{label,kind(squad|solo|archive),value,archive_id}]。
-6. "help": 闲聊或无法识别。
-约束：squad_id / agent_id / archive_id 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。`
+2. "upload_archive": 仅上传日志包（不分析/不诊断），填 target_ref_ids(来自 available_files[].ref_id), merge_archives(bool)。
+3. "upload_and_diagnose": 先上传日志包再发起小队或专家诊断，填 target_ref_ids, merge_archives, squad_id 或 agent_id, title, description。
+4. "create_squad_task": 创建多 Agent 专家小队排查任务，填 squad_id, archive_id(可空), title, description, workflow_type(可选 generic|diagnostic)。
+5. "create_solo_task": 创建单专家 Solo 任务，填 agent_id, archive_id(可空), title, description。
+6. "task_control": 查询状态或取消任务，填 control_op ("status"|"cancel"), job_id(可空表示最近任务)。
+7. "summarize_incident": 总结群聊故障消息（不上传）。
+8. "summarize_and_upload": 总结群聊故障消息并提取关联日志包上传，填 target_ref_ids, merge_archives。
+9. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队或文件），填 question 和最多 5 个 options[{label,kind(squad|solo|archive|file),value,archive_id,file_ref_id}]。
+10. "help": 闲聊或无法识别。
+约束：squad_id / agent_id / archive_id / target_ref_ids 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。注意识别否定语气（如“不用分析，只上传”必须选 upload_archive）。也可额外输出 intents[], need_summary, need_upload, need_diagnose, confidence(0~1)。`
 
 	var raw string
 	var llmErr error
@@ -1019,9 +1214,55 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		decision.ArchiveID = attachedArchiveID
 	}
 
-	switch strings.ToLower(strings.TrimSpace(decision.Action)) {
+	action := strings.ToLower(strings.TrimSpace(decision.Action))
+	switch action {
 	case "quick_query":
 		return s.executeChatQuickQuery(ctx, u, req, decision.QueryKind, decision.ArchiveID, decision.Query)
+	case "upload_archive":
+		chosen := resolveDecisionTargetRefs(decision.TargetRefIDs, filePool, req)
+		if len(chosen) > 0 {
+			return s.planChatFileUpload(u, req, chosen, decision.MergeArchives, "", "", "", "", nil, "")
+		}
+		if uploadable := filterUploadableRefs(filePool); len(uploadable) > 0 {
+			return s.promptConfirmUpload(u, req, uploadable, decision.MergeArchives, "", "", nil, "")
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "missing_attachment",
+			ReplyText:      "未检测到可上传的日志包附件。请引用包含日志压缩包/日志文件的消息，或随消息发送附件。",
+			MentionUserIDs: []string{req.SenderID},
+		}
+	case "upload_and_diagnose":
+		chosen := resolveDecisionTargetRefs(decision.TargetRefIDs, filePool, req)
+		var fu *model.ChatBridgeUploadFollowUp
+		if decision.SquadID != "" {
+			fu = &model.ChatBridgeUploadFollowUp{
+				Kind:         "squad",
+				SquadID:      decision.SquadID,
+				Title:        firstNonEmpty(decision.Title, truncateChatText(text, 60)),
+				Description:  firstNonEmpty(decision.Description, text),
+				WorkflowType: decision.WorkflowType,
+			}
+		} else if decision.AgentID != "" {
+			fu = &model.ChatBridgeUploadFollowUp{
+				Kind:        "solo",
+				AgentID:     decision.AgentID,
+				Title:       firstNonEmpty(decision.Title, truncateChatText(text, 60)),
+				Description: firstNonEmpty(decision.Description, text),
+			}
+		}
+		if len(chosen) > 0 {
+			return s.planChatFileUpload(u, req, chosen, decision.MergeArchives, "", "", "", "", fu, "")
+		}
+		if uploadable := filterUploadableRefs(filePool); len(uploadable) > 0 {
+			return s.promptConfirmUpload(u, req, uploadable, decision.MergeArchives, "", "", fu, "")
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "missing_attachment",
+			ReplyText:      "未检测到待上传的日志包附件，请引用包含日志包的消息后再试。",
+			MentionUserIDs: []string{req.SenderID},
+		}
 	case "create_squad_task":
 		if decision.SquadID == "" {
 			log.Printf("[ChatGateway] intent route fallback user=%s msg=%s reason=missing_target action=create_squad_task", u.Username, req.MessageID)
@@ -1067,6 +1308,7 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 				Kind:      o.Kind,
 				Value:     o.Value,
 				ArchiveID: o.ArchiveID,
+				FileRefID: o.FileRefID,
 			})
 			lines = append(lines, fmt.Sprintf("%d. %s", idx, o.Label))
 		}

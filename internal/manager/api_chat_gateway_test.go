@@ -652,3 +652,163 @@ func TestChatGatewayIntentFallbackReasons(t *testing.T) {
 		t.Fatalf("unexpected ai_unavailable header: %s", h)
 	}
 }
+
+func TestChatGatewayPhase1QuotedUploadAndDedup(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-phase1-sec"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:                true,
+		Secret:                 gwSecret,
+		PublicWebURL:           "https://analyzer.test",
+		MaxActiveTasksPerUser:  2,
+		RequireConfirmForSquad: true,
+		DraftTTLMinutes:        15,
+		MaxUploadSizeMB:        10,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermArchiveUpload, model.PermSearchQuery},
+	})
+
+	// 1. L0 fast path: quoted log archive with colloquial synonym (0 LLM call).
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		t.Fatal("LLM must not be called for short quoted upload L0 fast path")
+		return "", nil
+	}
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "q-up-1", ReplyToMessageID: "m-file-1",
+		SenderID: "alice", Text: "@bot 传一下", Mentioned: true,
+		QuotedMessage: &model.ChatQuotedMessage{
+			MessageID: "m-file-1",
+			SenderID:  "bob",
+			Text:      "node3 日志包",
+			FileRefs: []model.ChatFileRef{
+				{RefID: "f-1", IMFileKey: "imk-node3", Name: "node3.tar.gz", Size: 2048, Kind: "archive"},
+			},
+		},
+	})
+	var resp1 model.ChatInboundResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp1); err != nil {
+		t.Fatal(err)
+	}
+	if resp1.Action != "upload_pending" || len(resp1.BridgeActions) != 1 || resp1.BridgeActions[0].Type != "upload_files" {
+		t.Fatalf("expected upload_pending with bridge_actions, got %+v", resp1)
+	}
+
+	// 2. Negated analysis phrase ("不用分析，只上传这个报错包") also routes via L0 fast path.
+	if !isShortQuotedUploadIntent("不用分析，只上传这个报错包") {
+		t.Fatal("expected negated-analysis upload phrase to match isShortQuotedUploadIntent")
+	}
+
+	// 3. Unsupported non-log file returns clear unsupported_file guidance.
+	wBad := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "q-bad-1", ReplyToMessageID: "m-bad-1",
+		SenderID: "alice", Text: "@bot 上传", Mentioned: true,
+		QuotedMessage: &model.ChatQuotedMessage{
+			MessageID: "m-bad-1",
+			FileRefs: []model.ChatFileRef{
+				{RefID: "f-doc", IMFileKey: "imk-doc", Name: "report.docx", Size: 1024},
+			},
+		},
+	})
+	if !strings.Contains(wBad.Body.String(), `"action":"unsupported_file"`) {
+		t.Fatalf("expected unsupported_file, got %s", wBad.Body.String())
+	}
+
+	// 4. Oversize file rejected before bridge fetch.
+	wBig := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "q-big-1", ReplyToMessageID: "m-big-1",
+		SenderID: "alice", Text: "@bot 上传", Mentioned: true,
+		QuotedMessage: &model.ChatQuotedMessage{
+			MessageID: "m-big-1",
+			FileRefs: []model.ChatFileRef{
+				{RefID: "f-big", IMFileKey: "imk-big", Name: "huge.tar.gz", Size: 20 * 1024 * 1024},
+			},
+		},
+	})
+	if !strings.Contains(wBig.Body.String(), `"action":"file_too_large"`) {
+		t.Fatalf("expected file_too_large, got %s", wBig.Body.String())
+	}
+
+	// 5. Simulate /api/chat/v1/uploads/complete -> saves dedup record & emits upload_done SSE event.
+	_ = st.SaveArchive(&model.LogArchive{ID: "arc-im-1", Filename: "node3.tar.gz", Status: "ready", Username: "alice"})
+	wComp := doChatReq(srv, http.MethodPost, "/api/chat/v1/uploads/complete", gwSecret, nil, model.ChatUploadCompleteRequest{
+		ActionID:         resp1.BridgeActions[0].ActionID,
+		Channel:          "im",
+		GroupID:          "g1",
+		ReplyToMessageID: "q-up-1",
+		SenderID:         "alice",
+		ArchiveIDs:       []string{"arc-im-1"},
+		UploadedFiles: []model.ChatUploadedFileRecord{
+			{RefID: "f-1", IMFileKey: "imk-node3", Name: "node3.tar.gz", SHA256: "deadbeef", ArchiveID: "arc-im-1"},
+		},
+	})
+	if wComp.Code != http.StatusOK || !strings.Contains(wComp.Body.String(), `"status":"upload_done"`) {
+		t.Fatalf("expected upload_done from complete callback, got %d %s", wComp.Code, wComp.Body.String())
+	}
+
+	// 6. Second quote upload of the SAME im_file_key hits dedup -> instant upload_ack without bridge_actions.
+	wDup := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "q-up-2", ReplyToMessageID: "m-file-1",
+		SenderID: "alice", Text: "@bot 传一下", Mentioned: true,
+		QuotedMessage: &model.ChatQuotedMessage{
+			MessageID: "m-file-1",
+			FileRefs: []model.ChatFileRef{
+				{RefID: "f-1", IMFileKey: "imk-node3", Name: "node3.tar.gz", Size: 2048, Kind: "archive"},
+			},
+		},
+	})
+	var respDup model.ChatInboundResponse
+	_ = json.Unmarshal(wDup.Body.Bytes(), &respDup)
+	if respDup.Action != "upload_ack" || len(respDup.BridgeActions) != 0 || !strings.Contains(respDup.ReplyText, "arc-im-1") {
+		t.Fatalf("expected dedup upload_ack reusing arc-im-1, got %+v", respDup)
+	}
+
+	// 7. Ack upload_ack binding and reply "分析" -> injects arc-im-1 as attached_archive_id into LLM router.
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-arc-1", BindingID: respDup.BindingID,
+	})
+	sawArcID := ""
+	srv.chatIntentCompleter = func(_ context.Context, _, _, prompt string) (string, error) {
+		if strings.Contains(prompt, `"attached_archive_id":"arc-im-1"`) {
+			sawArcID = "arc-im-1"
+		}
+		return `{"action":"help"}`, nil
+	}
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "q-ana-1", ReplyToMessageID: "bot-arc-1",
+		SenderID: "alice", Text: "分析", Mentioned: false,
+	})
+	if sawArcID != "arc-im-1" {
+		t.Fatalf("expected reply to archive binding to inject attached_archive_id=arc-im-1")
+	}
+
+	// 8. Multi-file confirm_upload draft selection ("1,2 合并").
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return `{"action":"upload_archive"}`, nil
+	}
+	wMulti := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m-multi-1", SenderID: "alice", Text: "@bot 把刚才日志传上去", Mentioned: true,
+		CandidateFiles: []model.ChatFileRef{
+			{RefID: "f-a", IMFileKey: "imk-a", Name: "a.tar.gz", Size: 100, Kind: "archive", Source: "recent"},
+			{RefID: "f-b", IMFileKey: "imk-b", Name: "b.tar.gz", Size: 200, Kind: "archive", Source: "recent"},
+		},
+	})
+	var multiDraft model.ChatInboundResponse
+	_ = json.Unmarshal(wMulti.Body.Bytes(), &multiDraft)
+	if multiDraft.Action != "confirm_upload" || multiDraft.BindingID == "" {
+		t.Fatalf("expected confirm_upload draft, got %+v", multiDraft)
+	}
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "g1", BotMessageID: "bot-pick-1", BindingID: multiDraft.BindingID,
+	})
+	wPick := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "m-multi-pick", ReplyToMessageID: "bot-pick-1",
+		SenderID: "alice", Text: "1,2 合并", Mentioned: false,
+	})
+	var pickResp model.ChatInboundResponse
+	_ = json.Unmarshal(wPick.Body.Bytes(), &pickResp)
+	if pickResp.Action != "upload_pending" || len(pickResp.BridgeActions) != 1 || !pickResp.BridgeActions[0].MergeArchives || len(pickResp.BridgeActions[0].FileRefs) != 2 {
+		t.Fatalf("expected merged upload_pending for 2 files, got %+v", pickResp)
+	}
+}

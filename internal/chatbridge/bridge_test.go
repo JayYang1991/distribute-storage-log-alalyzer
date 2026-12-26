@@ -516,3 +516,237 @@ func TestBridgeOutboundSendFailureTriggersReconnectReplay(t *testing.T) {
 		t.Fatalf("expected state file with last_seq=42, got %q err=%v", string(rawState), err)
 	}
 }
+
+func TestBridgeStreamingUploadAndMerge(t *testing.T) {
+	dir := t.TempDir()
+	f1 := filepath.Join(dir, "node1.tar.gz")
+	f2 := filepath.Join(dir, "node2.tar.gz")
+	data1 := strings.Repeat("A", 512*1024)
+	data2 := strings.Repeat("B", 256*1024)
+	if err := os.WriteFile(f1, []byte(data1), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f2, []byte(data2), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var gotFields map[string]string
+	var gotFileNames []string
+	var gotHeaders http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/chat/v1/archives/upload" {
+			http.NotFound(w, r)
+			return
+		}
+		gotHeaders = r.Header.Clone()
+		if err := r.ParseMultipartForm(4 << 20); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotFields = map[string]string{
+			"sender_id":        r.FormValue("sender_id"),
+			"tags":             r.FormValue("tags"),
+			"remark":           r.FormValue("remark"),
+			"software_version": r.FormValue("software_version"),
+		}
+		for _, fh := range r.MultipartForm.File["files"] {
+			gotFileNames = append(gotFileNames, fh.Filename)
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": "arc-merged-1"})
+	}))
+	defer srv.Close()
+
+	adapter := NewConsoleAdapter(strings.NewReader(""), io.Discard, "g1")
+	br, err := NewBridge(srv.URL, "gw-sec", "im", "", adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	arcID, hashes, err := br.uploadFilesStreaming(context.Background(), uploadOptions{
+		Channel:         "im",
+		GroupID:         "g1",
+		SenderID:        "alice",
+		Tags:            []string{"im-osd-1226"},
+		Remark:          "OSD timeout",
+		SoftwareVersion: "v4.2.1",
+		Files: []uploadFileSpec{
+			{Name: "node1.tar.gz", LocalPath: f1, IMFileKey: "k1"},
+			{Name: "node2.tar.gz", LocalPath: f2, IMFileKey: "k2"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("uploadFilesStreaming failed: %v", err)
+	}
+	if arcID != "arc-merged-1" {
+		t.Fatalf("unexpected archive id: %s", arcID)
+	}
+	if len(hashes) != 2 || len(hashes[0]) != 64 || len(hashes[1]) != 64 {
+		t.Fatalf("expected two 64-char sha256 digests, got %v", hashes)
+	}
+	if gotFields["tags"] != "im-osd-1226" || gotFields["remark"] != "OSD timeout" || gotFields["software_version"] != "v4.2.1" {
+		t.Fatalf("unexpected form fields: %+v", gotFields)
+	}
+	if len(gotFileNames) != 2 || gotFileNames[0] != "node1.tar.gz" || gotFileNames[1] != "node2.tar.gz" {
+		t.Fatalf("unexpected merged file names: %v", gotFileNames)
+	}
+	if gotHeaders.Get("X-Chat-Group-ID") != "g1" || gotHeaders.Get("X-Chat-Channel") != "im" {
+		t.Fatalf("missing chat metadata headers: %+v", gotHeaders)
+	}
+}
+
+func TestStdioLazyFetchHelper(t *testing.T) {
+	if os.Getenv("GO_CHATBRIDGE_LAZY_HELPER") != "1" {
+		return
+	}
+	tmpPath := os.Getenv("GO_CHATBRIDGE_LAZY_FILE")
+	in := map[string]interface{}{
+		"type":                "inbound",
+		"group_id":            "g-lazy",
+		"message_id":          "m-q-upload",
+		"reply_to_message_id": "m-orig-file",
+		"sender_id":           "alice",
+		"text":                "@bot 上传一下",
+		"mentioned":           true,
+		"quoted_message": map[string]interface{}{
+			"message_id": "m-orig-file",
+			"sender_id":  "bob",
+			"text":       "node3日志在这",
+			"file_refs": []map[string]interface{}{
+				{"ref_id": "f-1", "im_file_key": "imk-1", "name": "node3.tar.gz", "size": 128, "kind": "archive"},
+			},
+		},
+	}
+	b, _ := json.Marshal(in)
+	fmt.Println(string(b))
+
+	sc := bufio.NewScanner(os.Stdin)
+	for sc.Scan() {
+		var cmd map[string]interface{}
+		if json.Unmarshal(sc.Bytes(), &cmd) != nil {
+			continue
+		}
+		switch cmd["type"] {
+		case "outbound":
+			ack, _ := json.Marshal(map[string]interface{}{
+				"type":           "sent_ack",
+				"delivery_id":    cmd["delivery_id"],
+				"bot_message_id": "bot-lazy-1",
+			})
+			fmt.Println(string(ack))
+		case "fetch_file":
+			res, _ := json.Marshal(map[string]interface{}{
+				"type":       "fetch_file_result",
+				"req_id":     cmd["req_id"],
+				"local_path": tmpPath,
+				"name":       "node3.tar.gz",
+				"size":       128,
+				"cleanup":    true,
+			})
+			fmt.Println(string(res))
+		}
+	}
+}
+
+func TestBridgeStdioLazyFetchAndComplete(t *testing.T) {
+	dir := t.TempDir()
+	tmpFile := filepath.Join(dir, "node3.tar.gz")
+	if err := os.WriteFile(tmpFile, []byte("lazy-log-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var mu sync.Mutex
+	var gotInbound map[string]interface{}
+	var gotUploadComplete map[string]interface{}
+	completeCh := make(chan struct{}, 1)
+
+	mgr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/v1/outbound/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			_, _ = io.WriteString(w, ": connected\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/chat/v1/inbound":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotInbound = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":         true,
+				"action":     "upload_pending",
+				"reply_text": "正在拉取上传 node3.tar.gz",
+				"bridge_actions": []map[string]interface{}{
+					{
+						"type":      "upload_files",
+						"action_id": "act-1",
+						"sender_id": "alice",
+						"tags":      []string{"im-node3"},
+						"file_refs": []map[string]interface{}{
+							{"ref_id": "f-1", "im_file_key": "imk-1", "name": "node3.tar.gz", "size": 14, "kind": "archive"},
+						},
+					},
+				},
+			})
+		case "/api/chat/v1/archives/upload":
+			_ = r.ParseMultipartForm(1 << 20)
+			_ = json.NewEncoder(w).Encode(map[string]string{"id": "arc-lazy-99"})
+		case "/api/chat/v1/uploads/complete":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			mu.Lock()
+			gotUploadComplete = body
+			mu.Unlock()
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true})
+			select {
+			case completeCh <- struct{}{}:
+			default:
+			}
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true})
+		}
+	}))
+	defer mgr.Close()
+
+	t.Setenv("GO_CHATBRIDGE_LAZY_HELPER", "1")
+	t.Setenv("GO_CHATBRIDGE_LAZY_FILE", tmpFile)
+	adapter := NewStdioAdapter(os.Args[0], []string{"-test.run=TestStdioLazyFetchHelper"})
+	br, err := NewBridge(mgr.URL, "gw-sec", "im", "", adapter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = br.Run(ctx) }()
+
+	select {
+	case <-completeCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for async upload complete callback")
+	}
+	cancel()
+
+	mu.Lock()
+	in := gotInbound
+	comp := gotUploadComplete
+	mu.Unlock()
+	if in["quoted_message"] == nil {
+		t.Fatalf("expected quoted_message forwarded to Manager, got %+v", in)
+	}
+	if comp["action_id"] != "act-1" {
+		t.Fatalf("expected action_id=act-1 in upload complete, got %+v", comp)
+	}
+	deadline := time.Now().Add(500 * time.Millisecond)
+	var statErr error
+	for {
+		_, statErr = os.Stat(tmpFile)
+		if os.IsNotExist(statErr) || time.Now().After(deadline) {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !os.IsNotExist(statErr) {
+		t.Fatalf("expected fetched temp file with cleanup=true to be removed, stat err=%v", statErr)
+	}
+}
