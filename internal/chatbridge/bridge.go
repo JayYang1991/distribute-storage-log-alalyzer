@@ -884,13 +884,20 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 	scanner := bufio.NewScanner(resp.Body)
 	scanner.Buffer(make([]byte, 32*1024), 4<<20)
 	var curID string
+	var curEvent string
 	var curData strings.Builder
 	flushEvent := func() error {
 		raw := strings.TrimSpace(curData.String())
 		curData.Reset()
 		idStr := strings.TrimSpace(curID)
 		curID = ""
+		evName := strings.TrimSpace(curEvent)
+		curEvent = ""
 		if raw == "" {
+			return nil
+		}
+		if strings.EqualFold(evName, "bridge_rpc") {
+			go b.handleBridgeRPC(ctx, raw)
 			return nil
 		}
 		var ev struct {
@@ -973,6 +980,8 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 		}
 		if strings.HasPrefix(line, "id:") {
 			curID = strings.TrimPrefix(line, "id:")
+		} else if strings.HasPrefix(line, "event:") {
+			curEvent = strings.TrimPrefix(line, "event:")
 		} else if strings.HasPrefix(line, "data:") {
 			if curData.Len() > 0 {
 				curData.WriteByte('\n')
@@ -984,6 +993,139 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 		return err
 	}
 	return scanner.Err()
+}
+
+func (b *Bridge) handleBridgeRPC(ctx context.Context, rawJSON string) {
+	var req struct {
+		RPCID         string `json:"rpc_id"`
+		Channel       string `json:"channel"`
+		GroupID       string `json:"group_id"`
+		Method        string `json:"method"`
+		MessageID     string `json:"message_id"`
+		WindowMinutes int    `json:"window_minutes"`
+		Limit         int    `json:"limit"`
+		Keyword       string `json:"keyword"`
+	}
+	if err := json.Unmarshal([]byte(rawJSON), &req); err != nil || strings.TrimSpace(req.RPCID) == "" {
+		return
+	}
+	ch := strings.TrimSpace(req.Channel)
+	if ch == "" {
+		ch = b.Channel
+	}
+	reply := map[string]interface{}{
+		"rpc_id":   req.RPCID,
+		"channel":  ch,
+		"group_id": req.GroupID,
+	}
+
+	rpcCtx, cancel := context.WithTimeout(ctx, 9*time.Second)
+	defer cancel()
+
+	switch strings.ToLower(strings.TrimSpace(req.Method)) {
+	case "fetch_message":
+		var quoted *QuotedMessage
+		if b.contextCache != nil {
+			quoted = b.contextCache.ResolveQuote(ch, req.GroupID, req.MessageID, 2)
+		}
+		if quoted == nil {
+			if fetcher, ok := b.Adapter.(MessageFetcher); ok {
+				q, err := fetcher.FetchMessage(rpcCtx, req.GroupID, req.MessageID)
+				if err != nil {
+					reply["error"] = err.Error()
+					b.postBridgeRPCReply(ctx, reply)
+					return
+				}
+				if q != nil {
+					b.rememberLocalFiles(q.FileRefs)
+					quoted = stripLocalPathFromQuote(q)
+				}
+			}
+		}
+		reply["quoted_message"] = quoted
+
+	case "fetch_history":
+		var msgs []ContextMessage
+		var files []FileRef
+		if b.contextCache != nil {
+			msgs, files = b.contextCache.Snapshot(ch, req.GroupID, "", "", req.WindowMinutes, req.Limit, 40)
+		}
+		if len(msgs) == 0 {
+			if fetcher, ok := b.Adapter.(HistoryFetcher); ok {
+				fMsgs, fFiles, err := fetcher.FetchHistory(rpcCtx, req.GroupID, req.WindowMinutes, req.Limit)
+				if err != nil {
+					reply["error"] = err.Error()
+					b.postBridgeRPCReply(ctx, reply)
+					return
+				}
+				for _, m := range fMsgs {
+					b.rememberLocalFiles(m.FileRefs)
+					if b.contextCache != nil {
+						b.contextCache.Record(InboundMessage{
+							Channel:          ch,
+							GroupID:          req.GroupID,
+							MessageID:        m.MessageID,
+							ReplyToMessageID: m.ReplyToMessageID,
+							SenderID:         m.SenderID,
+							SenderName:       m.SenderName,
+							Text:             m.Text,
+							Timestamp:        m.Timestamp,
+							FileRefs:         m.FileRefs,
+							IsContextOnly:    true,
+						})
+					}
+					m.FileRefs = stripLocalPathFromRefs(m.FileRefs)
+					msgs = append(msgs, m)
+				}
+				b.rememberLocalFiles(fFiles)
+				files = stripLocalPathFromRefs(fFiles)
+			}
+		}
+		reply["messages"] = msgs
+		reply["files"] = files
+
+	case "list_files":
+		var files []FileRef
+		if b.contextCache != nil {
+			_, files = b.contextCache.Snapshot(ch, req.GroupID, "", "", req.WindowMinutes, 60, 40)
+		}
+		if len(files) == 0 {
+			if fetcher, ok := b.Adapter.(HistoryFetcher); ok {
+				_, fFiles, err := fetcher.FetchHistory(rpcCtx, req.GroupID, req.WindowMinutes, 60)
+				if err == nil {
+					b.rememberLocalFiles(fFiles)
+					files = stripLocalPathFromRefs(fFiles)
+				}
+			}
+		}
+		reply["files"] = files
+
+	default:
+		reply["error"] = "unsupported bridge rpc method: " + req.Method
+	}
+
+	b.postBridgeRPCReply(ctx, reply)
+}
+
+func (b *Bridge) postBridgeRPCReply(ctx context.Context, payload map[string]interface{}) {
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return
+	}
+	postCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(postCtx, http.MethodPost, b.ManagerURL+"/api/chat/v1/rpc/reply", bytes.NewReader(raw))
+	if err != nil {
+		return
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Chat-Gateway-Secret", b.GatewaySecret)
+	resp, err := b.httpClient.Do(req)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "[chat-bridge] rpc reply failed: %v\n", err)
+		return
+	}
+	_ = resp.Body.Close()
 }
 
 const (

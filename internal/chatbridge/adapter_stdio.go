@@ -30,6 +30,12 @@ type stdioFetchMessageResult struct {
 	err error
 }
 
+type stdioFetchHistoryResult struct {
+	msgs  []ContextMessage
+	files []FileRef
+	err   error
+}
+
 // StdioAdapter runs any private local IM adapter script/binary over stdin/stdout NDJSON.
 type StdioAdapter struct {
 	Command string
@@ -45,6 +51,7 @@ type StdioAdapter struct {
 	pending      map[string]chan stdioAckResult
 	pendingFiles map[string]chan stdioFetchFileResult
 	pendingMsgs  map[string]chan stdioFetchMessageResult
+	pendingHist  map[string]chan stdioFetchHistoryResult
 }
 
 func NewStdioAdapter(command string, args []string) *StdioAdapter {
@@ -55,6 +62,7 @@ func NewStdioAdapter(command string, args []string) *StdioAdapter {
 		pending:      make(map[string]chan stdioAckResult),
 		pendingFiles: make(map[string]chan stdioFetchFileResult),
 		pendingMsgs:  make(map[string]chan stdioFetchMessageResult),
+		pendingHist:  make(map[string]chan stdioFetchHistoryResult),
 	}
 }
 
@@ -160,6 +168,9 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 			Cleanup   bool   `json:"cleanup"`
 			// fetch_message_result field
 			Message *QuotedMessage `json:"message"`
+			// fetch_history_result fields
+			Messages []ContextMessage `json:"messages"`
+			Files    []FileRef        `json:"files"`
 		}
 		if err := json.Unmarshal([]byte(line), &env); err != nil {
 			fmt.Fprintf(os.Stderr, "[chat-bridge] ignoring malformed stdio adapter line: %v\n", err)
@@ -240,6 +251,24 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 				ch <- stdioFetchMessageResult{
 					msg: env.Message,
 					err: fetchErr,
+				}
+			}
+		case "fetch_history_result":
+			a.pendingMu.Lock()
+			ch, ok := a.pendingHist[env.ReqID]
+			if ok {
+				delete(a.pendingHist, env.ReqID)
+			}
+			a.pendingMu.Unlock()
+			if ok {
+				var fetchErr error
+				if strings.TrimSpace(env.Error) != "" {
+					fetchErr = errors.New(env.Error)
+				}
+				ch <- stdioFetchHistoryResult{
+					msgs:  env.Messages,
+					files: env.Files,
+					err:   fetchErr,
 				}
 			}
 		}
@@ -394,6 +423,42 @@ func (a *StdioAdapter) FetchMessage(ctx context.Context, groupID, messageID stri
 	}
 }
 
+// FetchHistory requests the external stdio adapter to fetch recent group chat history and file references.
+func (a *StdioAdapter) FetchHistory(ctx context.Context, groupID string, windowMinutes, limit int) ([]ContextMessage, []FileRef, error) {
+	reqID := fmt.Sprintf("fh-%d", a.reqSeq.Add(1))
+	ch := make(chan stdioFetchHistoryResult, 1)
+	a.pendingMu.Lock()
+	a.pendingHist[reqID] = ch
+	a.pendingMu.Unlock()
+	defer func() {
+		a.pendingMu.Lock()
+		delete(a.pendingHist, reqID)
+		a.pendingMu.Unlock()
+	}()
+
+	payload := map[string]interface{}{
+		"type":           "fetch_history",
+		"req_id":         reqID,
+		"group_id":       groupID,
+		"window_minutes": windowMinutes,
+		"limit":          limit,
+	}
+	if err := a.writeFrame(ctx, payload); err != nil {
+		return nil, nil, err
+	}
+
+	timer := time.NewTimer(15 * time.Second)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		return out.msgs, out.files, out.err
+	case <-ctx.Done():
+		return nil, nil, ctx.Err()
+	case <-timer.C:
+		return nil, nil, fmt.Errorf("fetch_history timed out for group %s", groupID)
+	}
+}
+
 func (a *StdioAdapter) failAllPending(err error) {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
@@ -417,6 +482,13 @@ func (a *StdioAdapter) failAllPending(err error) {
 		default:
 		}
 		delete(a.pendingMsgs, id)
+	}
+	for id, ch := range a.pendingHist {
+		select {
+		case ch <- stdioFetchHistoryResult{err: err}:
+		default:
+		}
+		delete(a.pendingHist, id)
 	}
 }
 

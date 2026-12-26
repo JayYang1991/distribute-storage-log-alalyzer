@@ -1,10 +1,12 @@
 package manager
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -194,5 +196,282 @@ func TestChatGatewayExecutorRoutingPromptsAndFallback(t *testing.T) {
 	})
 	if wNoFB.Code != http.StatusOK || !strings.Contains(wNoFB.Body.String(), `"action":"error"`) || !strings.Contains(wNoFB.Body.String(), "executor offline") {
 		t.Fatalf("expected explicit executor error when fallback disabled, got %d %s", wNoFB.Code, wNoFB.Body.String())
+	}
+}
+
+func TestChatGatewayIMMCPToolsAndBridgeRPC(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-rpc-sec"
+	fbFalse := false
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:                   true,
+		Secret:                    gwSecret,
+		PublicWebURL:              "https://analyzer.test",
+		RoutingMode:               "executor_mcp",
+		ExecutorRuntimeGroup:      "im-router",
+		ExecutorID:                "opencode",
+		ExecutorTimeoutSec:        30,
+		ExecutorFallbackToBuiltin: &fbFalse,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermArchiveUpload, model.PermSearchQuery},
+	})
+	_ = st.SaveUser(&model.User{
+		Username: "viewer", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView},
+	})
+	_ = st.SaveChatFileUpload(&model.ChatFileUploadRecord{
+		Channel:   "im",
+		GroupID:   "grp-rpc",
+		Owner:     "alice",
+		IMFileKey: "imk-dup-1",
+		Filename:  "already.tar.gz",
+		ArchiveID: "arc-a",
+		CreatedAt: time.Now().UTC(),
+	})
+
+	// Spin up a real HTTP server so a simulated chat-bridge SSE client receives event: bridge_rpc.
+	ts := httptest.NewServer(srv.buildMux())
+	defer ts.Close()
+
+	sseCtx, sseCancel := context.WithCancel(context.Background())
+	defer sseCancel()
+	sseReq, err := http.NewRequestWithContext(sseCtx, http.MethodGet, ts.URL+"/api/chat/v1/outbound/stream?channel=im&since=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sseReq.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	sseResp, err := ts.Client().Do(sseReq)
+	if err != nil {
+		t.Fatalf("failed to connect SSE stream: %v", err)
+	}
+	defer sseResp.Body.Close()
+
+	rpcSeen := make(chan string, 4)
+	go func() {
+		sc := bufio.NewScanner(sseResp.Body)
+		var curEvent string
+		var curData strings.Builder
+		for sc.Scan() {
+			line := sc.Text()
+			if line == "" {
+				ev := strings.TrimSpace(curEvent)
+				data := strings.TrimSpace(curData.String())
+				curEvent = ""
+				curData.Reset()
+				if ev == "bridge_rpc" && data != "" {
+					var req model.ChatBridgeRPCRequest
+					if json.Unmarshal([]byte(data), &req) == nil && req.RPCID != "" {
+						rpcSeen <- req.Method
+						reply := model.ChatBridgeRPCReply{
+							RPCID:   req.RPCID,
+							Channel: req.Channel,
+							GroupID: req.GroupID,
+						}
+						if req.Method == "fetch_history" {
+							reply.Messages = []model.ChatContextMessage{
+								{MessageID: "m-rpc-1", SenderID: "bob", Text: "nvme0 write timeout 报错", Timestamp: time.Now().UTC()},
+							}
+							reply.Files = []model.ChatFileRef{
+								{RefID: "r-new", IMFileKey: "imk-new-1", Name: "node1.tar.gz", Size: 1024, Kind: "archive"},
+								{RefID: "r-dup", IMFileKey: "imk-dup-1", Name: "already.tar.gz", Size: 2048, Kind: "archive"},
+							}
+						}
+						raw, _ := json.Marshal(reply)
+						postReq, _ := http.NewRequestWithContext(sseCtx, http.MethodPost, ts.URL+"/api/chat/v1/rpc/reply", bytes.NewReader(raw))
+						postReq.Header.Set("Content-Type", "application/json")
+						postReq.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+						if resp, pErr := ts.Client().Do(postReq); pErr == nil {
+							_, _ = io.Copy(io.Discard, resp.Body)
+							_ = resp.Body.Close()
+						}
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(line, "event:") {
+				curEvent = strings.TrimPrefix(line, "event:")
+			} else if strings.HasPrefix(line, "data:") {
+				if curData.Len() > 0 {
+					curData.WriteByte('\n')
+				}
+				curData.WriteString(strings.TrimSpace(strings.TrimPrefix(line, "data:")))
+			}
+		}
+	}()
+
+	// Wait until the SSE subscriber is registered on the server.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		srv.chatRPCMu.Lock()
+		n := len(srv.chatRPCSubs["im"])
+		srv.chatRPCMu.Unlock()
+		if n > 0 {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	callTool := func(tok, name string, args map[string]interface{}) (map[string]interface{}, bool) {
+		w := doMCPReq(srv, tok, map[string]interface{}{
+			"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+			"params": map[string]interface{}{"name": name, "arguments": args},
+		})
+		if w.Code != http.StatusOK {
+			t.Fatalf("MCP tool %s HTTP %d: %s", name, w.Code, w.Body.String())
+		}
+		var env struct {
+			Result struct {
+				IsError bool `json:"isError"`
+				Content []struct {
+					Text string `json:"text"`
+				} `json:"content"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(w.Body.Bytes(), &env); err != nil {
+			t.Fatalf("decode MCP response for %s: %v (%s)", name, err, w.Body.String())
+		}
+		var parsed map[string]interface{}
+		if len(env.Result.Content) > 0 {
+			_ = json.Unmarshal([]byte(env.Result.Content[0].Text), &parsed)
+		}
+		return parsed, env.Result.IsError
+	}
+
+	// 1. Authorized turn: im_get_context (via live bridge RPC) -> im_list_files (dedup annotation) -> im_trigger_upload (accepted, reused, hallucinated).
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
+		tok := req.ExtraEnv["DLA_MCP_TOKEN"]
+		ctxRes, isErr := callTool(tok, "im_get_context", map[string]interface{}{"refresh_from_bridge": true, "limit": 10})
+		if isErr {
+			t.Fatalf("im_get_context failed: %+v", ctxRes)
+		}
+		if ctxRes["source"] != "bridge_rpc" {
+			t.Fatalf("expected im_get_context source=bridge_rpc, got %+v", ctxRes)
+		}
+		msgs, _ := ctxRes["messages"].([]interface{})
+		if len(msgs) != 1 {
+			t.Fatalf("expected 1 message from bridge RPC, got %+v", ctxRes)
+		}
+
+		filesRes, isErr := callTool(tok, "im_list_files", map[string]interface{}{"only_uploadable": true})
+		if isErr {
+			t.Fatalf("im_list_files failed: %+v", filesRes)
+		}
+		files, _ := filesRes["files"].([]interface{})
+		if len(files) != 2 {
+			t.Fatalf("expected 2 merged files in im_list_files, got %+v", filesRes)
+		}
+		var newRefID, dupRefID string
+		var sawDedup bool
+		for _, rawF := range files {
+			fm, _ := rawF.(map[string]interface{})
+			switch fm["name"] {
+			case "node1.tar.gz":
+				newRefID, _ = fm["ref_id"].(string)
+			case "already.tar.gz":
+				dupRefID, _ = fm["ref_id"].(string)
+				if fm["already_uploaded_archive_id"] == "arc-a" {
+					sawDedup = true
+				}
+			}
+		}
+		if !sawDedup || newRefID == "" || dupRefID == "" {
+			t.Fatalf("expected dedup annotation on already.tar.gz and valid ref_ids, got %+v", files)
+		}
+
+		// Hallucinated ref_id must fail.
+		if _, badErr := callTool(tok, "im_trigger_upload", map[string]interface{}{"target_ref_ids": []string{"fake-ref-999"}}); !badErr {
+			t.Fatal("expected hallucinated ref_id to be rejected")
+		}
+
+		// Already uploaded file returns status=reused.
+		reusedRes, rErr := callTool(tok, "im_trigger_upload", map[string]interface{}{"target_ref_ids": []string{dupRefID}})
+		if rErr || reusedRes["status"] != "reused" {
+			t.Fatalf("expected reused status for already uploaded file, got err=%v res=%+v", rErr, reusedRes)
+		}
+
+		// Valid new file queues async BridgeAction.
+		upRes, uErr := callTool(tok, "im_trigger_upload", map[string]interface{}{
+			"target_ref_ids": []string{newRefID},
+			"remark":         "nvme0 timeout",
+		})
+		if uErr || upRes["status"] != "accepted" {
+			t.Fatalf("expected accepted upload action, got err=%v res=%+v", uErr, upRes)
+		}
+		return "已触发 node1.tar.gz 上传，复用 already.tar.gz。", nil
+	}
+
+	wUp := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rpc", MessageID: "rpc-up-1", SenderID: "alice",
+		Text: "@bot 帮我把刚才群里的日志包上传一下", Mentioned: true,
+	})
+	if wUp.Code != http.StatusOK {
+		t.Fatalf("inbound failed: %d %s", wUp.Code, wUp.Body.String())
+	}
+	var upResp model.ChatInboundResponse
+	if err := json.Unmarshal(wUp.Body.Bytes(), &upResp); err != nil {
+		t.Fatal(err)
+	}
+	if upResp.Action != "upload_pending" || len(upResp.BridgeActions) != 1 || len(upResp.ArchiveIDs) != 1 || upResp.ArchiveIDs[0] != "arc-a" {
+		t.Fatalf("unexpected upload_pending response: %+v", upResp)
+	}
+	select {
+	case m := <-rpcSeen:
+		if m != "fetch_history" {
+			t.Fatalf("expected fetch_history RPC, got %q", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected live SSE fetch_history RPC event")
+	}
+
+	// 2. Unauthorized user (viewer without archive:upload) is denied by im_trigger_upload.
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
+		tok := req.ExtraEnv["DLA_MCP_TOKEN"]
+		_, isErr := callTool(tok, "im_trigger_upload", map[string]interface{}{"target_ref_ids": []string{"f-v1"}})
+		if !isErr {
+			t.Fatal("expected viewer without archive:upload to be denied")
+		}
+		return "权限不足", nil
+	}
+	wDeny := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rpc", MessageID: "rpc-deny-1", SenderID: "viewer",
+		Text: "@bot 上传这个日志", Mentioned: true,
+		FileRefs: []model.ChatFileRef{{RefID: "f-v1", IMFileKey: "imk-v1", Name: "v1.tar.gz", Size: 100, Kind: "archive"}},
+	})
+	if wDeny.Code != http.StatusOK {
+		t.Fatalf("viewer inbound failed: %d %s", wDeny.Code, wDeny.Body.String())
+	}
+	var denyResp model.ChatInboundResponse
+	_ = json.Unmarshal(wDeny.Body.Bytes(), &denyResp)
+	if len(denyResp.BridgeActions) != 0 {
+		t.Fatalf("unauthorized user must not produce BridgeActions: %+v", denyResp)
+	}
+
+	// 3. create_squad_task inside IM ephemeral MCP session records sess.JobID.
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
+		tok := req.ExtraEnv["DLA_MCP_TOKEN"]
+		res, isErr := callTool(tok, "create_squad_task", map[string]interface{}{
+			"squad_id":    "sq-1",
+			"archive_id":  "arc-a",
+			"title":       "排查 nvme0 超时",
+			"description": "群聊上报 nvme0 写入超时",
+		})
+		if isErr {
+			t.Fatalf("create_squad_task failed: %+v", res)
+		}
+		return "已发起小队排查任务。", nil
+	}
+	wTask := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rpc", MessageID: "rpc-task-1", SenderID: "alice",
+		Text: "@bot 用 sq-1 排查 arc-a", Mentioned: true,
+	})
+	if wTask.Code != http.StatusOK {
+		t.Fatalf("task inbound failed: %d %s", wTask.Code, wTask.Body.String())
+	}
+	var taskResp model.ChatInboundResponse
+	_ = json.Unmarshal(wTask.Body.Bytes(), &taskResp)
+	if taskResp.Action != "task_created" || taskResp.JobID == "" || !strings.Contains(taskResp.WebURL, taskResp.JobID) {
+		t.Fatalf("expected task_created with JobID and WebURL, got %+v", taskResp)
 	}
 }

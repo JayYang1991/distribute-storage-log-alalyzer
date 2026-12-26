@@ -541,6 +541,9 @@ func (s *Server) handleChatOutboundStream(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	rpcCh, unsubRPC := s.registerChatRPCSubscriber(channel)
+	defer unsubRPC()
+
 	sendPending()
 	ticker := time.NewTicker(25 * time.Second)
 	defer ticker.Stop()
@@ -555,6 +558,11 @@ func (s *Server) handleChatOutboundStream(w http.ResponseWriter, r *http.Request
 			return
 		case <-notifyCh:
 			sendPending()
+		case rpcReq := <-rpcCh:
+			if raw, err := json.Marshal(rpcReq); err == nil {
+				_, _ = fmt.Fprintf(w, "event: bridge_rpc\ndata: %s\n\n", string(raw))
+				flusher.Flush()
+			}
 		case <-ticker.C:
 			_, _ = fmt.Fprintf(w, ": keepalive\n\n")
 			flusher.Flush()
@@ -1049,6 +1057,11 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			if s.chatIntentCompleter == nil && s.aiSvc == nil {
 				return s.promptConfirmUpload(u, req, candUploadable, false, "", "", nil, "")
 			}
+			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
+		}
+		gwCfg := s.effectiveChatGatewayConfig()
+		if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
+			(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "") {
 			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 		}
 		return model.ChatInboundResponse{

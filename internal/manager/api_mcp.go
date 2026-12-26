@@ -408,6 +408,54 @@ func mcpToolDefinitions() []mcpToolDef {
 				},
 			},
 		},
+		{
+			Name:        "im_get_context",
+			Description: "Fetch sanitized group chat messages or a specific quoted message (falls back to live bridge RPC when refresh_from_bridge=true or message_id is set).",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"channel":             map[string]interface{}{"type": "string"},
+					"group_id":            map[string]interface{}{"type": "string"},
+					"message_id":          map[string]interface{}{"type": "string"},
+					"window_minutes":      map[string]interface{}{"type": "integer"},
+					"limit":               map[string]interface{}{"type": "integer"},
+					"keyword":             map[string]interface{}{"type": "string"},
+					"refresh_from_bridge": map[string]interface{}{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "im_list_files",
+			Description: "List candidate files from the current IM group context (or via live bridge RPC), annotated with uploadability and dedup status.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"channel":             map[string]interface{}{"type": "string"},
+					"group_id":            map[string]interface{}{"type": "string"},
+					"only_uploadable":     map[string]interface{}{"type": "boolean"},
+					"refresh_from_bridge": map[string]interface{}{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "im_trigger_upload",
+			Description: "Asynchronously trigger streaming upload of referenced IM log archives (performs RBAC, quota, allowlist, and dedup checks immediately without blocking).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"target_ref_ids"},
+				"properties": map[string]interface{}{
+					"target_ref_ids":     map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"merge_archives":     map[string]interface{}{"type": "boolean"},
+					"tags":               map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"remark":             map[string]interface{}{"type": "string"},
+					"software_version":   map[string]interface{}{"type": "string"},
+					"incident_summary":   map[string]interface{}{"type": "string"},
+					"follow_up_squad_id": map[string]interface{}{"type": "string"},
+					"follow_up_agent_id": map[string]interface{}{"type": "string"},
+					"follow_up_title":    map[string]interface{}{"type": "string"},
+				},
+			},
+		},
 	}
 }
 
@@ -891,6 +939,11 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if err != nil {
 			return nil, err
 		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil && job != nil {
+			sess.mu.Lock()
+			sess.JobID = job.ID
+			sess.mu.Unlock()
+		}
 		return job, nil
 	case "create_solo_task":
 		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
@@ -911,6 +964,11 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		})
 		if err != nil {
 			return nil, err
+		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil && job != nil {
+			sess.mu.Lock()
+			sess.JobID = job.ID
+			sess.mu.Unlock()
 		}
 		return job, nil
 	case "send_solo_turn":
@@ -1095,6 +1153,12 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			return nil, err
 		}
 		return map[string]bool{"ok": true}, nil
+	case "im_get_context":
+		return s.mcpIMGetContext(ctx, u, args)
+	case "im_list_files":
+		return s.mcpIMListFiles(ctx, u, args)
+	case "im_trigger_upload":
+		return s.mcpIMTriggerUpload(ctx, u, args)
 	default:
 		return nil, fmt.Errorf("unknown MCP tool: %s", name)
 	}

@@ -166,6 +166,11 @@ type MessageFetcher interface {
 	FetchMessage(ctx context.Context, groupID, messageID string) (*QuotedMessage, error)
 }
 
+// HistoryFetcher is an optional adapter capability for backfilling group chat history on demand.
+type HistoryFetcher interface {
+	FetchHistory(ctx context.Context, groupID string, windowMinutes, limit int) ([]ContextMessage, []FileRef, error)
+}
+
 // WSJSONConfig declaratively maps a standard JSON WebSocket protocol without modifying code.
 type WSJSONConfig struct {
 	WSURL                   string            `json:"ws_url"`
