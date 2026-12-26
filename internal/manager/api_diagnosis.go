@@ -136,8 +136,9 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		skillsGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "skills" && r.Method == http.MethodGet
 		skillsImport := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "skills" && parts[3] == "import" && r.Method == http.MethodPost
 		executorGet := parts[0] == "runtimes" && len(parts) == 4 && parts[2] == "executors" && r.Method == http.MethodGet
+		executorTestGet := parts[0] == "runtimes" && len(parts) == 6 && parts[2] == "executors" && parts[4] == "test" && r.Method == http.MethodGet
 		upgradeLogsGet := parts[0] == "runtimes" && len(parts) == 3 && parts[2] == "upgrade-logs" && r.Method == http.MethodGet
-		readOnly := (len(parts) == 1 || storageGet || skillsGet || executorGet || upgradeLogsGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
+		readOnly := (len(parts) == 1 || storageGet || skillsGet || executorGet || executorTestGet || upgradeLogsGet) && r.Method == http.MethodGet && (u.Role == model.RoleUser || u.Role == model.RoleAdmin || u.HasPermission(permission))
 		if skillsImport && u.HasPermission(model.PermDiagnosisManage) {
 			s.handleDiagnosisAdmin(w, r, parts, u)
 			return
@@ -625,6 +626,10 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 	}
 	if len(parts) == 4 && parts[0] == "runtimes" && parts[2] == "executors" {
 		s.handleRuntimeExecutorConfig(w, r, parts[1], parts[3], u)
+		return
+	}
+	if len(parts) >= 5 && parts[0] == "runtimes" && parts[2] == "executors" && parts[4] == "test" {
+		s.handleRuntimeExecutorTest(w, r, parts[1], parts[3], parts[5:], u)
 		return
 	}
 
@@ -1246,14 +1251,24 @@ func (s *Server) handleRuntimeExecutorConfig(w http.ResponseWriter, r *http.Requ
 		if policy == "" {
 			policy = "safe_only"
 		}
+		var lastTest *model.RuntimeExecutorTestResult
+		if rt.ExecutorTestResults != nil {
+			if saved := rt.ExecutorTestResults[executorID]; saved != nil {
+				cp := cloneExecutorTestResult(*saved)
+				lastTest = &cp
+			}
+		}
 		diagnosisJSON(w, 200, map[string]interface{}{
-			"id":                    rt.ID,
-			"name":                  rt.Name,
-			"online":                rt.Online,
-			"remote_config_policy":  policy,
-			"executor":              target,
-			"config_update_request": rt.ConfigUpdateRequest,
-			"config_update_result":  rt.ConfigUpdateResult,
+			"id":                     rt.ID,
+			"name":                   rt.Name,
+			"online":                 rt.Online,
+			"remote_config_policy":   policy,
+			"executor":               target,
+			"config_update_request":  rt.ConfigUpdateRequest,
+			"config_update_result":   rt.ConfigUpdateResult,
+			"supports_executor_test": runtimeSupportsExecutorTest(rt),
+			"active_test":            s.activeExecutorTestFor(rt.ID, executorID),
+			"last_test_result":       lastTest,
 		})
 		return
 	}
@@ -1538,6 +1553,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return
 			}
 			rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
+			if s.hasPendingExecutorTest(rt.ID) {
+				w.Header().Set("X-Has-Executor-Test", "true")
+			}
 			diagnosisJSON(w, 200, rt)
 			return
 		}
@@ -1806,6 +1824,18 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		s.handleConfigUpdateReport(w, r, rt)
 		return
 	}
+	if parts[0] == "executor-test-claim" && r.Method == http.MethodPost {
+		s.handleClientExecutorTestClaim(w, r, rt)
+		return
+	}
+	if parts[0] == "executor-test-chunk" && r.Method == http.MethodPost {
+		s.handleClientExecutorTestChunk(w, r, rt)
+		return
+	}
+	if parts[0] == "executor-test-report" && r.Method == http.MethodPost {
+		s.handleClientExecutorTestReport(w, r, rt)
+		return
+	}
 
 	if parts[0] == "claim" && r.Method == http.MethodPost {
 		if rt.CleanRequest != nil {
@@ -1813,6 +1843,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		}
 		if rt.ConfigUpdateRequest != nil {
 			w.Header().Set("X-Has-Config-Update", "true")
+		}
+		if s.hasPendingExecutorTest(rt.ID) {
+			w.Header().Set("X-Has-Executor-Test", "true")
 		}
 		waitMs := 0
 		if v := r.Header.Get("X-Wait-MS"); v != "" {

@@ -698,31 +698,32 @@ type DiagnosisRuntime struct {
 	UpgradeAvailable    bool           `json:"upgrade_available,omitempty"`
 	Upgrade             *ClientUpgrade `json:"upgrade,omitempty"`
 
-	ModelProxy          bool                        `json:"model_proxy,omitempty"`
-	RemoteConfigPolicy  string                      `json:"remote_config_policy,omitempty"`
-	ID                  string                      `json:"id"`
-	Name                string                      `json:"name"`
-	Group               string                      `json:"group,omitempty"`
-	Groups              []string                    `json:"groups,omitempty"`
-	Tags                []string                    `json:"tags,omitempty"`
-	Approved            bool                        `json:"approved"`
-	Online              bool                        `json:"online"`
-	TokenHash           string                      `json:"-"`
-	ApprovedToken       string                      `json:"-"`
-	RegistrationKeyHash string                      `json:"-"`
-	LastSeen            time.Time                   `json:"last_seen"`
-	Platform            string                      `json:"platform,omitempty"`
-	ClientVersion       string                      `json:"client_version,omitempty"`
-	Agents              []DiagnosisCapability       `json:"agents,omitempty"`
-	HostCapability      *HostExecutionCapability    `json:"host_capability,omitempty"`
-	Storage             *DiagnosisRuntimeStorage    `json:"storage,omitempty"`
-	CleanRequest        *RuntimeCleanRequest        `json:"clean_request,omitempty"`
-	CleanResult         *RuntimeCleanResult         `json:"clean_result,omitempty"`
-	ConfigUpdateRequest *RuntimeConfigUpdateRequest `json:"config_update_request,omitempty"`
-	ConfigUpdateResult  *RuntimeConfigUpdateResult  `json:"config_update_result,omitempty"`
-	LocalSkills         []DiscoveredRuntimeSkill    `json:"local_skills,omitempty"`
-	SkillSyncRequest    *RuntimeSkillSyncRequest    `json:"skill_sync_request,omitempty"`
-	SkillSyncResult     *RuntimeSkillSyncResult     `json:"skill_sync_result,omitempty"`
+	ModelProxy          bool                                  `json:"model_proxy,omitempty"`
+	RemoteConfigPolicy  string                                `json:"remote_config_policy,omitempty"`
+	ID                  string                                `json:"id"`
+	Name                string                                `json:"name"`
+	Group               string                                `json:"group,omitempty"`
+	Groups              []string                              `json:"groups,omitempty"`
+	Tags                []string                              `json:"tags,omitempty"`
+	Approved            bool                                  `json:"approved"`
+	Online              bool                                  `json:"online"`
+	TokenHash           string                                `json:"-"`
+	ApprovedToken       string                                `json:"-"`
+	RegistrationKeyHash string                                `json:"-"`
+	LastSeen            time.Time                             `json:"last_seen"`
+	Platform            string                                `json:"platform,omitempty"`
+	ClientVersion       string                                `json:"client_version,omitempty"`
+	Agents              []DiagnosisCapability                 `json:"agents,omitempty"`
+	HostCapability      *HostExecutionCapability              `json:"host_capability,omitempty"`
+	Storage             *DiagnosisRuntimeStorage              `json:"storage,omitempty"`
+	CleanRequest        *RuntimeCleanRequest                  `json:"clean_request,omitempty"`
+	CleanResult         *RuntimeCleanResult                   `json:"clean_result,omitempty"`
+	ConfigUpdateRequest *RuntimeConfigUpdateRequest           `json:"config_update_request,omitempty"`
+	ConfigUpdateResult  *RuntimeConfigUpdateResult            `json:"config_update_result,omitempty"`
+	ExecutorTestResults map[string]*RuntimeExecutorTestResult `json:"executor_test_results,omitempty"`
+	LocalSkills         []DiscoveredRuntimeSkill              `json:"local_skills,omitempty"`
+	SkillSyncRequest    *RuntimeSkillSyncRequest              `json:"skill_sync_request,omitempty"`
+	SkillSyncResult     *RuntimeSkillSyncResult               `json:"skill_sync_result,omitempty"`
 }
 
 // DiagnosisRuntimeStorage reports the host filesystem capacity and client task disk usage.
@@ -969,6 +970,39 @@ type RuntimeConfigUpdateResult struct {
 	Message    string                `json:"message,omitempty"`
 	AppliedAt  time.Time             `json:"applied_at"`
 	Agents     []DiagnosisCapability `json:"agents,omitempty"`
+}
+
+// RuntimeExecutorTestRequest encapsulates a Manager-queued single-executor probe for an agent-cli node.
+type RuntimeExecutorTestRequest struct {
+	RequestID   string    `json:"request_id"`
+	ExecutorID  string    `json:"executor_id"`
+	Prompt      string    `json:"prompt,omitempty"`
+	TimeoutSec  int       `json:"timeout_sec,omitempty"`
+	RequestedBy string    `json:"requested_by,omitempty"`
+	CreatedAt   time.Time `json:"created_at"`
+}
+
+// RuntimeExecutorTestResult records live progress and final outcome of a single-executor test.
+type RuntimeExecutorTestResult struct {
+	RequestID   string                `json:"request_id"`
+	ExecutorID  string                `json:"executor_id"`
+	Kind        string                `json:"kind,omitempty"`
+	Executable  string                `json:"executable,omitempty"`
+	InputMode   string                `json:"input_mode,omitempty"`
+	Args        []string              `json:"args,omitempty"`
+	Status      string                `json:"status"` // queued, running, passed, failed, timeout, canceled
+	Success     bool                  `json:"success"`
+	Prompt      string                `json:"prompt,omitempty"`
+	Response    string                `json:"response,omitempty"`
+	LiveOutput  string                `json:"live_output,omitempty"`
+	Error       string                `json:"error,omitempty"`
+	Hints       []string              `json:"hints,omitempty"`
+	DurationMs  int64                 `json:"duration_ms"`
+	RequestedBy string                `json:"requested_by,omitempty"`
+	CreatedAt   time.Time             `json:"created_at,omitempty"`
+	StartedAt   time.Time             `json:"started_at,omitempty"`
+	CompletedAt time.Time             `json:"completed_at,omitempty"`
+	Agents      []DiagnosisCapability `json:"agents,omitempty"`
 }
 
 // AnalysisCoverageRecord tracks scan and coverage statistics per file.

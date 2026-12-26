@@ -895,6 +895,19 @@ func TestJavaScript_RuntimeExecutorDrawer(t *testing.T) {
 	t.Logf("✔ 运行环境执行器配置抽屉看护测试 100%% 通过:\n%s", string(output))
 }
 
+func TestJavaScript_RuntimeExecutorTestUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "runtime_executor_test_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 单个执行器在线测试界面看护测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 单个执行器在线测试界面看护测试 100%% 通过:\n%s", string(output))
+}
+
 func TestJavaScript_RuntimeUpgradeLogsModal(t *testing.T) {
 	node, err := exec.LookPath("node")
 	if err != nil {

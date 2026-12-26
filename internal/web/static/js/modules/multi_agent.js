@@ -9968,7 +9968,32 @@
         }
         const traceState = agent.config?.disable_live_trace ? "结果模式" : "实时追踪";
         const preview = agent.config?.command_preview ? `\n命令预览: ${agent.config.command_preview}` : "";
-        chip.title = `${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"} · ${traceState}${preview}`;
+        const testRes = runtime?.executor_test_results?.[agent.id] || null;
+        let testTooltip = "";
+        if (testRes && testRes.status) {
+          const badge = document.createElement("span");
+          const durText = typeof testRes.duration_ms === "number" && testRes.duration_ms > 0
+            ? `${(testRes.duration_ms / 1000).toFixed(testRes.duration_ms < 10000 ? 2 : 1)}s`
+            : "";
+          if (testRes.status === "passed") {
+            badge.className = "ma-executor-chip-test-badge is-passed";
+            badge.textContent = "✓";
+            testTooltip = `\n最近测试: 通过${durText ? ` (${durText})` : ""}`;
+          } else if (testRes.status === "failed" || testRes.status === "timeout") {
+            badge.className = "ma-executor-chip-test-badge is-failed";
+            badge.textContent = "✗";
+            const labelText = testRes.status === "timeout" ? "超时" : "失败";
+            testTooltip = `\n最近测试: ${labelText}${durText ? ` (${durText})` : ""}`;
+          } else if (testRes.status === "canceled") {
+            badge.className = "ma-executor-chip-test-badge is-canceled";
+            badge.textContent = "■";
+            testTooltip = "\n最近测试: 已取消";
+          }
+          if (badge.className) {
+            chip.append(badge);
+          }
+        }
+        chip.title = `${agent.id} (${agent.kind}) · ${agent.available ? "可执行" : "不可用"} · ${traceState}${testTooltip}${preview}`;
         chip.onclick = () => this.openRuntimeExecutorDrawer(runtime.id, agent.id);
         wrap.append(chip);
       });
@@ -9983,15 +10008,53 @@
       return "安全托管 (safe_only)";
     },
 
+    _runtimeSupportsExecutorTest(runtime) {
+      const caps = runtime?.host_capability?.protocol_versions;
+      if (!Array.isArray(caps) || caps.length === 0) return true;
+      return caps.includes("executor_test_v1");
+    },
+
+    _isExecutorTestRunning(res) {
+      return Boolean(res && (res.status === "queued" || res.status === "running"));
+    },
+
+    _formatExecutorTestDuration(ms) {
+      if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "—";
+      if (ms < 1000) return `${Math.round(ms)}ms`;
+      return `${(ms / 1000).toFixed(ms < 10000 ? 2 : 1)}s`;
+    },
+
+    _clearExecutorTestPollTimer() {
+      if (this._executorTestPollTimer) {
+        clearTimeout(this._executorTestPollTimer);
+        this._executorTestPollTimer = null;
+      }
+    },
+
     openRuntimeExecutorDrawer(runtimeID, executorID) {
+      this._clearExecutorTestPollTimer();
+      if (this._executorDrawerPollTimer) {
+        clearTimeout(this._executorDrawerPollTimer);
+        this._executorDrawerPollTimer = null;
+      }
       const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
       const agents = Array.isArray(runtime?.agents) ? runtime.agents : [];
       const chosenID = executorID || agents[0]?.id || "";
+      const cachedLastTest = (chosenID && runtime?.executor_test_results?.[chosenID]) || null;
       this._executorDrawerState = {
         runtimeId: runtimeID,
         executorId: chosenID,
         editing: false,
-        showDiffPreview: false
+        showDiffPreview: false,
+        testAdvancedOpen: false,
+        testPrompt: "",
+        testTimeoutSec: 60,
+        testShowRawOutput: false,
+        supportsExecutorTest: this._runtimeSupportsExecutorTest(runtime),
+        activeTest: this._isExecutorTestRunning(cachedLastTest) ? cachedLastTest : null,
+        lastTestResult: cachedLastTest,
+        testStarting: false,
+        testCanceling: false
       };
       this._executorEditDraft = null;
       this._executorDrawerStatusText = "";
@@ -10017,6 +10080,7 @@
         clearTimeout(this._executorDrawerPollTimer);
         this._executorDrawerPollTimer = null;
       }
+      this._clearExecutorTestPollTimer();
     },
 
     selectRuntimeExecutorInDrawer(executorID) {
@@ -10025,9 +10089,18 @@
         clearTimeout(this._executorDrawerPollTimer);
         this._executorDrawerPollTimer = null;
       }
+      this._clearExecutorTestPollTimer();
+      const runtime = (this.multiAgentRuntimes || []).find(r => r.id === this._executorDrawerState.runtimeId);
+      const cachedLastTest = (executorID && runtime?.executor_test_results?.[executorID]) || null;
       this._executorDrawerState.executorId = executorID;
       this._executorDrawerState.editing = false;
       this._executorDrawerState.showDiffPreview = false;
+      this._executorDrawerState.testShowRawOutput = false;
+      this._executorDrawerState.supportsExecutorTest = this._runtimeSupportsExecutorTest(runtime);
+      this._executorDrawerState.activeTest = this._isExecutorTestRunning(cachedLastTest) ? cachedLastTest : null;
+      this._executorDrawerState.lastTestResult = cachedLastTest;
+      this._executorDrawerState.testStarting = false;
+      this._executorDrawerState.testCanceling = false;
       this._executorEditDraft = null;
       this._executorDrawerStatusText = "";
       this.renderRuntimeExecutorDrawer();
@@ -10052,13 +10125,18 @@
     async refreshRuntimeExecutorDrawer() {
       const state = this._executorDrawerState;
       if (!state || !state.runtimeId || !state.executorId || typeof this.multiAgentRequest !== "function") return;
+      const reqRuntimeID = state.runtimeId;
+      const reqExecutorID = state.executorId;
       try {
         const data = await this.multiAgentRequest(
-          `runtimes/${encodeURIComponent(state.runtimeId)}/executors/${encodeURIComponent(state.executorId)}`,
+          `runtimes/${encodeURIComponent(reqRuntimeID)}/executors/${encodeURIComponent(reqExecutorID)}`,
           "GET"
         );
         if (!data || !this._executorDrawerState) return;
-        const runtime = (this.multiAgentRuntimes || []).find(r => r.id === state.runtimeId);
+        if (this._executorDrawerState.runtimeId !== reqRuntimeID || this._executorDrawerState.executorId !== reqExecutorID) {
+          return;
+        }
+        const runtime = (this.multiAgentRuntimes || []).find(r => r.id === reqRuntimeID);
         if (runtime) {
           runtime.online = data.online;
           if (data.remote_config_policy) runtime.remote_config_policy = data.remote_config_policy;
@@ -10069,12 +10147,34 @@
             if (idx >= 0) runtime.agents[idx] = data.executor;
             else runtime.agents.push(data.executor);
           }
+          if (data.last_test_result) {
+            if (!runtime.executor_test_results) runtime.executor_test_results = {};
+            runtime.executor_test_results[reqExecutorID] = data.last_test_result;
+          }
         }
-        if (data.config_update_request && data.config_update_request.executor_id === state.executorId) {
+        if (typeof data.supports_executor_test === "boolean") {
+          state.supportsExecutorTest = data.supports_executor_test;
+        } else if (runtime) {
+          state.supportsExecutorTest = this._runtimeSupportsExecutorTest(runtime);
+        }
+        if (data.last_test_result) {
+          state.lastTestResult = data.last_test_result;
+        } else if (data.last_test_result === null) {
+          state.lastTestResult = null;
+        }
+        if (data.active_test && this._isExecutorTestRunning(data.active_test)) {
+          state.activeTest = data.active_test;
+          if (!this._executorTestPollTimer && data.active_test.request_id) {
+            this.pollRuntimeExecutorTest(reqRuntimeID, reqExecutorID, data.active_test.request_id, 0);
+          }
+        } else {
+          state.activeTest = null;
+        }
+        if (data.config_update_request && data.config_update_request.executor_id === reqExecutorID) {
           this._setExecutorDrawerStatus(`⏳ 配置变更待节点同步 (${data.config_update_request.request_id})...`, "warning");
-        } else if (data.config_update_result && data.config_update_result.executor_id === state.executorId && data.config_update_result.status === "failed") {
+        } else if (data.config_update_result && data.config_update_result.executor_id === reqExecutorID && data.config_update_result.status === "failed") {
           this._setExecutorDrawerStatus(`❌ 最近一次配置更新失败: ${data.config_update_result.message || "未知错误"}`, "error");
-        } else if (data.config_update_result && data.config_update_result.executor_id === state.executorId && data.config_update_result.status === "applied") {
+        } else if (data.config_update_result && data.config_update_result.executor_id === reqExecutorID && data.config_update_result.status === "applied") {
           const statusEl = el("ma-executor-drawer-status");
           const currText = statusEl ? String(statusEl.textContent || "") : "";
           if (currText.includes("⏳") || currText.includes("超时")) {
@@ -10490,6 +10590,31 @@
           }
           if (isAdmin) {
             if (!state.editing) {
+              const testRunning = this._isExecutorTestRunning(state.activeTest);
+              const blockReason = this._getExecutorTestBlockReason(runtime, isOnline, state.supportsExecutorTest);
+              const testBtn = button(
+                testRunning ? "⏹ 停止测试" : (state.testStarting ? "⏳ 启动中..." : "🧪 测试执行器"),
+                () => {
+                  if (this._isExecutorTestRunning(state.activeTest)) {
+                    this.cancelRuntimeExecutorTest();
+                  } else {
+                    this.startRuntimeExecutorTest();
+                  }
+                }
+              );
+              testBtn.id = "ma-executor-drawer-test-btn";
+              testBtn.className = testRunning ? "btn btn-danger btn-xs" : "btn btn-secondary btn-xs";
+              if (!testRunning && (blockReason || state.testStarting)) {
+                testBtn.disabled = true;
+                testBtn.title = blockReason || "正在发起测试...";
+              } else if (testRunning && state.testCanceling) {
+                testBtn.disabled = true;
+                testBtn.title = "正在发送取消指令...";
+              } else {
+                testBtn.title = testRunning ? "中断当前正在运行的执行器测试" : "向该宿主机执行器发送在线探测测试";
+              }
+              actionsEl.append(testBtn);
+
               const editBtn = button("✏️ 编辑配置", () => {
                 state.editing = true;
                 state.showDiffPreview = false;
@@ -10540,6 +10665,8 @@
         this._renderRuntimeExecutorEditForm(body, runtime, agent, policy);
         return;
       }
+
+      this._renderRuntimeExecutorTestPanel(body, runtime, agent, policy, isOnline, isAdmin);
 
       const cfg = agent.config;
       if (!cfg) {
@@ -10716,6 +10843,470 @@
         envSec.append(table);
       }
       body.append(envSec);
+    },
+
+    _getExecutorTestBlockReason(runtime, isOnline, supportsExecutorTest) {
+      if (!runtime) return "未找到目标执行环境";
+      if (!runtime.approved) return "该执行环境尚未批准或已停用，无法发起在线测试";
+      if (!isOnline) return "节点当前离线，无法发起在线测试";
+      if (supportsExecutorTest === false) return "当前客户端版本暂不支持远程执行器测试 (executor_test_v1)，请先升级 agent-cli";
+      return "";
+    },
+
+    _getExecutorTestPresets() {
+      return [
+        { label: "默认探针", prompt: "" },
+        { label: "中文简答", prompt: "请用一句话回复：你已收到 dist-log-analyzer 的连通性测试。" },
+        { label: "JSON 校验", prompt: "仅返回 JSON 对象 {\"ok\": true, \"echo\": \"ready\"}，不要包含其他文本。" }
+      ];
+    },
+
+    async _copyExecutorTestOutput(content) {
+      const val = String(content || "");
+      if (!val) return;
+      try {
+        const nav = typeof navigator !== "undefined" ? navigator : null;
+        if (nav && nav.clipboard && nav.clipboard.writeText) {
+          await nav.clipboard.writeText(val);
+        }
+        if (typeof this.showNotification === "function") {
+          this.showNotification("测试输出已复制到剪贴板", "success");
+        }
+      } catch (_) {
+        if (typeof this.showNotification === "function") {
+          this.showNotification("复制失败，请手动选中复制", "warning");
+        }
+      }
+    },
+
+    _renderRuntimeExecutorTestPanel(body, runtime, agent, policy, isOnline, isAdmin) {
+      const state = this._executorDrawerState;
+      if (!state) return;
+
+      const currentRes = state.activeTest || state.lastTestResult || null;
+      const isRunning = this._isExecutorTestRunning(state.activeTest);
+      const status = currentRes?.status || "idle";
+
+      const panel = document.createElement("div");
+      panel.id = "ma-exec-test-panel";
+      let panelStateCls = "";
+      if (isRunning) panelStateCls = " is-running";
+      else if (status === "passed") panelStateCls = " is-passed";
+      else if (status === "failed" || status === "timeout") panelStateCls = " is-failed";
+      panel.className = "ma-exec-test-panel" + panelStateCls;
+
+      // Header row: title + status pill + actions
+      const header = document.createElement("div");
+      header.className = "ma-exec-test-header";
+
+      const titleGroup = document.createElement("div");
+      titleGroup.className = "ma-exec-test-title-group";
+      const title = document.createElement("h4");
+      title.className = "ma-exec-test-title";
+      title.textContent = "在线连通性测试";
+      titleGroup.append(title);
+
+      const pill = document.createElement("span");
+      pill.id = "ma-exec-test-status-pill";
+      if (status === "queued") {
+        pill.className = "ma-exec-test-status-pill is-running";
+        const pulse = document.createElement("span");
+        pulse.className = "ma-exec-test-pulse";
+        pill.append(pulse, "等待节点认领...");
+      } else if (status === "running") {
+        pill.className = "ma-exec-test-status-pill is-running";
+        const pulse = document.createElement("span");
+        pulse.className = "ma-exec-test-pulse";
+        const dur = currentRes?.duration_ms ? ` · ${this._formatExecutorTestDuration(currentRes.duration_ms)}` : "";
+        pill.append(pulse, `探测中${dur}`);
+      } else if (status === "passed") {
+        pill.className = "ma-exec-test-status-pill is-passed";
+        pill.textContent = `✅ 通过${currentRes?.duration_ms ? ` · ${this._formatExecutorTestDuration(currentRes.duration_ms)}` : ""}`;
+      } else if (status === "failed") {
+        pill.className = "ma-exec-test-status-pill is-failed";
+        pill.textContent = `❌ 失败${currentRes?.duration_ms ? ` · ${this._formatExecutorTestDuration(currentRes.duration_ms)}` : ""}`;
+      } else if (status === "timeout") {
+        pill.className = "ma-exec-test-status-pill is-timeout";
+        pill.textContent = `⏱ 超时${currentRes?.duration_ms ? ` · ${this._formatExecutorTestDuration(currentRes.duration_ms)}` : ""}`;
+      } else if (status === "canceled") {
+        pill.className = "ma-exec-test-status-pill";
+        pill.textContent = "⏹ 已取消";
+      } else {
+        pill.className = "ma-exec-test-status-pill";
+        pill.textContent = "未测试";
+      }
+      titleGroup.append(pill);
+
+      const controls = document.createElement("div");
+      controls.className = "ma-exec-test-controls";
+      const blockReason = this._getExecutorTestBlockReason(runtime, isOnline, state.supportsExecutorTest);
+
+      if (isAdmin) {
+        if (isRunning) {
+          const stopBtn = button(state.testCanceling ? "取消中..." : "⏹ 停止测试", () => this.cancelRuntimeExecutorTest());
+          stopBtn.id = "ma-exec-test-stop-btn";
+          stopBtn.className = "btn btn-danger btn-xs";
+          stopBtn.disabled = Boolean(state.testCanceling);
+          controls.append(stopBtn);
+        } else {
+          const startLabel = currentRes ? "↻ 重新测试" : "▶ 开始测试";
+          const startBtn = button(state.testStarting ? "发起中..." : startLabel, () => this.startRuntimeExecutorTest());
+          startBtn.id = "ma-exec-test-start-btn";
+          startBtn.className = "btn btn-primary btn-xs";
+          if (blockReason || state.testStarting) {
+            startBtn.disabled = true;
+            startBtn.title = blockReason || "正在发起测试...";
+          }
+          controls.append(startBtn);
+        }
+
+        const advBtn = button(state.testAdvancedOpen ? "收起选项" : "⚙ 高级选项", () => {
+          state.testAdvancedOpen = !state.testAdvancedOpen;
+          this.renderRuntimeExecutorDrawer();
+        });
+        advBtn.id = "ma-exec-test-adv-toggle";
+        advBtn.className = "btn btn-secondary btn-xs";
+        controls.append(advBtn);
+      } else {
+        const roHint = document.createElement("span");
+        roHint.style.cssText = "font-size: 11px; color: var(--text-dim);";
+        roHint.textContent = "仅管理员可发起在线测试";
+        controls.append(roHint);
+      }
+
+      header.append(titleGroup, controls);
+      panel.append(header);
+
+      // Soft hint for forward_only API executor
+      if (agent.kind === "api" && agent.config?.forward_only) {
+        const fwdNote = document.createElement("div");
+        fwdNote.className = "ma-exec-test-notice";
+        fwdNote.textContent = "当前为仅透传模式 (forward_only=true)，点击测试将验证本地代理通道就绪状态；如需测试具体上游模型连通性，请前往「AI 设置」发起测试连接。";
+        panel.append(fwdNote);
+      } else if (isAdmin && blockReason) {
+        const blockNote = document.createElement("div");
+        blockNote.style.cssText = "font-size: 11.5px; color: var(--warning, #f59e0b);";
+        blockNote.textContent = `⚠ ${blockReason}`;
+        panel.append(blockNote);
+      }
+
+      // Collapsible advanced options
+      if (isAdmin && state.testAdvancedOpen) {
+        const advBox = document.createElement("div");
+        advBox.id = "ma-exec-test-advanced-box";
+        advBox.className = "ma-exec-test-advanced";
+
+        const presetRow = document.createElement("div");
+        presetRow.className = "ma-exec-test-presets";
+        const presetLbl = document.createElement("span");
+        presetLbl.style.cssText = "font-size: 11px; color: var(--text-dim);";
+        presetLbl.textContent = "快捷探针:";
+        presetRow.append(presetLbl);
+        this._getExecutorTestPresets().forEach(preset => {
+          const pBtn = button(preset.label, () => {
+            state.testPrompt = preset.prompt;
+            this.renderRuntimeExecutorDrawer();
+          });
+          pBtn.className = "ma-exec-test-preset-chip";
+          presetRow.append(pBtn);
+        });
+        advBox.append(presetRow);
+
+        const promptWrap = document.createElement("div");
+        promptWrap.className = "ma-drawer-field-row";
+        const promptLbl = document.createElement("label");
+        promptLbl.className = "ma-drawer-kv-label";
+        promptLbl.textContent = "自定义探测提示词 (留空使用默认探针)";
+        const promptInput = document.createElement("textarea");
+        promptInput.id = "ma-exec-test-prompt";
+        promptInput.className = "form-control";
+        promptInput.rows = 2;
+        promptInput.placeholder = "例如：请回复 ready 并返回当前可用状态";
+        promptInput.value = state.testPrompt || "";
+        promptInput.style.cssText = "font-size: 12px; resize: vertical;";
+        promptInput.oninput = () => { state.testPrompt = promptInput.value; };
+        promptWrap.append(promptLbl, promptInput);
+        advBox.append(promptWrap);
+
+        const timeoutWrap = document.createElement("div");
+        timeoutWrap.style.cssText = "display: flex; align-items: center; gap: 8px;";
+        const timeoutLbl = document.createElement("label");
+        timeoutLbl.className = "ma-drawer-kv-label";
+        timeoutLbl.textContent = "超时上限:";
+        const timeoutSel = document.createElement("select");
+        timeoutSel.id = "ma-exec-test-timeout";
+        timeoutSel.className = "form-control";
+        timeoutSel.style.cssText = "font-size: 12px; padding: 3px 8px; width: auto;";
+        [30, 60, 120, 180].forEach(sec => {
+          const opt = document.createElement("option");
+          opt.value = String(sec);
+          opt.textContent = `${sec} 秒`;
+          opt.selected = Number(state.testTimeoutSec || 60) === sec;
+          timeoutSel.append(opt);
+        });
+        timeoutSel.onchange = () => { state.testTimeoutSec = Number(timeoutSel.value) || 60; };
+        timeoutWrap.append(timeoutLbl, timeoutSel);
+        advBox.append(timeoutWrap);
+
+        panel.append(advBox);
+      }
+
+      // Live / Final Output display
+      if (currentRes) {
+        const hasDistinctRaw = Boolean(
+          !isRunning &&
+          currentRes.response &&
+          currentRes.live_output &&
+          currentRes.live_output.trim() !== currentRes.response.trim()
+        );
+        const primaryOutput = isRunning
+          ? (currentRes.live_output || "正在等待宿主机执行器输出...")
+          : (state.testShowRawOutput && currentRes.live_output
+            ? currentRes.live_output
+            : (currentRes.response || currentRes.live_output || ""));
+
+        if (primaryOutput) {
+          const termWrap = document.createElement("div");
+          termWrap.className = "ma-exec-test-terminal-wrap";
+
+          const termBar = document.createElement("div");
+          termBar.className = "ma-exec-test-terminal-bar";
+          const barTitle = document.createElement("span");
+          barTitle.textContent = isRunning
+            ? "实时流式输出"
+            : (state.testShowRawOutput ? "完整原始输出" : "执行器响应");
+          const barActions = document.createElement("div");
+          barActions.style.cssText = "display: flex; align-items: center; gap: 6px;";
+          if (hasDistinctRaw) {
+            const rawBtn = button(state.testShowRawOutput ? "查看摘要响应" : "查看原始输出", () => {
+              state.testShowRawOutput = !state.testShowRawOutput;
+              this.renderRuntimeExecutorDrawer();
+            });
+            rawBtn.className = "btn btn-secondary btn-xs";
+            barActions.append(rawBtn);
+          }
+          const copyBtn = button("📋 复制", () => this._copyExecutorTestOutput(primaryOutput));
+          copyBtn.className = "btn btn-secondary btn-xs";
+          barActions.append(copyBtn);
+          termBar.append(barTitle, barActions);
+
+          const pre = document.createElement("pre");
+          pre.id = "ma-exec-test-output";
+          pre.className = "ma-exec-test-terminal";
+          pre.textContent = primaryOutput;
+          termWrap.append(termBar, pre);
+          panel.append(termWrap);
+        }
+
+        if ((status === "failed" || status === "timeout" || status === "canceled") && currentRes.error) {
+          const errBox = document.createElement("div");
+          errBox.id = "ma-exec-test-error";
+          errBox.className = "ma-exec-test-error-box";
+          const errText = document.createElement("div");
+          errText.textContent = currentRes.error;
+          errBox.append(errText);
+          if (isAdmin && agent.config && isOnline && String(policy).toLowerCase() !== "disabled" && (status === "failed" || status === "timeout")) {
+            const fixRow = document.createElement("div");
+            fixRow.style.cssText = "display: flex; justify-content: flex-end;";
+            const fixBtn = button("✏️ 修改此执行器配置", () => {
+              state.editing = true;
+              state.showDiffPreview = false;
+              this._executorEditDraft = this._buildExecutorEditDraft(agent, policy);
+              this._setExecutorDrawerStatus("", "");
+              this.renderRuntimeExecutorDrawer();
+            });
+            fixBtn.id = "ma-exec-test-fix-btn";
+            fixBtn.className = "btn btn-secondary btn-xs";
+            fixRow.append(fixBtn);
+            errBox.append(fixRow);
+          }
+          panel.append(errBox);
+        }
+
+        if (Array.isArray(currentRes.hints) && currentRes.hints.length > 0 && status !== "passed") {
+          const hintsBox = document.createElement("div");
+          hintsBox.id = "ma-exec-test-hints";
+          hintsBox.className = "ma-exec-test-hints";
+          const hintsTitle = document.createElement("strong");
+          hintsTitle.textContent = "💡 排查建议";
+          hintsBox.append(hintsTitle);
+          currentRes.hints.forEach(h => {
+            const item = document.createElement("div");
+            item.textContent = "• " + h;
+            hintsBox.append(item);
+          });
+          panel.append(hintsBox);
+        }
+
+        const metaRow = document.createElement("div");
+        metaRow.className = "ma-exec-test-meta-row";
+        const metaParts = [];
+        if (currentRes.duration_ms > 0) metaParts.push(`耗时: ${this._formatExecutorTestDuration(currentRes.duration_ms)}`);
+        if (currentRes.executable || currentRes.kind) metaParts.push(`执行体: ${currentRes.executable || currentRes.kind}`);
+        if (currentRes.requested_by) metaParts.push(`触发人: ${currentRes.requested_by}`);
+        const doneAt = currentRes.completed_at || currentRes.started_at || currentRes.created_at;
+        if (doneAt) {
+          const d = new Date(doneAt);
+          if (!Number.isNaN(d.getTime())) {
+            metaParts.push(`时间: ${d.toLocaleTimeString()}`);
+          }
+        }
+        metaRow.textContent = metaParts.join(" · ");
+        if (metaParts.length > 0) panel.append(metaRow);
+      }
+
+      body.append(panel);
+    },
+
+    async startRuntimeExecutorTest() {
+      const state = this._executorDrawerState;
+      if (!state || !state.runtimeId || !state.executorId || typeof this.multiAgentRequest !== "function") return;
+      if (state.testStarting || this._isExecutorTestRunning(state.activeTest)) return;
+      const runtimeID = state.runtimeId;
+      const executorID = state.executorId;
+
+      state.testStarting = true;
+      state.testShowRawOutput = false;
+      this.renderRuntimeExecutorDrawer();
+      try {
+        const resp = await this.multiAgentRequest(
+          `runtimes/${encodeURIComponent(runtimeID)}/executors/${encodeURIComponent(executorID)}/test`,
+          "POST",
+          {
+            prompt: String(state.testPrompt || "").trim(),
+            timeout_sec: Number(state.testTimeoutSec || 60)
+          }
+        );
+        if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+          return;
+        }
+        const testObj = resp?.test || {
+          request_id: resp?.request_id || "",
+          executor_id: executorID,
+          status: resp?.status || "queued"
+        };
+        state.activeTest = testObj;
+        state.lastTestResult = testObj;
+        state.testStarting = false;
+        this._setExecutorDrawerStatus(`⏳ 已向宿主机下发测试请求 (${testObj.request_id || ""})...`, "warning");
+        this.renderRuntimeExecutorDrawer();
+        if (testObj.request_id) {
+          this.pollRuntimeExecutorTest(runtimeID, executorID, testObj.request_id, 0);
+        }
+      } catch (err) {
+        if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+          return;
+        }
+        state.testStarting = false;
+        this._setExecutorDrawerStatus(`发起执行器测试失败: ${err.message || err}`, "error");
+        this.renderRuntimeExecutorDrawer();
+      }
+    },
+
+    pollRuntimeExecutorTest(runtimeID, executorID, requestID, attempt = 0) {
+      this._clearExecutorTestPollTimer();
+      if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+        return;
+      }
+      // 最多轮询 400 次 × 500ms = 200 秒（大于单次测试最大超时 180s）
+      if (attempt >= 400) {
+        this._setExecutorDrawerStatus("⚠️ 等待执行器测试回执超时，请点击「🔄 刷新」获取最新结果。", "warning");
+        return;
+      }
+      this._executorTestPollTimer = setTimeout(async () => {
+        this._executorTestPollTimer = null;
+        const st = this._executorDrawerState;
+        if (!st || st.runtimeId !== runtimeID || st.executorId !== executorID) return;
+        try {
+          const data = await this.multiAgentRequest(
+            `runtimes/${encodeURIComponent(runtimeID)}/executors/${encodeURIComponent(executorID)}/test/${encodeURIComponent(requestID)}`,
+            "GET"
+          );
+          if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+            return;
+          }
+          const testObj = data?.test;
+          const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+          if (data?.executor && runtime && Array.isArray(runtime.agents)) {
+            const idx = runtime.agents.findIndex(a => a.id === data.executor.id);
+            if (idx >= 0) runtime.agents[idx] = data.executor;
+          }
+          if (testObj) {
+            if (this._isExecutorTestRunning(testObj)) {
+              st.activeTest = testObj;
+              st.lastTestResult = testObj;
+              if (!st.editing) this.renderRuntimeExecutorDrawer();
+              this.pollRuntimeExecutorTest(runtimeID, executorID, requestID, attempt + 1);
+              return;
+            }
+            st.activeTest = null;
+            st.lastTestResult = testObj;
+            st.testCanceling = false;
+            if (runtime) {
+              if (!runtime.executor_test_results) runtime.executor_test_results = {};
+              runtime.executor_test_results[executorID] = testObj;
+            }
+            if (testObj.status === "passed") {
+              this._setExecutorDrawerStatus(`✅ 执行器测试通过 (${this._formatExecutorTestDuration(testObj.duration_ms)})`, "success");
+            } else if (testObj.status === "canceled") {
+              this._setExecutorDrawerStatus("⏹ 执行器测试已取消", "warning");
+            } else if (testObj.status === "timeout") {
+              this._setExecutorDrawerStatus(`⏱ 执行器测试超时: ${testObj.error || ""}`, "warning");
+            } else {
+              this._setExecutorDrawerStatus(`❌ 执行器测试失败: ${testObj.error || ""}`, "error");
+            }
+            if (typeof this.filterMultiAgentRuntimes === "function") {
+              this.filterMultiAgentRuntimes();
+            }
+            if (!st.editing) this.renderRuntimeExecutorDrawer();
+            return;
+          }
+        } catch (_) {
+          // Transient poll failure; retry within budget.
+        }
+        this.pollRuntimeExecutorTest(runtimeID, executorID, requestID, attempt + 1);
+      }, 500);
+    },
+
+    async cancelRuntimeExecutorTest() {
+      const state = this._executorDrawerState;
+      if (!state || !state.activeTest?.request_id || typeof this.multiAgentRequest !== "function") return;
+      const runtimeID = state.runtimeId;
+      const executorID = state.executorId;
+      const requestID = state.activeTest.request_id;
+      state.testCanceling = true;
+      this.renderRuntimeExecutorDrawer();
+      try {
+        const resp = await this.multiAgentRequest(
+          `runtimes/${encodeURIComponent(runtimeID)}/executors/${encodeURIComponent(executorID)}/test/${encodeURIComponent(requestID)}/cancel`,
+          "POST"
+        );
+        if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+          return;
+        }
+        this._clearExecutorTestPollTimer();
+        const testObj = resp?.test || { ...state.activeTest, status: "canceled", error: "测试已被用户手动取消" };
+        state.activeTest = null;
+        state.lastTestResult = testObj;
+        state.testCanceling = false;
+        const runtime = (this.multiAgentRuntimes || []).find(r => r.id === runtimeID);
+        if (runtime) {
+          if (!runtime.executor_test_results) runtime.executor_test_results = {};
+          runtime.executor_test_results[executorID] = testObj;
+        }
+        this._setExecutorDrawerStatus("⏹ 已取消本次执行器测试", "warning");
+        if (typeof this.filterMultiAgentRuntimes === "function") {
+          this.filterMultiAgentRuntimes();
+        }
+        this.renderRuntimeExecutorDrawer();
+      } catch (err) {
+        if (!this._executorDrawerState || this._executorDrawerState.runtimeId !== runtimeID || this._executorDrawerState.executorId !== executorID) {
+          return;
+        }
+        state.testCanceling = false;
+        this._setExecutorDrawerStatus(`取消测试失败: ${err.message || err}`, "error");
+        this.renderRuntimeExecutorDrawer();
+      }
     },
 
     _getCommandPresetSummary(preset) {

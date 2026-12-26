@@ -9,11 +9,13 @@ import (
 )
 
 type runtimeControlEvent struct {
-	Type      string `json:"type"` // "task.available" | "run.cancel"
-	RuntimeID string `json:"runtime_id,omitempty"`
-	JobID     string `json:"job_id,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Type       string `json:"type"` // "task.available" | "run.cancel" | "executor.test" | "executor.test.cancel"
+	RuntimeID  string `json:"runtime_id,omitempty"`
+	JobID      string `json:"job_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	RequestID  string `json:"request_id,omitempty"`
+	ExecutorID string `json:"executor_id,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func (s *Server) subscribeRuntimeControl(runtimeID string) (<-chan runtimeControlEvent, func()) {
@@ -95,6 +97,28 @@ func (s *Server) pushRunCancel(runtimeID, jobID, runID, reason string) {
 		JobID:  jobID,
 		RunID:  runID,
 		Reason: reason,
+	})
+}
+
+func (s *Server) pushExecutorTest(runtimeID, requestID, executorID string) {
+	if runtimeID == "" || requestID == "" {
+		return
+	}
+	s.notifyRuntimeControl(runtimeID, runtimeControlEvent{
+		Type:       "executor.test",
+		RequestID:  requestID,
+		ExecutorID: executorID,
+	})
+}
+
+func (s *Server) pushExecutorTestCancel(runtimeID, requestID, executorID string) {
+	if runtimeID == "" || requestID == "" {
+		return
+	}
+	s.notifyRuntimeControl(runtimeID, runtimeControlEvent{
+		Type:       "executor.test.cancel",
+		RequestID:  requestID,
+		ExecutorID: executorID,
 	})
 }
 

@@ -10,11 +10,13 @@ import (
 )
 
 type controlStreamEvent struct {
-	Type      string `json:"type"`
-	RuntimeID string `json:"runtime_id,omitempty"`
-	JobID     string `json:"job_id,omitempty"`
-	RunID     string `json:"run_id,omitempty"`
-	Reason    string `json:"reason,omitempty"`
+	Type       string `json:"type"`
+	RuntimeID  string `json:"runtime_id,omitempty"`
+	JobID      string `json:"job_id,omitempty"`
+	RunID      string `json:"run_id,omitempty"`
+	RequestID  string `json:"request_id,omitempty"`
+	ExecutorID string `json:"executor_id,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 }
 
 func (c *Client) registerRunCancel(runID string, cancel context.CancelFunc) {
@@ -133,6 +135,10 @@ func (c *Client) runControlStreamOnce(ctx context.Context, wakeCh chan<- struct{
 				}
 			case "run.cancel":
 				c.cancelActiveRun(ev.RunID, ev.Reason)
+			case "executor.test":
+				c.triggerExecutorTestPoll(ctx)
+			case "executor.test.cancel":
+				c.cancelExecutorTest(ev.RequestID)
 			}
 		}
 		curEvent = ""

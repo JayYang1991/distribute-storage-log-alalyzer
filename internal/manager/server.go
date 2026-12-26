@@ -56,6 +56,8 @@ type Server struct {
 	lastMaintainedAt     time.Time         // guarded by diagnosisMu
 	runtimeStreamsMu     sync.Mutex
 	runtimeStreams       map[string]map[chan runtimeControlEvent]struct{}
+	executorTestMu       sync.Mutex
+	executorTests        map[string]*runtimeExecutorTestSession
 	modelProxyMu         sync.Mutex
 	modelProxyRequests   map[string]*modelProxyRequest
 	taskNotifyMu         sync.Mutex

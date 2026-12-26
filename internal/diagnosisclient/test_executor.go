@@ -8,6 +8,7 @@ import (
 	"os"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -21,6 +22,7 @@ type TestOptions struct {
 	Out        io.Writer
 	LiveOutput bool
 	AsJSON     bool
+	OnChunk    func(string)
 }
 
 // TestResult represents the outcome of a local executor test.
@@ -117,25 +119,47 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 	startTime := time.Now()
 
 	if e.Kind == "api" {
+		if e.ForwardOnly && (e.Model.BaseURL == "" || e.Model.Model == "") {
+			msg := "仅透传模式 (forward_only=true) 就绪：该执行器不绑定固定模型，将在 AI 设置中作为代理通道转发目标接口请求。如需验证具体上游模型连通性，请在「AI 设置」中勾选该执行器后点击「测试连接」。"
+			result.Success = true
+			result.Output = msg
+			result.Response = msg
+			result.DurationMs = time.Since(startTime).Milliseconds()
+			result.Hints = []string{"当前执行器启用了 forward_only 代理转发模式，已通过本地配置与运行时自检。"}
+			if opts.OnChunk != nil {
+				opts.OnChunk(msg)
+			}
+			if !opts.AsJSON {
+				fmt.Fprintf(out, "\n✔ Test PASSED in %dms!\nResponse: %s\n", result.DurationMs, msg)
+			}
+			return result, nil
+		}
 		if e.Model.BaseURL == "" || e.Model.Model == "" {
 			result.Error = "API executor requires base_url and model (or set \"forward_only\": true for proxy forwarding)"
 			result.DurationMs = time.Since(startTime).Milliseconds()
 			result.Hints = append(result.Hints, "Check model configuration in config.json under 'model.base_url' and 'model.model', or set '\"forward_only\": true' if using as an API proxy forwarding agent.")
 			return result, fmt.Errorf("%s", result.Error)
 		}
-		llm := ai.NewClient(e.Model)
+		modelCfg := e.Model
+		if modelCfg.APIKey == "" && strings.TrimSpace(e.APIKeyEnv) != "" {
+			modelCfg.APIKey = os.Getenv(strings.TrimSpace(e.APIKeyEnv))
+		}
+		llm := ai.NewClient(modelCfg)
 		var respBuilder strings.Builder
-		if opts.LiveOutput {
+		if opts.LiveOutput && !opts.AsJSON {
 			fmt.Fprintln(out, "--- [Live Model Streaming Output] ---")
 		}
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
 			respBuilder.WriteString(chunk)
-			if opts.LiveOutput {
+			if opts.LiveOutput && !opts.AsJSON {
 				fmt.Fprint(out, chunk)
+			}
+			if opts.OnChunk != nil {
+				opts.OnChunk(chunk)
 			}
 			return nil
 		})
-		if opts.LiveOutput {
+		if opts.LiveOutput && !opts.AsJSON {
 			fmt.Fprintln(out, "\n--- [End of Output] ---")
 		}
 		result.DurationMs = time.Since(startTime).Milliseconds()
@@ -177,17 +201,31 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 	}
 	defer os.RemoveAll(dir)
 
-	if opts.LiveOutput {
-		fmt.Fprintln(out, "--- [Live Console Output] ---")
-		reporter := &streamingReporter{
+	var reporter *streamingReporter
+	if opts.LiveOutput || opts.OnChunk != nil {
+		if opts.LiveOutput && !opts.AsJSON {
+			fmt.Fprintln(out, "--- [Live Console Output] ---")
+		}
+		var sendMu sync.Mutex
+		reporter = &streamingReporter{
 			send: func(chunk string) {
-				fmt.Fprint(out, chunk)
+				sendMu.Lock()
+				defer sendMu.Unlock()
+				if opts.LiveOutput && !opts.AsJSON {
+					fmt.Fprint(out, chunk)
+				}
+				if opts.OnChunk != nil {
+					opts.OnChunk(chunk)
+				}
 			},
 		}
 		ctx = context.WithValue(ctx, testReporterKey{}, reporter)
 	}
 
 	resp, err := c.commandCompleteIn(ctx, e, system, prompt, dir, nil)
+	if reporter != nil {
+		reporter.Flush()
+	}
 	result.DurationMs = time.Since(startTime).Milliseconds()
 	if ctx.Err() != nil {
 		err = fmt.Errorf("executor probe stopped: %w", ctx.Err())
@@ -195,7 +233,7 @@ func (c *Client) TestExecutor(ctx context.Context, opts TestOptions) (*TestResul
 	result.Output = resp
 	result.Response = resp
 
-	if opts.LiveOutput {
+	if opts.LiveOutput && !opts.AsJSON {
 		fmt.Fprintln(out, "\n--- [End of Console Output] ---")
 	}
 
