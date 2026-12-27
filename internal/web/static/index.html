@@ -2509,6 +2509,45 @@
                         </details>
                       </div>
 
+                      <div style="padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 8px;">🔄 异步流水线策略与独立超时（脱离单次 600s 执行窗口）</div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-default-upload-pipeline">默认上传后动作（<code>default_upload_pipeline</code>）</label>
+                            <select id="mc-chat-gw-default-upload-pipeline" class="form-control form-control-sm">
+                              <option value="none">仅上传并回传归档链接（none）</option>
+                              <option value="auto_report">自动等待规则报告并回传（auto_report）</option>
+                              <option value="auto_solo">自动拉起单 Agent 诊断（auto_solo）</option>
+                              <option value="auto_squad">自动拉起专家小队诊断（auto_squad）</option>
+                            </select>
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-squad-id">默认流水线小队 ID</label>
+                            <input type="text" id="mc-chat-gw-pipeline-squad-id" class="form-control form-control-sm" placeholder="例如：sq-sre">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-agent-id">默认流水线 Agent ID</label>
+                            <input type="text" id="mc-chat-gw-pipeline-agent-id" class="form-control form-control-sm" placeholder="例如：lead">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-upload-timeout">上传超时（秒，60~7200）</label>
+                            <input type="number" id="mc-chat-gw-pipeline-upload-timeout" class="form-control form-control-sm" min="60" max="7200" value="900">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-report-timeout">初筛报告超时（秒，60~7200）</label>
+                            <input type="number" id="mc-chat-gw-pipeline-report-timeout" class="form-control form-control-sm" min="60" max="7200" value="600">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-diagnose-timeout">深度诊断超时（秒，60~86400）</label>
+                            <input type="number" id="mc-chat-gw-pipeline-diagnose-timeout" class="form-control form-control-sm" min="60" max="86400" value="7200">
+                          </div>
+                        </div>
+                        <div class="form-group" style="margin: 10px 0 0 0;">
+                          <label class="form-label" for="mc-chat-gw-pipeline-webhook-hosts">Webhook 回调主机白名单（逗号分隔，留空不限但仍屏蔽云元数据地址）</label>
+                          <input type="text" id="mc-chat-gw-pipeline-webhook-hosts" class="form-control form-control-sm" placeholder="例如：hooks.internal, *.example.com">
+                        </div>
+                      </div>
+
                       <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
                         <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">🧪 路由干跑仿真器（Dry-Run，零副作用、不调用模型）</div>
                         <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">

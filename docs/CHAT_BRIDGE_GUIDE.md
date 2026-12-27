@@ -334,3 +334,20 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
 - **代码级高危操作硬拦截 & Fast-Ack 异步体验**：
   - 无论是 `native_tools` 还是 `react_json` 循环，只要模型尝试调用高危工具（如 `delete_archive`、`delete_task`、`delete_runtime`、`set_node_maintenance(true)`、`manage_autopilot(delete)`、`manage_alarm(delete|clear_resolved)`），拦截层都会**立即短路中止整批工具调用**并生成 `confirm_action` 二次确认草稿，必须由发起人或管理员引用回复“确认”后才会执行。
   - 完整复用 **4s Fast-Ack 异步 SSE 推送、引用回复“取消”、单用户并发限流与显式回退提示**；管理员也可在 `POST /api/chat/simulate` 与 Web UI 干跑仿真器中实时查看 `gateway_ready`、匹配模型档案清单与编译后的提示词。
+
+### 6.10 持久化事件驱动流水线（全模式支持，脱离 600s 超时窗口）
+
+为在 `builtin`、`llm_gateway_mcp` 和 `executor_mcp` 三种模式下全面支持“上传日志包 → 启动分析 → 完成后返回报告”的长耗时编排，Manager 内置了基于 `bbolt`（`chat_pipelines_v1`）的事件驱动流水线引擎（`ChatPipelineRun` / `ChatPipelineStep`）：
+
+- **核心机制**：执行器或大模型只需调用 `submit_chat_pipeline`（或为 `im_trigger_upload` 传入 `follow_up_mode="report"`）即可立即返回 `pipeline_id` 并释放执行窗口；后续阶段由上传完成回调、归档规则报告就绪事件与诊断任务终态事件自动驱动推进，不受单次 `executor_timeout_sec`（600s）限制。后台 `ChatPipelineSweeper` 每 20s 执行一次自愈巡检（补偿重启/HA 切换后遗漏的事件并执行步骤级超时收敛）。
+- **内置预设（`preset`）**：
+  - `upload_and_report`：`upload_files` → `wait_archive_report` → `post_report`（即使关闭高危初筛告警开关也会按约回传报告摘要）
+  - `upload_and_solo`：`upload_files` → `run_solo` → `post_report`
+  - `upload_and_squad`：`upload_files` → `run_squad` → `post_report`
+  - `upload_report_and_escalate`：`upload_files` → `wait_archive_report` → 条件升级诊断（`health_score < 80 || fatal > 0 || critical > 0`）→ `post_report`
+  - 另支持可选 `webhook` 回调步骤（内置云元数据 SSRF 拦截与 `pipeline_webhook_allowed_hosts` 主机白名单校验）。
+- **MCP 工具与管理接口**：
+  - MCP 工具：`submit_chat_pipeline`、`get_chat_pipeline`、`list_chat_pipelines`、`cancel_chat_pipeline`（已加入 `llm_gateway_mcp` 默认核心工具集）。
+  - HTTP API：`GET /api/chat/pipelines`、`GET /api/chat/pipelines/{id}`、`POST /api/chat/pipelines/{id}/cancel`。
+  - 群聊交互：引用流水线回执回复“**状态**”可查询步骤进度，回复“**取消**”可中止流水线并级联取消关联诊断任务。
+- **网关配置项**（Web UI 与 `PUT /api/chat/config`）：`default_upload_pipeline`（`none | auto_report | auto_solo | auto_squad`）、`default_pipeline_squad_id`、`default_pipeline_agent_id`、`pipeline_upload_timeout_sec`（默认 `900s`）、`pipeline_report_timeout_sec`（默认 `600s`）、`pipeline_diagnose_timeout_sec`（默认 `7200s`）、`pipeline_webhook_allowed_hosts`。

@@ -1884,6 +1884,15 @@
         return;
       }
 
+      const defaultUploadPipeline = (el("mc-chat-gw-default-upload-pipeline")?.value || "none").trim();
+      const defaultPipelineSquadID = (el("mc-chat-gw-pipeline-squad-id")?.value || "").trim();
+      const defaultPipelineAgentID = (el("mc-chat-gw-pipeline-agent-id")?.value || "").trim();
+      const pipelineUploadTimeoutSec = Number(el("mc-chat-gw-pipeline-upload-timeout")?.value || 900);
+      const pipelineReportTimeoutSec = Number(el("mc-chat-gw-pipeline-report-timeout")?.value || 600);
+      const pipelineDiagnoseTimeoutSec = Number(el("mc-chat-gw-pipeline-diagnose-timeout")?.value || 7200);
+      const rawWebhookHosts = (el("mc-chat-gw-pipeline-webhook-hosts")?.value || "");
+      const pipelineWebhookAllowedHosts = rawWebhookHosts.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+
       const payload = {
         enabled,
         public_web_url: publicWebURL,
@@ -1906,7 +1915,14 @@
         executor_timeout_sec: Number.isFinite(executorTimeoutSec) && executorTimeoutSec > 0 ? Math.floor(executorTimeoutSec) : 180,
         executor_fallback_to_builtin: executorFallbackToBuiltin,
         custom_system_prompt: customSystemPrompt,
-        allowed_mcp_tools: allowedMCPTools
+        allowed_mcp_tools: allowedMCPTools,
+        default_upload_pipeline: defaultUploadPipeline,
+        default_pipeline_squad_id: defaultPipelineSquadID,
+        default_pipeline_agent_id: defaultPipelineAgentID,
+        pipeline_upload_timeout_sec: Number.isFinite(pipelineUploadTimeoutSec) && pipelineUploadTimeoutSec > 0 ? Math.floor(pipelineUploadTimeoutSec) : 900,
+        pipeline_report_timeout_sec: Number.isFinite(pipelineReportTimeoutSec) && pipelineReportTimeoutSec > 0 ? Math.floor(pipelineReportTimeoutSec) : 600,
+        pipeline_diagnose_timeout_sec: Number.isFinite(pipelineDiagnoseTimeoutSec) && pipelineDiagnoseTimeoutSec > 0 ? Math.floor(pipelineDiagnoseTimeoutSec) : 7200,
+        pipeline_webhook_allowed_hosts: pipelineWebhookAllowedHosts
       };
       if (secret) payload.secret = secret;
 

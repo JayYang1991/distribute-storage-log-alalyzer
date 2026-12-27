@@ -406,6 +406,37 @@ func (s *Server) planChatFileUpload(
 }
 
 func (s *Server) runUploadFollowUp(u *model.User, req model.ChatInboundRequest, archiveID string, fu *model.ChatBridgeUploadFollowUp, incidentSummary, note string) model.ChatInboundResponse {
+	if fu != nil && strings.EqualFold(fu.Kind, "report") {
+		p, err := s.createChatPipeline(u, chatPipelineStartParams{
+			SourceMode:       "builtin",
+			Preset:           "upload_and_report",
+			Channel:          req.Channel,
+			GroupID:          req.GroupID,
+			ThreadID:         req.ThreadID,
+			ReplyToMessageID: req.MessageID,
+			ArchiveIDs:       []string{archiveID},
+			IncidentSummary:  incidentSummary,
+			AlreadyUploaded:  true,
+		})
+		if err == nil && p != nil {
+			msg := fmt.Sprintf("✅ 已启动流水线 [%s]（归档：%s），报告生成后将自动回传。", p.ID, archiveID)
+			if p.Status == "succeeded" {
+				msg = fmt.Sprintf("✅ 归档 %s 规则初筛报告已生成并推送（流水线：%s）。", archiveID, p.ID)
+			}
+			if note != "" {
+				msg = note + "\n\n" + msg
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "pipeline_started",
+				PipelineID:     p.ID,
+				ReplyText:      msg,
+				WebURL:         s.chatWebURL("archive", archiveID),
+				ArchiveIDs:     []string{archiveID},
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+	}
 	desc := firstNonEmpty(fu.Description, incidentSummary, "请分析刚刚上传的日志归档")
 	if incidentSummary != "" && fu.Description != "" && !strings.Contains(fu.Description, incidentSummary) {
 		desc = fu.Description + "\n\n【群聊故障背景】\n" + incidentSummary

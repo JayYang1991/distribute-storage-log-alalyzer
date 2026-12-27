@@ -286,3 +286,48 @@ func TestChatPipelineBoundReplyStatusAndCancel(t *testing.T) {
 		t.Fatalf("expected pipeline_cancelled reply, got %+v", cResp)
 	}
 }
+
+func TestChatPipelineConfigRoundTripAndDefaultPolicy(t *testing.T) {
+	srv, _, adminTok, _, _ := newAgentGatewayTestServer(t)
+	tok := adminTok
+
+	body := `{
+		"enabled": true,
+		"secret": "pipe-secret-123",
+		"routing_mode": "builtin",
+		"default_upload_pipeline": "auto_report",
+		"default_pipeline_squad_id": "sq-sre",
+		"default_pipeline_agent_id": "lead",
+		"pipeline_upload_timeout_sec": 1200,
+		"pipeline_report_timeout_sec": 900,
+		"pipeline_diagnose_timeout_sec": 10800,
+		"pipeline_webhook_allowed_hosts": ["hooks.internal", "Hooks.Internal", "*.example.com"]
+	}`
+	req := httptest.NewRequest(http.MethodPut, "/api/chat/config", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	srv.handleChatGatewayConfig(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("PUT /api/chat/config failed: %d %s", w.Code, w.Body.String())
+	}
+
+	var resp map[string]interface{}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode response failed: %v", err)
+	}
+	if resp["default_upload_pipeline"] != "auto_report" ||
+		resp["default_pipeline_squad_id"] != "sq-sre" ||
+		int(resp["pipeline_upload_timeout_sec"].(float64)) != 1200 {
+		t.Fatalf("unexpected saved config view: %+v", resp)
+	}
+
+	// Verify /api/chat/pipelines HTTP endpoint returns 200.
+	pReq := httptest.NewRequest(http.MethodGet, "/api/chat/pipelines", nil)
+	pReq.Header.Set("Authorization", "Bearer "+tok)
+	pW := httptest.NewRecorder()
+	srv.handleChatPipelines(pW, pReq)
+	if pW.Code != http.StatusOK {
+		t.Fatalf("GET /api/chat/pipelines failed: %d %s", pW.Code, pW.Body.String())
+	}
+}

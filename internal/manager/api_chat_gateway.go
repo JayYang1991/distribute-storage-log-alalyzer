@@ -189,37 +189,44 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		allowedTools = []string{}
 	}
 	return map[string]interface{}{
-		"enabled":                       cfg.Enabled,
-		"active":                        cfg.Enabled && cfg.Secret != "",
-		"secret_configured":             cfg.Secret != "",
-		"secret_masked":                 maskChatGatewaySecret(cfg.Secret),
-		"secret_source":                 meta.SecretSource,
-		"public_web_url":                rawPublicWeb,
-		"public_web_url_source":         meta.PublicWebURLSource,
-		"effective_public_web_url":      meta.EffectivePublicWebURL,
-		"max_active_tasks_per_user":     cfg.MaxActiveTasksPerUser,
-		"require_confirm_for_squad":     cfg.RequireConfirmForSquad,
-		"draft_ttl_minutes":             cfg.DraftTTLMinutes,
-		"group_context_enabled":         cfg.IsGroupContextEnabled(),
-		"context_window_minutes":        cfg.ContextWindowMinutes,
-		"max_upload_size_mb":            cfg.MaxUploadSizeMB,
-		"auto_push_precheck_alerts":     cfg.IsPrecheckAlertsEnabled(),
-		"allowed_groups":                allowed,
-		"routing_mode":                  cfg.RoutingMode,
-		"gateway_model_id":              cfg.GatewayModelID,
-		"gateway_model_group":           cfg.GatewayModelGroup,
-		"gateway_max_steps":             cfg.GatewayMaxSteps,
-		"gateway_tool_protocol":         cfg.GatewayToolProtocol,
-		"executor_runtime_id":           cfg.ExecutorRuntimeID,
-		"executor_runtime_group":        cfg.ExecutorRuntimeGroup,
-		"executor_id":                   cfg.ExecutorID,
-		"executor_timeout_sec":          cfg.ExecutorTimeoutSec,
-		"executor_fallback_to_builtin":  cfg.ShouldFallbackToBuiltin(),
-		"custom_system_prompt":          cfg.CustomSystemPrompt,
-		"allowed_mcp_tools":             allowedTools,
-		"immutable_core_prompt_preview": immutableIMCoreSystemPrompt(),
-		"env_secret_override":           meta.EnvSecretOverride,
-		"env_public_web_url_override":   meta.EnvPublicWebOverride,
+		"enabled":                        cfg.Enabled,
+		"active":                         cfg.Enabled && cfg.Secret != "",
+		"secret_configured":              cfg.Secret != "",
+		"secret_masked":                  maskChatGatewaySecret(cfg.Secret),
+		"secret_source":                  meta.SecretSource,
+		"public_web_url":                 rawPublicWeb,
+		"public_web_url_source":          meta.PublicWebURLSource,
+		"effective_public_web_url":       meta.EffectivePublicWebURL,
+		"max_active_tasks_per_user":      cfg.MaxActiveTasksPerUser,
+		"require_confirm_for_squad":      cfg.RequireConfirmForSquad,
+		"draft_ttl_minutes":              cfg.DraftTTLMinutes,
+		"group_context_enabled":          cfg.IsGroupContextEnabled(),
+		"context_window_minutes":         cfg.ContextWindowMinutes,
+		"max_upload_size_mb":             cfg.MaxUploadSizeMB,
+		"auto_push_precheck_alerts":      cfg.IsPrecheckAlertsEnabled(),
+		"allowed_groups":                 allowed,
+		"routing_mode":                   cfg.RoutingMode,
+		"gateway_model_id":               cfg.GatewayModelID,
+		"gateway_model_group":            cfg.GatewayModelGroup,
+		"gateway_max_steps":              cfg.GatewayMaxSteps,
+		"gateway_tool_protocol":          cfg.GatewayToolProtocol,
+		"executor_runtime_id":            cfg.ExecutorRuntimeID,
+		"executor_runtime_group":         cfg.ExecutorRuntimeGroup,
+		"executor_id":                    cfg.ExecutorID,
+		"executor_timeout_sec":           cfg.ExecutorTimeoutSec,
+		"executor_fallback_to_builtin":   cfg.ShouldFallbackToBuiltin(),
+		"custom_system_prompt":           cfg.CustomSystemPrompt,
+		"allowed_mcp_tools":              allowedTools,
+		"default_upload_pipeline":        cfg.EffectiveDefaultUploadPipeline(),
+		"default_pipeline_squad_id":      cfg.DefaultPipelineSquadID,
+		"default_pipeline_agent_id":      cfg.DefaultPipelineAgentID,
+		"pipeline_upload_timeout_sec":    cfg.PipelineUploadTimeoutSec,
+		"pipeline_report_timeout_sec":    cfg.PipelineReportTimeoutSec,
+		"pipeline_diagnose_timeout_sec":  cfg.PipelineDiagnoseTimeoutSec,
+		"pipeline_webhook_allowed_hosts": cfg.PipelineWebhookAllowedHosts,
+		"immutable_core_prompt_preview":  immutableIMCoreSystemPrompt(),
+		"env_secret_override":            meta.EnvSecretOverride,
+		"env_public_web_url_override":    meta.EnvPublicWebOverride,
 	}
 }
 
@@ -284,30 +291,37 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 	case http.MethodPut, http.MethodPost:
 		start := time.Now()
 		var req struct {
-			Enabled                   bool     `json:"enabled"`
-			Secret                    string   `json:"secret"`
-			ClearSecret               bool     `json:"clear_secret"`
-			PublicWebURL              string   `json:"public_web_url"`
-			MaxActiveTasksPerUser     int      `json:"max_active_tasks_per_user"`
-			RequireConfirmForSquad    bool     `json:"require_confirm_for_squad"`
-			DraftTTLMinutes           int      `json:"draft_ttl_minutes"`
-			GroupContextEnabled       *bool    `json:"group_context_enabled"`
-			ContextWindowMinutes      int      `json:"context_window_minutes"`
-			MaxUploadSizeMB           int      `json:"max_upload_size_mb"`
-			AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts"`
-			AllowedGroups             []string `json:"allowed_groups"`
-			RoutingMode               string   `json:"routing_mode"`
-			GatewayModelID            string   `json:"gateway_model_id"`
-			GatewayModelGroup         string   `json:"gateway_model_group"`
-			GatewayMaxSteps           int      `json:"gateway_max_steps"`
-			GatewayToolProtocol       string   `json:"gateway_tool_protocol"`
-			ExecutorRuntimeID         string   `json:"executor_runtime_id"`
-			ExecutorRuntimeGroup      string   `json:"executor_runtime_group"`
-			ExecutorID                string   `json:"executor_id"`
-			ExecutorTimeoutSec        int      `json:"executor_timeout_sec"`
-			ExecutorFallbackToBuiltin *bool    `json:"executor_fallback_to_builtin"`
-			CustomSystemPrompt        string   `json:"custom_system_prompt"`
-			AllowedMCPTools           []string `json:"allowed_mcp_tools"`
+			Enabled                     bool     `json:"enabled"`
+			Secret                      string   `json:"secret"`
+			ClearSecret                 bool     `json:"clear_secret"`
+			PublicWebURL                string   `json:"public_web_url"`
+			MaxActiveTasksPerUser       int      `json:"max_active_tasks_per_user"`
+			RequireConfirmForSquad      bool     `json:"require_confirm_for_squad"`
+			DraftTTLMinutes             int      `json:"draft_ttl_minutes"`
+			GroupContextEnabled         *bool    `json:"group_context_enabled"`
+			ContextWindowMinutes        int      `json:"context_window_minutes"`
+			MaxUploadSizeMB             int      `json:"max_upload_size_mb"`
+			AutoPushPrecheckAlerts      *bool    `json:"auto_push_precheck_alerts"`
+			AllowedGroups               []string `json:"allowed_groups"`
+			RoutingMode                 string   `json:"routing_mode"`
+			GatewayModelID              string   `json:"gateway_model_id"`
+			GatewayModelGroup           string   `json:"gateway_model_group"`
+			GatewayMaxSteps             int      `json:"gateway_max_steps"`
+			GatewayToolProtocol         string   `json:"gateway_tool_protocol"`
+			ExecutorRuntimeID           string   `json:"executor_runtime_id"`
+			ExecutorRuntimeGroup        string   `json:"executor_runtime_group"`
+			ExecutorID                  string   `json:"executor_id"`
+			ExecutorTimeoutSec          int      `json:"executor_timeout_sec"`
+			ExecutorFallbackToBuiltin   *bool    `json:"executor_fallback_to_builtin"`
+			CustomSystemPrompt          string   `json:"custom_system_prompt"`
+			AllowedMCPTools             []string `json:"allowed_mcp_tools"`
+			DefaultUploadPipeline       string   `json:"default_upload_pipeline"`
+			DefaultPipelineSquadID      string   `json:"default_pipeline_squad_id"`
+			DefaultPipelineAgentID      string   `json:"default_pipeline_agent_id"`
+			PipelineUploadTimeoutSec    int      `json:"pipeline_upload_timeout_sec"`
+			PipelineReportTimeoutSec    int      `json:"pipeline_report_timeout_sec"`
+			PipelineDiagnoseTimeoutSec  int      `json:"pipeline_diagnose_timeout_sec"`
+			PipelineWebhookAllowedHosts []string `json:"pipeline_webhook_allowed_hosts"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
@@ -445,30 +459,70 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
+		defaultUploadPipe := strings.ToLower(strings.TrimSpace(req.DefaultUploadPipeline))
+		if defaultUploadPipe == "" {
+			defaultUploadPipe = "none"
+		}
+		if defaultUploadPipe != "none" && defaultUploadPipe != "auto_report" && defaultUploadPipe != "auto_solo" && defaultUploadPipe != "auto_squad" {
+			http.Error(w, "default_upload_pipeline 仅支持 none、auto_report、auto_solo 或 auto_squad", http.StatusBadRequest)
+			return
+		}
+		clampInt := func(v, def, minV, maxV int) int {
+			if v <= 0 {
+				return def
+			}
+			if v < minV {
+				return minV
+			}
+			if v > maxV {
+				return maxV
+			}
+			return v
+		}
+		var cleanWebhookHosts []string
+		seenHost := make(map[string]struct{})
+		for _, h := range req.PipelineWebhookAllowedHosts {
+			hh := strings.ToLower(strings.TrimSpace(h))
+			if hh == "" {
+				continue
+			}
+			if _, ok := seenHost[hh]; !ok {
+				seenHost[hh] = struct{}{}
+				cleanWebhookHosts = append(cleanWebhookHosts, hh)
+			}
+		}
+
 		toSave := &model.ChatGatewayConfig{
-			Enabled:                   req.Enabled,
-			Secret:                    nextSecret,
-			PublicWebURL:              pubURL,
-			MaxActiveTasksPerUser:     maxActive,
-			RequireConfirmForSquad:    req.RequireConfirmForSquad,
-			DraftTTLMinutes:           draftTTL,
-			GroupContextEnabled:       grpCtxEnabled,
-			ContextWindowMinutes:      ctxWindow,
-			MaxUploadSizeMB:           maxUploadMB,
-			AutoPushPrecheckAlerts:    precheckEnabled,
-			AllowedGroups:             cleanGroups,
-			RoutingMode:               routingMode,
-			GatewayModelID:            gwModelID,
-			GatewayModelGroup:         gwModelGroup,
-			GatewayMaxSteps:           gwMaxSteps,
-			GatewayToolProtocol:       gwToolProto,
-			ExecutorRuntimeID:         execRTID,
-			ExecutorRuntimeGroup:      execRTGroup,
-			ExecutorID:                execID,
-			ExecutorTimeoutSec:        execTimeout,
-			ExecutorFallbackToBuiltin: execFallback,
-			CustomSystemPrompt:        customPrompt,
-			AllowedMCPTools:           cleanTools,
+			Enabled:                     req.Enabled,
+			Secret:                      nextSecret,
+			PublicWebURL:                pubURL,
+			MaxActiveTasksPerUser:       maxActive,
+			RequireConfirmForSquad:      req.RequireConfirmForSquad,
+			DraftTTLMinutes:             draftTTL,
+			GroupContextEnabled:         grpCtxEnabled,
+			ContextWindowMinutes:        ctxWindow,
+			MaxUploadSizeMB:             maxUploadMB,
+			AutoPushPrecheckAlerts:      precheckEnabled,
+			AllowedGroups:               cleanGroups,
+			RoutingMode:                 routingMode,
+			GatewayModelID:              gwModelID,
+			GatewayModelGroup:           gwModelGroup,
+			GatewayMaxSteps:             gwMaxSteps,
+			GatewayToolProtocol:         gwToolProto,
+			ExecutorRuntimeID:           execRTID,
+			ExecutorRuntimeGroup:        execRTGroup,
+			ExecutorID:                  execID,
+			ExecutorTimeoutSec:          execTimeout,
+			ExecutorFallbackToBuiltin:   execFallback,
+			CustomSystemPrompt:          customPrompt,
+			AllowedMCPTools:             cleanTools,
+			DefaultUploadPipeline:       defaultUploadPipe,
+			DefaultPipelineSquadID:      strings.TrimSpace(req.DefaultPipelineSquadID),
+			DefaultPipelineAgentID:      strings.TrimSpace(req.DefaultPipelineAgentID),
+			PipelineUploadTimeoutSec:    clampInt(req.PipelineUploadTimeoutSec, defaultPipelineUploadTimeoutSec, 60, 7200),
+			PipelineReportTimeoutSec:    clampInt(req.PipelineReportTimeoutSec, defaultPipelineReportTimeoutSec, 60, 7200),
+			PipelineDiagnoseTimeoutSec:  clampInt(req.PipelineDiagnoseTimeoutSec, defaultPipelineDiagnoseTimeoutSec, 60, 86400),
+			PipelineWebhookAllowedHosts: cleanWebhookHosts,
 		}
 		if err := s.store.SaveChatGatewayConfig(toSave); err != nil {
 			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
