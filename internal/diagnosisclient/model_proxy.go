@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
+	"net/url"
 	"os"
 	"strings"
 	"time"
@@ -147,8 +149,9 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 				return onChunk(chunk)
 			}
 		}
-		// Fresh isolated working directory; no diagnosis tools, files or session are granted.
+		// Fresh isolated working directory; for IM MCP sessions attach only the ephemeral platform MCP server.
 		execCopy := executor
+		proxyCtx := context.WithValue(ctx, modelProxyContextKey{}, true)
 		if len(request.ExtraEnv) > 0 {
 			clonedEnv := make(map[string]string, len(executor.Env)+len(request.ExtraEnv))
 			for k, v := range executor.Env {
@@ -159,9 +162,31 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 					clonedEnv[k] = v
 				}
 			}
+			if mcpToken := strings.TrimSpace(clonedEnv["DLA_MCP_TOKEN"]); mcpToken != "" {
+				mcpURL := resolveModelProxyMCPURL(clonedEnv["DLA_MCP_URL"], c.ManagerURL)
+				if mcpURL != "" {
+					clonedEnv["DLA_MCP_URL"] = mcpURL
+					imMCPServers := []model.AgentMCPServer{{
+						Name:      "dist-log-analyzer",
+						Transport: "http",
+						URL:       mcpURL,
+						Headers: map[string]string{
+							"Authorization": "Bearer " + mcpToken,
+						},
+					}}
+					mcpFile, activeMCP, mcpErr := MaterializeTaskMCPConfig(&TaskWorkspace{RootDir: dir, WorkspaceDir: dir}, imMCPServers)
+					if mcpErr != nil {
+						return "", ai.TokenUsage{}, fmt.Errorf("failed to materialize IM MCP config: %w", mcpErr)
+					}
+					proxyCtx = WithTaskMeta(proxyCtx, TaskMeta{
+						MCPConfigFile: mcpFile,
+						MCPServers:    activeMCP,
+					})
+				}
+			}
 			execCopy.Env = clonedEnv
 		}
-		res, err := c.commandCompleteDetailedIn(context.WithValue(ctx, modelProxyContextKey{}, true), execCopy, request.System, request.Prompt, dir, nil, guardedOnChunk)
+		res, err := c.commandCompleteDetailedIn(proxyCtx, execCopy, request.System, request.Prompt, dir, nil, guardedOnChunk)
 		if len(res.Text) > model.MaxExecutionModelOutputBytes {
 			return "", res.Usage, errors.New("model proxy output exceeds limit")
 		}
@@ -227,4 +252,55 @@ func (c *Client) completeModelProxyStream(ctx context.Context, task diagnosis.Ta
 		}
 	}
 	return answer.String(), usage, err
+}
+
+func isLoopbackOrWildcardHost(host string) bool {
+	h := strings.TrimSpace(strings.Trim(host, "[]"))
+	if h == "" {
+		return true
+	}
+	if strings.EqualFold(h, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && (ip.IsLoopback() || ip.IsUnspecified())
+}
+
+func resolveModelProxyMCPURL(rawURL, managerURL string) string {
+	rawURL = strings.TrimSpace(rawURL)
+	mgrBase := strings.TrimRight(strings.TrimSpace(managerURL), "/")
+	mgrMCP := ""
+	mgrHost := ""
+	if mgrBase != "" {
+		if mu, err := url.Parse(mgrBase); err == nil && mu.Host != "" && (mu.Scheme == "http" || mu.Scheme == "https") {
+			mgrHost = mu.Hostname()
+			mgrMCP = mgrBase + "/api/mcp"
+		}
+	}
+	if rawURL == "" {
+		return mgrMCP
+	}
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+		if mgrMCP != "" {
+			return mgrMCP
+		}
+		return rawURL
+	}
+	host := u.Hostname()
+	if ip := net.ParseIP(strings.Trim(host, "[]")); ip != nil && ip.IsUnspecified() {
+		if mgrMCP != "" {
+			return mgrMCP
+		}
+		if port := u.Port(); port != "" {
+			u.Host = net.JoinHostPort("127.0.0.1", port)
+		} else {
+			u.Host = "127.0.0.1"
+		}
+		return u.String()
+	}
+	if isLoopbackOrWildcardHost(host) && mgrMCP != "" && !isLoopbackOrWildcardHost(mgrHost) {
+		return mgrMCP
+	}
+	return u.String()
 }

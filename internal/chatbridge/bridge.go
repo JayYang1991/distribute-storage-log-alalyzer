@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -65,6 +66,7 @@ type Bridge struct {
 	Adapter       Adapter
 
 	httpClient     *http.Client
+	inboundClient  *http.Client
 	uploadClient   *http.Client
 	sseClient      *http.Client
 	reconnectDelay time.Duration
@@ -79,6 +81,35 @@ type Bridge struct {
 	lastSeq uint64
 	delSeq  atomic.Int64
 	actSeq  atomic.Int64
+}
+
+func (b *Bridge) getInboundClient() *http.Client {
+	if b.inboundClient != nil {
+		return b.inboundClient
+	}
+	if b.httpClient != nil {
+		return b.httpClient
+	}
+	return &http.Client{Timeout: 360 * time.Second}
+}
+
+func (b *Bridge) sendInboundErrorReply(ctx context.Context, msg InboundMessage, text string) {
+	if ctx.Err() != nil || b.Adapter == nil || strings.TrimSpace(text) == "" {
+		return
+	}
+	replyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	if _, err := b.Adapter.Send(replyCtx, OutboundMessage{
+		DeliveryID:       fmt.Sprintf("del-%d", b.delSeq.Add(1)),
+		Channel:          msg.Channel,
+		GroupID:          msg.GroupID,
+		ThreadID:         msg.ThreadID,
+		ReplyToMessageID: msg.MessageID,
+		MentionUserIDs:   []string{msg.SenderID},
+		Text:             text,
+	}); err != nil {
+		fmt.Fprintf(os.Stderr, "[chat-bridge] error reply send failed: %v\n", err)
+	}
 }
 
 func cloneHeaderMap(m map[string]string) map[string]string {
@@ -142,6 +173,7 @@ func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Ada
 		StateFile:      strings.TrimSpace(stateFile),
 		Adapter:        adapter,
 		httpClient:     &http.Client{Timeout: 60 * time.Second},
+		inboundClient:  &http.Client{Timeout: 360 * time.Second},
 		uploadClient:   &http.Client{Timeout: 0},
 		sseClient:      &http.Client{Timeout: 0},
 		reconnectDelay: 3 * time.Second,
@@ -464,15 +496,22 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Chat-Gateway-Secret", b.GatewaySecret)
 
-	resp, err := b.httpClient.Do(httpReq)
+	resp, err := b.getInboundClient().Do(httpReq)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "[chat-bridge] inbound forward failed: %v\n", err)
+		var netErr net.Error
+		if errors.Is(err, context.DeadlineExceeded) || os.IsTimeout(err) || (errors.As(err, &netErr) && netErr.Timeout()) {
+			b.sendInboundErrorReply(ctx, msg, "⚠️ 处理请求超时（绑定执行器响应较慢），请稍后重试或联系管理员检查执行器状态。")
+		} else {
+			b.sendInboundErrorReply(ctx, msg, "⚠️ 无法连接到分析平台，请稍后重试或联系管理员检查桥接服务状态。")
+		}
 		return
 	}
 	defer resp.Body.Close()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		fmt.Fprintf(os.Stderr, "[chat-bridge] inbound HTTP %d: %s\n", resp.StatusCode, strings.TrimSpace(string(body)))
+		b.sendInboundErrorReply(ctx, msg, fmt.Sprintf("⚠️ 平台返回异常（HTTP %d），请稍后重试或联系管理员检查网关配置。", resp.StatusCode))
 		return
 	}
 
@@ -487,7 +526,12 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 		MentionUserIDs []string       `json:"mention_user_ids"`
 		BridgeActions  []BridgeAction `json:"bridge_actions"`
 	}
-	if err := json.Unmarshal(body, &inResp); err != nil || inResp.Ignored {
+	if err := json.Unmarshal(body, &inResp); err != nil {
+		fmt.Fprintf(os.Stderr, "[chat-bridge] inbound response decode failed: %v\n", err)
+		b.sendInboundErrorReply(ctx, msg, "⚠️ 平台返回内容解析失败，请稍后重试或联系管理员检查日志。")
+		return
+	}
+	if inResp.Ignored {
 		return
 	}
 

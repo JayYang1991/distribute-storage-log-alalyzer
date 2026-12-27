@@ -526,7 +526,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		err    error
 	)
 	authHdr := strings.TrimSpace(r.Header.Get("Authorization"))
-	rawBearer := strings.TrimSpace(strings.TrimPrefix(authHdr, "Bearer "))
+	rawBearer := ""
+	if len(authHdr) >= 7 && strings.EqualFold(authHdr[:7], "Bearer ") {
+		rawBearer = strings.TrimSpace(authHdr[7:])
+	}
 	if strings.HasPrefix(rawBearer, chatEphemeralTokenPrefix) {
 		u, imSess, err = s.authenticateChatEphemeralMCPToken(rawBearer)
 		if err != nil {
@@ -556,6 +559,10 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if r.Method == http.MethodDelete {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
@@ -576,6 +583,11 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 		req.JSONRPC = "2.0"
 	}
 
+	if strings.HasPrefix(req.Method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
 	switch req.Method {
 	case "initialize":
 		mcpWriteResult(w, req.ID, map[string]interface{}{
@@ -590,8 +602,6 @@ func (s *Server) handleMCP(w http.ResponseWriter, r *http.Request) {
 				"version": config.DisplayVersion(),
 			},
 		})
-	case "notifications/initialized":
-		w.WriteHeader(http.StatusAccepted)
 	case "ping":
 		mcpWriteResult(w, req.ID, map[string]interface{}{})
 	case "tools/list":

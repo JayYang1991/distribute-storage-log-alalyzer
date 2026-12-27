@@ -31,7 +31,7 @@ func TestMaterializeTaskMCPConfigAndProviderBuilders(t *testing.T) {
 			Name:      "docs",
 			Transport: "http",
 			URL:       "https://mcp.internal/docs",
-			Headers:   map[string]string{"X-Team": "storage"},
+			Headers:   map[string]string{"Authorization": "Bearer dlim_abc", "X-Team": "storage"},
 		},
 		{
 			Name:     "off",
@@ -64,16 +64,19 @@ func TestMaterializeTaskMCPConfigAndProviderBuilders(t *testing.T) {
 		t.Fatalf("unexpected mcpServers map: %+v", parsed.MCPServers)
 	}
 
-	// Codex -c overrides
+	// Codex -c overrides (including HTTP headers)
 	codexArgs := codexMCPConfigOverrides(active)
 	joined := strings.Join(codexArgs, " ")
 	if !strings.Contains(joined, "mcp_servers.github.command=") || !strings.Contains(joined, "mcp_servers.docs.url=") {
 		t.Fatalf("unexpected codex overrides: %v", codexArgs)
 	}
+	if !strings.Contains(joined, `mcp_servers.docs.http_headers.Authorization="Bearer dlim_abc"`) || !strings.Contains(joined, `mcp_servers.docs.http_headers.X-Team="storage"`) {
+		t.Fatalf("expected codex HTTP headers overrides, got: %v", codexArgs)
+	}
 
 	// OpenCode OPENCODE_CONFIG_CONTENT JSON
 	ocJSON := openCodeMCPConfigJSON(active)
-	if !strings.Contains(ocJSON, `"github"`) || !strings.Contains(ocJSON, `"local"`) || !strings.Contains(ocJSON, `"remote"`) {
+	if !strings.Contains(ocJSON, `"github"`) || !strings.Contains(ocJSON, `"local"`) || !strings.Contains(ocJSON, `"remote"`) || !strings.Contains(ocJSON, `"Bearer dlim_abc"`) {
 		t.Fatalf("unexpected opencode MCP JSON: %s", ocJSON)
 	}
 }

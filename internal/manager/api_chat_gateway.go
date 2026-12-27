@@ -727,7 +727,9 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 	if req.ReplyToMessageID != "" {
 		if binding, bErr := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); bErr == nil && binding != nil {
 			resp = s.handleBoundChatReply(r.Context(), u, req, binding, text)
-			_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+			if r.Context().Err() == nil {
+				_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+			}
 			writeAgentJSON(w, http.StatusOK, resp)
 			return
 		}
@@ -735,7 +737,9 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 
 	// Path B: new group command or natural-language prompt.
 	resp = s.handleNewChatRequest(r.Context(), u, req, text)
-	_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+	if r.Context().Err() == nil {
+		_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+	}
 	writeAgentJSON(w, http.StatusOK, resp)
 }
 

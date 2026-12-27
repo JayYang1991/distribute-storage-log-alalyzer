@@ -116,9 +116,42 @@ func codexMCPConfigOverrides(servers []model.AgentMCPServer) []string {
 			if urlRaw, err := json.Marshal(strings.TrimSpace(s.URL)); err == nil {
 				out = append(out, "-c", prefix+".url="+string(urlRaw))
 			}
+			if len(s.Headers) > 0 {
+				keys := make([]string, 0, len(s.Headers))
+				for k := range s.Headers {
+					if strings.TrimSpace(k) != "" {
+						keys = append(keys, k)
+					}
+				}
+				sort.Strings(keys)
+				for _, k := range keys {
+					tomlKey := formatCodexTOMLKey(k)
+					if vRaw, err := json.Marshal(s.Headers[k]); err == nil {
+						out = append(out, "-c", prefix+".http_headers."+tomlKey+"="+string(vRaw))
+					}
+				}
+			}
 		}
 	}
 	return out
+}
+
+func formatCodexTOMLKey(key string) string {
+	bare := true
+	for i := 0; i < len(key); i++ {
+		c := key[i]
+		if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-') {
+			bare = false
+			break
+		}
+	}
+	if bare && key != "" {
+		return key
+	}
+	if q, err := json.Marshal(key); err == nil {
+		return string(q)
+	}
+	return key
 }
 
 // openCodeMCPConfigJSON builds an OPENCODE_CONFIG_CONTENT JSON payload declaring

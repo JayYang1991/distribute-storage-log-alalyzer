@@ -641,3 +641,159 @@ func TestChatGatewayConfigExecutorFieldsAndSimulate(t *testing.T) {
 		t.Fatalf("simulate must have zero side effects, found %d jobs", len(jobs))
 	}
 }
+
+func TestChatGatewayExecutorResolutionDedupAndMCPCompat(t *testing.T) {
+	srv, st, adminTok, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-resolve-sec"
+	fbTrue := true
+	now := time.Now().UTC()
+
+	// Seed runtime with CLI + API executors, and an API-only runtime.
+	if err := st.SaveDiagnosisRuntime(model.DiagnosisRuntime{
+		ID: "rt-cli", Name: "CLI RT", Approved: true, ModelProxy: true, LastSeen: now,
+		Groups: []string{"grp-mixed"},
+		Agents: []model.DiagnosisCapability{
+			{ID: "api-fwd", Kind: "api", Available: true, APIForward: true},
+			{ID: "opencode", Kind: "opencode", Available: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveDiagnosisRuntime(model.DiagnosisRuntime{
+		ID: "rt-api-only", Name: "API Only RT", Approved: true, ModelProxy: true, LastSeen: now,
+		Groups: []string{"grp-api"},
+		Agents: []model.DiagnosisCapability{
+			{ID: "api-only", Kind: "api", Available: true, APIForward: true},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+
+	// 1. Empty executor_id auto-selects first available non-API CLI executor.
+	resolved, note, err := srv.resolveChatGatewayExecConfig(model.ChatGatewayConfig{
+		RoutingMode:          "executor_mcp",
+		ExecutorRuntimeID:    "rt-cli",
+		ExecutorRuntimeGroup: "grp-api", // Dual config must pin consistently to RuntimeID.
+	})
+	if err != nil {
+		t.Fatalf("expected auto-selection success, got err=%v", err)
+	}
+	if resolved.RuntimeID != "rt-cli" || resolved.RuntimeGroup != "" || resolved.ExecutorID != "opencode" {
+		t.Fatalf("unexpected resolved execCfg: %+v", resolved)
+	}
+	if !strings.Contains(note, "opencode") {
+		t.Fatalf("expected auto-select note mentioning opencode, got %q", note)
+	}
+
+	// 2. API-only runtime/executor is rejected clearly for executor_mcp.
+	if _, _, err := srv.resolveChatGatewayExecConfig(model.ChatGatewayConfig{
+		RoutingMode:       "executor_mcp",
+		ExecutorRuntimeID: "rt-api-only",
+	}); err == nil || !strings.Contains(err.Error(), "CLI 执行器") {
+		t.Fatalf("expected clear API-only rejection, got %v", err)
+	}
+	if _, _, err := srv.resolveChatGatewayExecConfig(model.ChatGatewayConfig{
+		RoutingMode:       "executor_mcp",
+		ExecutorRuntimeID: "rt-cli",
+		ExecutorID:        "api-fwd",
+	}); err == nil || !strings.Contains(err.Error(), "纯 API 转发执行器") {
+		t.Fatalf("expected clear API executor rejection, got %v", err)
+	}
+
+	// 3. Simulate endpoint surfaces auto-selected executor detail and ready=true.
+	simBody, _ := json.Marshal(map[string]interface{}{
+		"text":                "@bot 当前有哪些归档日志",
+		"routing_mode":        "executor_mcp",
+		"executor_runtime_id": "rt-cli",
+	})
+	simReq := httptest.NewRequest(http.MethodPost, "/api/chat/simulate", bytes.NewReader(simBody))
+	simReq.Header.Set("Content-Type", "application/json")
+	simReq.Header.Set("Authorization", "Bearer "+adminTok)
+	simW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(simW, simReq)
+	if simW.Code != http.StatusOK {
+		t.Fatalf("simulate failed: %d %s", simW.Code, simW.Body.String())
+	}
+	if !strings.Contains(simW.Body.String(), `"executor_ready":true`) || !strings.Contains(simW.Body.String(), "自动选择执行器 opencode") {
+		t.Fatalf("expected simulate executor_ready=true with auto-select note, got %s", simW.Body.String())
+	}
+
+	// 4. API-only runtime falls back cleanly to builtin when fallback=true.
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:                   true,
+		Secret:                    gwSecret,
+		RoutingMode:               "executor_mcp",
+		ExecutorRuntimeID:         "rt-api-only",
+		ExecutorFallbackToBuiltin: &fbTrue,
+	}
+	srv.chatExecutorCompleter = nil
+	srv.chatIntentCompleter = func(_ context.Context, _ string, _, _ string) (string, error) {
+		return `{"action":"quick_query","query_kind":"list_archives"}`, nil
+	}
+	wFB := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "fb-api-only", SenderID: "alice",
+		Text: "@bot 当前有哪些归档日志", Mentioned: true,
+	})
+	if wFB.Code != http.StatusOK || !strings.Contains(wFB.Body.String(), `"action":"quick_query"`) {
+		t.Fatalf("expected fallback to builtin quick_query, got %d %s", wFB.Code, wFB.Body.String())
+	}
+
+	// 5. Cancelled request context must NOT persist dedup record.
+	cancelledCtx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rawIn, _ := json.Marshal(model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "cancel-dedup-1", SenderID: "alice",
+		Text: "@bot /health", Mentioned: true,
+	})
+	inReq := httptest.NewRequest(http.MethodPost, "/api/chat/v1/inbound", bytes.NewReader(rawIn)).WithContext(cancelledCtx)
+	inReq.Header.Set("Content-Type", "application/json")
+	inReq.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	inW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(inW, inReq)
+	if cached, err := st.GetChatInboundDedup("im", "cancel-dedup-1"); err == nil && cached != nil {
+		t.Fatalf("cancelled inbound request must not poison dedup store, got %+v", cached)
+	}
+
+	// 6. handleMCP compatibility: lowercase bearer, DELETE -> 204, notifications/* -> 202.
+	alice, err := st.GetUserByUsername("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plainTok, _, revoke, err := srv.issueChatEphemeralMCPToken(alice, model.ChatInboundRequest{
+		Channel: "im", GroupID: "g1", MessageID: "mcp-compat", SenderID: "alice",
+	}, nil, 2*time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer revoke()
+
+	pingReq := httptest.NewRequest(http.MethodPost, "/api/mcp", bytes.NewReader([]byte(`{"jsonrpc":"2.0","id":1,"method":"ping"}`)))
+	pingReq.Header.Set("Content-Type", "application/json")
+	pingReq.Header.Set("Authorization", "bearer "+plainTok)
+	pingW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(pingW, pingReq)
+	if pingW.Code != http.StatusOK {
+		t.Fatalf("expected lowercase bearer accepted on /api/mcp, got %d %s", pingW.Code, pingW.Body.String())
+	}
+
+	notifReq := httptest.NewRequest(http.MethodPost, "/api/mcp", bytes.NewReader([]byte(`{"jsonrpc":"2.0","method":"notifications/cancelled"}`)))
+	notifReq.Header.Set("Content-Type", "application/json")
+	notifReq.Header.Set("Authorization", "Bearer "+plainTok)
+	notifW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(notifW, notifReq)
+	if notifW.Code != http.StatusAccepted {
+		t.Fatalf("expected 202 for notifications/cancelled, got %d %s", notifW.Code, notifW.Body.String())
+	}
+
+	delReq := httptest.NewRequest(http.MethodDelete, "/api/mcp", nil)
+	delReq.Header.Set("Authorization", "Bearer "+plainTok)
+	delW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(delW, delReq)
+	if delW.Code != http.StatusNoContent {
+		t.Fatalf("expected 204 for DELETE /api/mcp, got %d %s", delW.Code, delW.Body.String())
+	}
+}

@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -777,5 +778,74 @@ func TestBridgePrepareInboundImages(t *testing.T) {
 	})
 	if len(imgs) != 1 || imgs[0].RefID != "i1" || imgs[0].MimeType != "image/png" || imgs[0].Base64Data == "" {
 		t.Fatalf("expected exactly 1 inline png image (skipping oversize & non-image), got %+v", imgs)
+	}
+}
+
+type inboundErrTestAdapter struct {
+	mu   sync.Mutex
+	sent []OutboundMessage
+}
+
+func (a *inboundErrTestAdapter) Start(context.Context, func(InboundMessage)) error { return nil }
+func (a *inboundErrTestAdapter) Send(_ context.Context, msg OutboundMessage) (string, error) {
+	a.mu.Lock()
+	a.sent = append(a.sent, msg)
+	a.mu.Unlock()
+	return "bot-err-1", nil
+}
+func (a *inboundErrTestAdapter) Close() error { return nil }
+
+func TestBridgeInboundTimeoutAndErrorReplies(t *testing.T) {
+	var mode atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load() {
+		case 1:
+			time.Sleep(300 * time.Millisecond)
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true, "reply_text": "late"})
+		case 2:
+			http.Error(w, "boom", http.StatusInternalServerError)
+		case 3:
+			_, _ = w.Write([]byte("not-json"))
+		}
+	}))
+	defer srv.Close()
+
+	ad := &inboundErrTestAdapter{}
+	br, err := NewBridge(srv.URL, "gw-sec", "im", "", ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if br.inboundClient == nil || br.inboundClient.Timeout < 5*time.Minute {
+		t.Fatalf("expected inboundClient timeout >= 5m, got %v", br.inboundClient)
+	}
+
+	// Simulate shorter timeout for unit test speed.
+	br.inboundClient = &http.Client{Timeout: 80 * time.Millisecond}
+	msg := InboundMessage{Channel: "im", GroupID: "g1", MessageID: "m1", SenderID: "alice", Text: "当前有哪些归档日志", Mentioned: true}
+
+	mode.Store(1)
+	br.handleInbound(context.Background(), msg)
+
+	mode.Store(2)
+	msg.MessageID = "m2"
+	br.handleInbound(context.Background(), msg)
+
+	mode.Store(3)
+	msg.MessageID = "m3"
+	br.handleInbound(context.Background(), msg)
+
+	ad.mu.Lock()
+	defer ad.mu.Unlock()
+	if len(ad.sent) != 3 {
+		t.Fatalf("expected 3 user-facing error replies, got %d: %+v", len(ad.sent), ad.sent)
+	}
+	if !strings.Contains(ad.sent[0].Text, "超时") {
+		t.Fatalf("expected timeout reply, got %q", ad.sent[0].Text)
+	}
+	if !strings.Contains(ad.sent[1].Text, "HTTP 500") {
+		t.Fatalf("expected HTTP 500 reply, got %q", ad.sent[1].Text)
+	}
+	if !strings.Contains(ad.sent[2].Text, "解析失败") {
+		t.Fatalf("expected JSON parse error reply, got %q", ad.sent[2].Text)
 	}
 }

@@ -464,6 +464,18 @@ func buildCodexArgs(e Executor, session *nativeSession) []string {
 	return args
 }
 
+func hasClaudeToolPermissionFlag(args []string) bool {
+	for _, a := range args {
+		t := strings.TrimSpace(a)
+		if t == "--allowedTools" || strings.HasPrefix(t, "--allowedTools=") ||
+			t == "--allowed-tools" || strings.HasPrefix(t, "--allowed-tools=") ||
+			t == "--dangerously-skip-permissions" || t == "--permission-mode" || strings.HasPrefix(t, "--permission-mode=") {
+			return true
+		}
+	}
+	return false
+}
+
 func executorEnvironment(secrets ...string) []string {
 	env := []string{}
 	for _, entry := range os.Environ() {
@@ -692,7 +704,11 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +
 		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n" +
 		"NOTE: Platform tools (register_local_evidence, read_log_context, etc.) are handled by the platform runner protocol, NOT as local binaries or MCP tools. Do NOT search for them via local ToolSearch or ExecuteTool; emit the JSON envelope to invoke them.\n"
-	if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+	isProxy, _ := ctx.Value(modelProxyContextKey{}).(bool)
+	isIMMCPSession := isProxy && len(mcpServers) > 0 && strings.TrimSpace(e.Env["DLA_MCP_TOKEN"]) != ""
+	if isIMMCPSession {
+		readmeContent = "This is an isolated IM assistant workspace. Platform MCP server \"dist-log-analyzer\" is pre-configured (and also available via DLA_MCP_URL with Authorization: Bearer $DLA_MCP_TOKEN). Use the authorized MCP tools to answer the user's request. Do not modify host files.\n"
+	} else if isProxy {
 		readmeContent = "This is an isolated text-completion workspace. Follow system.txt and prompt.txt and return the requested model response. No diagnostic platform tools, archive inputs, or diagnosis session are available.\n"
 	} else if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" && !meta.HasTools {
 		readmeContent = "NOTICE: This is an isolated workspace for a standalone expert task.\n" +
@@ -737,7 +753,9 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 			input = prompt
 		} else if inputMode == "agy_stream" {
 			content := "PLATFORM TRANSPORT CONTRACT: Return your answer strictly as plain text containing exactly one platform JSON tool or result envelope. You must NOT invoke any AGY native tools, functions, or subagents (including finish, shell, web, view_file, grep_search, write_to_file, etc.). NEVER make native function calls. Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
-			if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+			if isIMMCPSession {
+				content = "PLATFORM IM MCP SESSION: Use the authorized read/write platform MCP tools from `dist-log-analyzer` (or via `$DLA_MCP_URL` with `Authorization: Bearer $DLA_MCP_TOKEN`) to fulfill the user's request. Do not modify host files.\n\n" + system + "\n\nTask:\n" + prompt
+			} else if isProxy {
 				content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
 			}
 			payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": content}})
@@ -752,6 +770,9 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 				data, _ := json.Marshal(map[string]string{"system": system, "prompt": prompt})
 				input = string(data)
 			}
+		}
+		if isIMMCPSession && mcpConfigFile != "" && strings.EqualFold(strings.TrimSpace(eff.Preset), "claude") && !hasClaudeToolPermissionFlag(args) {
+			args = append(args, "--allowedTools", "mcp__dist-log-analyzer__*")
 		}
 	case "codex":
 		args = buildCodexArgs(e, session)
@@ -783,6 +804,9 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 		if len(e.Args) > 0 {
 			args = append(args, e.Args...)
 		}
+		if isIMMCPSession && mcpConfigFile != "" && !hasClaudeToolPermissionFlag(args) {
+			args = append(args, "--allowedTools", "mcp__dist-log-analyzer__*")
+		}
 		input = system + "\n\nTask:\n" + prompt
 	case "agy":
 		printTimeoutSec := int(turnTimeout.Round(time.Second).Seconds())
@@ -797,7 +821,9 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 			args = append(args, e.Args...)
 		}
 		content := "PLATFORM TRANSPORT CONTRACT: Return your answer strictly as plain text containing exactly one platform JSON tool or result envelope. You must NOT invoke any AGY native tools, functions, or subagents (including finish, shell, web, view_file, grep_search, write_to_file, etc.). NEVER make native function calls. Use the platform JSON tool protocol for diagnostic tools; the platform will execute it and provide the result in the next turn. Do not end with an empty response.\n\n" + system + "\n\nTask:\n" + prompt
-		if proxy, _ := ctx.Value(modelProxyContextKey{}).(bool); proxy {
+		if isIMMCPSession {
+			content = "PLATFORM IM MCP SESSION: Use the authorized read/write platform MCP tools from `dist-log-analyzer` (or via `$DLA_MCP_URL` with `Authorization: Bearer $DLA_MCP_TOKEN`) to fulfill the user's request. Do not modify host files.\n\n" + system + "\n\nTask:\n" + prompt
+		} else if isProxy {
 			content = "PLATFORM TEXT-ONLY MODEL PROXY: Return the requested answer directly. Do not invoke AGY native tools, shell, browser, web, files, finish, or subagents. No native tool permissions or archive files are granted in this call. All evidence available to this response is in the supplied context. If context requests a platform tool, return its prescribed JSON action for the platform to execute instead of invoking AGY tools.\n\n" + content
 		}
 		payload, _ := json.Marshal(map[string]any{"event": "user", "message": map[string]string{"role": "user", "content": content}})
@@ -1020,7 +1046,6 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 	cmd.Stdin = strings.NewReader(input)
 	hideExecutor(cmd)
 
-	isProxy, _ := ctx.Value(modelProxyContextKey{}).(bool)
 	if meta := getTaskMeta(ctx); meta != nil && meta.Workspace != nil {
 		outputsDir = meta.Workspace.OutputsDir
 	}
@@ -1060,6 +1085,9 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 	}
 	if c != nil && c.Token != "" {
 		cmdLine = strings.ReplaceAll(cmdLine, c.Token, "[REDACTED]")
+	}
+	if imTok := strings.TrimSpace(e.Env["DLA_MCP_TOKEN"]); imTok != "" {
+		cmdLine = strings.ReplaceAll(cmdLine, imTok, "[REDACTED]")
 	}
 
 	var banner strings.Builder
