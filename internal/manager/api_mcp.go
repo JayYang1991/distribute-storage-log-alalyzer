@@ -31,7 +31,7 @@ type mcpToolDef struct {
 }
 
 func mcpToolDefinitions() []mcpToolDef {
-	return []mcpToolDef{
+	base := []mcpToolDef{
 		{
 			Name:        "search_tasks",
 			Description: "Search squad, solo, and diagnosis tasks with optional compact projection and field selection.",
@@ -457,6 +457,7 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 	}
+	return append(base, platformMCPToolDefinitions()...)
 }
 
 func mcpPromptDefinitions() []map[string]interface{} {
@@ -1160,6 +1161,9 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 	case "im_trigger_upload":
 		return s.mcpIMTriggerUpload(ctx, u, args)
 	default:
+		if res, handled, err := s.executePlatformMCPTool(ctx, u, name, args); handled {
+			return res, err
+		}
 		return nil, fmt.Errorf("unknown MCP tool: %s", name)
 	}
 }

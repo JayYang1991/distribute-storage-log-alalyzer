@@ -238,8 +238,12 @@ func (s *Server) RecordAuditLog(r *http.Request, user *model.User, module, actio
 		username = user.Username
 		userRole = user.Role
 	}
-	clientIP := getClientIP(r)
-	userAgent := r.UserAgent()
+	clientIP := "internal"
+	userAgent := "mcp/chat-gateway"
+	if r != nil {
+		clientIP = getClientIP(r)
+		userAgent = r.UserAgent()
+	}
 
 	logItem := &model.AuditLog{
 		ID:         fmt.Sprintf("audit_%d_%d", time.Now().UnixNano(), time.Now().Nanosecond()%10000),

@@ -150,15 +150,15 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 		t.Fatalf("ping failed: %d", w.Code)
 	}
 
-	// 4. tools/list contains 32 tools (including 3 IM gateway tools).
+	// 4. tools/list contains 62 tools (including 3 IM gateway tools + 30 full-platform operational tools).
 	listW := callMCP(adminTok, map[string]interface{}{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
 	var listResp struct {
 		Result struct {
 			Tools []struct{ Name string } `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 32 {
-		t.Fatalf("expected 32 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 62 {
+		t.Fatalf("expected 62 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
 	}
 
 	// 5. Create squad task (with idempotency_key) and verify replay + search_tasks + get_task_result.
