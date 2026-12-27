@@ -280,3 +280,26 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
    - 返回 `local_path` + `cleanup: true`；Bridge 在该分卷流式拷贝完成后立即关闭并删除临时文件。
 
 > **安全保障**：`download_headers`、`stream_url`、`stream_headers` 与 `local_path` 仅缓存在 `chat-bridge` 内存中，在向 Manager 发送 `inbound` 或 `rpc/reply` 前会被自动剥离，绝不会泄露给 Manager 或 LLM。
+
+### 6.7 全平台能力自然语言调用与高危二次确认
+
+平台 MCP 服务现已开放 **62** 个工具（含原诊断/归档检索/IM 工具与新增 30 个运维管理类工具），无论是 `builtin` 内置意图路由器还是 `executor_mcp` 绑定执行器模式，均可在群聊中通过自然语言按发起用户的实时 RBAC 权限调用全平台能力：
+
+| 能力域 | 代表工具 | 典型自然语言示例 |
+| --- | --- | --- |
+| 归档管理 | `delete_archive`、`update_archive_meta`、`pin_archive`、`rediagnose_archive`、`reextract_archive`、`create_share_link` | “删除归档包 arc_xxx”、“锁定 arc_xxx 防误删”、“给 arc_xxx 生成分享链接” |
+| 执行器与绑定 | `list_runtimes`、`update_runtime`、`delete_runtime`、`bind_agent_executor`、`clean_runtime_storage`、`get_chat_gateway_config`、`bind_chat_gateway_executor` | “查看在线运行端”、“把 lead 专家绑定到 opencode 执行器”、“将 IM 网关绑定到 rt-1” |
+| 任务/技能/小队/分析 | `delete_task`、`list_skills`、`upsert_squad`、`get_analytics` | “删除已完成的任务 job_xxx”、“查看近 7 天分析统计” |
+| 告警/节点/审计 | `list_alarms`、`manage_alarm`、`list_nodes`、`set_node_maintenance`、`list_audit_logs` | “查下当前活跃告警”、“把节点 node-1 置为维护模式” |
+| AI/规则/LogKB/巡检/收件箱/用户 | `get_ai_config`、`switch_ai_config`、`list_rules`、`toggle_rule`、`list_logkb_bundles`、`manage_autopilot`、`mark_inbox_read`、`list_users` | “切换默认 AI 模型”、“禁用某条检测规则”、“查看 LogKB 向量包” |
+
+- **新增 L0 零 Token 快捷指令**（同步支持 `POST /api/chat/simulate` 仿真识别）：
+  - `/runtimes`（或 `运行端列表` / `执行器列表`）：直接调用 `list_runtimes`
+  - `/alarms`（或 `告警列表` / `系统告警`）：直接调用 `list_alarms(status="active")`
+  - `/nodes`（或 `集群节点`）：直接调用 `list_nodes`
+  - `/delete <archive_id>`：直接进入 `delete_archive` 高危二次确认草稿流程
+- **高危操作二次确认护栏（`confirm_action` 草稿）**：
+  - 在 `builtin` / L0 路径下，`delete_archive`、`delete_task`、`delete_runtime`、`manage_autopilot(action="delete")`、`manage_alarm(action="delete"|"clear_resolved")` 及 `set_node_maintenance(maintenance=true)` 不会直接落盘执行，而是先生成 `confirm_action` 待确认草稿并提示目标摘要。
+  - 仅**发起人本人或管理员**引用该消息回复“确认”后才会执行，其他成员回复会被拦截；回复“取消”立即作废。
+  - 确认提示对私有归档文件名与无权查看的任务描述做了权限脱敏，避免跨用户泄露元数据。
+  - `bind_chat_gateway_executor` 修改 IM 路由绑定时严格要求管理员权限，并自动保留现有网关共享密钥。

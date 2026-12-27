@@ -268,7 +268,7 @@ type ChatPendingDraft struct {
 	GroupID         string                    `json:"group_id"`
 	ThreadID        string                    `json:"thread_id,omitempty"`
 	Owner           string                    `json:"owner"`
-	Kind            string                    `json:"kind"` // confirm_squad | clarify | confirm_upload
+	Kind            string                    `json:"kind"` // confirm_squad | clarify | confirm_upload | confirm_action
 	Action          string                    `json:"action,omitempty"`
 	Title           string                    `json:"title,omitempty"`
 	Description     string                    `json:"description,omitempty"`
@@ -283,6 +283,8 @@ type ChatPendingDraft struct {
 	IncidentSummary string                    `json:"incident_summary,omitempty"`
 	SoftwareVersion string                    `json:"software_version,omitempty"`
 	FollowUp        *ChatBridgeUploadFollowUp `json:"follow_up,omitempty"`
+	ToolName        string                    `json:"tool_name,omitempty"`
+	ToolArgs        map[string]interface{}    `json:"tool_args,omitempty"`
 	CreatedAt       time.Time                 `json:"created_at"`
 	ExpiresAt       time.Time                 `json:"expires_at"`
 }

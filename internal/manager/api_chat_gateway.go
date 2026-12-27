@@ -1016,6 +1016,22 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 			merge := draft.MergeArchives || mergeHint
 			return s.planChatFileUpload(u, reqCopy, chosen, merge, "", draft.IncidentSummary, draft.SoftwareVersion, draft.IncidentSummary, draft.FollowUp, "")
 		}
+		if draft.Kind == "confirm_action" {
+			if isConfirmText(text) {
+				_ = s.store.DeleteChatDraft(draft.ID)
+				reqCopy := req
+				reqCopy.MessageID = draft.MessageID + ":confirm_action"
+				return s.executeChatMCPToolAction(ctx, u, reqCopy, draft.ToolName, draft.ToolArgs, true)
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "confirm_prompt",
+				ReplyText:      "请直接引用该消息回复“确认”执行该高危操作，或回复“取消”放弃。",
+				DraftID:        draft.ID,
+				BindingID:      binding.ID,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
 	}
 
 	// 2. Reply to a diagnosis job message.
@@ -1127,6 +1143,18 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
 	case low == "/summary" || strings.HasPrefix(low, "/summary "):
 		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
+	case low == "/runtimes" || text == "运行端列表" || text == "执行器列表":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_runtimes", nil, true)
+	case low == "/alarms" || text == "告警列表" || text == "系统告警":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_alarms", map[string]interface{}{"status": "active"}, true)
+	case low == "/nodes" || text == "集群节点":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_nodes", nil, true)
+	case strings.HasPrefix(low, "/delete "):
+		archiveID := strings.TrimSpace(text[len("/delete "):])
+		if archiveID == "" {
+			return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: "用法：/delete <archive_id>", MentionUserIDs: []string{req.SenderID}}
+		}
+		return s.executeChatMCPToolAction(ctx, u, req, "delete_archive", map[string]interface{}{"archive_id": archiveID}, false)
 	case isUploadOnlyIntent(text) || (len(qUploadable) > 0 && isShortQuotedUploadIntent(text)) || (len(currUploadable) > 0 && isShortQuotedUploadIntent(text)):
 		if attachedArchiveID != "" {
 			webURL := s.chatWebURL("archive", attachedArchiveID)
@@ -1198,27 +1226,29 @@ func (s *Server) handleExplicitCommandTask(u *model.User, req model.ChatInboundR
 }
 
 type chatIntentDecision struct {
-	Action        string   `json:"action"` // quick_query | create_squad_task | create_solo_task | task_control | upload_archive | upload_and_diagnose | summarize_incident | summarize_and_upload | clarify | help
-	Intents       []string `json:"intents,omitempty"`
-	QueryKind     string   `json:"query_kind,omitempty"`
-	Query         string   `json:"query,omitempty"`
-	ArchiveID     string   `json:"archive_id,omitempty"`
-	TargetRefIDs  []string `json:"target_ref_ids,omitempty"`
-	MergeArchives bool     `json:"merge_archives,omitempty"`
-	NeedSummary   bool     `json:"need_summary,omitempty"`
-	NeedUpload    bool     `json:"need_upload,omitempty"`
-	NeedDiagnose  bool     `json:"need_diagnose,omitempty"`
-	SummaryScope  string   `json:"summary_scope,omitempty"`
-	TimeHint      string   `json:"time_hint,omitempty"`
-	Confidence    float64  `json:"confidence,omitempty"`
-	SquadID       string   `json:"squad_id,omitempty"`
-	AgentID       string   `json:"agent_id,omitempty"`
-	WorkflowType  string   `json:"workflow_type,omitempty"`
-	Title         string   `json:"title,omitempty"`
-	Description   string   `json:"description,omitempty"`
-	JobID         string   `json:"job_id,omitempty"`
-	ControlOp     string   `json:"control_op,omitempty"` // status | cancel
-	Question      string   `json:"question,omitempty"`
+	Action        string                 `json:"action"` // quick_query | create_squad_task | create_solo_task | task_control | upload_archive | upload_and_diagnose | summarize_incident | summarize_and_upload | mcp_tool | clarify | help
+	Intents       []string               `json:"intents,omitempty"`
+	ToolName      string                 `json:"tool_name,omitempty"`
+	ToolArgs      map[string]interface{} `json:"tool_args,omitempty"`
+	QueryKind     string                 `json:"query_kind,omitempty"`
+	Query         string                 `json:"query,omitempty"`
+	ArchiveID     string                 `json:"archive_id,omitempty"`
+	TargetRefIDs  []string               `json:"target_ref_ids,omitempty"`
+	MergeArchives bool                   `json:"merge_archives,omitempty"`
+	NeedSummary   bool                   `json:"need_summary,omitempty"`
+	NeedUpload    bool                   `json:"need_upload,omitempty"`
+	NeedDiagnose  bool                   `json:"need_diagnose,omitempty"`
+	SummaryScope  string                 `json:"summary_scope,omitempty"`
+	TimeHint      string                 `json:"time_hint,omitempty"`
+	Confidence    float64                `json:"confidence,omitempty"`
+	SquadID       string                 `json:"squad_id,omitempty"`
+	AgentID       string                 `json:"agent_id,omitempty"`
+	WorkflowType  string                 `json:"workflow_type,omitempty"`
+	Title         string                 `json:"title,omitempty"`
+	Description   string                 `json:"description,omitempty"`
+	JobID         string                 `json:"job_id,omitempty"`
+	ControlOp     string                 `json:"control_op,omitempty"` // status | cancel
+	Question      string                 `json:"question,omitempty"`
 	Options       []struct {
 		Label     string `json:"label"`
 		Kind      string `json:"kind"`
@@ -1312,6 +1342,10 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 
 	archives := s.listCompactArchivesForRouter(u, 15)
 	recentJobs := s.listCompactJobsForRouter(u, 5)
+	var runtimes []model.DiagnosisRuntime
+	if s.store != nil {
+		runtimes, _ = s.store.ListDiagnosisRuntimes()
+	}
 	filePool := collectChatFilePool(req)
 
 	ctxPayload := map[string]interface{}{
@@ -1322,6 +1356,9 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 		"agents":              compactAgentsForRouter(filtered.Agents),
 		"recent_archives":     archives,
 		"recent_jobs":         recentJobs,
+	}
+	if rtCompact := compactRuntimesForRouter(runtimes); len(rtCompact) > 0 {
+		ctxPayload["runtimes"] = rtCompact
 	}
 	if req.QuotedMessage != nil {
 		ctxPayload["quoted_message"] = map[string]interface{}{
@@ -1352,7 +1389,13 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 8. "summarize_and_upload": 总结群聊故障消息并提取关联日志包上传，填 target_ref_ids, merge_archives。
 9. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队或文件），填 question 和最多 5 个 options[{label,kind(squad|solo|archive|file),value,archive_id,file_ref_id}]。
 10. "help": 闲聊或无法识别。
-约束：squad_id / agent_id / archive_id / target_ref_ids 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。注意识别否定语气（如“不用分析，只上传”必须选 upload_archive）。也可额外输出 intents[], need_summary, need_upload, need_diagnose, confidence(0~1)。`
+11. "mcp_tool": 调用平台全量运维/管理能力，填 tool_name 和 tool_args 对象。可用 tool_name 包括：
+- 归档管理：delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)
+- 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
+- 任务/技能/小队/分析：delete_task(job_id)、list_skills()、upsert_squad(...)、get_analytics(days?)
+- 告警/节点/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、list_audit_logs(limit?, action?, username?)
+- AI/规则/LogKB/巡检/收件箱/用户：get_ai_config()、switch_ai_config(active_model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_logkb_bundles()、manage_autopilot(action, id?, ...) 、mark_inbox_read(id?, mark_all?)、list_users()
+约束：squad_id / agent_id / archive_id / runtime_id / target_ref_ids 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。涉及高危操作（如 delete_archive、delete_task、delete_runtime、set_node_maintenance(true)、manage_autopilot(delete)、manage_alarm(delete/clear_resolved)）且目标明确时直接返回 mcp_tool（系统会自动弹出二次确认草稿）；若目标不明确则选 clarify。注意识别否定语气（如“不用分析，只上传”必须选 upload_archive）。也可额外输出 intents[], need_summary, need_upload, need_diagnose, confidence(0~1)。`
 
 	var raw string
 	var llmErr error
@@ -1505,6 +1548,8 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 	case "task_control":
 		op := firstNonEmpty(decision.ControlOp, "status")
 		return s.executeChatTaskControl(u, req, op, decision.JobID)
+	case "mcp_tool":
+		return s.executeChatMCPToolAction(ctx, u, req, decision.ToolName, decision.ToolArgs, false)
 	case "clarify":
 		opts := make([]model.ChatClarifyOption, 0, len(decision.Options))
 		lines := []string{firstNonEmpty(decision.Question, "请确认你要执行的操作：")}
@@ -2114,11 +2159,13 @@ func firstNonEmpty(values ...string) string {
 }
 
 func chatHelpText() string {
-	return "你可以直接 @我 用自然语言下发日志查询或诊断任务，例如：\n" +
+	return "你可以直接 @我 用自然语言下发日志查询、诊断任务或全平台运维操作，例如：\n" +
 		"- “帮我看下最近有哪些日志归档”\n" +
 		"- “查一下 arc_xxx 里 timeout 相关报错”\n" +
 		"- “用存储专家小队排查刚上传的日志”\n" +
-		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>。\n" +
+		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
+		"- “把 lead 专家绑定到 opencode 执行器”\n" +
+		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
 		"引用我的回复消息即可直接确认、回答阻塞问题或继续追问。"
 }
 
