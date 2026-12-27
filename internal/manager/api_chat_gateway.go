@@ -29,6 +29,47 @@ type chatGatewayConfigMeta struct {
 	EffectivePublicWebURL string
 }
 
+const (
+	defaultChatGatewayMaxSteps = 8
+	minChatGatewayMaxSteps     = 2
+	maxChatGatewayMaxSteps     = 16
+)
+
+func normalizeChatRoutingMode(mode string) string {
+	switch strings.ToLower(strings.TrimSpace(mode)) {
+	case "executor_mcp":
+		return "executor_mcp"
+	case "llm_gateway_mcp":
+		return "llm_gateway_mcp"
+	default:
+		return "builtin"
+	}
+}
+
+func normalizeChatGatewayToolProtocol(proto string) string {
+	switch strings.ToLower(strings.TrimSpace(proto)) {
+	case "react_json":
+		return "react_json"
+	case "native_tools":
+		return "native_tools"
+	default:
+		return "auto"
+	}
+}
+
+func clampChatGatewayMaxSteps(steps int) int {
+	if steps <= 0 {
+		return defaultChatGatewayMaxSteps
+	}
+	if steps < minChatGatewayMaxSteps {
+		return minChatGatewayMaxSteps
+	}
+	if steps > maxChatGatewayMaxSteps {
+		return maxChatGatewayMaxSteps
+	}
+	return steps
+}
+
 func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
 	meta := chatGatewayConfigMeta{
 		SecretSource:       "none",
@@ -90,11 +131,11 @@ func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
 	if cfg.MaxUploadSizeMB <= 0 {
 		cfg.MaxUploadSizeMB = 2048
 	}
-	mode := strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
-	if mode != "executor_mcp" {
-		mode = "builtin"
-	}
-	cfg.RoutingMode = mode
+	cfg.RoutingMode = normalizeChatRoutingMode(cfg.RoutingMode)
+	cfg.GatewayModelID = strings.TrimSpace(cfg.GatewayModelID)
+	cfg.GatewayModelGroup = strings.TrimSpace(cfg.GatewayModelGroup)
+	cfg.GatewayMaxSteps = clampChatGatewayMaxSteps(cfg.GatewayMaxSteps)
+	cfg.GatewayToolProtocol = normalizeChatGatewayToolProtocol(cfg.GatewayToolProtocol)
 	cfg.ExecutorRuntimeID = strings.TrimSpace(cfg.ExecutorRuntimeID)
 	cfg.ExecutorRuntimeGroup = strings.TrimSpace(cfg.ExecutorRuntimeGroup)
 	cfg.ExecutorID = strings.TrimSpace(cfg.ExecutorID)
@@ -165,6 +206,10 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		"auto_push_precheck_alerts":     cfg.IsPrecheckAlertsEnabled(),
 		"allowed_groups":                allowed,
 		"routing_mode":                  cfg.RoutingMode,
+		"gateway_model_id":              cfg.GatewayModelID,
+		"gateway_model_group":           cfg.GatewayModelGroup,
+		"gateway_max_steps":             cfg.GatewayMaxSteps,
+		"gateway_tool_protocol":         cfg.GatewayToolProtocol,
 		"executor_runtime_id":           cfg.ExecutorRuntimeID,
 		"executor_runtime_group":        cfg.ExecutorRuntimeGroup,
 		"executor_id":                   cfg.ExecutorID,
@@ -176,6 +221,46 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		"env_secret_override":           meta.EnvSecretOverride,
 		"env_public_web_url_override":   meta.EnvPublicWebOverride,
 	}
+}
+
+func (s *Server) buildChatGatewayConfigResponse(meta chatGatewayConfigMeta) map[string]interface{} {
+	view := buildChatGatewayConfigView(meta)
+	models := make([]map[string]interface{}, 0)
+	groupSet := make(map[string]struct{})
+	aiEnabled := false
+	if s.aiSvc != nil {
+		aiCfg, _ := s.aiSvc.GetEffectiveConfig("")
+		aiEnabled = aiCfg.Enabled
+		aiCfg.EnsureModelProfiles()
+		for _, p := range aiCfg.Models {
+			grp := strings.TrimSpace(p.Group)
+			if grp != "" && p.IsEnabled() {
+				groupSet[grp] = struct{}{}
+			}
+			caps := p.Capabilities
+			if caps == nil {
+				caps = []string{}
+			}
+			models = append(models, map[string]interface{}{
+				"id":           p.ID,
+				"name":         p.Name,
+				"model":        p.Model,
+				"group":        grp,
+				"provider":     p.Provider,
+				"enabled":      p.IsEnabled(),
+				"capabilities": caps,
+			})
+		}
+	}
+	groups := make([]string, 0, len(groupSet))
+	for g := range groupSet {
+		groups = append(groups, g)
+	}
+	sort.Strings(groups)
+	view["available_gateway_models"] = models
+	view["available_gateway_groups"] = groups
+	view["gateway_ai_enabled"] = aiEnabled
+	return view
 }
 
 func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request) {
@@ -193,7 +278,7 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 	case http.MethodGet:
 		meta := s.effectiveChatGatewayConfigMeta()
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(buildChatGatewayConfigView(meta))
+		_ = json.NewEncoder(w).Encode(s.buildChatGatewayConfigResponse(meta))
 		return
 
 	case http.MethodPut, http.MethodPost:
@@ -212,6 +297,10 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts"`
 			AllowedGroups             []string `json:"allowed_groups"`
 			RoutingMode               string   `json:"routing_mode"`
+			GatewayModelID            string   `json:"gateway_model_id"`
+			GatewayModelGroup         string   `json:"gateway_model_group"`
+			GatewayMaxSteps           int      `json:"gateway_max_steps"`
+			GatewayToolProtocol       string   `json:"gateway_tool_protocol"`
 			ExecutorRuntimeID         string   `json:"executor_runtime_id"`
 			ExecutorRuntimeGroup      string   `json:"executor_runtime_group"`
 			ExecutorID                string   `json:"executor_id"`
@@ -235,10 +324,19 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		if routingMode == "" {
 			routingMode = "builtin"
 		}
-		if routingMode != "builtin" && routingMode != "executor_mcp" {
-			http.Error(w, "routing_mode 仅支持 builtin 或 executor_mcp", http.StatusBadRequest)
+		if routingMode != "builtin" && routingMode != "llm_gateway_mcp" && routingMode != "executor_mcp" {
+			http.Error(w, "routing_mode 仅支持 builtin、llm_gateway_mcp 或 executor_mcp", http.StatusBadRequest)
 			return
 		}
+		rawProto := strings.ToLower(strings.TrimSpace(req.GatewayToolProtocol))
+		if rawProto != "" && rawProto != "auto" && rawProto != "react_json" && rawProto != "native_tools" {
+			http.Error(w, "gateway_tool_protocol 仅支持 auto、react_json 或 native_tools", http.StatusBadRequest)
+			return
+		}
+		gwModelID := strings.TrimSpace(req.GatewayModelID)
+		gwModelGroup := strings.TrimSpace(req.GatewayModelGroup)
+		gwMaxSteps := clampChatGatewayMaxSteps(req.GatewayMaxSteps)
+		gwToolProto := normalizeChatGatewayToolProtocol(rawProto)
 		execRTID := strings.TrimSpace(req.ExecutorRuntimeID)
 		execRTGroup := strings.TrimSpace(req.ExecutorRuntimeGroup)
 		execID := strings.TrimSpace(req.ExecutorID)
@@ -360,6 +458,10 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			AutoPushPrecheckAlerts:    precheckEnabled,
 			AllowedGroups:             cleanGroups,
 			RoutingMode:               routingMode,
+			GatewayModelID:            gwModelID,
+			GatewayModelGroup:         gwModelGroup,
+			GatewayMaxSteps:           gwMaxSteps,
+			GatewayToolProtocol:       gwToolProto,
 			ExecutorRuntimeID:         execRTID,
 			ExecutorRuntimeGroup:      execRTGroup,
 			ExecutorID:                execID,
@@ -375,13 +477,13 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 
 		meta := s.effectiveChatGatewayConfigMeta()
 		s.RecordAuditLog(r, u, "系统配置", "更新 IM 聊天网关", "chat_gateway",
-			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, mode=%s, max_active=%d, confirm_squad=%v, ttl=%dm, ctx=%v/%dm, max_upload=%dMB, precheck=%v)",
-				toSave.Enabled, toSave.RoutingMode, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes,
+			fmt.Sprintf("更新 IM 聊天网关配置 (enabled=%v, mode=%s, gw_model=%s, gw_group=%s, max_active=%d, confirm_squad=%v, ttl=%dm, ctx=%v/%dm, max_upload=%dMB, precheck=%v)",
+				toSave.Enabled, toSave.RoutingMode, toSave.GatewayModelID, toSave.GatewayModelGroup, toSave.MaxActiveTasksPerUser, toSave.RequireConfirmForSquad, toSave.DraftTTLMinutes,
 				toSave.IsGroupContextEnabled(), toSave.ContextWindowMinutes, toSave.MaxUploadSizeMB, toSave.IsPrecheckAlertsEnabled()),
 			"密钥变更已脱敏记录", "success", "", time.Since(start).Milliseconds())
 
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
-		_ = json.NewEncoder(w).Encode(buildChatGatewayConfigView(meta))
+		_ = json.NewEncoder(w).Encode(s.buildChatGatewayConfigResponse(meta))
 		return
 
 	default:
@@ -1231,8 +1333,9 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 		}
 		gwCfg := s.effectiveChatGatewayConfig()
-		if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
-			(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "") {
+		if gwCfg.RoutingMode == "llm_gateway_mcp" ||
+			(gwCfg.RoutingMode == "executor_mcp" &&
+				(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "")) {
 			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 		}
 		return model.ChatInboundResponse{
@@ -1386,7 +1489,13 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 
 	gwCfg := s.effectiveChatGatewayConfig()
 	fallbackReason := ""
-	if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
+	if gwCfg.RoutingMode == "llm_gateway_mcp" {
+		resp, handled, fbReason := s.routeViaLLMGateway(ctx, u, gwCfg, req, text, attachedArchiveID, &filtered)
+		if handled {
+			return resp
+		}
+		fallbackReason = fbReason
+	} else if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
 		(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "") {
 		resp, handled, fbReason := s.routeViaBoundExecutor(ctx, u, gwCfg, req, text, attachedArchiveID, &filtered)
 		if handled {
@@ -1455,7 +1564,7 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 10. "help": 闲聊或无法识别。
 11. "mcp_tool": 调用平台全量运维/管理能力，填 tool_name 和 tool_args 对象。可用 tool_name 包括：
 - 归档管理：delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)
-- 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
+- 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, gateway_model_id?, gateway_model_group?, gateway_max_steps?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
 - 任务/技能/小队/分析：delete_task(job_id)、list_skills()、upsert_squad(...)、get_analytics(days?)
 - 告警/节点/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、list_audit_logs(limit?, action?, username?)
 - AI/规则/LogKB/巡检/收件箱/用户：get_ai_config()、switch_ai_config(active_model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_logkb_bundles()、manage_autopilot(action, id?, ...) 、mark_inbox_read(id?, mark_all?)、list_users()

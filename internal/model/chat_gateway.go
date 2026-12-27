@@ -20,7 +20,11 @@ type ChatGatewayConfig struct {
 	MaxUploadSizeMB           int      `json:"max_upload_size_mb,omitempty"`
 	AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts,omitempty"`
 	AllowedGroups             []string `json:"allowed_groups,omitempty"`
-	RoutingMode               string   `json:"routing_mode,omitempty"` // builtin | executor_mcp
+	RoutingMode               string   `json:"routing_mode,omitempty"` // builtin | llm_gateway_mcp | executor_mcp
+	GatewayModelID            string   `json:"gateway_model_id,omitempty"`
+	GatewayModelGroup         string   `json:"gateway_model_group,omitempty"`
+	GatewayMaxSteps           int      `json:"gateway_max_steps,omitempty"`
+	GatewayToolProtocol       string   `json:"gateway_tool_protocol,omitempty"` // auto | react_json | native_tools
 	ExecutorRuntimeID         string   `json:"executor_runtime_id,omitempty"`
 	ExecutorRuntimeGroup      string   `json:"executor_runtime_group,omitempty"`
 	ExecutorID                string   `json:"executor_id,omitempty"`

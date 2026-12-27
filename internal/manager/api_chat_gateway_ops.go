@@ -185,6 +185,16 @@ func (s *Server) formatChatMCPToolResult(toolName string, res interface{}) (repl
 		return fmt.Sprintf("✅ 已更新 Agent「%s」执行器绑定：模式=%s，执行器=%s，分组=%s。", agID, exMode, firstNonEmpty(exID, "默认"), firstNonEmpty(rtGrp, "无")), ""
 	case "bind_chat_gateway_executor":
 		mode, _ := m["routing_mode"].(string)
+		if mode == "llm_gateway_mcp" {
+			mdlID, _ := m["gateway_model_id"].(string)
+			mdlGrp, _ := m["gateway_model_group"].(string)
+			steps, _ := m["gateway_max_steps"].(float64)
+			if steps <= 0 {
+				steps = float64(defaultChatGatewayMaxSteps)
+			}
+			return fmt.Sprintf("✅ 已更新 IM 聊天网关内置大模型绑定：routing_mode=%s，model_id=%s，model_group=%s，max_steps=%.0f（共享密钥已保留）。",
+				mode, firstNonEmpty(mdlID, "默认"), firstNonEmpty(mdlGrp, "无"), steps), ""
+		}
 		rtID, _ := m["executor_runtime_id"].(string)
 		rtGrp, _ := m["executor_runtime_group"].(string)
 		exID, _ := m["executor_id"].(string)

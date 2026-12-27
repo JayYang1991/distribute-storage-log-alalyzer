@@ -167,11 +167,15 @@ func platformMCPToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "bind_chat_gateway_executor",
-			Description: "Configure IM Chat Gateway routing mode (builtin|executor_mcp), bound runtime/group/executor, timeout, fallback, custom prompt, allowed MCP tools, and group allowlist (admin only, preserves existing secret).",
+			Description: "Configure IM Chat Gateway routing mode (builtin|llm_gateway_mcp|executor_mcp), built-in gateway model/group binding, ReAct max steps/protocol, bound runtime/group/executor, timeout, fallback, custom prompt, allowed MCP tools, and group allowlist (admin only, preserves existing secret).",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
-					"routing_mode":                 map[string]interface{}{"type": "string", "enum": []string{"builtin", "executor_mcp"}},
+					"routing_mode":                 map[string]interface{}{"type": "string", "enum": []string{"builtin", "llm_gateway_mcp", "executor_mcp"}},
+					"gateway_model_id":             map[string]interface{}{"type": "string"},
+					"gateway_model_group":          map[string]interface{}{"type": "string"},
+					"gateway_max_steps":            map[string]interface{}{"type": "integer", "minimum": 2, "maximum": 16},
+					"gateway_tool_protocol":        map[string]interface{}{"type": "string", "enum": []string{"auto", "react_json", "native_tools"}},
 					"executor_runtime_id":          map[string]interface{}{"type": "string"},
 					"executor_runtime_group":       map[string]interface{}{"type": "string"},
 					"executor_id":                  map[string]interface{}{"type": "string"},
@@ -881,7 +885,7 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if u.Role != model.RoleAdmin {
 			return nil, true, errors.New("仅管理员可查看 IM 聊天网关配置")
 		}
-		return buildChatGatewayConfigView(s.effectiveChatGatewayConfigMeta()), true, nil
+		return s.buildChatGatewayConfigResponse(s.effectiveChatGatewayConfigMeta()), true, nil
 
 	case "bind_chat_gateway_executor":
 		if u.Role != model.RoleAdmin {
@@ -895,10 +899,26 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 			next.Secret = strings.TrimSpace(s.cfg.ChatGateway.Secret)
 		}
 		if mode := strings.ToLower(mcpArgString(args, "routing_mode")); mode != "" {
-			if mode != "builtin" && mode != "executor_mcp" {
-				return nil, true, errors.New("routing_mode 仅支持 builtin 或 executor_mcp")
+			if mode != "builtin" && mode != "llm_gateway_mcp" && mode != "executor_mcp" {
+				return nil, true, errors.New("routing_mode 仅支持 builtin、llm_gateway_mcp 或 executor_mcp")
 			}
 			next.RoutingMode = mode
+		}
+		if _, ok := args["gateway_model_id"]; ok {
+			next.GatewayModelID = mcpArgString(args, "gateway_model_id")
+		}
+		if _, ok := args["gateway_model_group"]; ok {
+			next.GatewayModelGroup = mcpArgString(args, "gateway_model_group")
+		}
+		if _, ok := args["gateway_max_steps"]; ok {
+			next.GatewayMaxSteps = clampChatGatewayMaxSteps(mcpArgInt(args, "gateway_max_steps", defaultChatGatewayMaxSteps))
+		}
+		if _, ok := args["gateway_tool_protocol"]; ok {
+			proto := strings.ToLower(mcpArgString(args, "gateway_tool_protocol"))
+			if proto != "" && proto != "auto" && proto != "react_json" && proto != "native_tools" {
+				return nil, true, errors.New("gateway_tool_protocol 仅支持 auto、react_json 或 native_tools")
+			}
+			next.GatewayToolProtocol = normalizeChatGatewayToolProtocol(proto)
 		}
 		if _, ok := args["executor_runtime_id"]; ok {
 			next.ExecutorRuntimeID = mcpArgString(args, "executor_runtime_id")
@@ -944,10 +964,10 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 			return nil, true, err
 		}
 		s.RecordAuditLog(nil, u, "系统配置", "更新 IM 聊天网关", "chat_gateway",
-			fmt.Sprintf("MCP 绑定 IM 执行器 (mode=%s, runtime_id=%s, group=%s, executor=%s)",
-				next.RoutingMode, next.ExecutorRuntimeID, next.ExecutorRuntimeGroup, next.ExecutorID),
+			fmt.Sprintf("MCP 绑定 IM 路由 (mode=%s, gw_model=%s, gw_group=%s, gw_steps=%d, runtime_id=%s, group=%s, executor=%s)",
+				next.RoutingMode, next.GatewayModelID, next.GatewayModelGroup, next.GatewayMaxSteps, next.ExecutorRuntimeID, next.ExecutorRuntimeGroup, next.ExecutorID),
 			"密钥保持不变", "success", "", 0)
-		return buildChatGatewayConfigView(s.effectiveChatGatewayConfigMeta()), true, nil
+		return s.buildChatGatewayConfigResponse(s.effectiveChatGatewayConfigMeta()), true, nil
 
 	// ===== Tasks, Skills, Squads & Analytics =====
 	case "delete_task":

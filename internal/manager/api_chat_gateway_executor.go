@@ -845,6 +845,10 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 		FileNames            []string `json:"file_names"`
 		RecentMessages       []string `json:"recent_messages"`
 		RoutingMode          string   `json:"routing_mode"`
+		GatewayModelID       string   `json:"gateway_model_id"`
+		GatewayModelGroup    string   `json:"gateway_model_group"`
+		GatewayMaxSteps      int      `json:"gateway_max_steps"`
+		GatewayToolProtocol  string   `json:"gateway_tool_protocol"`
 		ExecutorRuntimeID    string   `json:"executor_runtime_id"`
 		ExecutorRuntimeGroup string   `json:"executor_runtime_group"`
 		ExecutorID           string   `json:"executor_id"`
@@ -858,11 +862,27 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 
 	simCfg := s.effectiveChatGatewayConfig()
 	if mode := strings.ToLower(strings.TrimSpace(req.RoutingMode)); mode != "" {
-		if mode != "builtin" && mode != "executor_mcp" {
-			http.Error(w, "routing_mode 仅支持 builtin 或 executor_mcp", http.StatusBadRequest)
+		if mode != "builtin" && mode != "llm_gateway_mcp" && mode != "executor_mcp" {
+			http.Error(w, "routing_mode 仅支持 builtin、llm_gateway_mcp 或 executor_mcp", http.StatusBadRequest)
 			return
 		}
 		simCfg.RoutingMode = mode
+	}
+	if req.GatewayModelID != "" {
+		simCfg.GatewayModelID = strings.TrimSpace(req.GatewayModelID)
+	}
+	if req.GatewayModelGroup != "" {
+		simCfg.GatewayModelGroup = strings.TrimSpace(req.GatewayModelGroup)
+	}
+	if req.GatewayMaxSteps > 0 {
+		simCfg.GatewayMaxSteps = clampChatGatewayMaxSteps(req.GatewayMaxSteps)
+	}
+	if rawProto := strings.ToLower(strings.TrimSpace(req.GatewayToolProtocol)); rawProto != "" {
+		if rawProto != "auto" && rawProto != "react_json" && rawProto != "native_tools" {
+			http.Error(w, "gateway_tool_protocol 仅支持 auto、react_json 或 native_tools", http.StatusBadRequest)
+			return
+		}
+		simCfg.GatewayToolProtocol = rawProto
 	}
 	if v := strings.TrimSpace(req.ExecutorRuntimeID); v != "" {
 		simCfg.ExecutorRuntimeID = v
@@ -949,17 +969,33 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 	hasDirectUploadable := len(filterUploadableRefs(fileRefs)) > 0
 	l0Matched, l0Action, l0Reply := matchChatDeterministicL0(req.Text, hasDirectUploadable)
 
-	// In executor_mcp mode, upload intents without local files defer to the executor so it can call bridge RPC.
+	// In agentic MCP modes, upload intents without local files defer so the agent can call bridge RPC.
 	if l0Matched && l0Action == "upload_archive" && !hasDirectUploadable &&
-		simCfg.RoutingMode == "executor_mcp" && (simCfg.ExecutorRuntimeID != "" || simCfg.ExecutorRuntimeGroup != "") {
+		(simCfg.RoutingMode == "llm_gateway_mcp" ||
+			(simCfg.RoutingMode == "executor_mcp" && (simCfg.ExecutorRuntimeID != "" || simCfg.ExecutorRuntimeGroup != ""))) {
 		l0Matched = false
 		l0Action = ""
 		l0Reply = ""
 	}
 
 	executorReady := false
-	executorDetail := "未启用 executor_mcp 路由模式"
-	if simCfg.RoutingMode == "executor_mcp" {
+	executorDetail := "未启用 executor_mcp / llm_gateway_mcp 路由模式"
+	gatewayReady := false
+	gatewayModels := make([]map[string]interface{}, 0)
+	if simCfg.RoutingMode == "llm_gateway_mcp" {
+		ready, detail, candidates := s.checkChatLLMGatewayReady(simCfg, simUser)
+		gatewayReady = ready
+		executorReady = ready
+		executorDetail = detail
+		for _, p := range candidates {
+			gatewayModels = append(gatewayModels, map[string]interface{}{
+				"id":    p.ID,
+				"name":  p.Name,
+				"model": p.Model,
+				"group": p.Group,
+			})
+		}
+	} else if simCfg.RoutingMode == "executor_mcp" {
 		if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
 			executorDetail = fmt.Sprintf("执行客户端代理当前仅支持 standalone Manager（当前 ha_mode=%s）", s.cfg.HAMode)
 		} else if execCfg, note, resolveErr := s.resolveChatGatewayExecConfig(simCfg); resolveErr != nil {
@@ -979,11 +1015,10 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 		User:            simUser,
 		AllowedMCPTools: simCfg.AllowedMCPTools,
 	}
-	allowedTools := make([]string, 0)
-	for _, def := range mcpToolDefinitions() {
-		if isMCPToolAllowedForIMSession(simUser, simSess, def.Name) {
-			allowedTools = append(allowedTools, def.Name)
-		}
+	allAllowedDefs := filterMCPToolsForIMSession(mcpToolDefinitions(), simUser, simSess)
+	allowedTools := make([]string, 0, len(allAllowedDefs))
+	for _, def := range allAllowedDefs {
+		allowedTools = append(allowedTools, def.Name)
 	}
 
 	var squads []model.AgentSquad
@@ -998,13 +1033,30 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 		runtimes, _ = s.store.ListDiagnosisRuntimes()
 	}
 	filteredMsgs := filterAndMergeContextMessages(inbound.RecentMessages, simCfg.ContextWindowMinutes, 40)
-	sysPrompt, usrPrompt := buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes)
+	var sysPrompt, usrPrompt string
+	if simCfg.RoutingMode == "llm_gateway_mcp" {
+		initialTools, includeDiscover := selectInitialChatGatewayTools(allAllowedDefs, simCfg)
+		archives := s.listCompactArchivesForRouter(simUser, 10)
+		recentJobs := s.listCompactJobsForRouter(simUser, 5)
+		sysPrompt, usrPrompt = buildIMLLMGatewayPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs, initialTools, includeDiscover)
+	} else {
+		sysPrompt, usrPrompt = buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes)
+	}
 
 	stage := "l1_builtin_router"
 	simReply := "将交由 Manager 内置意图路由器（L1）进行 JSON 分类与执行。"
 	if l0Matched {
 		stage = "l0_fast_path"
 		simReply = l0Reply
+	} else if simCfg.RoutingMode == "llm_gateway_mcp" {
+		stage = "l1_llm_gateway_mcp"
+		if gatewayReady {
+			simReply = fmt.Sprintf("将由 Manager 进程内建 ReAct Agent 直连内置大模型网关并按需调用 MCP 工具（最多 %d 步，高危操作强制弹出二次确认，支持 HA）。", clampChatGatewayMaxSteps(simCfg.GatewayMaxSteps))
+		} else if simCfg.ShouldFallbackToBuiltin() {
+			simReply = fmt.Sprintf("内置大模型网关当前未就绪（%s），运行时将自动平滑回退至内置路由器。", executorDetail)
+		} else {
+			simReply = fmt.Sprintf("内置大模型网关当前未就绪（%s），且已关闭自动回退，运行时将直接返回错误。", executorDetail)
+		}
 	} else if simCfg.RoutingMode == "executor_mcp" {
 		stage = "l1_executor_mcp"
 		if executorReady {
@@ -1025,6 +1077,8 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 		"l0_action":              l0Action,
 		"executor_ready":         executorReady,
 		"executor_status_detail": executorDetail,
+		"gateway_ready":          gatewayReady,
+		"gateway_models":         gatewayModels,
 		"allowed_mcp_tools":      allowedTools,
 		"compiled_system_prompt": sysPrompt,
 		"compiled_user_prompt":   usrPrompt,
