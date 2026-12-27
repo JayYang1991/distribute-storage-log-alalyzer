@@ -580,6 +580,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 	}
 
 	if strings.TrimSpace(req.Error) != "" {
+		s.onChatPipelineUploadComplete(req.ActionID, nil, strings.TrimSpace(req.Error))
 		ev := &model.ChatOutboundEvent{
 			EventID:          diagnosis.ID("cev-"),
 			Channel:          req.Channel,
@@ -651,7 +652,56 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 		}
 	}
 
+	// Advance any chat pipeline waiting on this upload action_id.
+	if req.ActionID != "" {
+		s.onChatPipelineUploadComplete(req.ActionID, archiveIDs, "")
+	}
+
 	if req.FollowUp != nil {
+		if strings.EqualFold(req.FollowUp.Kind, "pipeline") || strings.TrimSpace(req.FollowUp.PipelineID) != "" {
+			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "upload_done", "archive_ids": archiveIDs, "pipeline_id": req.FollowUp.PipelineID})
+			return
+		}
+		if strings.EqualFold(req.FollowUp.Kind, "report") {
+			p, pErr := s.createChatPipeline(u, chatPipelineStartParams{
+				SourceMode:       "builtin",
+				Preset:           "upload_and_report",
+				Channel:          req.Channel,
+				GroupID:          req.GroupID,
+				ThreadID:         req.ThreadID,
+				ReplyToMessageID: req.ReplyToMessageID,
+				ArchiveIDs:       archiveIDs,
+				IncidentSummary:  req.IncidentSummary,
+				AlreadyUploaded:  true,
+			})
+			pipID := ""
+			replyText := fmt.Sprintf("✅ 日志包上传完成（归档 ID：%s），正在等待规则初筛报告生成，完成后将自动回传。", strings.Join(archiveIDs, "、"))
+			if pErr == nil && p != nil {
+				pipID = p.ID
+				if p.Status == "succeeded" {
+					replyText = fmt.Sprintf("✅ 日志包上传完成（归档 ID：%s），规则初筛报告已生成并推送。", strings.Join(archiveIDs, "、"))
+				}
+			}
+			ev := &model.ChatOutboundEvent{
+				EventID:          diagnosis.ID("cev-"),
+				Channel:          req.Channel,
+				GroupID:          req.GroupID,
+				ThreadID:         req.ThreadID,
+				ReplyToMessageID: req.ReplyToMessageID,
+				MentionUserIDs:   []string{u.Username},
+				PipelineID:       pipID,
+				Status:           "upload_done",
+				Title:            "日志包上传完成",
+				Text:             replyText,
+				WebURL:           webURL,
+				CreatedAt:        time.Now().UTC(),
+			}
+			if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
+				s.notifyChatOutbound()
+			}
+			writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "upload_done", "archive_ids": archiveIDs, "pipeline_id": pipID})
+			return
+		}
 		inReq := model.ChatInboundRequest{
 			Channel:   req.Channel,
 			GroupID:   req.GroupID,
@@ -773,6 +823,8 @@ func (s *Server) maybePublishChatArchivePrecheckAlert(archive *model.LogArchive,
 	if s.store == nil || archive == nil || report == nil {
 		return
 	}
+	// Always wake up any pipeline waiting for this archive's report, even if precheck alerts are disabled.
+	s.onChatPipelineArchiveReportReady(archive, report)
 	cfg := s.effectiveChatGatewayConfig()
 	if !cfg.Enabled || !cfg.IsPrecheckAlertsEnabled() {
 		return

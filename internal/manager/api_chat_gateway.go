@@ -1188,6 +1188,25 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 		}
 	}
 
+	// 1.6 Reply to a chat pipeline message (cancel / status).
+	if binding.PipelineID != "" && (isCancelWord(text) || strings.Contains(strings.ToLower(text), "状态") || strings.EqualFold(strings.TrimSpace(text), "status")) {
+		if isCancelWord(text) {
+			p, err := s.cancelChatPipeline(u, binding.PipelineID)
+			if err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", PipelineID: binding.PipelineID, ReplyText: "取消流水线失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+			}
+			return model.ChatInboundResponse{OK: true, Action: "pipeline_cancelled", PipelineID: p.ID, ReplyText: fmt.Sprintf("🚫 流水线 [%s] 已取消。", p.ID), MentionUserIDs: []string{req.SenderID}}
+		}
+		p, err := s.store.GetChatPipeline(binding.PipelineID)
+		if err != nil || p == nil {
+			return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("关联流水线 %s 不存在。", binding.PipelineID), MentionUserIDs: []string{req.SenderID}}
+		}
+		if u.Role != "admin" && p.Owner != u.Username {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("你没有流水线 %s 的访问权限。", p.ID), MentionUserIDs: []string{req.SenderID}}
+		}
+		return model.ChatInboundResponse{OK: true, Action: "pipeline_status", PipelineID: p.ID, ReplyText: formatChatPipelineStatus(p), MentionUserIDs: []string{req.SenderID}}
+	}
+
 	// 2. Reply to a diagnosis job message.
 	if binding.JobID != "" {
 		job, err := s.store.GetDiagnosis(binding.JobID)
@@ -2314,6 +2333,9 @@ func (s *Server) executeChatTaskControl(u *model.User, req model.ChatInboundRequ
 }
 
 func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, completedIssue *model.DiagnosisIssue) {
+	if job != nil && s.store != nil {
+		s.onChatPipelineJobEvent(job, status, completedIssue)
+	}
 	if job == nil || strings.TrimSpace(job.ExternalChannel) == "" || strings.TrimSpace(job.ExternalGroupID) == "" {
 		return
 	}

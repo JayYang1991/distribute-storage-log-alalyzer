@@ -407,6 +407,7 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 		tagBase = tags[0]
 	}
 
+	followUpMode := strings.ToLower(strings.TrimSpace(mcpArgString(args, "follow_up_mode")))
 	var fu *model.ChatBridgeUploadFollowUp
 	if sqID := mcpArgString(args, "follow_up_squad_id"); sqID != "" {
 		fu = &model.ChatBridgeUploadFollowUp{
@@ -422,6 +423,12 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 			Title:       mcpArgString(args, "follow_up_title"),
 			Description: firstNonEmpty(incidentSummary, remark),
 		}
+	} else if followUpMode == "report" || followUpMode == "upload_and_report" || followUpMode == "auto_report" {
+		fu = &model.ChatBridgeUploadFollowUp{
+			Kind:        "report",
+			Title:       mcpArgString(args, "follow_up_title"),
+			Description: firstNonEmpty(incidentSummary, remark),
+		}
 	}
 
 	resp := s.planChatFileUpload(u, sess.InboundReq, chosen, merge, tagBase, remark, swVersion, incidentSummary, fu, "")
@@ -430,12 +437,29 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 	}
 	if resp.Action == "upload_ack" {
 		sess.addArchiveIDs(resp.ArchiveIDs)
-		return map[string]interface{}{
+		out := map[string]interface{}{
 			"status":      "reused",
 			"archive_ids": resp.ArchiveIDs,
 			"web_url":     resp.WebURL,
 			"reply_hint":  resp.ReplyText,
-		}, nil
+		}
+		if fu != nil && fu.Kind == "report" && len(resp.ArchiveIDs) > 0 {
+			if p, pErr := s.createChatPipeline(u, chatPipelineStartParams{
+				SourceMode:       "executor_mcp",
+				Preset:           "upload_and_report",
+				Channel:          firstNonEmpty(sess.InboundReq.Channel, "im"),
+				GroupID:          sess.InboundReq.GroupID,
+				ThreadID:         sess.InboundReq.ThreadID,
+				ReplyToMessageID: sess.InboundReq.MessageID,
+				ArchiveIDs:       resp.ArchiveIDs,
+				IncidentSummary:  incidentSummary,
+				AlreadyUploaded:  true,
+			}); pErr == nil && p != nil {
+				out["pipeline_id"] = p.ID
+				out["pipeline_status"] = p.Status
+			}
+		}
+		return out, nil
 	}
 	sess.addBridgeActions(resp.BridgeActions)
 	sess.addArchiveIDs(resp.ArchiveIDs)
@@ -443,12 +467,29 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 	if len(resp.BridgeActions) > 0 {
 		actionID = resp.BridgeActions[0].ActionID
 	}
-	return map[string]interface{}{
+	out := map[string]interface{}{
 		"status":             "accepted",
 		"action_id":          actionID,
 		"reused_archive_ids": resp.ArchiveIDs,
 		"queued_files_count": len(chosen),
 		"merge_archives":     merge && len(chosen) > 1,
 		"reply_hint":         resp.ReplyText,
-	}, nil
+	}
+	if fu != nil && fu.Kind == "report" && actionID != "" {
+		if p, pErr := s.createChatPipeline(u, chatPipelineStartParams{
+			SourceMode:       "executor_mcp",
+			Preset:           "upload_and_report",
+			Channel:          firstNonEmpty(sess.InboundReq.Channel, "im"),
+			GroupID:          sess.InboundReq.GroupID,
+			ThreadID:         sess.InboundReq.ThreadID,
+			ReplyToMessageID: sess.InboundReq.MessageID,
+			UploadActionID:   actionID,
+			ArchiveIDs:       resp.ArchiveIDs,
+			IncidentSummary:  incidentSummary,
+		}); pErr == nil && p != nil {
+			out["pipeline_id"] = p.ID
+			out["pipeline_status"] = p.Status
+		}
+	}
+	return out, nil
 }

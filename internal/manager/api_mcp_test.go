@@ -157,8 +157,8 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 			Tools []struct{ Name string } `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 62 {
-		t.Fatalf("expected 62 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 66 {
+		t.Fatalf("expected 66 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
 	}
 
 	// 5. Create squad task (with idempotency_key) and verify replay + search_tasks + get_task_result.

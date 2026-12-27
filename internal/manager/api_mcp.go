@@ -450,9 +450,65 @@ func mcpToolDefinitions() []mcpToolDef {
 					"remark":             map[string]interface{}{"type": "string"},
 					"software_version":   map[string]interface{}{"type": "string"},
 					"incident_summary":   map[string]interface{}{"type": "string"},
+					"follow_up_mode":     map[string]interface{}{"type": "string", "description": "Optional async pipeline mode after upload: report | solo | squad"},
 					"follow_up_squad_id": map[string]interface{}{"type": "string"},
 					"follow_up_agent_id": map[string]interface{}{"type": "string"},
 					"follow_up_title":    map[string]interface{}{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "submit_chat_pipeline",
+			Description: "Submit a durable event-driven IM pipeline (upload -> report/diagnosis -> outbound reply/webhook). Returns immediately without blocking the executor timeout.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"preset":           map[string]interface{}{"type": "string", "description": "upload_and_report | upload_and_solo | upload_and_squad | upload_report_and_escalate"},
+					"archive_ids":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"upload_action_id": map[string]interface{}{"type": "string"},
+					"squad_id":         map[string]interface{}{"type": "string"},
+					"agent_id":         map[string]interface{}{"type": "string"},
+					"title":            map[string]interface{}{"type": "string"},
+					"description":      map[string]interface{}{"type": "string"},
+					"workflow_type":    map[string]interface{}{"type": "string"},
+					"webhook_url":      map[string]interface{}{"type": "string"},
+					"group_id":         map[string]interface{}{"type": "string"},
+					"thread_id":        map[string]interface{}{"type": "string"},
+					"idempotency_key":  map[string]interface{}{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "get_chat_pipeline",
+			Description: "Get status and step details of a chat pipeline run.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"pipeline_id"},
+				"properties": map[string]interface{}{
+					"pipeline_id": map[string]interface{}{"type": "string"},
+				},
+			},
+		},
+		{
+			Name:        "list_chat_pipelines",
+			Description: "List chat pipeline runs visible to the current user.",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"owner":  map[string]interface{}{"type": "string"},
+					"status": map[string]interface{}{"type": "string"},
+					"limit":  map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "cancel_chat_pipeline",
+			Description: "Cancel an active chat pipeline run and its linked diagnosis task.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"pipeline_id"},
+				"properties": map[string]interface{}{
+					"pipeline_id": map[string]interface{}{"type": "string"},
 				},
 			},
 		},
@@ -1170,6 +1226,14 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		return s.mcpIMListFiles(ctx, u, args)
 	case "im_trigger_upload":
 		return s.mcpIMTriggerUpload(ctx, u, args)
+	case "submit_chat_pipeline":
+		return s.mcpSubmitChatPipeline(ctx, u, args)
+	case "get_chat_pipeline":
+		return s.mcpGetChatPipeline(ctx, u, args)
+	case "list_chat_pipelines":
+		return s.mcpListChatPipelines(ctx, u, args)
+	case "cancel_chat_pipeline":
+		return s.mcpCancelChatPipeline(ctx, u, args)
 	default:
 		if res, handled, err := s.executePlatformMCPTool(ctx, u, name, args); handled {
 			return res, err

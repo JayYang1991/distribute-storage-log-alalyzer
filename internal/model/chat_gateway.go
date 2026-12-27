@@ -9,29 +9,36 @@ import (
 // Authentication uses a dedicated shared secret (never ordinary dlat_* tokens)
 // so sender_id may map directly to the matching platform User for RBAC.
 type ChatGatewayConfig struct {
-	Enabled                   bool     `json:"enabled"`
-	Secret                    string   `json:"secret,omitempty"`
-	PublicWebURL              string   `json:"public_web_url,omitempty"`
-	MaxActiveTasksPerUser     int      `json:"max_active_tasks_per_user,omitempty"`
-	RequireConfirmForSquad    bool     `json:"require_confirm_for_squad,omitempty"`
-	DraftTTLMinutes           int      `json:"draft_ttl_minutes,omitempty"`
-	GroupContextEnabled       *bool    `json:"group_context_enabled,omitempty"`
-	ContextWindowMinutes      int      `json:"context_window_minutes,omitempty"`
-	MaxUploadSizeMB           int      `json:"max_upload_size_mb,omitempty"`
-	AutoPushPrecheckAlerts    *bool    `json:"auto_push_precheck_alerts,omitempty"`
-	AllowedGroups             []string `json:"allowed_groups,omitempty"`
-	RoutingMode               string   `json:"routing_mode,omitempty"` // builtin | llm_gateway_mcp | executor_mcp
-	GatewayModelID            string   `json:"gateway_model_id,omitempty"`
-	GatewayModelGroup         string   `json:"gateway_model_group,omitempty"`
-	GatewayMaxSteps           int      `json:"gateway_max_steps,omitempty"`
-	GatewayToolProtocol       string   `json:"gateway_tool_protocol,omitempty"` // auto | react_json | native_tools
-	ExecutorRuntimeID         string   `json:"executor_runtime_id,omitempty"`
-	ExecutorRuntimeGroup      string   `json:"executor_runtime_group,omitempty"`
-	ExecutorID                string   `json:"executor_id,omitempty"`
-	ExecutorTimeoutSec        int      `json:"executor_timeout_sec,omitempty"`
-	ExecutorFallbackToBuiltin *bool    `json:"executor_fallback_to_builtin,omitempty"`
-	CustomSystemPrompt        string   `json:"custom_system_prompt,omitempty"`
-	AllowedMCPTools           []string `json:"allowed_mcp_tools,omitempty"`
+	Enabled                     bool     `json:"enabled"`
+	Secret                      string   `json:"secret,omitempty"`
+	PublicWebURL                string   `json:"public_web_url,omitempty"`
+	MaxActiveTasksPerUser       int      `json:"max_active_tasks_per_user,omitempty"`
+	RequireConfirmForSquad      bool     `json:"require_confirm_for_squad,omitempty"`
+	DraftTTLMinutes             int      `json:"draft_ttl_minutes,omitempty"`
+	GroupContextEnabled         *bool    `json:"group_context_enabled,omitempty"`
+	ContextWindowMinutes        int      `json:"context_window_minutes,omitempty"`
+	MaxUploadSizeMB             int      `json:"max_upload_size_mb,omitempty"`
+	AutoPushPrecheckAlerts      *bool    `json:"auto_push_precheck_alerts,omitempty"`
+	AllowedGroups               []string `json:"allowed_groups,omitempty"`
+	RoutingMode                 string   `json:"routing_mode,omitempty"` // builtin | llm_gateway_mcp | executor_mcp
+	GatewayModelID              string   `json:"gateway_model_id,omitempty"`
+	GatewayModelGroup           string   `json:"gateway_model_group,omitempty"`
+	GatewayMaxSteps             int      `json:"gateway_max_steps,omitempty"`
+	GatewayToolProtocol         string   `json:"gateway_tool_protocol,omitempty"` // auto | react_json | native_tools
+	ExecutorRuntimeID           string   `json:"executor_runtime_id,omitempty"`
+	ExecutorRuntimeGroup        string   `json:"executor_runtime_group,omitempty"`
+	ExecutorID                  string   `json:"executor_id,omitempty"`
+	ExecutorTimeoutSec          int      `json:"executor_timeout_sec,omitempty"`
+	ExecutorFallbackToBuiltin   *bool    `json:"executor_fallback_to_builtin,omitempty"`
+	CustomSystemPrompt          string   `json:"custom_system_prompt,omitempty"`
+	AllowedMCPTools             []string `json:"allowed_mcp_tools,omitempty"`
+	DefaultUploadPipeline       string   `json:"default_upload_pipeline,omitempty"` // "" | none | auto_report | auto_solo | auto_squad
+	DefaultPipelineSquadID      string   `json:"default_pipeline_squad_id,omitempty"`
+	DefaultPipelineAgentID      string   `json:"default_pipeline_agent_id,omitempty"`
+	PipelineUploadTimeoutSec    int      `json:"pipeline_upload_timeout_sec,omitempty"`
+	PipelineReportTimeoutSec    int      `json:"pipeline_report_timeout_sec,omitempty"`
+	PipelineDiagnoseTimeoutSec  int      `json:"pipeline_diagnose_timeout_sec,omitempty"`
+	PipelineWebhookAllowedHosts []string `json:"pipeline_webhook_allowed_hosts,omitempty"`
 }
 
 // ShouldFallbackToBuiltin returns true unless fallback to builtin routing is explicitly disabled.
@@ -130,9 +137,10 @@ type ChatImageAttachment struct {
 	OCRText    string `json:"ocr_text,omitempty"`
 }
 
-// ChatBridgeUploadFollowUp describes an optional diagnosis task to trigger after bridge upload completes.
+// ChatBridgeUploadFollowUp describes an optional follow-up action to trigger after bridge upload completes.
 type ChatBridgeUploadFollowUp struct {
-	Kind         string `json:"kind,omitempty"` // squad | solo
+	Kind         string `json:"kind,omitempty"` // report | squad | solo | pipeline
+	PipelineID   string `json:"pipeline_id,omitempty"`
 	SquadID      string `json:"squad_id,omitempty"`
 	AgentID      string `json:"agent_id,omitempty"`
 	Title        string `json:"title,omitempty"`
@@ -220,6 +228,7 @@ type ChatInboundResponse struct {
 	Action         string             `json:"action,omitempty"`
 	ReplyText      string             `json:"reply_text,omitempty"`
 	JobID          string             `json:"job_id,omitempty"`
+	PipelineID     string             `json:"pipeline_id,omitempty"`
 	DraftID        string             `json:"draft_id,omitempty"`
 	BindingID      string             `json:"binding_id,omitempty"`
 	WebURL         string             `json:"web_url,omitempty"`
@@ -236,11 +245,12 @@ type ChatAckRequest struct {
 	BotMessageID string `json:"bot_message_id"`
 	BindingID    string `json:"binding_id,omitempty"`
 	JobID        string `json:"job_id,omitempty"`
+	PipelineID   string `json:"pipeline_id,omitempty"`
 	DraftID      string `json:"draft_id,omitempty"`
 	Owner        string `json:"owner,omitempty"`
 }
 
-// ChatBindingRecord maps a bot message inside a group back to a job, archive, or pending draft.
+// ChatBindingRecord maps a bot message inside a group back to a job, pipeline, archive, or pending draft.
 type ChatBindingRecord struct {
 	ID              string    `json:"id"`
 	Channel         string    `json:"channel"`
@@ -248,6 +258,7 @@ type ChatBindingRecord struct {
 	ThreadID        string    `json:"thread_id,omitempty"`
 	BotMessageID    string    `json:"bot_message_id,omitempty"`
 	JobID           string    `json:"job_id,omitempty"`
+	PipelineID      string    `json:"pipeline_id,omitempty"`
 	DraftID         string    `json:"draft_id,omitempty"`
 	ArchiveID       string    `json:"archive_id,omitempty"`
 	AsyncExecID     string    `json:"async_exec_id,omitempty"`
@@ -304,6 +315,7 @@ type ChatOutboundEvent struct {
 	ReplyToMessageID string             `json:"reply_to_message_id,omitempty"`
 	MentionUserIDs   []string           `json:"mention_user_ids,omitempty"`
 	JobID            string             `json:"job_id,omitempty"`
+	PipelineID       string             `json:"pipeline_id,omitempty"`
 	BindingID        string             `json:"binding_id,omitempty"`
 	DraftID          string             `json:"draft_id,omitempty"`
 	Owner            string             `json:"owner,omitempty"`
@@ -338,4 +350,66 @@ type ChatBridgeRPCReply struct {
 	QuotedMessage *ChatQuotedMessage   `json:"quoted_message,omitempty"`
 	Files         []ChatFileRef        `json:"files,omitempty"`
 	Error         string               `json:"error,omitempty"`
+}
+
+// ChatPipelineStep represents one durable step inside a ChatPipelineRun.
+type ChatPipelineStep struct {
+	ID            string    `json:"id"`
+	Type          string    `json:"type"`   // upload_files | wait_archive_report | run_solo | run_squad | post_report | webhook
+	Status        string    `json:"status"` // pending | running | waiting_event | waiting_confirm | succeeded | skipped | failed | cancelled | timed_out
+	Label         string    `json:"label,omitempty"`
+	TimeoutSec    int       `json:"timeout_sec,omitempty"`
+	Condition     string    `json:"condition,omitempty"` // optional expression e.g. "health_score < 80 || fatal > 0"
+	SquadID       string    `json:"squad_id,omitempty"`
+	AgentID       string    `json:"agent_id,omitempty"`
+	WorkflowType  string    `json:"workflow_type,omitempty"`
+	WebhookURL    string    `json:"webhook_url,omitempty"`
+	ReportFormat  string    `json:"report_format,omitempty"` // summary | detailed
+	StartedAt     time.Time `json:"started_at,omitempty"`
+	FinishedAt    time.Time `json:"finished_at,omitempty"`
+	Error         string    `json:"error,omitempty"`
+	OutputSummary string    `json:"output_summary,omitempty"`
+}
+
+// ChatPipelineRun is a durable, event-driven pipeline decoupling long-running IM workflows
+// (upload -> report/diagnosis -> outbound reply/webhook) from the 600s executor timeout.
+type ChatPipelineRun struct {
+	ID               string             `json:"id"`
+	Owner            string             `json:"owner"`
+	SourceMode       string             `json:"source_mode,omitempty"` // builtin | llm_gateway_mcp | executor_mcp | api
+	Preset           string             `json:"preset,omitempty"`      // upload_and_report | upload_and_solo | upload_and_squad | custom
+	Channel          string             `json:"channel"`
+	GroupID          string             `json:"group_id"`
+	ThreadID         string             `json:"thread_id,omitempty"`
+	ReplyToMessageID string             `json:"reply_to_message_id,omitempty"`
+	IdempotencyKey   string             `json:"idempotency_key,omitempty"`
+	Status           string             `json:"status"` // pending | running | waiting_event | waiting_confirm | succeeded | failed | cancelled | timed_out
+	CurrentStepIndex int                `json:"current_step_index"`
+	Steps            []ChatPipelineStep `json:"steps"`
+	UploadActionID   string             `json:"upload_action_id,omitempty"`
+	ArchiveIDs       []string           `json:"archive_ids,omitempty"`
+	JobID            string             `json:"job_id,omitempty"`
+	DraftID          string             `json:"draft_id,omitempty"`
+	Title            string             `json:"title,omitempty"`
+	Description      string             `json:"description,omitempty"`
+	IncidentSummary  string             `json:"incident_summary,omitempty"`
+	SquadID          string             `json:"squad_id,omitempty"`
+	AgentID          string             `json:"agent_id,omitempty"`
+	WorkflowType     string             `json:"workflow_type,omitempty"`
+	ReportTemplate   string             `json:"report_template,omitempty"`
+	LastError        string             `json:"last_error,omitempty"`
+	NotifiedDone     bool               `json:"notified_done,omitempty"`
+	CreatedAt        time.Time          `json:"created_at"`
+	UpdatedAt        time.Time          `json:"updated_at"`
+	FinishedAt       time.Time          `json:"finished_at,omitempty"`
+}
+
+// EffectiveDefaultUploadPipeline returns the normalized default upload pipeline policy.
+func (c ChatGatewayConfig) EffectiveDefaultUploadPipeline() string {
+	switch strings.ToLower(strings.TrimSpace(c.DefaultUploadPipeline)) {
+	case "auto_report", "auto_solo", "auto_squad", "none":
+		return strings.ToLower(strings.TrimSpace(c.DefaultUploadPipeline))
+	default:
+		return "none"
+	}
 }
