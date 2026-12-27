@@ -29,63 +29,64 @@ type SessionInfo struct {
 }
 
 type Server struct {
-	cfg                     *config.Config
-	store                   *store.Store
-	scheduler               *Scheduler
-	ha                      *HAManager
-	aiSvc                   *ai.Service
-	sessions                sync.Map // token -> SessionInfo (兼容量化兼容 string)
-	apiTokens               sync.Map // tokenHash -> *model.APIToken (自动化脚本独立凭证快速检索缓存)
-	server                  *http.Server
-	staticFS                http.FileSystem
-	httpClient              *http.Client
-	controlClient           *http.Client // 控制面轻量调用客户端 (15秒超时)
-	searchRequestsTotal     uint64
-	searchLatencySumMs      uint64
-	diffSem                 chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
-	admissionCtrl           *SingleFileAdmissionController
-	singleFileRunMgr        *SingleFileRunManager
-	singleFileMetrics       *SingleFileMetrics
-	admissionMu             sync.Mutex
-	serverCtx               context.Context
-	serverCancel            context.CancelFunc
-	diagnosisMu             sync.Mutex
-	runtimeDiagnosisNext    map[string]bool   // guarded by diagnosisMu
-	fairServeSeq            uint64            // guarded by diagnosisMu
-	fairServeCursor         map[string]uint64 // guarded by diagnosisMu
-	lastMaintainedAt        time.Time         // guarded by diagnosisMu
-	runtimeStreamsMu        sync.Mutex
-	runtimeStreams          map[string]map[chan runtimeControlEvent]struct{}
-	executorTestMu          sync.Mutex
-	executorTests           map[string]*runtimeExecutorTestSession
-	skillBuildMu            sync.Mutex
-	skillBuilds             map[string]*runtimeSkillBuildSession
-	modelProxyMu            sync.Mutex
-	modelProxyRequests      map[string]*modelProxyRequest
-	taskNotifyMu            sync.Mutex
-	taskNotifyCh            chan struct{}
-	teiMu                   sync.Mutex
-	teiMgr                  *embeddingruntime.Manager
-	sandboxMu               sync.Mutex
-	sandboxMgr              *sandbox.Manager
-	listenMu                sync.RWMutex
-	listenAddr              string
-	chatOutboundMu          sync.Mutex
-	chatOutboundCh          chan struct{}
-	chatIntentCompleter     func(ctx context.Context, username, system, prompt string) (string, error)
-	chatVisionCompleter     func(ctx context.Context, username, system, prompt string, images []ai.VisionImage) (string, error)
-	chatExecutorCompleter   func(ctx context.Context, cfg model.AIConfig, req model.ExecutionModelRequest) (string, error)
-	chatGatewayLLMCompleter func(ctx context.Context, username string, selector ai.ModelSelector, system, prompt string) (string, model.AIConfig, ai.TokenUsage, error)
-	chatEphemeralMu         sync.RWMutex
-	chatEphemeralTokens     map[string]*chatEphemeralMCPSession
-	chatAsyncExecMu         sync.Mutex
-	chatAsyncExecs          map[string]*chatAsyncExecutorRun
-	chatAsyncFastAckWait    time.Duration
-	chatRPCMu               sync.Mutex
-	chatRPCPending          map[string]chan model.ChatBridgeRPCReply
-	chatRPCSubs             map[string]map[chan model.ChatBridgeRPCRequest]struct{}
-	clientReleaseCacheMu    sync.RWMutex
-	clientReleaseCache      map[string]cachedClientRelease
+	cfg                      *config.Config
+	store                    *store.Store
+	scheduler                *Scheduler
+	ha                       *HAManager
+	aiSvc                    *ai.Service
+	sessions                 sync.Map // token -> SessionInfo (兼容量化兼容 string)
+	apiTokens                sync.Map // tokenHash -> *model.APIToken (自动化脚本独立凭证快速检索缓存)
+	server                   *http.Server
+	staticFS                 http.FileSystem
+	httpClient               *http.Client
+	controlClient            *http.Client // 控制面轻量调用客户端 (15秒超时)
+	searchRequestsTotal      uint64
+	searchLatencySumMs       uint64
+	diffSem                  chan struct{} // 差分计算最大并发量控制信号量 (默认 3)
+	admissionCtrl            *SingleFileAdmissionController
+	singleFileRunMgr         *SingleFileRunManager
+	singleFileMetrics        *SingleFileMetrics
+	admissionMu              sync.Mutex
+	serverCtx                context.Context
+	serverCancel             context.CancelFunc
+	diagnosisMu              sync.Mutex
+	runtimeDiagnosisNext     map[string]bool   // guarded by diagnosisMu
+	fairServeSeq             uint64            // guarded by diagnosisMu
+	fairServeCursor          map[string]uint64 // guarded by diagnosisMu
+	lastMaintainedAt         time.Time         // guarded by diagnosisMu
+	runtimeStreamsMu         sync.Mutex
+	runtimeStreams           map[string]map[chan runtimeControlEvent]struct{}
+	executorTestMu           sync.Mutex
+	executorTests            map[string]*runtimeExecutorTestSession
+	skillBuildMu             sync.Mutex
+	skillBuilds              map[string]*runtimeSkillBuildSession
+	modelProxyMu             sync.Mutex
+	modelProxyRequests       map[string]*modelProxyRequest
+	taskNotifyMu             sync.Mutex
+	taskNotifyCh             chan struct{}
+	teiMu                    sync.Mutex
+	teiMgr                   *embeddingruntime.Manager
+	sandboxMu                sync.Mutex
+	sandboxMgr               *sandbox.Manager
+	listenMu                 sync.RWMutex
+	listenAddr               string
+	chatOutboundMu           sync.Mutex
+	chatOutboundCh           chan struct{}
+	chatIntentCompleter      func(ctx context.Context, username, system, prompt string) (string, error)
+	chatVisionCompleter      func(ctx context.Context, username, system, prompt string, images []ai.VisionImage) (string, error)
+	chatExecutorCompleter    func(ctx context.Context, cfg model.AIConfig, req model.ExecutionModelRequest) (string, error)
+	chatGatewayLLMCompleter  func(ctx context.Context, username string, selector ai.ModelSelector, system, prompt string) (string, model.AIConfig, ai.TokenUsage, error)
+	chatGatewayToolCompleter func(ctx context.Context, username string, selector ai.ModelSelector, messages []ai.ChatMessage, tools []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error)
+	chatEphemeralMu          sync.RWMutex
+	chatEphemeralTokens      map[string]*chatEphemeralMCPSession
+	chatAsyncExecMu          sync.Mutex
+	chatAsyncExecs           map[string]*chatAsyncExecutorRun
+	chatAsyncFastAckWait     time.Duration
+	chatRPCMu                sync.Mutex
+	chatRPCPending           map[string]chan model.ChatBridgeRPCReply
+	chatRPCSubs              map[string]map[chan model.ChatBridgeRPCRequest]struct{}
+	clientReleaseCacheMu     sync.RWMutex
+	clientReleaseCache       map[string]cachedClientRelease
 }
 
 // ListenAddr returns the actual bound TCP address after Start binds the listener.

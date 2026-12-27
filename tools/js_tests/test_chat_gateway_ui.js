@@ -51,7 +51,14 @@ function setup() {
     'mc-chat-gw-precheck-alerts',
     'mc-chat-gw-allowed-groups',
     'mc-chat-gw-routing-mode',
+    'mc-chat-gw-llm-section',
+    'mc-chat-gw-ai-disabled-tip',
+    'mc-chat-gw-model-id',
+    'mc-chat-gw-model-group',
+    'mc-chat-gw-max-steps',
+    'mc-chat-gw-tool-protocol',
     'mc-chat-gw-executor-section',
+    'mc-chat-gw-agent-shared-section',
     'mc-chat-gw-executor-runtime-id',
     'mc-chat-gw-executor-runtime-group',
     'mc-chat-gw-executor-id',
@@ -267,13 +274,79 @@ async function main() {
   assert.equal(putBody1.custom_system_prompt, '叠加业务提示词');
   assert.deepEqual(putBody1.allowed_mcp_tools, ['im_get_context', 'im_trigger_upload']);
 
-  // 4. Switching routing_mode back to builtin hides executor section.
+  // 4. Switching routing_mode back to builtin hides all agent sections.
   elements.get('mc-chat-gw-routing-mode').value = 'builtin';
   app.onChatGatewayRoutingModeChange();
+  assert.equal(elements.get('mc-chat-gw-llm-section').style.display, 'none');
   assert.equal(elements.get('mc-chat-gw-executor-section').style.display, 'none');
+  assert.equal(elements.get('mc-chat-gw-agent-shared-section').style.display, 'none');
+
+  // 4b. llm_gateway_mcp renders model/group dropdowns, shows AI disabled tip, saves without runtime_id, and simulates safely.
+  app.renderChatGatewayConfig({
+    enabled: true,
+    active: true,
+    secret_configured: true,
+    routing_mode: 'llm_gateway_mcp',
+    gateway_model_id: 'prof-fast-1',
+    gateway_model_group: 'im-fast',
+    gateway_max_steps: 10,
+    gateway_tool_protocol: 'native_tools',
+    gateway_ai_enabled: false,
+    available_gateway_models: [
+      { id: 'prof-fast-1', name: 'Fast <Qwen>', model: 'qwen-plus', group: 'im-fast', enabled: true },
+      { id: 'prof-deep-1', name: 'Deep R1', model: 'deepseek-r1', group: 'reasoning', enabled: false }
+    ],
+    available_gateway_groups: ['im-fast', 'reasoning'],
+    immutable_core_prompt_preview: '安全红线'
+  });
+  assert.equal(elements.get('mc-chat-gw-routing-mode').value, 'llm_gateway_mcp');
+  assert.equal(elements.get('mc-chat-gw-llm-section').style.display, 'block');
+  assert.equal(elements.get('mc-chat-gw-executor-section').style.display, 'none');
+  assert.equal(elements.get('mc-chat-gw-agent-shared-section').style.display, 'block');
+  assert.equal(elements.get('mc-chat-gw-ai-disabled-tip').style.display, 'block');
+  assert.equal(elements.get('mc-chat-gw-model-id').value, 'prof-fast-1');
+  assert.ok(elements.get('mc-chat-gw-model-id').innerHTML.includes('Fast &lt;Qwen&gt;'), 'model label must be HTML-escaped');
+  assert.equal(elements.get('mc-chat-gw-model-group').value, 'im-fast');
+  assert.equal(elements.get('mc-chat-gw-max-steps').value, '10');
+  assert.equal(elements.get('mc-chat-gw-tool-protocol').value, 'native_tools');
+
+  elements.get('mc-chat-gw-executor-runtime-id').value = '';
+  elements.get('mc-chat-gw-executor-runtime-group').value = '';
+  await app.saveChatGatewayConfig();
+  const putLLM = JSON.parse(calls[calls.length - 1].opts.body);
+  assert.equal(putLLM.routing_mode, 'llm_gateway_mcp');
+  assert.equal(putLLM.gateway_model_id, 'prof-fast-1');
+  assert.equal(putLLM.gateway_model_group, 'im-fast');
+  assert.equal(putLLM.gateway_max_steps, 10);
+  assert.equal(putLLM.gateway_tool_protocol, 'native_tools');
+
+  elements.get('mc-chat-gw-sim-text').value = '@bot 帮我查告警';
+  setNextResponse({
+    ok: true,
+    status: 200,
+    json: async () => ({
+      ok: true,
+      stage: 'l1_llm_gateway_mcp',
+      effective_routing_mode: 'llm_gateway_mcp',
+      l0_matched: false,
+      gateway_ready: true,
+      executor_status_detail: '内置大模型网关就绪（兼容 HA）',
+      gateway_models: [{ id: 'prof-fast-1', name: 'Fast <Qwen>', model: 'qwen-plus', group: 'im-fast' }],
+      allowed_mcp_tools: ['list_archives', 'list_alarms'],
+      compiled_system_prompt: 'llm_gateway_mcp',
+      compiled_user_prompt: 'ctx',
+      simulated_reply: '将由进程内 ReAct Agent 处理'
+    })
+  });
+  await app.simulateChatGatewayRoute();
+  const simLLMHTML = elements.get('mc-chat-gw-sim-result').innerHTML;
+  assert.ok(simLLMHTML.includes('l1_llm_gateway_mcp'));
+  assert.ok(simLLMHTML.includes('大模型网关就绪'));
+  assert.ok(simLLMHTML.includes('Fast &lt;Qwen&gt;'), 'gateway_models must be HTML-escaped');
 
   // 5. Dry-run simulator POSTs unsaved overrides and renders escaped HTML safely.
   elements.get('mc-chat-gw-routing-mode').value = 'executor_mcp';
+  elements.get('mc-chat-gw-executor-runtime-id').value = 'rt-im-02';
   elements.get('mc-chat-gw-sim-text').value = '@bot 帮我排查刚才的 <script>alert(1)</script> 慢盘问题';
   setNextResponse({
     ok: true,

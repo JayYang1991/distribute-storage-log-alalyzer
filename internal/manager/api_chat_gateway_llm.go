@@ -630,6 +630,257 @@ func cloneArgsMap(in map[string]interface{}) map[string]interface{} {
 	return out
 }
 
+func (s *Server) shouldTryChatNativeTools(cfg model.ChatGatewayConfig, candidates []model.AIModelProfile) bool {
+	proto := normalizeChatGatewayToolProtocol(cfg.GatewayToolProtocol)
+	if proto == "react_json" {
+		return false
+	}
+	if proto == "native_tools" {
+		return true
+	}
+	if s.chatGatewayToolCompleter != nil {
+		return true
+	}
+	for _, p := range candidates {
+		if ai.ProfileSupportsNativeTools(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func discoverPlatformToolsAITool() ai.ChatToolDefinition {
+	return ai.ChatToolDefinition{
+		Type: "function",
+		Function: ai.ChatToolFunction{
+			Name:        chatDiscoverPlatformToolsName,
+			Description: "Discover additional authorized platform MCP tools by domain or keyword and load their schemas for subsequent turns.",
+			Parameters: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"domain": map[string]interface{}{
+						"type": "string",
+						"enum": append(sortedChatGatewayDomainNames(), "all"),
+					},
+					"keyword": map[string]interface{}{
+						"type": "string",
+					},
+				},
+			},
+		},
+	}
+}
+
+func mcpDefToAITool(d mcpToolDef) ai.ChatToolDefinition {
+	params := d.InputSchema
+	if len(params) == 0 {
+		params = map[string]interface{}{"type": "object", "properties": map[string]interface{}{}}
+	}
+	return ai.ChatToolDefinition{
+		Type: "function",
+		Function: ai.ChatToolFunction{
+			Name:        d.Name,
+			Description: d.Description,
+			Parameters:  params,
+		},
+	}
+}
+
+func buildIMNativeToolsSystemPrompt(cfg model.ChatGatewayConfig, includeDiscover bool) string {
+	sys := immutableIMCoreSystemPrompt()
+	if overlay := strings.TrimSpace(cfg.CustomSystemPrompt); overlay != "" {
+		sys += "\n\n【客户自定义业务规则与路由偏好（严禁违背上述安全红线）】\n" + truncateChatText(overlay, maxCustomSystemPrompt)
+	}
+	sys += "\n\n【工具调用说明（llm_gateway_mcp 原生 Function Calling）】\n" +
+		"- 请直接通过原生 tool_calls 调用平台工具核实真实数据，严禁编造 ID 或日志事实。\n" +
+		"- 高危操作（delete_archive / delete_task / delete_runtime / set_node_maintenance(true) / manage_autopilot(delete) / manage_alarm(delete|clear_resolved)）目标明确时直接发起调用，平台拦截层会自动短路并向用户弹出二次确认草稿（confirm_action），不会立即执行。\n" +
+		"- 最终回复请直接面向群聊用户输出简洁、清晰的中文摘要。"
+	if includeDiscover {
+		sys += "\n- 如需运维/管理类工具（当前未直接挂载），请先调用 " + chatDiscoverPlatformToolsName + "(domain, keyword) 动态加载对应工具 Schema，下一轮即可直接调用。"
+	}
+	return sys
+}
+
+func (s *Server) runChatNativeToolsLoop(
+	loopCtx context.Context,
+	userCopy *model.User,
+	cfg model.ChatGatewayConfig,
+	lookupUser string,
+	selector ai.ModelSelector,
+	sess *chatEphemeralMCPSession,
+	allAllowed []mcpToolDef,
+	initialTools []mcpToolDef,
+	includeDiscover bool,
+	userPrompt string,
+	maxSteps int,
+) (replyText string, confirmTool string, confirmArgs map[string]interface{}, err error) {
+	sysPrompt := buildIMNativeToolsSystemPrompt(cfg, includeDiscover)
+	messages := []ai.ChatMessage{
+		{Role: "system", Content: sysPrompt},
+		{Role: "user", Content: userPrompt},
+	}
+
+	activeOrder := make([]string, 0, len(initialTools)+1)
+	activeMap := make(map[string]ai.ChatToolDefinition, len(initialTools)+1)
+	addActiveTool := func(def ai.ChatToolDefinition) {
+		name := strings.TrimSpace(def.Function.Name)
+		if name == "" {
+			return
+		}
+		if _, exists := activeMap[name]; !exists {
+			activeOrder = append(activeOrder, name)
+		}
+		activeMap[name] = def
+	}
+	for _, d := range initialTools {
+		addActiveTool(mcpDefToAITool(d))
+	}
+	if includeDiscover {
+		addActiveTool(discoverPlatformToolsAITool())
+	}
+
+	allowedByName := make(map[string]mcpToolDef, len(allAllowed))
+	for _, d := range allAllowed {
+		allowedByName[d.Name] = d
+	}
+
+	buildActiveSlice := func() []ai.ChatToolDefinition {
+		out := make([]ai.ChatToolDefinition, 0, len(activeOrder))
+		for _, name := range activeOrder {
+			if def, ok := activeMap[name]; ok {
+				out = append(out, def)
+			}
+		}
+		return out
+	}
+
+	callTurn := func(msgs []ai.ChatMessage, tools []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, error) {
+		if s.chatGatewayToolCompleter != nil {
+			resp, _, cErr := s.chatGatewayToolCompleter(loopCtx, lookupUser, selector, msgs, tools)
+			return resp, cErr
+		}
+		if s.aiSvc == nil {
+			return nil, errors.New("Manager 内置 AI 服务未初始化")
+		}
+		resp, _, cErr := s.aiSvc.CompleteChatWithToolsSelector(loopCtx, lookupUser, selector, msgs, tools)
+		return resp, cErr
+	}
+
+	for step := 0; step < maxSteps; step++ {
+		if cErr := loopCtx.Err(); cErr != nil {
+			return "", "", nil, cErr
+		}
+		turn, tErr := callTurn(messages, buildActiveSlice())
+		if tErr != nil {
+			return "", "", nil, tErr
+		}
+		if turn == nil {
+			return "", "", nil, errors.New("大模型返回空响应")
+		}
+		if len(turn.ToolCalls) == 0 {
+			return strings.TrimSpace(react.StripThinkingTags(turn.Content)), "", nil, nil
+		}
+
+		messages = append(messages, ai.ChatMessage{
+			Role:      "assistant",
+			Content:   turn.Content,
+			ToolCalls: turn.ToolCalls,
+		})
+
+		for _, tc := range turn.ToolCalls {
+			toolName := strings.TrimSpace(tc.Function.Name)
+			args := map[string]interface{}{}
+			if rawArgs := strings.TrimSpace(tc.Function.Arguments); rawArgs != "" {
+				if uErr := json.Unmarshal([]byte(rawArgs), &args); uErr != nil {
+					messages = append(messages, ai.ChatMessage{
+						Role:       "tool",
+						ToolCallID: tc.ID,
+						Name:       toolName,
+						Content:    fmt.Sprintf(`{"error":"工具参数 JSON 解析失败: %s"}`, uErr.Error()),
+					})
+					continue
+				}
+			}
+
+			if toolName == chatDiscoverPlatformToolsName {
+				res := executeDiscoverPlatformTools(allAllowed, args)
+				if list, ok := res["tools"].([]map[string]interface{}); ok {
+					for _, item := range list {
+						if nm, _ := item["name"].(string); nm != "" {
+							if def, exists := allowedByName[nm]; exists {
+								addActiveTool(mcpDefToAITool(def))
+							}
+						}
+					}
+				}
+				sess.recordToolCall(toolName)
+				outBytes, _ := json.Marshal(res)
+				outText := string(outBytes)
+				if r := []rune(outText); len(r) > maxChatLLMToolResultRunes {
+					outText = string(r[:maxChatLLMToolResultRunes]) + "\n...(结果过长已截断)"
+				}
+				messages = append(messages, ai.ChatMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       toolName,
+					Content:    outText,
+				})
+				continue
+			}
+
+			if !isMCPToolAllowedForIMSession(userCopy, sess, toolName) {
+				messages = append(messages, ai.ChatMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       toolName,
+					Content:    fmt.Sprintf(`{"error":"当前 IM 网关策略不允许调用工具 %q"}`, toolName),
+				})
+				continue
+			}
+
+			// Hard code-level guard: stop immediately before executing any destructive tool or remaining batch items.
+			if isDestructiveIMTool(toolName, args) {
+				return "", toolName, cloneArgsMap(args), nil
+			}
+
+			res, execErr := s.executeMCPTool(withChatMCPSession(loopCtx, sess), userCopy, toolName, args)
+			sess.recordToolCall(toolName)
+			if execErr != nil {
+				errBytes, _ := json.Marshal(map[string]string{"error": execErr.Error()})
+				messages = append(messages, ai.ChatMessage{
+					Role:       "tool",
+					ToolCallID: tc.ID,
+					Name:       toolName,
+					Content:    string(errBytes),
+				})
+				continue
+			}
+			outBytes, _ := json.Marshal(res)
+			outText := string(outBytes)
+			if r := []rune(outText); len(r) > maxChatLLMToolResultRunes {
+				outText = string(r[:maxChatLLMToolResultRunes]) + "\n...(结果过长已截断)"
+			}
+			messages = append(messages, ai.ChatMessage{
+				Role:       "tool",
+				ToolCallID: tc.ID,
+				Name:       toolName,
+				Content:    outText,
+			})
+		}
+	}
+
+	// Step budget exhausted: ask for one concise summary turn without tools.
+	messages = append(messages, ai.ChatMessage{
+		Role:    "user",
+		Content: "已达到最大推理步数上限，请停止调用工具，直接基于已有工具结果输出简洁清晰的中文总结。",
+	})
+	turn, sErr := callTurn(messages, nil)
+	if sErr == nil && turn != nil {
+		return strings.TrimSpace(react.StripThinkingTags(turn.Content)), "", nil, nil
+	}
+	return "已达到最大推理步数上限，请缩小问题范围后重试。", "", nil, nil
+}
+
 func (s *Server) routeViaLLMGateway(
 	ctx context.Context,
 	u *model.User,
@@ -666,7 +917,7 @@ func (s *Server) routeViaLLMGateway(
 		}, true, ""
 	}
 
-	ready, detail, _ := s.checkChatLLMGatewayReady(cfg, u)
+	ready, detail, candidates := s.checkChatLLMGatewayReady(cfg, u)
 	if !ready {
 		log.Printf("[ChatGateway] llm_gateway_mcp precheck failed user=%s msg=%s err=%s (fallback=%v)", u.Username, req.MessageID, detail, cfg.ShouldFallbackToBuiltin())
 		if cfg.ShouldFallbackToBuiltin() {
@@ -765,136 +1016,162 @@ func (s *Server) routeViaLLMGateway(
 		var pendingConfirmTool string
 		var pendingConfirmArgs map[string]interface{}
 
-		engine := react.NewEngine()
-		runRes, runErr := engine.Run(loopCtx, react.RunRequest{
-			SystemPrompt:   sysPrompt,
-			BasePrompt:     usrPrompt,
-			InitialPrompt:  usrPrompt,
-			SliceLimit:     maxSteps,
-			AvailableTools: availNames,
-			Policy: model.ReActEnginePolicy{
-				MaxParallelTools:       4,
-				LoopGuardMaxDuplicates: 2,
-				LoopGuardMaxZeroHits:   3,
-				SoftDeadlineWarnSteps:  2,
-				ObsMaskHotTurns:        2,
-				ObsMaskThresholdBytes:  4000,
-			},
-			Codec:          &chatGatewayReActCodec{},
-			IsReadOnlyTool: isReadOnlyIMMCPTool,
-			ToolHelpProvider: func(name string) any {
-				if name == chatDiscoverPlatformToolsName {
-					return map[string]interface{}{
-						"name":              chatDiscoverPlatformToolsName,
-						"description":       "按域或关键字发现更多已授权平台 MCP 工具及其参数 Schema",
-						"available_domains": sortedChatGatewayDomainNames(),
-					}
+		var runRes *react.RunResult
+		var runErr error
+		nativeHandled := false
+		if s.shouldTryChatNativeTools(cfg, candidates) {
+			nReply, nConfirmTool, nConfirmArgs, nErr := s.runChatNativeToolsLoop(
+				loopCtx, &userCopy, cfg, lookupUser, selector, sess,
+				allAllowed, initialTools, includeDiscover, usrPrompt, maxSteps,
+			)
+			if nErr != nil && errors.Is(nErr, ai.ErrNativeToolsUnsupported) && len(sess.ToolsInvoked) == 0 && normalizeChatGatewayToolProtocol(cfg.GatewayToolProtocol) != "native_tools" {
+				log.Printf("[ChatGateway] llm_gateway_mcp native tools unsupported, auto-falling back to react_json user=%s msg=%s", userCopy.Username, req.MessageID)
+			} else {
+				nativeHandled = true
+				runErr = nErr
+				if nConfirmTool != "" {
+					confirmMu.Lock()
+					pendingConfirmTool = nConfirmTool
+					pendingConfirmArgs = nConfirmArgs
+					confirmMu.Unlock()
+				} else if nErr == nil {
+					runRes = &react.RunResult{FinalText: nReply}
 				}
-				if def, ok := toolDefByName[name]; ok {
-					return def
-				}
-				return nil
-			},
-			ModelInvoker: func(callCtx context.Context, sys, usr string) (string, error) {
-				var ans string
-				var err error
-				if s.chatGatewayLLMCompleter != nil {
-					ans, _, _, err = s.chatGatewayLLMCompleter(callCtx, lookupUser, selector, sys, usr)
-				} else {
-					ans, _, _, err = s.aiSvc.CompleteDiagnosisStreamWithSelector(callCtx, lookupUser, selector, sys, usr, nil)
-				}
-				return ans, err
-			},
-			ToolExecutor: func(toolCtx context.Context, call react.ToolCall) react.ToolOutcome {
-				toolName := strings.TrimSpace(call.Name)
-				args := call.Args
-				if args == nil {
-					args = map[string]interface{}{}
-				}
+			}
+		}
 
-				confirmMu.Lock()
-				alreadyPending := pendingConfirmTool != ""
-				confirmMu.Unlock()
-				if alreadyPending {
-					msg := `{"status":"confirmation_required","message":"本轮已触发高危操作二次确认，后续工具已中止"}`
-					return react.ToolOutcome{
-						CallID:     call.ID,
-						Name:       toolName,
-						InputRaw:   call.InputRaw,
-						Output:     []byte(msg),
-						OutputText: msg,
-						Status:     "confirmation_required",
+		if !nativeHandled {
+			engine := react.NewEngine()
+			runRes, runErr = engine.Run(loopCtx, react.RunRequest{
+				SystemPrompt:   sysPrompt,
+				BasePrompt:     usrPrompt,
+				InitialPrompt:  usrPrompt,
+				SliceLimit:     maxSteps,
+				AvailableTools: availNames,
+				Policy: model.ReActEnginePolicy{
+					MaxParallelTools:       4,
+					LoopGuardMaxDuplicates: 2,
+					LoopGuardMaxZeroHits:   3,
+					SoftDeadlineWarnSteps:  2,
+					ObsMaskHotTurns:        2,
+					ObsMaskThresholdBytes:  4000,
+				},
+				Codec:          &chatGatewayReActCodec{},
+				IsReadOnlyTool: isReadOnlyIMMCPTool,
+				ToolHelpProvider: func(name string) any {
+					if name == chatDiscoverPlatformToolsName {
+						return map[string]interface{}{
+							"name":              chatDiscoverPlatformToolsName,
+							"description":       "按域或关键字发现更多已授权平台 MCP 工具及其参数 Schema",
+							"available_domains": sortedChatGatewayDomainNames(),
+						}
 					}
-				}
+					if def, ok := toolDefByName[name]; ok {
+						return def
+					}
+					return nil
+				},
+				ModelInvoker: func(callCtx context.Context, sys, usr string) (string, error) {
+					var ans string
+					var err error
+					if s.chatGatewayLLMCompleter != nil {
+						ans, _, _, err = s.chatGatewayLLMCompleter(callCtx, lookupUser, selector, sys, usr)
+					} else {
+						ans, _, _, err = s.aiSvc.CompleteDiagnosisStreamWithSelector(callCtx, lookupUser, selector, sys, usr, nil)
+					}
+					return ans, err
+				},
+				ToolExecutor: func(toolCtx context.Context, call react.ToolCall) react.ToolOutcome {
+					toolName := strings.TrimSpace(call.Name)
+					args := call.Args
+					if args == nil {
+						args = map[string]interface{}{}
+					}
 
-				if toolName == chatDiscoverPlatformToolsName {
-					res := executeDiscoverPlatformTools(allAllowed, args)
-					outBytes, _ := json.Marshal(res)
+					confirmMu.Lock()
+					alreadyPending := pendingConfirmTool != ""
+					confirmMu.Unlock()
+					if alreadyPending {
+						msg := `{"status":"confirmation_required","message":"本轮已触发高危操作二次确认，后续工具已中止"}`
+						return react.ToolOutcome{
+							CallID:     call.ID,
+							Name:       toolName,
+							InputRaw:   call.InputRaw,
+							Output:     []byte(msg),
+							OutputText: msg,
+							Status:     "confirmation_required",
+						}
+					}
+
+					if toolName == chatDiscoverPlatformToolsName {
+						res := executeDiscoverPlatformTools(allAllowed, args)
+						outBytes, _ := json.Marshal(res)
+						sess.recordToolCall(toolName)
+						return react.ToolOutcome{
+							CallID:     call.ID,
+							Name:       toolName,
+							InputRaw:   call.InputRaw,
+							Output:     outBytes,
+							OutputText: truncateChatText(string(outBytes), maxChatLLMToolResultRunes),
+							Status:     "ok",
+						}
+					}
+
+					if !isMCPToolAllowedForIMSession(&userCopy, sess, toolName) {
+						return react.ToolOutcome{
+							CallID: call.ID,
+							Name:   toolName,
+							Err:    fmt.Errorf("当前 IM 网关策略不允许调用工具 %q", toolName),
+							Status: "forbidden",
+						}
+					}
+
+					// Hard code-level guard: never execute destructive tools directly from an LLM loop.
+					if isDestructiveIMTool(toolName, args) {
+						confirmMu.Lock()
+						if pendingConfirmTool == "" {
+							pendingConfirmTool = toolName
+							pendingConfirmArgs = cloneArgsMap(args)
+						}
+						confirmMu.Unlock()
+						loopCancel()
+						msg := `{"status":"confirmation_required","message":"高危操作已被平台拦截，将自动向用户发起二次确认草稿"}`
+						return react.ToolOutcome{
+							CallID:     call.ID,
+							Name:       toolName,
+							InputRaw:   call.InputRaw,
+							Output:     []byte(msg),
+							OutputText: msg,
+							Status:     "confirmation_required",
+						}
+					}
+
+					res, err := s.executeMCPTool(withChatMCPSession(toolCtx, sess), &userCopy, toolName, args)
 					sess.recordToolCall(toolName)
+					if err != nil {
+						return react.ToolOutcome{
+							CallID: call.ID,
+							Name:   toolName,
+							Err:    err,
+							Status: "error",
+						}
+					}
+					outBytes, _ := json.Marshal(res)
+					outText := string(outBytes)
+					if r := []rune(outText); len(r) > maxChatLLMToolResultRunes {
+						outText = string(r[:maxChatLLMToolResultRunes]) + "\n...(结果过长已截断)"
+					}
 					return react.ToolOutcome{
 						CallID:     call.ID,
 						Name:       toolName,
 						InputRaw:   call.InputRaw,
-						Output:     outBytes,
-						OutputText: truncateChatText(string(outBytes), maxChatLLMToolResultRunes),
+						Output:     []byte(outText),
+						OutputText: outText,
 						Status:     "ok",
 					}
-				}
-
-				if !isMCPToolAllowedForIMSession(&userCopy, sess, toolName) {
-					return react.ToolOutcome{
-						CallID: call.ID,
-						Name:   toolName,
-						Err:    fmt.Errorf("当前 IM 网关策略不允许调用工具 %q", toolName),
-						Status: "forbidden",
-					}
-				}
-
-				// Hard code-level guard: never execute destructive tools directly from an LLM loop.
-				if isDestructiveIMTool(toolName, args) {
-					confirmMu.Lock()
-					if pendingConfirmTool == "" {
-						pendingConfirmTool = toolName
-						pendingConfirmArgs = cloneArgsMap(args)
-					}
-					confirmMu.Unlock()
-					loopCancel()
-					msg := `{"status":"confirmation_required","message":"高危操作已被平台拦截，将自动向用户发起二次确认草稿"}`
-					return react.ToolOutcome{
-						CallID:     call.ID,
-						Name:       toolName,
-						InputRaw:   call.InputRaw,
-						Output:     []byte(msg),
-						OutputText: msg,
-						Status:     "confirmation_required",
-					}
-				}
-
-				res, err := s.executeMCPTool(withChatMCPSession(toolCtx, sess), &userCopy, toolName, args)
-				sess.recordToolCall(toolName)
-				if err != nil {
-					return react.ToolOutcome{
-						CallID: call.ID,
-						Name:   toolName,
-						Err:    err,
-						Status: "error",
-					}
-				}
-				outBytes, _ := json.Marshal(res)
-				outText := string(outBytes)
-				if r := []rune(outText); len(r) > maxChatLLMToolResultRunes {
-					outText = string(r[:maxChatLLMToolResultRunes]) + "\n...(结果过长已截断)"
-				}
-				return react.ToolOutcome{
-					CallID:     call.ID,
-					Name:       toolName,
-					InputRaw:   call.InputRaw,
-					Output:     []byte(outText),
-					OutputText: outText,
-					Status:     "ok",
-				}
-			},
-		})
+				},
+			})
+		}
 
 		if asyncRun.Cancelled.Load() {
 			return

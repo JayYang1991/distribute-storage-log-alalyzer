@@ -528,3 +528,158 @@ func TestChatGatewaySimulateLLMGatewayMode(t *testing.T) {
 		t.Fatalf("expected ReAct instructions in compiled_system_prompt, got: %s", sysPrompt)
 	}
 }
+
+func TestChatGatewayLLMGatewayNativeToolsDynamicDiscover(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-llm-fc-discover"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:             true,
+		Secret:              gwSecret,
+		RoutingMode:         "llm_gateway_mcp",
+		GatewayToolProtocol: "auto",
+		GatewayMaxSteps:     6,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "admin", Role: model.RoleAdmin, Status: "active",
+	})
+
+	var turn atomic.Int32
+	var sawListAlarmsTool atomic.Bool
+	srv.chatGatewayToolCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, msgs []ai.ChatMessage, tools []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error) {
+		switch turn.Add(1) {
+		case 1:
+			return &ai.ChatToolTurnResponse{
+				ToolCalls: []ai.ChatToolCall{{
+					ID:   "tc-1",
+					Type: "function",
+					Function: ai.ChatToolCallFunction{
+						Name:      "discover_platform_tools",
+						Arguments: `{"domain":"alarms_nodes"}`,
+					},
+				}},
+			}, model.AIConfig{}, nil
+		case 2:
+			for _, td := range tools {
+				if td.Function.Name == "list_alarms" {
+					sawListAlarmsTool.Store(true)
+				}
+			}
+			return &ai.ChatToolTurnResponse{
+				ToolCalls: []ai.ChatToolCall{{
+					ID:   "tc-2",
+					Type: "function",
+					Function: ai.ChatToolCallFunction{
+						Name:      "list_alarms",
+						Arguments: `{"status":"active"}`,
+					},
+				}},
+			}, model.AIConfig{}, nil
+		default:
+			if len(msgs) < 5 {
+				t.Fatalf("expected tool outputs accumulated in messages, got %d", len(msgs))
+			}
+			return &ai.ChatToolTurnResponse{
+				Content: "当前无活跃严重告警。",
+			}, model.AIConfig{}, nil
+		}
+	}
+
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fc", MessageID: "fc-1", SenderID: "admin",
+		Text: "@bot 帮我看看当前活跃告警", Mentioned: true,
+	})
+	var resp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Action != "llm_gateway_mcp" || !strings.Contains(resp.ReplyText, "无活跃严重告警") {
+		t.Fatalf("unexpected native FC response: %+v", resp)
+	}
+	if !sawListAlarmsTool.Load() {
+		t.Fatal("expected list_alarms schema to be dynamically loaded after discover_platform_tools")
+	}
+}
+
+func TestChatGatewayLLMGatewayNativeToolsHardIntercept(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-llm-fc-del"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:             true,
+		Secret:              gwSecret,
+		RoutingMode:         "llm_gateway_mcp",
+		GatewayToolProtocol: "native_tools",
+		GatewayMaxSteps:     6,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView},
+	})
+	arcDir := filepath.Join(t.TempDir(), "extracted", "arc-fc-del")
+	_ = os.MkdirAll(arcDir, 0o700)
+	_ = st.SaveArchive(&model.LogArchive{
+		ID: "arc-fc-del", UserID: "alice", Username: "alice",
+		Filename: "fc-del.tar.gz", ExtractPath: arcDir, Status: "ready",
+	})
+
+	srv.chatGatewayToolCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, _ []ai.ChatMessage, _ []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error) {
+		return &ai.ChatToolTurnResponse{
+			ToolCalls: []ai.ChatToolCall{
+				{ID: "tc-del", Type: "function", Function: ai.ChatToolCallFunction{Name: "delete_archive", Arguments: `{"archive_id":"arc-fc-del"}`}},
+				{ID: "tc-pin", Type: "function", Function: ai.ChatToolCallFunction{Name: "pin_archive", Arguments: `{"archive_id":"arc-fc-del","pinned":true}`}},
+			},
+		}, model.AIConfig{}, nil
+	}
+
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fc-del", MessageID: "fc-del-1", SenderID: "alice",
+		Text: "@bot 删除 arc-fc-del", Mentioned: true,
+	})
+	var resp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if resp.Action != "confirm_action" || resp.DraftID == "" {
+		t.Fatalf("expected hard-intercepted confirm_action draft from native FC, got %+v", resp)
+	}
+	arc, err := st.GetArchive("arc-fc-del")
+	if err != nil {
+		t.Fatalf("archive must NOT be deleted before confirmation: %v", err)
+	}
+	if arc.Pinned {
+		t.Fatal("subsequent pin_archive in batch must NOT execute after destructive intercept")
+	}
+}
+
+func TestChatGatewayLLMGatewayNativeToolsAutoFallbackToReAct(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-llm-fc-fb"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:             true,
+		Secret:              gwSecret,
+		RoutingMode:         "llm_gateway_mcp",
+		GatewayToolProtocol: "auto",
+		GatewayMaxSteps:     4,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+	})
+
+	var nativeCalled, reactCalled atomic.Bool
+	srv.chatGatewayToolCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, _ []ai.ChatMessage, _ []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error) {
+		nativeCalled.Store(true)
+		return nil, model.AIConfig{}, ai.ErrNativeToolsUnsupported
+	}
+	srv.chatGatewayLLMCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, _, _ string) (string, model.AIConfig, ai.TokenUsage, error) {
+		reactCalled.Store(true)
+		return `{"reply":"已自动降级到 ReAct JSON 完成回复。"}`, model.AIConfig{}, ai.TokenUsage{}, nil
+	}
+
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fc-fb", MessageID: "fc-fb-1", SenderID: "alice",
+		Text: "@bot 检查一下系统状态", Mentioned: true,
+	})
+	var resp model.ChatInboundResponse
+	_ = json.Unmarshal(w.Body.Bytes(), &resp)
+	if !nativeCalled.Load() || !reactCalled.Load() {
+		t.Fatalf("expected nativeCalled=true and reactCalled=true, got native=%v react=%v", nativeCalled.Load(), reactCalled.Load())
+	}
+	if resp.Action != "llm_gateway_mcp" || !strings.Contains(resp.ReplyText, "已自动降级到 ReAct JSON") {
+		t.Fatalf("unexpected fallback response: %+v", resp)
+	}
+}

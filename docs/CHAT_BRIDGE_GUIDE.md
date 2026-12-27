@@ -316,3 +316,21 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
 - **智能“最近 AI 分析报告 / 归档报告”查询**：
   - `builtin` 路由器新增 `query_kind: "task_result"` 支持查询已完成的 AI 诊断任务交付报告；
   - `report` / `task_result` 未指定 ID 时不再报错提示“请提供归档 ID”，而是自动返回最新一份报告摘要，并在存在多份可用报告时同时下发编号 `clarify` 草稿，支持引用回复编号（如 `2`）直接切换查看对应报告。
+
+### 6.9 Manager 内置大模型网关 Agent 模式（`llm_gateway_mcp`）
+
+为解决 `builtin` 模式仅能单轮 JSON 分类、`executor_mcp` 模式依赖外部 `agent-cli` 冷启动且受限于 `standalone` 的问题，IM 聊天网关新增第三种推荐主力路由模式 **`llm_gateway_mcp`**：
+
+- **显式绑定内置模型档案 / 模型分组池（原生兼容主备 HA）**：
+  - 支持在 Web UI「IM 聊天网关」卡片或 `bind_chat_gateway_executor` MCP 工具中配置 `gateway_model_id`（指定模型档案 ID）或 `gateway_model_group`（指定模型分组池，由 `ai.ModelRouter` 执行加权负载均衡与熔断降级），并支持 `gateway_max_steps`（`2~16`，默认 `8`）。
+  - 绑定了模型档案或分组池时统一按系统全局 AI 配置解析（非管理员群聊用户亦可命中管理员配置的网关模型）；未指定时自动回退至发起用户或全局默认激活模型。
+  - 完全运行在 Manager 进程内（零子进程启动、零 HTTP 回环），**不受 `standalone` 限制，主备 HA 切换后立即可用**。
+- **双协议自适应工具调用（`gateway_tool_protocol`）**：
+  - `auto`（默认）：若绑定模型档案在 `Capabilities` 中声明了 `tool_calling` / `tools` / `function_calling` / `fc`，优先使用 OpenAI 原生 `tools`/`tool_calls`；若上游端点返回不支持错误（`ErrNativeToolsUnsupported`）且尚无副作用执行，则自动无感降级到通用 ReAct JSON 引擎。
+  - `native_tools`：强制走 OpenAI 原生 Function Calling。
+  - `react_json`：强制走基于 `internal/react` 的通用 JSON 信封 ReAct 引擎（兼容各类自部署开源模型）。
+- **渐进式工具暴露（核心集 + `discover_platform_tools` 按域发现）**：
+  - 默认直接挂载 15 个高频核心工具（覆盖 IM 上下文/上传、归档报告、日志检索、任务创建与结果查询、健康检查与 LogKB），其余运维管理类工具通过内置元工具 `discover_platform_tools(domain, keyword)` 按 7 个业务域动态加载 Schema（严格受 `allowed_mcp_tools` 白名单与 RBAC 约束），大幅降低常规请求的 Prompt 体积与首字延迟。
+- **代码级高危操作硬拦截 & Fast-Ack 异步体验**：
+  - 无论是 `native_tools` 还是 `react_json` 循环，只要模型尝试调用高危工具（如 `delete_archive`、`delete_task`、`delete_runtime`、`set_node_maintenance(true)`、`manage_autopilot(delete)`、`manage_alarm(delete|clear_resolved)`），拦截层都会**立即短路中止整批工具调用**并生成 `confirm_action` 二次确认草稿，必须由发起人或管理员引用回复“确认”后才会执行。
+  - 完整复用 **4s Fast-Ack 异步 SSE 推送、引用回复“取消”、单用户并发限流与显式回退提示**；管理员也可在 `POST /api/chat/simulate` 与 Web UI 干跑仿真器中实时查看 `gateway_ready`、匹配模型档案清单与编译后的提示词。

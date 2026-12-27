@@ -1696,8 +1696,59 @@
       if (allowedInput) {
         allowedInput.value = Array.isArray(cfg.allowed_groups) ? cfg.allowed_groups.join(", ") : "";
       }
+      const normalizeMode = (m) => (m === "executor_mcp" || m === "llm_gateway_mcp") ? m : "builtin";
       const modeSelect = el("mc-chat-gw-routing-mode");
-      if (modeSelect) modeSelect.value = cfg.routing_mode === "executor_mcp" ? "executor_mcp" : "builtin";
+      if (modeSelect) modeSelect.value = normalizeMode(cfg.routing_mode);
+
+      const aiDisabledTip = el("mc-chat-gw-ai-disabled-tip");
+      if (aiDisabledTip) {
+        aiDisabledTip.style.display = cfg.gateway_ai_enabled === false ? "block" : "none";
+      }
+      const modelIdSelect = el("mc-chat-gw-model-id");
+      if (modelIdSelect) {
+        const models = Array.isArray(cfg.available_gateway_models) ? cfg.available_gateway_models : [];
+        const savedModelId = String(cfg.gateway_model_id || "").trim();
+        const opts = [`<option value="">跟随系统 / 发起用户默认激活模型</option>`];
+        let foundSaved = savedModelId === "";
+        for (const m of models) {
+          const mid = String(m.id || "").trim();
+          if (!mid) continue;
+          if (mid === savedModelId) foundSaved = true;
+          const label = [m.name || m.model || mid, m.model && m.name ? `(${m.model})` : "", m.group ? `[${m.group}]` : "", m.enabled === false ? "（已禁用）" : ""].filter(Boolean).join(" ");
+          opts.push(`<option value="${esc(mid)}">${esc(label)}</option>`);
+        }
+        if (savedModelId && !foundSaved) {
+          opts.push(`<option value="${esc(savedModelId)}">${esc(savedModelId)}（当前未在全局档案中找到）</option>`);
+        }
+        modelIdSelect.innerHTML = opts.join("");
+        modelIdSelect.value = savedModelId;
+      }
+      const modelGroupSelect = el("mc-chat-gw-model-group");
+      if (modelGroupSelect) {
+        const groups = Array.isArray(cfg.available_gateway_groups) ? cfg.available_gateway_groups : [];
+        const savedGroup = String(cfg.gateway_model_group || "").trim();
+        const opts = [`<option value="">不指定分组（按单模型或默认选路）</option>`];
+        let foundSaved = savedGroup === "";
+        for (const g of groups) {
+          const gv = String(g || "").trim();
+          if (!gv) continue;
+          if (gv === savedGroup) foundSaved = true;
+          opts.push(`<option value="${esc(gv)}">${esc(gv)}</option>`);
+        }
+        if (savedGroup && !foundSaved) {
+          opts.push(`<option value="${esc(savedGroup)}">${esc(savedGroup)}（当前无匹配启用档案）</option>`);
+        }
+        modelGroupSelect.innerHTML = opts.join("");
+        modelGroupSelect.value = savedGroup;
+      }
+      const maxStepsInput = el("mc-chat-gw-max-steps");
+      if (maxStepsInput) maxStepsInput.value = String(cfg.gateway_max_steps || 8);
+      const protoSelect = el("mc-chat-gw-tool-protocol");
+      if (protoSelect) {
+        const proto = String(cfg.gateway_tool_protocol || "auto").trim();
+        protoSelect.value = (proto === "native_tools" || proto === "react_json") ? proto : "auto";
+      }
+
       const rtIdInput = el("mc-chat-gw-executor-runtime-id");
       if (rtIdInput) rtIdInput.value = cfg.executor_runtime_id || "";
       const rtGrpInput = el("mc-chat-gw-executor-runtime-group");
@@ -1723,9 +1774,17 @@
 
     onChatGatewayRoutingModeChange() {
       const mode = el("mc-chat-gw-routing-mode")?.value || "builtin";
-      const section = el("mc-chat-gw-executor-section");
-      if (section) {
-        section.style.display = mode === "executor_mcp" ? "block" : "none";
+      const llmSection = el("mc-chat-gw-llm-section");
+      if (llmSection) {
+        llmSection.style.display = mode === "llm_gateway_mcp" ? "block" : "none";
+      }
+      const execSection = el("mc-chat-gw-executor-section");
+      if (execSection) {
+        execSection.style.display = mode === "executor_mcp" ? "block" : "none";
+      }
+      const sharedSection = el("mc-chat-gw-agent-shared-section");
+      if (sharedSection) {
+        sharedSection.style.display = (mode === "llm_gateway_mcp" || mode === "executor_mcp") ? "block" : "none";
       }
     },
 
@@ -1799,7 +1858,14 @@
       const rawAllowedGroups = (el("mc-chat-gw-allowed-groups")?.value || "");
       const allowedGroups = rawAllowedGroups.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
 
-      const routingMode = (el("mc-chat-gw-routing-mode")?.value || "builtin") === "executor_mcp" ? "executor_mcp" : "builtin";
+      const rawMode = (el("mc-chat-gw-routing-mode")?.value || "builtin");
+      const routingMode = (rawMode === "executor_mcp" || rawMode === "llm_gateway_mcp") ? rawMode : "builtin";
+      const gatewayModelID = (el("mc-chat-gw-model-id")?.value || "").trim();
+      const gatewayModelGroup = (el("mc-chat-gw-model-group")?.value || "").trim();
+      const rawMaxSteps = Number(el("mc-chat-gw-max-steps")?.value || 8);
+      const gatewayMaxSteps = Number.isFinite(rawMaxSteps) && rawMaxSteps > 0 ? Math.min(16, Math.max(2, Math.floor(rawMaxSteps))) : 8;
+      const rawProto = (el("mc-chat-gw-tool-protocol")?.value || "auto").trim();
+      const gatewayToolProtocol = (rawProto === "native_tools" || rawProto === "react_json") ? rawProto : "auto";
       const executorRuntimeID = (el("mc-chat-gw-executor-runtime-id")?.value || "").trim();
       const executorRuntimeGroup = (el("mc-chat-gw-executor-runtime-group")?.value || "").trim();
       const executorID = (el("mc-chat-gw-executor-id")?.value || "").trim();
@@ -1830,6 +1896,10 @@
         auto_push_precheck_alerts: autoPushPrecheckAlerts,
         allowed_groups: allowedGroups,
         routing_mode: routingMode,
+        gateway_model_id: gatewayModelID,
+        gateway_model_group: gatewayModelGroup,
+        gateway_max_steps: gatewayMaxSteps,
+        gateway_tool_protocol: gatewayToolProtocol,
         executor_runtime_id: executorRuntimeID,
         executor_runtime_group: executorRuntimeGroup,
         executor_id: executorID,
@@ -1883,11 +1953,18 @@
         }
         return;
       }
-      const routingMode = (el("mc-chat-gw-routing-mode")?.value || "builtin") === "executor_mcp" ? "executor_mcp" : "builtin";
+      const rawMode = (el("mc-chat-gw-routing-mode")?.value || "builtin");
+      const routingMode = (rawMode === "executor_mcp" || rawMode === "llm_gateway_mcp") ? rawMode : "builtin";
+      const rawMaxSteps = Number(el("mc-chat-gw-max-steps")?.value || 8);
+      const rawProto = (el("mc-chat-gw-tool-protocol")?.value || "auto").trim();
       const rawTools = (el("mc-chat-gw-allowed-mcp-tools")?.value || "");
       const payload = {
         text,
         routing_mode: routingMode,
+        gateway_model_id: (el("mc-chat-gw-model-id")?.value || "").trim(),
+        gateway_model_group: (el("mc-chat-gw-model-group")?.value || "").trim(),
+        gateway_max_steps: Number.isFinite(rawMaxSteps) && rawMaxSteps > 0 ? Math.min(16, Math.max(2, Math.floor(rawMaxSteps))) : 8,
+        gateway_tool_protocol: (rawProto === "native_tools" || rawProto === "react_json") ? rawProto : "auto",
         executor_runtime_id: (el("mc-chat-gw-executor-runtime-id")?.value || "").trim(),
         executor_runtime_group: (el("mc-chat-gw-executor-runtime-group")?.value || "").trim(),
         executor_id: (el("mc-chat-gw-executor-id")?.value || "").trim(),
@@ -1908,10 +1985,19 @@
         const data = await res.json();
         if (outEl) {
           const toolsList = Array.isArray(data.allowed_mcp_tools) ? data.allowed_mcp_tools : [];
-          const readyBadge = data.effective_routing_mode === "executor_mcp"
-            ? (data.executor_ready
+          const gwModels = Array.isArray(data.gateway_models) ? data.gateway_models : [];
+          let readyBadge = "";
+          if (data.effective_routing_mode === "llm_gateway_mcp") {
+            readyBadge = data.gateway_ready
+              ? `<span class="badge badge-success" style="font-size: 11px;">大模型网关就绪</span>`
+              : `<span class="badge badge-warning" style="font-size: 11px;">大模型网关未就绪</span>`;
+          } else if (data.effective_routing_mode === "executor_mcp") {
+            readyBadge = data.executor_ready
               ? `<span class="badge badge-success" style="font-size: 11px;">执行器在线</span>`
-              : `<span class="badge badge-warning" style="font-size: 11px;">执行器未就绪</span>`)
+              : `<span class="badge badge-warning" style="font-size: 11px;">执行器未就绪</span>`;
+          }
+          const gwModelsHTML = (data.effective_routing_mode === "llm_gateway_mcp" && gwModels.length > 0)
+            ? `<div style="margin-bottom:4px;"><strong>匹配模型档案（${gwModels.length}）：</strong>${gwModels.map(m => esc([m.name || m.model || m.id, m.group ? `[${m.group}]` : ""].filter(Boolean).join(" "))).join("、")}</div>`
             : "";
           outEl.style.display = "block";
           outEl.innerHTML = [
@@ -1922,7 +2008,8 @@
             readyBadge,
             `</div>`,
             `<div style="margin-bottom:4px;"><strong>模拟结论：</strong>${esc(data.simulated_reply || "")}</div>`,
-            `<div style="margin-bottom:4px;color:var(--text-muted);"><strong>执行器状态：</strong>${esc(data.executor_status_detail || "")}</div>`,
+            `<div style="margin-bottom:4px;color:var(--text-muted);"><strong>状态详情：</strong>${esc(data.executor_status_detail || "")}</div>`,
+            gwModelsHTML,
             `<div style="margin-bottom:4px;"><strong>可见 MCP 工具（${toolsList.length}）：</strong>${esc(toolsList.join(", ") || "无")}</div>`,
             `<details><summary style="cursor:pointer;color:var(--text-muted);">查看编译后的双层 System / User Prompt</summary>`,
             `<pre class="mc-code-block" style="font-size:11px;margin-top:4px;max-height:160px;overflow:auto;">${esc(data.compiled_system_prompt || "")}</pre>`,

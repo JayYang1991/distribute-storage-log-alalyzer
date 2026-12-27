@@ -2421,11 +2421,47 @@
                           <label class="form-label" for="mc-chat-gw-routing-mode">意图路由引擎（混合架构 L0 + L1）</label>
                           <select id="mc-chat-gw-routing-mode" class="form-control form-control-sm" onchange="app.onChatGatewayRoutingModeChange()">
                             <option value="builtin">内置轻量路由器（builtin，低延迟 JSON 分类）</option>
+                            <option value="llm_gateway_mcp">绑定内置大模型网关 + MCP 工具（llm_gateway_mcp，推荐，支持 HA）</option>
                             <option value="executor_mcp">绑定执行器 Agent + MCP 工具（executor_mcp，支持按需回溯群聊）</option>
                           </select>
                         </div>
                         <div style="font-size: 11.5px; color: var(--text-muted); max-width: 440px;">
                           L0 确定性指令（<code>/help</code>、<code>/health</code>、<code>/squad</code> 等）始终零 Token 直通；L1 自然语言消息按所选引擎路由。
+                        </div>
+                      </div>
+
+                      <div id="mc-chat-gw-llm-section" style="display: none; padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div id="mc-chat-gw-ai-disabled-tip" style="display: none; margin-bottom: 10px; font-size: 12px; padding: 6px 10px; border-radius: 6px; color: var(--warning); background: rgba(245, 158, 11, 0.1); border: 1px solid rgba(245, 158, 11, 0.25);">
+                          ⚠️ 当前系统内置 AI 服务尚未启用，请先前往【AI 设置】启用并配置至少一个模型档案。
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: end;">
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-model-id">指定模型档案（<code>gateway_model_id</code>）</label>
+                            <select id="mc-chat-gw-model-id" class="form-control form-control-sm">
+                              <option value="">跟随系统 / 发起用户默认激活模型</option>
+                            </select>
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-model-group">指定模型分组池（<code>gateway_model_group</code>）</label>
+                            <select id="mc-chat-gw-model-group" class="form-control form-control-sm">
+                              <option value="">不指定分组（按单模型或默认选路）</option>
+                            </select>
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-max-steps">最大推理步数（2~16）</label>
+                            <input type="number" id="mc-chat-gw-max-steps" class="form-control form-control-sm" min="2" max="16" value="8">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-tool-protocol">工具调用协议（<code>gateway_tool_protocol</code>）</label>
+                            <select id="mc-chat-gw-tool-protocol" class="form-control form-control-sm">
+                              <option value="auto">auto（自动协商，优先原生 FC，不支持则降级 ReAct）</option>
+                              <option value="native_tools">native_tools（强制 OpenAI 原生 Function Calling）</option>
+                              <option value="react_json">react_json（通用 ReAct JSON，兼容全部开源模型）</option>
+                            </select>
+                          </div>
+                        </div>
+                        <div style="margin-top: 8px; font-size: 11.5px; color: var(--text-muted);">
+                          直接运行于 Manager 进程内（零子进程冷启动、零 HTTP 回环、原生支持主备 HA）；若同时指定模型档案与分组，优先匹配模型档案 ID。
                         </div>
                       </div>
 
@@ -2443,16 +2479,18 @@
                             <label class="form-label" for="mc-chat-gw-executor-id">CLI 执行器 ID（可选）</label>
                             <input type="text" id="mc-chat-gw-executor-id" class="form-control form-control-sm" placeholder="例如：opencode / claude / codex">
                           </div>
+                        </div>
+                      </div>
+
+                      <div id="mc-chat-gw-agent-shared-section" style="display: none; padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; align-items: end;">
                           <div class="form-group" style="margin: 0;">
                             <label class="form-label" for="mc-chat-gw-executor-timeout">执行超时（秒，10~600，超 4s 自动转异步推送）</label>
                             <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="600" value="180">
                           </div>
-                        </div>
-
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin-top: 10px; align-items: end;">
                           <label for="mc-chat-gw-executor-fallback" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
                             <input type="checkbox" id="mc-chat-gw-executor-fallback" checked>
-                            <span>执行器离线或失败时自动回退内置路由器</span>
+                            <span>网关/执行器不可用或失败时自动回退内置路由器</span>
                           </label>
                           <div class="form-group" style="margin: 0;">
                             <label class="form-label" for="mc-chat-gw-allowed-mcp-tools">允许的 MCP 工具白名单（逗号分隔，留空使用安全默认）</label>
