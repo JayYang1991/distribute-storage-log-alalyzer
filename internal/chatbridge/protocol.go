@@ -20,22 +20,25 @@ type InboundAttachment struct {
 
 // FileRef describes metadata for an IM file without requiring upfront download.
 type FileRef struct {
-	RefID       string    `json:"ref_id,omitempty"`
-	IMFileKey   string    `json:"im_file_key,omitempty"`
-	DownloadURL string    `json:"download_url,omitempty"`
-	LocalPath   string    `json:"local_path,omitempty"`
-	MessageID   string    `json:"message_id,omitempty"`
-	Name        string    `json:"name"`
-	Size        int64     `json:"size,omitempty"`
-	MimeType    string    `json:"mime_type,omitempty"`
-	Kind        string    `json:"kind,omitempty"` // archive | log | image | other
-	SenderID    string    `json:"sender_id,omitempty"`
-	SenderName  string    `json:"sender_name,omitempty"`
-	Timestamp   time.Time `json:"timestamp,omitempty"`
-	SHA256      string    `json:"sha256,omitempty"`
-	ArchiveID   string    `json:"archive_id,omitempty"`
-	Snippet     string    `json:"snippet,omitempty"`
-	Source      string    `json:"source,omitempty"` // current | quoted | recent
+	RefID           string            `json:"ref_id,omitempty"`
+	IMFileKey       string            `json:"im_file_key,omitempty"`
+	DownloadURL     string            `json:"download_url,omitempty"`
+	DownloadHeaders map[string]string `json:"download_headers,omitempty"`
+	StreamURL       string            `json:"stream_url,omitempty"`
+	StreamHeaders   map[string]string `json:"stream_headers,omitempty"`
+	LocalPath       string            `json:"local_path,omitempty"`
+	MessageID       string            `json:"message_id,omitempty"`
+	Name            string            `json:"name"`
+	Size            int64             `json:"size,omitempty"`
+	MimeType        string            `json:"mime_type,omitempty"`
+	Kind            string            `json:"kind,omitempty"` // archive | log | image | other
+	SenderID        string            `json:"sender_id,omitempty"`
+	SenderName      string            `json:"sender_name,omitempty"`
+	Timestamp       time.Time         `json:"timestamp,omitempty"`
+	SHA256          string            `json:"sha256,omitempty"`
+	ArchiveID       string            `json:"archive_id,omitempty"`
+	Snippet         string            `json:"snippet,omitempty"`
+	Source          string            `json:"source,omitempty"` // current | quoted | recent
 }
 
 // QuotedMessage describes a replied-to/quoted message and optional nested parent quote.
@@ -95,7 +98,7 @@ type BridgeAction struct {
 	FollowUp        *BridgeUploadFollowUp `json:"follow_up,omitempty"`
 }
 
-// FetchFileRequest asks an adapter to download a remote IM file to a local temp path on demand.
+// FetchFileRequest asks an adapter to resolve an IM file on demand via download_url, stream_url, or local_path.
 type FetchFileRequest struct {
 	ReqID     string  `json:"req_id"`
 	GroupID   string  `json:"group_id"`
@@ -103,14 +106,18 @@ type FetchFileRequest struct {
 	FileRef   FileRef `json:"file_ref"`
 }
 
-// FetchFileResult is returned by an adapter after fetching a file on demand.
+// FetchFileResult is returned by an adapter after resolving a file on demand.
 type FetchFileResult struct {
-	LocalPath string `json:"local_path"`
-	Name      string `json:"name,omitempty"`
-	Size      int64  `json:"size,omitempty"`
-	SHA256    string `json:"sha256,omitempty"`
-	Cleanup   bool   `json:"cleanup,omitempty"`
-	Error     string `json:"error,omitempty"`
+	LocalPath       string            `json:"local_path,omitempty"`
+	DownloadURL     string            `json:"download_url,omitempty"`
+	DownloadHeaders map[string]string `json:"download_headers,omitempty"`
+	StreamURL       string            `json:"stream_url,omitempty"`
+	StreamHeaders   map[string]string `json:"stream_headers,omitempty"`
+	Name            string            `json:"name,omitempty"`
+	Size            int64             `json:"size,omitempty"`
+	SHA256          string            `json:"sha256,omitempty"`
+	Cleanup         bool              `json:"cleanup,omitempty"`
+	Error           string            `json:"error,omitempty"`
 }
 
 // InboundMessage is the normalized message emitted by any IM adapter.

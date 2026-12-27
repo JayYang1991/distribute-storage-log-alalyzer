@@ -265,3 +265,18 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
 ### 6.5 路由干跑仿真器（`POST /api/chat/simulate`）
 
 管理员可通过 Web UI「🧪 路由干跑仿真器」或调用 `POST /api/chat/simulate`（需管理员鉴权，零副作用、不调用模型也不写库），传入模拟消息及未保存的表单参数（`routing_mode`、`executor_runtime_id`、`executor_runtime_group`、`custom_system_prompt`、`allowed_mcp_tools`），实时预览路由阶段（`l0_fast_path` / `l1_executor_mcp` / `l1_builtin_router`）、执行器在线状态、可见 MCP 工具清单以及编译后的双层 System/User Prompt。
+
+### 6.6 大文件零临时文件直通流式上传（适配器自选三模式）
+
+针对多个 >100MB 日志包合并上传场景，`chat-bridge` 支持由适配器按文件自由选择以下三种传输模式（可在同一批合并上传中混用）：
+
+1. **带鉴权 Header 的远端下载链接（零本地临时文件，推荐）**：
+   - 在 `fetch_file_result`（或前置 `file_refs[]`）中返回 `download_url` + `download_headers`（如 `{"Authorization": "Bearer ..."}`）。
+   - Bridge 写 multipart 分卷时通过 `io.Pipe()` 现连现下并实时计算 SHA256，适配器与 Bridge 均不落磁盘临时文件；若前置链接返回 `401`/`403`/`410` 且适配器支持 `fetch_file`，会自动触发一次凭证刷新。
+2. **适配器本地一次性 HTTP 流端点（零本地临时文件，适合私有 SDK）**：
+   - 适配器收到 `fetch_file` 后在 `127.0.0.1:0` 启动一次性流端点，返回 `stream_url` + `stream_headers`（如 `{"X-Stream-Token": "..."}`）。
+   - Bridge 直接将 HTTP 响应流接入 `multipart` 管道上传给 Manager。
+3. **本地临时文件路径（兼容旧模式）**：
+   - 返回 `local_path` + `cleanup: true`；Bridge 在该分卷流式拷贝完成后立即关闭并删除临时文件。
+
+> **安全保障**：`download_headers`、`stream_url`、`stream_headers` 与 `local_path` 仅缓存在 `chat-bridge` 内存中，在向 Manager 发送 `inbound` 或 `rpc/reply` 前会被自动剥离，绝不会泄露给 Manager 或 LLM。

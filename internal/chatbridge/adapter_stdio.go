@@ -161,11 +161,15 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 			QuotedMessage    *QuotedMessage      `json:"quoted_message"`
 			Images           []ImageAttachment   `json:"images"`
 			// fetch_file_result fields
-			LocalPath string `json:"local_path"`
-			Name      string `json:"name"`
-			Size      int64  `json:"size"`
-			SHA256    string `json:"sha256"`
-			Cleanup   bool   `json:"cleanup"`
+			LocalPath       string            `json:"local_path"`
+			DownloadURL     string            `json:"download_url"`
+			DownloadHeaders map[string]string `json:"download_headers"`
+			StreamURL       string            `json:"stream_url"`
+			StreamHeaders   map[string]string `json:"stream_headers"`
+			Name            string            `json:"name"`
+			Size            int64             `json:"size"`
+			SHA256          string            `json:"sha256"`
+			Cleanup         bool              `json:"cleanup"`
 			// fetch_message_result field
 			Message *QuotedMessage `json:"message"`
 			// fetch_history_result fields
@@ -226,12 +230,16 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 				}
 				ch <- stdioFetchFileResult{
 					res: FetchFileResult{
-						LocalPath: strings.TrimSpace(env.LocalPath),
-						Name:      strings.TrimSpace(env.Name),
-						Size:      env.Size,
-						SHA256:    strings.TrimSpace(env.SHA256),
-						Cleanup:   env.Cleanup,
-						Error:     strings.TrimSpace(env.Error),
+						LocalPath:       strings.TrimSpace(env.LocalPath),
+						DownloadURL:     strings.TrimSpace(env.DownloadURL),
+						DownloadHeaders: cloneHeaderMap(env.DownloadHeaders),
+						StreamURL:       strings.TrimSpace(env.StreamURL),
+						StreamHeaders:   cloneHeaderMap(env.StreamHeaders),
+						Name:            strings.TrimSpace(env.Name),
+						Size:            env.Size,
+						SHA256:          strings.TrimSpace(env.SHA256),
+						Cleanup:         env.Cleanup,
+						Error:           strings.TrimSpace(env.Error),
 					},
 					err: fetchErr,
 				}

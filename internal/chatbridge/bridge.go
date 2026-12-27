@@ -30,9 +30,18 @@ type bridgeState struct {
 type uploadFileSpec struct {
 	Name      string
 	LocalPath string
+	Open      func(ctx context.Context) (io.ReadCloser, string, error)
 	RefID     string
 	IMFileKey string
 	SHA256    string
+}
+
+type cachedFileSource struct {
+	LocalPath       string
+	DownloadURL     string
+	DownloadHeaders map[string]string
+	StreamURL       string
+	StreamHeaders   map[string]string
 }
 
 type uploadOptions struct {
@@ -62,13 +71,53 @@ type Bridge struct {
 	uploadSem      chan struct{}
 
 	localFilesMu sync.RWMutex
-	localFiles   map[string]string // ref_id -> local_path
+	localFiles   map[string]string           // ref_id -> local_path
+	fileSources  map[string]cachedFileSource // ref_id / key:<im_file_key> -> cached source/auth metadata
 	contextCache *GroupContextCache
 
 	stateMu sync.Mutex
 	lastSeq uint64
 	delSeq  atomic.Int64
 	actSeq  atomic.Int64
+}
+
+func cloneHeaderMap(m map[string]string) map[string]string {
+	if len(m) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(m))
+	for k, v := range m {
+		tk := strings.TrimSpace(k)
+		if tk == "" {
+			continue
+		}
+		out[tk] = v
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func mergeHeaders(base, override map[string]string) map[string]string {
+	if len(base) == 0 && len(override) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(base)+len(override))
+	for k, v := range base {
+		if tk := strings.TrimSpace(k); tk != "" {
+			out[tk] = v
+		}
+	}
+	for k, v := range override {
+		if tk := strings.TrimSpace(k); tk != "" {
+			out[tk] = v
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Adapter) (*Bridge, error) {
@@ -98,6 +147,7 @@ func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Ada
 		reconnectDelay: 3 * time.Second,
 		uploadSem:      make(chan struct{}, 2),
 		localFiles:     make(map[string]string),
+		fileSources:    make(map[string]cachedFileSource),
 		contextCache:   NewGroupContextCache(),
 	}
 	b.loadState()
@@ -110,22 +160,50 @@ func (b *Bridge) rememberLocalFiles(refs []FileRef) {
 	}
 	b.localFilesMu.Lock()
 	defer b.localFilesMu.Unlock()
+	if b.fileSources == nil {
+		b.fileSources = make(map[string]cachedFileSource)
+	}
 	for _, r := range refs {
 		lp := strings.TrimSpace(r.LocalPath)
-		if lp == "" {
+		dlURL := strings.TrimSpace(r.DownloadURL)
+		stURL := strings.TrimSpace(r.StreamURL)
+		dlHdr := cloneHeaderMap(r.DownloadHeaders)
+		stHdr := cloneHeaderMap(r.StreamHeaders)
+		if lp == "" && dlURL == "" && stURL == "" && len(dlHdr) == 0 && len(stHdr) == 0 {
 			continue
 		}
+		src := cachedFileSource{
+			LocalPath:       lp,
+			DownloadURL:     dlURL,
+			DownloadHeaders: dlHdr,
+			StreamURL:       stURL,
+			StreamHeaders:   stHdr,
+		}
 		if id := strings.TrimSpace(r.RefID); id != "" {
-			b.localFiles[id] = lp
+			if lp != "" {
+				b.localFiles[id] = lp
+			}
+			b.fileSources[id] = src
 		}
 		if k := strings.TrimSpace(r.IMFileKey); k != "" {
-			b.localFiles["key:"+k] = lp
+			if lp != "" {
+				b.localFiles["key:"+k] = lp
+			}
+			b.fileSources["key:"+k] = src
 		}
 	}
 	if len(b.localFiles) > 500 {
 		for k := range b.localFiles {
 			delete(b.localFiles, k)
 			if len(b.localFiles) <= 400 {
+				break
+			}
+		}
+	}
+	if len(b.fileSources) > 500 {
+		for k := range b.fileSources {
+			delete(b.fileSources, k)
+			if len(b.fileSources) <= 400 {
 				break
 			}
 		}
@@ -151,6 +229,42 @@ func (b *Bridge) lookupLocalFile(r FileRef) string {
 	return ""
 }
 
+func (b *Bridge) lookupFileSource(r FileRef) cachedFileSource {
+	src := cachedFileSource{
+		LocalPath:       strings.TrimSpace(r.LocalPath),
+		DownloadURL:     strings.TrimSpace(r.DownloadURL),
+		DownloadHeaders: cloneHeaderMap(r.DownloadHeaders),
+		StreamURL:       strings.TrimSpace(r.StreamURL),
+		StreamHeaders:   cloneHeaderMap(r.StreamHeaders),
+	}
+	b.localFilesMu.RLock()
+	var cached cachedFileSource
+	var found bool
+	if id := strings.TrimSpace(r.RefID); id != "" {
+		cached, found = b.fileSources[id]
+	}
+	if !found {
+		if k := strings.TrimSpace(r.IMFileKey); k != "" {
+			cached, found = b.fileSources["key:"+k]
+		}
+	}
+	b.localFilesMu.RUnlock()
+	if found {
+		if src.LocalPath == "" {
+			src.LocalPath = cached.LocalPath
+		}
+		if src.DownloadURL == "" {
+			src.DownloadURL = cached.DownloadURL
+		}
+		src.DownloadHeaders = mergeHeaders(cached.DownloadHeaders, src.DownloadHeaders)
+		if src.StreamURL == "" {
+			src.StreamURL = cached.StreamURL
+		}
+		src.StreamHeaders = mergeHeaders(cached.StreamHeaders, src.StreamHeaders)
+	}
+	return src
+}
+
 func stripLocalPathFromRefs(refs []FileRef) []FileRef {
 	if len(refs) == 0 {
 		return nil
@@ -158,6 +272,9 @@ func stripLocalPathFromRefs(refs []FileRef) []FileRef {
 	out := make([]FileRef, len(refs))
 	for i, r := range refs {
 		r.LocalPath = ""
+		r.DownloadHeaders = nil
+		r.StreamURL = ""
+		r.StreamHeaders = nil
 		out[i] = r
 	}
 	return out
@@ -418,17 +535,109 @@ func (b *Bridge) acquireUploadSlot(ctx context.Context) (func(), error) {
 	}
 }
 
-func (b *Bridge) fetchFileToLocal(ctx context.Context, groupID, messageID string, ref FileRef) (localPath string, cleanup bool, name string, err error) {
-	name = strings.TrimSpace(ref.Name)
-	if lp := b.lookupLocalFile(ref); lp != "" {
-		if _, statErr := os.Stat(lp); statErr == nil {
-			if name == "" {
-				name = filepath.Base(lp)
-			}
-			return lp, false, name, nil
+type cleanupReadCloser struct {
+	io.ReadCloser
+	path    string
+	cleanup bool
+	once    sync.Once
+}
+
+func (c *cleanupReadCloser) Close() error {
+	err := c.ReadCloser.Close()
+	if c.cleanup && c.path != "" {
+		c.once.Do(func() {
+			_ = os.Remove(c.path)
+		})
+	}
+	return err
+}
+
+type httpStatusError struct {
+	StatusCode int
+	Msg        string
+}
+
+func (e *httpStatusError) Error() string {
+	if e.Msg != "" {
+		return fmt.Sprintf("HTTP %d: %s", e.StatusCode, e.Msg)
+	}
+	return fmt.Sprintf("HTTP %d", e.StatusCode)
+}
+
+func (b *Bridge) openHTTPStream(ctx context.Context, rawURL string, headers map[string]string) (io.ReadCloser, error) {
+	u, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("invalid stream URL %q: must be http or https", rawURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		if tk := strings.TrimSpace(k); tk != "" {
+			req.Header.Set(tk, v)
 		}
 	}
-	if fetcher, ok := b.Adapter.(FileFetcher); ok {
+	resp, err := b.uploadClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		snippet, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		_ = resp.Body.Close()
+		return nil, &httpStatusError{
+			StatusCode: resp.StatusCode,
+			Msg:        strings.TrimSpace(string(snippet)),
+		}
+	}
+	return resp.Body, nil
+}
+
+// openFileStream opens an IM file directly as an io.ReadCloser without writing temporary files
+// when download_url (+ download_headers) or stream_url (+ stream_headers) is provided.
+// Priority: existing local_path -> stream_url -> download_url (with 401/403/410 refresh via FileFetcher) -> FileFetcher.
+func (b *Bridge) openFileStream(ctx context.Context, groupID, messageID string, ref FileRef) (rc io.ReadCloser, resolvedName string, err error) {
+	name := strings.TrimSpace(ref.Name)
+	src := b.lookupFileSource(ref)
+
+	// 1. Pre-existing local file (zero extra copy).
+	if src.LocalPath != "" {
+		if _, statErr := os.Stat(src.LocalPath); statErr == nil {
+			f, openErr := os.Open(src.LocalPath)
+			if openErr != nil {
+				return nil, name, openErr
+			}
+			if name == "" {
+				name = filepath.Base(src.LocalPath)
+			}
+			return f, name, nil
+		}
+	}
+
+	// 2. Adapter-local one-time HTTP stream URL (zero temp file for private SDKs).
+	if src.StreamURL != "" {
+		body, serr := b.openHTTPStream(ctx, src.StreamURL, mergeHeaders(src.DownloadHeaders, src.StreamHeaders))
+		if serr != nil {
+			return nil, name, serr
+		}
+		return body, name, nil
+	}
+
+	// 3. Upfront remote download URL with optional auth headers (zero temp file).
+	fetcher, hasFetcher := b.Adapter.(FileFetcher)
+	if src.DownloadURL != "" {
+		body, derr := b.openHTTPStream(ctx, src.DownloadURL, src.DownloadHeaders)
+		if derr == nil {
+			return body, name, nil
+		}
+		var httpErr *httpStatusError
+		if !(hasFetcher && errors.As(derr, &httpErr) && (httpErr.StatusCode == http.StatusUnauthorized || httpErr.StatusCode == http.StatusForbidden || httpErr.StatusCode == http.StatusGone)) {
+			return nil, name, derr
+		}
+	}
+
+	// 4. Lazy resolution via Adapter FileFetcher (supports stream_url, download_url, or local_path).
+	if hasFetcher {
 		res, ferr := fetcher.FetchFile(ctx, FetchFileRequest{
 			ReqID:     fmt.Sprintf("ff-%d", b.actSeq.Add(1)),
 			GroupID:   groupID,
@@ -436,52 +645,46 @@ func (b *Bridge) fetchFileToLocal(ctx context.Context, groupID, messageID string
 			FileRef:   ref,
 		})
 		if ferr != nil {
-			return "", false, name, ferr
+			return nil, name, ferr
 		}
 		if strings.TrimSpace(res.Error) != "" {
-			return "", false, name, errors.New(res.Error)
+			return nil, name, errors.New(res.Error)
 		}
-		if strings.TrimSpace(res.LocalPath) == "" {
-			return "", false, name, fmt.Errorf("adapter returned empty local_path for %s", ref.Name)
+		if name == "" && strings.TrimSpace(res.Name) != "" {
+			name = strings.TrimSpace(res.Name)
 		}
-		if name == "" {
-			if strings.TrimSpace(res.Name) != "" {
-				name = strings.TrimSpace(res.Name)
-			} else {
-				name = filepath.Base(res.LocalPath)
+		if stURL := strings.TrimSpace(res.StreamURL); stURL != "" {
+			body, serr := b.openHTTPStream(ctx, stURL, mergeHeaders(res.DownloadHeaders, res.StreamHeaders))
+			if serr != nil {
+				return nil, name, serr
 			}
+			return body, name, nil
 		}
-		return res.LocalPath, res.Cleanup, name, nil
+		if dlURL := strings.TrimSpace(res.DownloadURL); dlURL != "" {
+			body, derr := b.openHTTPStream(ctx, dlURL, res.DownloadHeaders)
+			if derr != nil {
+				return nil, name, derr
+			}
+			return body, name, nil
+		}
+		if lp := strings.TrimSpace(res.LocalPath); lp != "" {
+			f, openErr := os.Open(lp)
+			if openErr != nil {
+				return nil, name, openErr
+			}
+			if name == "" {
+				name = filepath.Base(lp)
+			}
+			return &cleanupReadCloser{
+				ReadCloser: f,
+				path:       lp,
+				cleanup:    res.Cleanup,
+			}, name, nil
+		}
+		return nil, name, fmt.Errorf("adapter returned empty download_url/stream_url/local_path for %s", ref.Name)
 	}
-	if dlURL := strings.TrimSpace(ref.DownloadURL); dlURL != "" {
-		req, rerr := http.NewRequestWithContext(ctx, http.MethodGet, dlURL, nil)
-		if rerr != nil {
-			return "", false, name, rerr
-		}
-		resp, derr := b.uploadClient.Do(req)
-		if derr != nil {
-			return "", false, name, derr
-		}
-		defer resp.Body.Close()
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			return "", false, name, fmt.Errorf("download HTTP %d", resp.StatusCode)
-		}
-		if name == "" {
-			name = "chat_upload.tar.gz"
-		}
-		tmpFile, terr := os.CreateTemp("", "chatbridge-dl-*-"+filepath.Base(name))
-		if terr != nil {
-			return "", false, name, terr
-		}
-		if _, cerr := io.Copy(tmpFile, resp.Body); cerr != nil {
-			_ = tmpFile.Close()
-			_ = os.Remove(tmpFile.Name())
-			return "", false, name, cerr
-		}
-		_ = tmpFile.Close()
-		return tmpFile.Name(), true, name, nil
-	}
-	return "", false, name, fmt.Errorf("未找到可下载的文件句柄 (%s)，请确认 Adapter 实现 fetch_file", ref.Name)
+
+	return nil, name, fmt.Errorf("未找到可下载的文件句柄 (%s)，请确认 Adapter 实现 fetch_file 或提供 download_url/stream_url", ref.Name)
 }
 
 func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessage, act BridgeAction) {
@@ -505,38 +708,16 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 	}
 	defer release()
 
-	var specs []uploadFileSpec
-	var cleanups []string
-	defer func() {
-		for _, p := range cleanups {
-			_ = os.Remove(p)
-		}
-	}()
-
+	specs := make([]uploadFileSpec, 0, len(act.FileRefs))
 	for _, ref := range act.FileRefs {
-		lp, shouldClean, resolvedName, ferr := b.fetchFileToLocal(uploadCtx, msg.GroupID, ref.MessageID, ref)
-		if ferr != nil {
-			b.reportUploadComplete(ctx, map[string]interface{}{
-				"action_id":           act.ActionID,
-				"channel":             msg.Channel,
-				"group_id":            msg.GroupID,
-				"thread_id":           msg.ThreadID,
-				"reply_to_message_id": msg.MessageID,
-				"sender_id":           act.SenderID,
-				"error":               fmt.Sprintf("拉取附件 %s 失败：%v", ref.Name, ferr),
-				"incident_summary":    act.IncidentSummary,
-				"follow_up":           act.FollowUp,
-			})
-			return
-		}
-		if shouldClean {
-			cleanups = append(cleanups, lp)
-		}
+		r := ref
 		specs = append(specs, uploadFileSpec{
-			Name:      resolvedName,
-			LocalPath: lp,
-			RefID:     ref.RefID,
-			IMFileKey: ref.IMFileKey,
+			Name:      strings.TrimSpace(r.Name),
+			RefID:     r.RefID,
+			IMFileKey: r.IMFileKey,
+			Open: func(openCtx context.Context) (io.ReadCloser, string, error) {
+				return b.openFileStream(openCtx, msg.GroupID, r.MessageID, r)
+			},
 		})
 	}
 
@@ -725,7 +906,16 @@ func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (
 			_ = mw.WriteField("software_version", strings.TrimSpace(opts.SoftwareVersion))
 		}
 		for i, sp := range opts.Files {
-			f, err := os.Open(sp.LocalPath)
+			var (
+				rc         io.ReadCloser
+				openedName string
+				err        error
+			)
+			if sp.Open != nil {
+				rc, openedName, err = sp.Open(ctx)
+			} else {
+				rc, err = os.Open(sp.LocalPath)
+			}
 			if err != nil {
 				_ = pw.CloseWithError(err)
 				writeErrCh <- err
@@ -733,21 +923,33 @@ func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (
 			}
 			fname := strings.TrimSpace(sp.Name)
 			if fname == "" {
+				fname = strings.TrimSpace(openedName)
+			}
+			if fname == "" && strings.TrimSpace(sp.LocalPath) != "" {
 				fname = filepath.Base(sp.LocalPath)
 			}
+			if fname == "" {
+				fname = "chat_upload.tar.gz"
+			}
+			opts.Files[i].Name = fname
 			part, err := mw.CreateFormFile(fieldName, fname)
 			if err != nil {
-				_ = f.Close()
+				_ = rc.Close()
 				_ = pw.CloseWithError(err)
 				writeErrCh <- err
 				return
 			}
 			h := sha256.New()
-			_, copyErr := io.Copy(part, io.TeeReader(f, h))
-			_ = f.Close()
+			_, copyErr := io.Copy(part, io.TeeReader(rc, h))
+			closeErr := rc.Close()
 			if copyErr != nil {
 				_ = pw.CloseWithError(copyErr)
 				writeErrCh <- copyErr
+				return
+			}
+			if closeErr != nil {
+				_ = pw.CloseWithError(closeErr)
+				writeErrCh <- closeErr
 				return
 			}
 			hashes[i] = hex.EncodeToString(h.Sum(nil))
@@ -1200,32 +1402,15 @@ func (b *Bridge) prepareInboundImages(ctx context.Context, msg InboundMessage) [
 		if r.Size > maxInlineImageBytes {
 			continue
 		}
-		var lp string
-		var shouldClean bool
-		if found := b.lookupLocalFile(r); found != "" {
-			lp = found
-		} else if fetcher, ok := b.Adapter.(FileFetcher); ok && r.Size >= 0 {
-			fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
-			res, err := fetcher.FetchFile(fCtx, FetchFileRequest{
-				ReqID:     fmt.Sprintf("img-%d", b.actSeq.Add(1)),
-				GroupID:   msg.GroupID,
-				MessageID: r.MessageID,
-				FileRef:   r,
-			})
+		fCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		rc, _, serr := b.openFileStream(fCtx, msg.GroupID, r.MessageID, r)
+		if serr != nil {
 			cancel()
-			if err != nil || strings.TrimSpace(res.Error) != "" || strings.TrimSpace(res.LocalPath) == "" {
-				continue
-			}
-			lp = res.LocalPath
-			shouldClean = res.Cleanup
-		} else {
 			continue
 		}
-
-		data, err := os.ReadFile(lp)
-		if shouldClean {
-			_ = os.Remove(lp)
-		}
+		data, err := io.ReadAll(io.LimitReader(rc, maxInlineImageBytes+1))
+		_ = rc.Close()
+		cancel()
 		if err != nil || len(data) == 0 || len(data) > maxInlineImageBytes {
 			continue
 		}
