@@ -246,6 +246,7 @@ type ChatBindingRecord struct {
 	JobID           string    `json:"job_id,omitempty"`
 	DraftID         string    `json:"draft_id,omitempty"`
 	ArchiveID       string    `json:"archive_id,omitempty"`
+	AsyncExecID     string    `json:"async_exec_id,omitempty"`
 	IncidentSummary string    `json:"incident_summary,omitempty"`
 	Owner           string    `json:"owner,omitempty"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -255,7 +256,7 @@ type ChatBindingRecord struct {
 type ChatClarifyOption struct {
 	Index     int    `json:"index"`
 	Label     string `json:"label"`
-	Kind      string `json:"kind"` // squad | solo | archive | file
+	Kind      string `json:"kind"` // squad | solo | archive | file | task_result
 	Value     string `json:"value"`
 	ArchiveID string `json:"archive_id,omitempty"`
 	FileRefID string `json:"file_ref_id,omitempty"`
@@ -291,20 +292,23 @@ type ChatPendingDraft struct {
 
 // ChatOutboundEvent is a durable, cursor-addressable outbound notification pushed to chat-bridge over SSE.
 type ChatOutboundEvent struct {
-	Seq              uint64    `json:"seq"`
-	EventID          string    `json:"event_id"`
-	Channel          string    `json:"channel"`
-	GroupID          string    `json:"group_id"`
-	ThreadID         string    `json:"thread_id,omitempty"`
-	ReplyToMessageID string    `json:"reply_to_message_id,omitempty"`
-	MentionUserIDs   []string  `json:"mention_user_ids,omitempty"`
-	JobID            string    `json:"job_id,omitempty"`
-	BindingID        string    `json:"binding_id,omitempty"`
-	Status           string    `json:"status,omitempty"`
-	Title            string    `json:"title,omitempty"`
-	Text             string    `json:"text"`
-	WebURL           string    `json:"web_url,omitempty"`
-	CreatedAt        time.Time `json:"created_at"`
+	Seq              uint64             `json:"seq"`
+	EventID          string             `json:"event_id"`
+	Channel          string             `json:"channel"`
+	GroupID          string             `json:"group_id"`
+	ThreadID         string             `json:"thread_id,omitempty"`
+	ReplyToMessageID string             `json:"reply_to_message_id,omitempty"`
+	MentionUserIDs   []string           `json:"mention_user_ids,omitempty"`
+	JobID            string             `json:"job_id,omitempty"`
+	BindingID        string             `json:"binding_id,omitempty"`
+	DraftID          string             `json:"draft_id,omitempty"`
+	Owner            string             `json:"owner,omitempty"`
+	Status           string             `json:"status,omitempty"`
+	Title            string             `json:"title,omitempty"`
+	Text             string             `json:"text"`
+	WebURL           string             `json:"web_url,omitempty"`
+	BridgeActions    []ChatBridgeAction `json:"bridge_actions,omitempty"`
+	CreatedAt        time.Time          `json:"created_at"`
 }
 
 // ChatBridgeRPCRequest asks a connected chat-bridge instance to perform a lightweight synchronous

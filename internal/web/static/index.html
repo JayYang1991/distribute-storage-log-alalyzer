@@ -2444,8 +2444,8 @@
                             <input type="text" id="mc-chat-gw-executor-id" class="form-control form-control-sm" placeholder="例如：opencode / claude / codex">
                           </div>
                           <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-executor-timeout">执行超时（秒，10~300）</label>
-                            <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="300" value="60">
+                            <label class="form-label" for="mc-chat-gw-executor-timeout">执行超时（秒，10~600，超 4s 自动转异步推送）</label>
+                            <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="600" value="180">
                           </div>
                         </div>
 

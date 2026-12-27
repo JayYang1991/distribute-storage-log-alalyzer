@@ -943,3 +943,108 @@ func TestChatGatewayPhase2ContextAndIncidentSummary(t *testing.T) {
 		t.Fatalf("expected non-allowlisted group ignored, got %s", wDeniedGrp.Body.String())
 	}
 }
+
+func TestChatGatewaySmartLatestReportQuery(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-smart-rep-sec"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:      true,
+		Secret:       gwSecret,
+		PublicWebURL: "https://analyzer.test",
+		RoutingMode:  "builtin",
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+
+	_ = st.SaveUser(&model.User{
+		Username: "viewer_none", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermSearchQuery},
+	})
+
+	// 1. User with no accessible reports -> friendly message (never "请提供要查看报告的归档 ID。").
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return `{"action":"quick_query","query_kind":"report","archive_id":""}`, nil
+	}
+	wEmpty := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rep", MessageID: "rep-empty", SenderID: "viewer_none",
+		Text: "@bot 查询最近AI分析报告", Mentioned: true,
+	})
+	if wEmpty.Code != http.StatusOK || strings.Contains(wEmpty.Body.String(), "请提供要查看报告的归档 ID") || !strings.Contains(wEmpty.Body.String(), "还没有可查看") {
+		t.Fatalf("expected friendly empty report message, got %d %s", wEmpty.Code, wEmpty.Body.String())
+	}
+
+	// 2. Seed a completed AI diagnosis job AND an archive with report.
+	now := time.Now().UTC()
+	if err := st.CreateDiagnosis(&model.DiagnosisJob{
+		ID: "job-ai-latest", Owner: "alice", Kind: "squad", Symptom: "OSD 写入慢盘根因排查",
+		CreatedAt: now.Add(-10 * time.Minute), UpdatedAt: now,
+		Issues: []model.DiagnosisIssue{{
+			ID: "iss-root", Kind: "root", Title: "root", Status: "done",
+			Result: &model.DiagnosisFinding{
+				Summary:            "定位到 NVMe 盘 IO 队列饱和导致写延迟飙升。",
+				Verdict:            "confirmed",
+				RootCauseComponent: "osd.7",
+				Report:             "详细报告：建议立即检查 nvme0n1 健康度并迁移 PG。",
+			},
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveArchive(&model.LogArchive{
+		ID: "arc-rep-1", UserID: "alice", Username: "alice", Filename: "cluster-a.tar.gz",
+		Status: "ready", HasReport: true, UploadTime: now.Add(1 * time.Minute), Tags: []string{"rep-a"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveReport(&model.DiagnosisReport{
+		ArchiveID: "arc-rep-1", HealthScore: 68, TotalEvents: 12,
+		Events: []model.DiagnosisEvent{{ID: "ev-1", ArchiveID: "arc-rep-1", RuleName: "DiskSlowIO", Severity: "CRITICAL"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Query "查询最近AI分析报告" -> returns latest AI diagnosis report + numbered clarify draft.
+	wAI := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rep", MessageID: "rep-ai-1", SenderID: "alice",
+		Text: "@bot 查询最近AI分析报告", Mentioned: true,
+	})
+	var rAI model.ChatInboundResponse
+	if err := json.Unmarshal(wAI.Body.Bytes(), &rAI); err != nil {
+		t.Fatal(err)
+	}
+	if rAI.Action != "clarify" || rAI.DraftID == "" || rAI.BindingID == "" {
+		t.Fatalf("expected clarify draft with numbered options, got %+v", rAI)
+	}
+	if !strings.Contains(rAI.ReplyText, "job-ai-latest") || !strings.Contains(rAI.ReplyText, "osd.7") || !strings.Contains(rAI.ReplyText, "2. [归档报告]") {
+		t.Fatalf("expected latest AI report + option 2 archive report, got %q", rAI.ReplyText)
+	}
+
+	// Ack bot message ID and reply "2" -> switches cleanly to archive rule report.
+	ackW := doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "grp-rep", BotMessageID: "bot-rep-1", BindingID: rAI.BindingID,
+	})
+	if ackW.Code != http.StatusOK {
+		t.Fatalf("ack failed: %d %s", ackW.Code, ackW.Body.String())
+	}
+	wSwitch := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rep", MessageID: "rep-pick-2", ReplyToMessageID: "bot-rep-1",
+		SenderID: "alice", Text: "2", Mentioned: true,
+	})
+	if wSwitch.Code != http.StatusOK || !strings.Contains(wSwitch.Body.String(), "arc-rep-1") || !strings.Contains(wSwitch.Body.String(), "68") {
+		t.Fatalf("expected switching to archive report arc-rep-1, got %d %s", wSwitch.Code, wSwitch.Body.String())
+	}
+
+	// Fallback route on LLM error also resolves "查询最近AI分析报告" automatically.
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return "", fmt.Errorf("llm temporary failure")
+	}
+	wFB := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rep", MessageID: "rep-fb-1", SenderID: "alice",
+		Text: "@bot 查询最近AI分析报告", Mentioned: true,
+	})
+	if wFB.Code != http.StatusOK || !strings.Contains(wFB.Body.String(), "job-ai-latest") {
+		t.Fatalf("expected fallback route to return latest AI report, got %d %s", wFB.Code, wFB.Body.String())
+	}
+}

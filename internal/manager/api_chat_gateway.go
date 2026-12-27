@@ -100,11 +100,11 @@ func (s *Server) effectiveChatGatewayConfigMeta() chatGatewayConfigMeta {
 	cfg.ExecutorID = strings.TrimSpace(cfg.ExecutorID)
 	cfg.CustomSystemPrompt = strings.TrimSpace(cfg.CustomSystemPrompt)
 	if cfg.ExecutorTimeoutSec <= 0 {
-		cfg.ExecutorTimeoutSec = 60
-	} else if cfg.ExecutorTimeoutSec < 10 {
-		cfg.ExecutorTimeoutSec = 10
-	} else if cfg.ExecutorTimeoutSec > 300 {
-		cfg.ExecutorTimeoutSec = 300
+		cfg.ExecutorTimeoutSec = defaultChatExecutorTimeoutSec
+	} else if cfg.ExecutorTimeoutSec < minChatExecutorTimeoutSec {
+		cfg.ExecutorTimeoutSec = minChatExecutorTimeoutSec
+	} else if cfg.ExecutorTimeoutSec > maxChatExecutorTimeoutSec {
+		cfg.ExecutorTimeoutSec = maxChatExecutorTimeoutSec
 	}
 	// Preserve legacy auto-enable behavior when only config.json/env sets a secret (no explicit DB config).
 	if meta.Stored == nil && cfg.Secret != "" {
@@ -296,11 +296,11 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 		}
 		execTimeout := req.ExecutorTimeoutSec
 		if execTimeout <= 0 {
-			execTimeout = 60
-		} else if execTimeout < 10 {
-			execTimeout = 10
-		} else if execTimeout > 300 {
-			execTimeout = 300
+			execTimeout = defaultChatExecutorTimeoutSec
+		} else if execTimeout < minChatExecutorTimeoutSec {
+			execTimeout = minChatExecutorTimeoutSec
+		} else if execTimeout > maxChatExecutorTimeoutSec {
+			execTimeout = maxChatExecutorTimeoutSec
 		}
 		execFallback := req.ExecutorFallbackToBuiltin
 		if execFallback == nil {
@@ -996,6 +996,8 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 					return s.createAndBindChatTask(u, reqCopy, "solo", "", draft.AgentID, chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
 				}
 				return s.executeChatQuickQuery(ctx, u, req, "report", chosen.Value, "")
+			case "task_result":
+				return s.executeChatQuickQuery(ctx, u, req, "task_result", "", chosen.Value)
 			}
 		}
 		if draft.Kind == "confirm_upload" {
@@ -1035,6 +1037,52 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 				BindingID:      binding.ID,
 				MentionUserIDs: []string{req.SenderID},
 			}
+		}
+	}
+
+	// 1.5 Reply to an in-flight async bound-executor request.
+	if binding.AsyncExecID != "" {
+		if isCancelWord(text) {
+			if u.Role != model.RoleAdmin && u.Username != binding.Owner {
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "forbidden",
+					ReplyText:      fmt.Sprintf("该请求由 @%s 发起，请由 @%s 或管理员操作取消。", binding.Owner, binding.Owner),
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			if s.cancelChatAsyncExec(binding.AsyncExecID) {
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "executor_cancelled",
+					BindingID:      binding.ID,
+					ReplyText:      "已取消该绑定执行器请求。",
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "executor_done",
+				BindingID:      binding.ID,
+				ReplyText:      "该执行器请求已完成或已取消。",
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+		if s.isChatAsyncExecActive(binding.AsyncExecID) {
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "executor_pending",
+				BindingID:      binding.ID,
+				ReplyText:      "⏳ 绑定执行器仍在处理中，完成后会自动在此回复；如需中止请引用进度消息回复“取消”。",
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "executor_done",
+			BindingID:      binding.ID,
+			ReplyText:      "该执行器请求已处理结束，请直接 @我 发起新问题。",
+			MentionUserIDs: []string{req.SenderID},
 		}
 	}
 
@@ -1337,13 +1385,25 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 	filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
 
 	gwCfg := s.effectiveChatGatewayConfig()
+	fallbackReason := ""
 	if strings.EqualFold(strings.TrimSpace(gwCfg.RoutingMode), "executor_mcp") &&
 		(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "") {
-		if resp, handled := s.routeViaBoundExecutor(ctx, u, gwCfg, req, text, attachedArchiveID, filtered.Squads, filtered.Agents); handled {
+		resp, handled, fbReason := s.routeViaBoundExecutor(ctx, u, gwCfg, req, text, attachedArchiveID, &filtered)
+		if handled {
 			return resp
 		}
+		fallbackReason = fbReason
 	}
 
+	resp := s.routeChatIntentBuiltin(ctx, u, req, text, attachedArchiveID, &filtered)
+	appendExecutorFallbackNotice(&resp, fallbackReason)
+	return resp
+}
+
+func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, filtered *model.DiagnosisConfig) model.ChatInboundResponse {
+	if filtered == nil {
+		filtered = &model.DiagnosisConfig{}
+	}
 	archives := s.listCompactArchivesForRouter(u, 15)
 	recentJobs := s.listCompactJobsForRouter(u, 5)
 	var runtimes []model.DiagnosisRuntime
@@ -1383,7 +1443,7 @@ func (s *Server) routeChatIntent(ctx context.Context, u *model.User, req model.C
 
 	systemPrompt := `你是分布式存储日志分析平台的群聊意图路由器。请严格只输出一个 JSON 对象，不要包含 markdown 代码块或多余文字。
 可选 action：
-1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "search_logs" | "logkb"），填 archive_id / query。
+1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "task_result" | "search_logs" | "logkb"），填 archive_id / query。查询“最近 AI 分析报告/诊断报告/小队报告”请用 "task_result"（query 或 job_id 留空可自动取最新）；查询归档规则预检报告请用 "report"（archive_id 留空会自动返回最新报告并给出编号选项）。
 2. "upload_archive": 仅上传日志包（不分析/不诊断），填 target_ref_ids(来自 available_files[].ref_id), merge_archives(bool)。
 3. "upload_and_diagnose": 先上传日志包再发起小队或专家诊断，填 target_ref_ids, merge_archives, squad_id 或 agent_id, title, description。
 4. "create_squad_task": 创建多 Agent 专家小队排查任务，填 squad_id, archive_id(可空), title, description, workflow_type(可选 generic|diagnostic)。
@@ -1610,6 +1670,12 @@ func formatChatFallbackHeader(reason string, cause error) string {
 
 func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent, reason string, cause error) model.ChatInboundResponse {
 	low := strings.ToLower(text)
+	if strings.Contains(low, "报告") {
+		if strings.Contains(low, "ai") || strings.Contains(low, "诊断") || strings.Contains(low, "分析") || strings.Contains(low, "任务") || strings.Contains(low, "小队") || strings.Contains(low, "专家") {
+			return s.executeChatQuickQuery(ctx, u, req, "task_result", attachedArchiveID, "")
+		}
+		return s.executeChatQuickQuery(ctx, u, req, "report", attachedArchiveID, "")
+	}
 	if strings.Contains(low, "归档") && (strings.Contains(low, "列表") || strings.Contains(low, "有哪些") || strings.Contains(low, "最近")) {
 		return s.executeChatQuickQuery(ctx, u, req, "list_archives", "", "")
 	}
@@ -1648,6 +1714,155 @@ func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model
 	return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 }
 
+func formatChatTaskResultSummary(jobID string, res map[string]interface{}) string {
+	title := firstNonEmpty(chatString(res, "title"), jobID)
+	status := firstNonEmpty(chatString(res, "status"), "unknown")
+	lines := []string{fmt.Sprintf("🧠 AI 诊断报告：%s（%s，状态：%s）", truncateChatText(title, 60), jobID, status)}
+	if verdict := chatString(res, "verdict"); verdict != "" {
+		lines = append(lines, "结论："+verdict)
+	}
+	if rc := chatString(res, "root_cause_component"); rc != "" {
+		lines = append(lines, "根因组件："+rc)
+	}
+	if summary := chatString(res, "summary"); summary != "" {
+		lines = append(lines, "摘要："+truncateChatText(summary, 400))
+	}
+	if evCnt := chatInt(res, "evidence_count"); evCnt > 0 {
+		lines = append(lines, fmt.Sprintf("关联证据：%d 条", evCnt))
+	}
+	if report := chatString(res, "final_report"); report != "" {
+		lines = append(lines, "报告节选：\n"+truncateChatText(report, 700))
+	}
+	return strings.Join(lines, "\n")
+}
+
+func (s *Server) executeChatLatestReportQuery(ctx context.Context, u *model.User, req model.ChatInboundRequest, preferAI bool) model.ChatInboundResponse {
+	_ = ctx
+	var doneJobs []model.DiagnosisJob
+	if jobs, err := s.store.ListDiagnoses(); err == nil {
+		for _, j := range jobs {
+			if !s.canViewDiagnosis(u, &j) || len(j.Issues) == 0 || j.Issues[0].Status != "done" {
+				continue
+			}
+			doneJobs = append(doneJobs, j)
+		}
+		sort.Slice(doneJobs, func(i, j int) bool { return doneJobs[i].UpdatedAt.After(doneJobs[j].UpdatedAt) })
+		if len(doneJobs) > 5 {
+			doneJobs = doneJobs[:5]
+		}
+	}
+
+	var repArchives []*model.LogArchive
+	if archives, err := s.store.ListArchives("", true); err == nil {
+		for _, a := range archives {
+			if a.Status != "ready" || !a.HasReport || !s.canUserAccessArchive(u, a.ID) {
+				continue
+			}
+			repArchives = append(repArchives, a)
+		}
+		sort.Slice(repArchives, func(i, j int) bool { return repArchives[i].UploadTime.After(repArchives[j].UploadTime) })
+		if len(repArchives) > 5 {
+			repArchives = repArchives[:5]
+		}
+	}
+
+	if len(doneJobs) == 0 && len(repArchives) == 0 {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "quick_query",
+			ReplyText:      "当前还没有可查看的 AI 分析报告或归档诊断报告。你可以先上传日志包或使用 /squad 发起一次诊断。",
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+
+	var primaryText, webURL string
+	showAIPrimary := preferAI && len(doneJobs) > 0 || (!preferAI && len(repArchives) == 0)
+	if showAIPrimary {
+		j := doneJobs[0]
+		if res, err := s.agentGetTaskResult(u, j.ID, 1500); err == nil {
+			primaryText = formatChatTaskResultSummary(j.ID, res)
+			webURL = s.chatWebURL("job", j.ID)
+		}
+	} else {
+		a := repArchives[0]
+		if res, err := s.agentGetArchiveReport(u, a.ID, "", 10); err == nil {
+			primaryText = formatChatReportSummary(a.ID, res)
+			webURL = s.chatWebURL("archive", a.ID)
+		}
+	}
+	if primaryText == "" {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "error",
+			ReplyText:      "读取最新报告失败，请稍后重试或指定具体归档/任务 ID。",
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	if webURL != "" {
+		primaryText += "\n详情：" + webURL
+	}
+
+	opts := make([]model.ChatClarifyOption, 0, 5)
+	appendJobOpts := func() {
+		for _, j := range doneJobs {
+			if len(opts) >= 5 {
+				break
+			}
+			label := fmt.Sprintf("[AI诊断] %s (%s)", truncateChatText(firstNonEmpty(j.Symptom, j.ID), 28), j.ID)
+			opts = append(opts, model.ChatClarifyOption{
+				Index: len(opts) + 1,
+				Label: label,
+				Kind:  "task_result",
+				Value: j.ID,
+			})
+		}
+	}
+	appendArcOpts := func() {
+		for _, a := range repArchives {
+			if len(opts) >= 5 {
+				break
+			}
+			label := fmt.Sprintf("[归档报告] %s (%s)", truncateChatText(firstNonEmpty(a.Filename, a.ID), 28), a.ID)
+			opts = append(opts, model.ChatClarifyOption{
+				Index:     len(opts) + 1,
+				Label:     label,
+				Kind:      "archive",
+				Value:     a.ID,
+				ArchiveID: a.ID,
+			})
+		}
+	}
+	if preferAI {
+		appendJobOpts()
+		appendArcOpts()
+	} else {
+		appendArcOpts()
+		appendJobOpts()
+	}
+
+	if len(opts) > 1 {
+		lines := []string{primaryText, "", "📋 最近可用报告（引用本消息回复编号即可切换查看，如 2）："}
+		for _, o := range opts {
+			lines = append(lines, fmt.Sprintf("%d. %s", o.Index, o.Label))
+		}
+		resp := s.createDraftWithBinding(u, req, &model.ChatPendingDraft{
+			Kind:    "clarify",
+			Title:   "切换查看分析报告",
+			Options: opts,
+		}, strings.Join(lines, "\n"))
+		resp.WebURL = webURL
+		return resp
+	}
+
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         "quick_query",
+		ReplyText:      primaryText,
+		WebURL:         webURL,
+		MentionUserIDs: []string{req.SenderID},
+	}
+}
+
 func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req model.ChatInboundRequest, queryKind, archiveID, query string) model.ChatInboundResponse {
 	switch strings.ToLower(strings.TrimSpace(queryKind)) {
 	case "health":
@@ -1662,9 +1877,26 @@ func (s *Server) executeChatQuickQuery(ctx context.Context, u *model.User, req m
 			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询归档列表失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
 		}
 		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: formatChatArchivesSummary(res), MentionUserIDs: []string{req.SenderID}}
+	case "task_result":
+		targetJobID := firstNonEmpty(query, archiveID)
+		if targetJobID == "" {
+			return s.executeChatLatestReportQuery(ctx, u, req, true)
+		}
+		res, err := s.agentGetTaskResult(u, targetJobID, 2500)
+		if err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "读取 AI 诊断报告失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+		}
+		webURL := s.chatWebURL("job", targetJobID)
+		reply := formatChatTaskResultSummary(targetJobID, res)
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return model.ChatInboundResponse{OK: true, Action: "quick_query", ReplyText: reply, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
 	case "report":
 		if archiveID == "" {
-			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "请提供要查看报告的归档 ID。", MentionUserIDs: []string{req.SenderID}}
+			lowText := strings.ToLower(req.Text)
+			preferAI := strings.Contains(lowText, "ai") || strings.Contains(req.Text, "诊断") || strings.Contains(req.Text, "分析")
+			return s.executeChatLatestReportQuery(ctx, u, req, preferAI)
 		}
 		res, err := s.agentGetArchiveReport(u, archiveID, "", 10)
 		if err != nil {
@@ -2072,9 +2304,11 @@ func (s *Server) listCompactArchivesForRouter(u *model.User, limit int) []map[st
 			continue
 		}
 		out = append(out, map[string]interface{}{
-			"id":       a.ID,
-			"filename": a.Filename,
-			"tags":     a.Tags,
+			"id":          a.ID,
+			"filename":    a.Filename,
+			"tags":        a.Tags,
+			"has_report":  a.HasReport,
+			"upload_time": a.UploadTime.Format("2006-01-02 15:04"),
 		})
 		if len(out) >= limit {
 			break

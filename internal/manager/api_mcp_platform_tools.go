@@ -910,11 +910,11 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 			next.ExecutorID = mcpArgString(args, "executor_id")
 		}
 		if _, ok := args["executor_timeout_sec"]; ok {
-			to := mcpArgInt(args, "executor_timeout_sec", 60)
-			if to < 10 {
-				to = 10
-			} else if to > 300 {
-				to = 300
+			to := mcpArgInt(args, "executor_timeout_sec", defaultChatExecutorTimeoutSec)
+			if to < minChatExecutorTimeoutSec {
+				to = minChatExecutorTimeoutSec
+			} else if to > maxChatExecutorTimeoutSec {
+				to = maxChatExecutorTimeoutSec
 			}
 			next.ExecutorTimeoutSec = to
 		}

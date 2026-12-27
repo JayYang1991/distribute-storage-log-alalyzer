@@ -815,8 +815,8 @@ func TestBridgeInboundTimeoutAndErrorReplies(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if br.inboundClient == nil || br.inboundClient.Timeout < 5*time.Minute {
-		t.Fatalf("expected inboundClient timeout >= 5m, got %v", br.inboundClient)
+	if br.inboundClient == nil || br.inboundClient.Timeout < 10*time.Minute {
+		t.Fatalf("expected inboundClient timeout >= 10m, got %v", br.inboundClient)
 	}
 
 	// Simulate shorter timeout for unit test speed.
@@ -847,5 +847,100 @@ func TestBridgeInboundTimeoutAndErrorReplies(t *testing.T) {
 	}
 	if !strings.Contains(ad.sent[2].Text, "解析失败") {
 		t.Fatalf("expected JSON parse error reply, got %q", ad.sent[2].Text)
+	}
+}
+
+func TestBridgeOutboundSSESupportsDraftAndBridgeActions(t *testing.T) {
+	var ackBody map[string]interface{}
+	var ackMu sync.Mutex
+	ackCh := make(chan struct{}, 1)
+	uploadCompleteCh := make(chan struct{}, 1)
+
+	tmpFile := filepath.Join(t.TempDir(), "async-log.tar.gz")
+	if err := os.WriteFile(tmpFile, []byte("async-payload"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	mgr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/v1/outbound/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			ev := map[string]interface{}{
+				"seq":                 7,
+				"channel":             "im",
+				"group_id":            "g1",
+				"reply_to_message_id": "orig-m-1",
+				"draft_id":            "cdraft-async-1",
+				"binding_id":          "cbind-async-1",
+				"owner":               "alice",
+				"mention_user_ids":    []string{"alice"},
+				"text":                "异步结果已送达",
+				"bridge_actions": []map[string]interface{}{
+					{
+						"type":      "upload_files",
+						"action_id": "act-async-1",
+						"sender_id": "alice",
+						"file_refs": []map[string]interface{}{
+							{"ref_id": "f1", "name": "async-log.tar.gz", "kind": "archive"},
+						},
+					},
+				},
+			}
+			raw, _ := json.Marshal(ev)
+			_, _ = fmt.Fprintf(w, "id: 7\nevent: outbound\ndata: %s\n\n", string(raw))
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			<-r.Context().Done()
+		case "/api/chat/v1/ack":
+			var body map[string]interface{}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ackMu.Lock()
+			ackBody = body
+			ackMu.Unlock()
+			select {
+			case ackCh <- struct{}{}:
+			default:
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		case "/api/chat/v1/archives/upload":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"id": "arc-async-1"})
+		case "/api/chat/v1/uploads/complete":
+			select {
+			case uploadCompleteCh <- struct{}{}:
+			default:
+			}
+			_ = json.NewEncoder(w).Encode(map[string]bool{"ok": true})
+		}
+	}))
+	defer mgr.Close()
+
+	ad := &inboundErrTestAdapter{}
+	br, err := NewBridge(mgr.URL, "gw-sec", "im", "", ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+	br.rememberLocalFiles([]FileRef{{RefID: "f1", Name: "async-log.tar.gz", LocalPath: tmpFile}})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	go func() { _ = br.consumeOutboundOnce(ctx) }()
+
+	select {
+	case <-ackCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for async outbound SSE ack")
+	}
+	select {
+	case <-uploadCompleteCh:
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for async outbound BridgeActions upload complete")
+	}
+	cancel()
+
+	ackMu.Lock()
+	defer ackMu.Unlock()
+	if ackBody["draft_id"] != "cdraft-async-1" || ackBody["owner"] != "alice" || ackBody["binding_id"] != "cbind-async-1" {
+		t.Fatalf("expected DraftID/Owner/BindingID forwarded in ack, got %+v", ackBody)
 	}
 }

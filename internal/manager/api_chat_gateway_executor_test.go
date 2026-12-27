@@ -512,8 +512,8 @@ func TestChatGatewayConfigExecutorFieldsAndSimulate(t *testing.T) {
 	if defView["routing_mode"] != "builtin" {
 		t.Fatalf("expected default routing_mode=builtin, got %+v", defView["routing_mode"])
 	}
-	if int(defView["executor_timeout_sec"].(float64)) != 60 {
-		t.Fatalf("expected default executor_timeout_sec=60, got %+v", defView["executor_timeout_sec"])
+	if int(defView["executor_timeout_sec"].(float64)) != 180 {
+		t.Fatalf("expected default executor_timeout_sec=180, got %+v", defView["executor_timeout_sec"])
 	}
 	if defView["executor_fallback_to_builtin"] != true {
 		t.Fatalf("expected default executor_fallback_to_builtin=true, got %+v", defView["executor_fallback_to_builtin"])
@@ -534,7 +534,7 @@ func TestChatGatewayConfigExecutorFieldsAndSimulate(t *testing.T) {
 		t.Fatalf("expected 400 for executor_mcp without runtime id/group, got %d %s", w.Code, w.Body.String())
 	}
 
-	// 3. PUT round-trip with clamping (timeout > 300 -> 300, prompt > 8192 runes -> 8192) and deduped allowed_mcp_tools.
+	// 3. PUT round-trip with clamping (timeout > 600 -> 600, prompt > 8192 runes -> 8192) and deduped allowed_mcp_tools.
 	longPrompt := strings.Repeat("规", maxCustomSystemPrompt+120)
 	fbFalse := false
 	wPut := doAdminJSON(http.MethodPut, "/api/chat/config", adminTok, map[string]interface{}{
@@ -560,7 +560,7 @@ func TestChatGatewayConfigExecutorFieldsAndSimulate(t *testing.T) {
 		savedView["executor_runtime_id"] != "rt-im-1" ||
 		savedView["executor_runtime_group"] != "im-router" ||
 		savedView["executor_id"] != "opencode" ||
-		int(savedView["executor_timeout_sec"].(float64)) != 300 ||
+		int(savedView["executor_timeout_sec"].(float64)) != 600 ||
 		savedView["executor_fallback_to_builtin"] != false {
 		t.Fatalf("unexpected saved config view: %+v", savedView)
 	}
@@ -795,5 +795,231 @@ func TestChatGatewayExecutorResolutionDedupAndMCPCompat(t *testing.T) {
 	srv.buildMux().ServeHTTP(delW, delReq)
 	if delW.Code != http.StatusNoContent {
 		t.Fatalf("expected 204 for DELETE /api/mcp, got %d %s", delW.Code, delW.Body.String())
+	}
+}
+
+func TestChatGatewayFastAckAsyncCancelRateLimitAndFallback(t *testing.T) {
+	srv, st, adminTok, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-fastack-sec"
+	fbTrue := true
+	srv.chatAsyncFastAckWait = 60 * time.Millisecond
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:                   true,
+		Secret:                    gwSecret,
+		PublicWebURL:              "https://analyzer.test",
+		RoutingMode:               "executor_mcp",
+		ExecutorRuntimeID:         "rt-async-1",
+		ExecutorID:                "opencode",
+		ExecutorTimeoutSec:        600,
+		ExecutorFallbackToBuiltin: &fbTrue,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermArchiveUpload, model.PermSearchQuery},
+	})
+	_ = st.SaveUser(&model.User{
+		Username: "bob", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView},
+	})
+
+	// 1. Slow executor -> Fast-Ack returns executor_pending immediately, then pushes result via Outbound SSE.
+	releaseCh := make(chan struct{})
+	srv.chatExecutorCompleter = func(ctx context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
+		select {
+		case <-releaseCh:
+			// Also confirm ephemeral dlim_ token stayed valid past Fast-Ack!
+			wPing := doMCPReq(srv, req.ExtraEnv["DLA_MCP_TOKEN"], map[string]interface{}{"jsonrpc": "2.0", "id": 1, "method": "ping"})
+			if wPing.Code != http.StatusOK {
+				return "", errors.New("ephemeral token revoked too early")
+			}
+			return "异步执行完成：共 2 个归档日志包。", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+
+	wPending := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-m1", SenderID: "alice",
+		Text: "@bot 帮我排查下最近的归档", Mentioned: true,
+	})
+	var rPending model.ChatInboundResponse
+	if err := json.Unmarshal(wPending.Body.Bytes(), &rPending); err != nil {
+		t.Fatal(err)
+	}
+	if rPending.Action != "executor_pending" || rPending.BindingID == "" || !strings.Contains(rPending.ReplyText, "600s") {
+		t.Fatalf("expected Fast-Ack executor_pending with binding & 600s hint, got %+v", rPending)
+	}
+	close(releaseCh)
+
+	// Poll durable outbound events for the async result.
+	deadline := time.Now().Add(3 * time.Second)
+	var gotEv *model.ChatOutboundEvent
+	for time.Now().Before(deadline) {
+		evs, err := st.ListChatOutboundEventsAfter(0, "im", 10)
+		if err == nil {
+			for i := range evs {
+				if evs[i].ReplyToMessageID == "fa-m1" {
+					gotEv = &evs[i]
+					break
+				}
+			}
+		}
+		if gotEv != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if gotEv == nil || !strings.Contains(gotEv.Text, "异步执行完成") || gotEv.Owner != "alice" {
+		t.Fatalf("expected async outbound SSE event for fa-m1, got %+v", gotEv)
+	}
+
+	// 2. Quote-reply cancel stops in-flight executor (non-owner blocked) and suppresses stale outbound event.
+	blockCh := make(chan struct{})
+	canceledCh := make(chan struct{}, 1)
+	srv.chatExecutorCompleter = func(ctx context.Context, _ model.AIConfig, _ model.ExecutionModelRequest) (string, error) {
+		select {
+		case <-blockCh:
+			return "should-not-publish", nil
+		case <-ctx.Done():
+			select {
+			case canceledCh <- struct{}{}:
+			default:
+			}
+			return "", ctx.Err()
+		}
+	}
+	wP2 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-m2", SenderID: "alice",
+		Text: "@bot 深度分析慢盘", Mentioned: true,
+	})
+	var rP2 model.ChatInboundResponse
+	_ = json.Unmarshal(wP2.Body.Bytes(), &rP2)
+	if rP2.Action != "executor_pending" || rP2.BindingID == "" {
+		t.Fatalf("expected executor_pending for fa-m2, got %+v", rP2)
+	}
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/ack", gwSecret, nil, model.ChatAckRequest{
+		Channel: "im", GroupID: "grp-fa", BotMessageID: "bot-fa-2", BindingID: rP2.BindingID,
+	})
+
+	// Non-owner Bob denied cancel.
+	wBobCancel := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-bob-cancel", ReplyToMessageID: "bot-fa-2",
+		SenderID: "bob", Text: "取消", Mentioned: true,
+	})
+	if !strings.Contains(wBobCancel.Body.String(), `"action":"forbidden"`) {
+		t.Fatalf("expected bob forbidden to cancel alice async executor, got %s", wBobCancel.Body.String())
+	}
+
+	// Alice cancels -> context cancelled and no outbound event emitted.
+	wAliceCancel := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-alice-cancel", ReplyToMessageID: "bot-fa-2",
+		SenderID: "alice", Text: "取消", Mentioned: true,
+	})
+	if !strings.Contains(wAliceCancel.Body.String(), `"action":"executor_cancelled"`) {
+		t.Fatalf("expected executor_cancelled, got %s", wAliceCancel.Body.String())
+	}
+	select {
+	case <-canceledCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected in-flight executor context cancelled")
+	}
+	close(blockCh)
+	time.Sleep(50 * time.Millisecond)
+	if evs, err := st.ListChatOutboundEventsAfter(0, "im", 20); err == nil {
+		for _, ev := range evs {
+			if ev.ReplyToMessageID == "fa-m2" {
+				t.Fatalf("cancelled executor must not publish outbound event: %+v", ev)
+			}
+		}
+	}
+
+	// 3. Per-user concurrency rate limit (default limit 2).
+	gate := make(chan struct{})
+	srv.chatExecutorCompleter = func(ctx context.Context, _ model.AIConfig, _ model.ExecutionModelRequest) (string, error) {
+		select {
+		case <-gate:
+			return "ok", nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-rl-1", SenderID: "alice", Text: "@bot q1", Mentioned: true,
+	})
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-rl-2", SenderID: "alice", Text: "@bot q2", Mentioned: true,
+	})
+	wRL3 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-rl-3", SenderID: "alice", Text: "@bot q3", Mentioned: true,
+	})
+	if !strings.Contains(wRL3.Body.String(), `"action":"rate_limited"`) {
+		t.Fatalf("expected 3rd concurrent async exec rate_limited, got %s", wRL3.Body.String())
+	}
+	close(gate)
+	// Wait briefly for goroutines to clean up.
+	waitClean := time.Now().Add(2 * time.Second)
+	for srv.countActiveChatAsyncExecsForUser("alice") > 0 && time.Now().Before(waitClean) {
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	// 4. Explicit fallback notice (sync + async).
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return `{"action":"quick_query","query_kind":"list_archives"}`, nil
+	}
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, _ model.ExecutionModelRequest) (string, error) {
+		return "", errors.New("cli crashed")
+	}
+	wSyncFB := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-sync-fb", SenderID: "alice", Text: "@bot 当前有哪些归档", Mentioned: true,
+	})
+	if !strings.Contains(wSyncFB.Body.String(), "已自动回退内置轻量路由") || !strings.Contains(wSyncFB.Body.String(), "cli crashed") {
+		t.Fatalf("expected explicit sync fallback notice, got %s", wSyncFB.Body.String())
+	}
+
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, _ model.ExecutionModelRequest) (string, error) {
+		time.Sleep(120 * time.Millisecond)
+		return "", errors.New("slow cli failed")
+	}
+	wAsyncFB := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-fa", MessageID: "fa-async-fb", SenderID: "alice", Text: "@bot 查归档", Mentioned: true,
+	})
+	if !strings.Contains(wAsyncFB.Body.String(), `"action":"executor_pending"`) {
+		t.Fatalf("expected executor_pending before async fallback, got %s", wAsyncFB.Body.String())
+	}
+	deadline = time.Now().Add(3 * time.Second)
+	var fbEv *model.ChatOutboundEvent
+	for time.Now().Before(deadline) {
+		evs, _ := st.ListChatOutboundEventsAfter(0, "im", 30)
+		for i := range evs {
+			if evs[i].ReplyToMessageID == "fa-async-fb" {
+				fbEv = &evs[i]
+				break
+			}
+		}
+		if fbEv != nil {
+			break
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	if fbEv == nil || !strings.Contains(fbEv.Text, "已自动回退内置轻量路由") || !strings.Contains(fbEv.Text, "slow cli failed") {
+		t.Fatalf("expected explicit async fallback notice in outbound SSE event, got %+v", fbEv)
+	}
+
+	// 5. Simulator reports HAMode standalone restriction clearly.
+	prevHA := srv.cfg.HAMode
+	srv.cfg.HAMode = "active"
+	defer func() { srv.cfg.HAMode = prevHA }()
+	simBody, _ := json.Marshal(map[string]interface{}{
+		"text":                "@bot 查询最近AI分析报告",
+		"routing_mode":        "executor_mcp",
+		"executor_runtime_id": "rt-async-1",
+	})
+	simReq := httptest.NewRequest(http.MethodPost, "/api/chat/simulate", bytes.NewReader(simBody))
+	simReq.Header.Set("Content-Type", "application/json")
+	simReq.Header.Set("Authorization", "Bearer "+adminTok)
+	simW := httptest.NewRecorder()
+	srv.buildMux().ServeHTTP(simW, simReq)
+	if simW.Code != http.StatusOK || !strings.Contains(simW.Body.String(), `"executor_ready":false`) || !strings.Contains(simW.Body.String(), "standalone") {
+		t.Fatalf("expected simulator HAMode error detail, got %d %s", simW.Code, simW.Body.String())
 	}
 }

@@ -77,6 +77,9 @@ type Server struct {
 	chatExecutorCompleter func(ctx context.Context, cfg model.AIConfig, req model.ExecutionModelRequest) (string, error)
 	chatEphemeralMu       sync.RWMutex
 	chatEphemeralTokens   map[string]*chatEphemeralMCPSession
+	chatAsyncExecMu       sync.Mutex
+	chatAsyncExecs        map[string]*chatAsyncExecutorRun
+	chatAsyncFastAckWait  time.Duration
 	chatRPCMu             sync.Mutex
 	chatRPCPending        map[string]chan model.ChatBridgeRPCReply
 	chatRPCSubs           map[string]map[chan model.ChatBridgeRPCRequest]struct{}

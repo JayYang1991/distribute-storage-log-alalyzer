@@ -1705,7 +1705,7 @@
       const execIdInput = el("mc-chat-gw-executor-id");
       if (execIdInput) execIdInput.value = cfg.executor_id || "";
       const execTimeoutInput = el("mc-chat-gw-executor-timeout");
-      if (execTimeoutInput) execTimeoutInput.value = String(cfg.executor_timeout_sec || 60);
+      if (execTimeoutInput) execTimeoutInput.value = String(cfg.executor_timeout_sec || 180);
       const execFallbackCb = el("mc-chat-gw-executor-fallback");
       if (execFallbackCb) execFallbackCb.checked = cfg.executor_fallback_to_builtin !== false;
       const customPromptInput = el("mc-chat-gw-custom-prompt");
@@ -1803,7 +1803,7 @@
       const executorRuntimeID = (el("mc-chat-gw-executor-runtime-id")?.value || "").trim();
       const executorRuntimeGroup = (el("mc-chat-gw-executor-runtime-group")?.value || "").trim();
       const executorID = (el("mc-chat-gw-executor-id")?.value || "").trim();
-      const executorTimeoutSec = Number(el("mc-chat-gw-executor-timeout")?.value || 60);
+      const executorTimeoutSec = Number(el("mc-chat-gw-executor-timeout")?.value || 180);
       const executorFallbackToBuiltin = el("mc-chat-gw-executor-fallback") ? Boolean(el("mc-chat-gw-executor-fallback").checked) : true;
       const customSystemPrompt = (el("mc-chat-gw-custom-prompt")?.value || "").trim();
       const rawAllowedTools = (el("mc-chat-gw-allowed-mcp-tools")?.value || "");
@@ -1833,7 +1833,7 @@
         executor_runtime_id: executorRuntimeID,
         executor_runtime_group: executorRuntimeGroup,
         executor_id: executorID,
-        executor_timeout_sec: Number.isFinite(executorTimeoutSec) && executorTimeoutSec > 0 ? Math.floor(executorTimeoutSec) : 60,
+        executor_timeout_sec: Number.isFinite(executorTimeoutSec) && executorTimeoutSec > 0 ? Math.floor(executorTimeoutSec) : 180,
         executor_fallback_to_builtin: executorFallbackToBuiltin,
         custom_system_prompt: customSystemPrompt,
         allowed_mcp_tools: allowedMCPTools

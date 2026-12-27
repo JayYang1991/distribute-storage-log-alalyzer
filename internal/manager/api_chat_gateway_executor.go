@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
@@ -19,9 +20,25 @@ import (
 )
 
 const (
-	chatEphemeralTokenPrefix = "dlim_"
-	maxCustomSystemPrompt    = 8192
+	chatEphemeralTokenPrefix          = "dlim_"
+	maxCustomSystemPrompt             = 8192
+	minChatExecutorTimeoutSec         = 10
+	defaultChatExecutorTimeoutSec     = 180
+	maxChatExecutorTimeoutSec         = 600
+	defaultChatAsyncFastAckWait       = 4 * time.Second
+	maxConcurrentChatAsyncExecPerUser = 2
 )
+
+type chatAsyncExecutorRun struct {
+	ID        string
+	Owner     string
+	Channel   string
+	GroupID   string
+	MessageID string
+	StartedAt time.Time
+	Cancel    context.CancelFunc
+	Cancelled atomic.Bool
+}
 
 type chatMCPSessionCtxKey struct{}
 
@@ -398,6 +415,86 @@ func (s *Server) resolveChatGatewayExecConfig(cfg model.ChatGatewayConfig) (mode
 	return execCfg, "", nil
 }
 
+func appendExecutorFallbackNotice(resp *model.ChatInboundResponse, reason string) {
+	if resp == nil || strings.TrimSpace(reason) == "" || strings.TrimSpace(resp.ReplyText) == "" {
+		return
+	}
+	const marker = "已自动回退内置轻量路由"
+	if strings.Contains(resp.ReplyText, marker) {
+		return
+	}
+	shortReason := truncateChatText(strings.TrimSpace(reason), 120)
+	resp.ReplyText += fmt.Sprintf("\n\n> ℹ️ 绑定执行器未生效（%s），%s。", shortReason, marker)
+}
+
+func (s *Server) publishChatAsyncInboundResult(u *model.User, req model.ChatInboundRequest, resp model.ChatInboundResponse) {
+	if s.store == nil {
+		return
+	}
+	owner := ""
+	if u != nil {
+		owner = u.Username
+	}
+	ev := &model.ChatOutboundEvent{
+		EventID:          diagnosis.ID("cev-"),
+		Channel:          req.Channel,
+		GroupID:          req.GroupID,
+		ThreadID:         req.ThreadID,
+		ReplyToMessageID: req.MessageID,
+		MentionUserIDs:   resp.MentionUserIDs,
+		JobID:            resp.JobID,
+		BindingID:        resp.BindingID,
+		DraftID:          resp.DraftID,
+		Owner:            owner,
+		Status:           resp.Action,
+		Text:             resp.ReplyText,
+		WebURL:           resp.WebURL,
+		BridgeActions:    resp.BridgeActions,
+		CreatedAt:        time.Now().UTC(),
+	}
+	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
+		s.notifyChatOutbound()
+	} else {
+		log.Printf("[ChatGateway] failed to append async outbound event user=%s msg=%s err=%v", owner, req.MessageID, err)
+	}
+}
+
+func (s *Server) countActiveChatAsyncExecsForUser(username string) int {
+	s.chatAsyncExecMu.Lock()
+	defer s.chatAsyncExecMu.Unlock()
+	n := 0
+	for _, run := range s.chatAsyncExecs {
+		if run != nil && run.Owner == username && !run.Cancelled.Load() {
+			n++
+		}
+	}
+	return n
+}
+
+func (s *Server) isChatAsyncExecActive(asyncID string) bool {
+	s.chatAsyncExecMu.Lock()
+	defer s.chatAsyncExecMu.Unlock()
+	run := s.chatAsyncExecs[asyncID]
+	return run != nil && !run.Cancelled.Load()
+}
+
+func (s *Server) cancelChatAsyncExec(asyncID string) bool {
+	s.chatAsyncExecMu.Lock()
+	run := s.chatAsyncExecs[asyncID]
+	if run == nil {
+		s.chatAsyncExecMu.Unlock()
+		return false
+	}
+	run.Cancelled.Store(true)
+	cancel := run.Cancel
+	delete(s.chatAsyncExecs, asyncID)
+	s.chatAsyncExecMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	return true
+}
+
 func (s *Server) routeViaBoundExecutor(
 	ctx context.Context,
 	u *model.User,
@@ -405,34 +502,16 @@ func (s *Server) routeViaBoundExecutor(
 	req model.ChatInboundRequest,
 	text string,
 	attachedArchiveID string,
-	squads []model.AgentSquad,
-	agents []model.DiagnosisAgent,
-) (model.ChatInboundResponse, bool) {
+	filtered *model.DiagnosisConfig,
+) (model.ChatInboundResponse, bool, string) {
 	timeoutSec := cfg.ExecutorTimeoutSec
 	if timeoutSec <= 0 {
-		timeoutSec = 60
-	} else if timeoutSec < 10 {
-		timeoutSec = 10
-	} else if timeoutSec > 300 {
-		timeoutSec = 300
+		timeoutSec = defaultChatExecutorTimeoutSec
+	} else if timeoutSec < minChatExecutorTimeoutSec {
+		timeoutSec = minChatExecutorTimeoutSec
+	} else if timeoutSec > maxChatExecutorTimeoutSec {
+		timeoutSec = maxChatExecutorTimeoutSec
 	}
-
-	plainTok, sess, revoke, err := s.issueChatEphemeralMCPToken(u, req, cfg.AllowedMCPTools, time.Duration(timeoutSec+60)*time.Second)
-	if err != nil {
-		log.Printf("[ChatGateway] failed to issue ephemeral IM MCP token user=%s msg=%s err=%v", u.Username, req.MessageID, err)
-		if cfg.ShouldFallbackToBuiltin() {
-			return model.ChatInboundResponse{}, false
-		}
-		return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "签发临时 MCP 凭证失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}, true
-	}
-	defer revoke()
-
-	var runtimes []model.DiagnosisRuntime
-	if s.store != nil {
-		runtimes, _ = s.store.ListDiagnosisRuntimes()
-	}
-	filteredMsgs := filterAndMergeContextMessages(req.RecentMessages, cfg.ContextWindowMinutes, 40)
-	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes)
 
 	execCfg := model.AIConfig{
 		Provider:     model.AIProviderExecutionClient,
@@ -443,26 +522,83 @@ func (s *Server) routeViaBoundExecutor(
 	if execCfg.RuntimeID != "" && execCfg.RuntimeGroup != "" {
 		execCfg.RuntimeGroup = ""
 	}
-	if resolvedCfg, note, resolveErr := s.resolveChatGatewayExecConfig(cfg); resolveErr != nil {
-		if s.chatExecutorCompleter == nil {
+
+	// Fast synchronous pre-checks before spawning any goroutine or issuing MCP token.
+	if s.chatExecutorCompleter == nil {
+		if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
+			reason := fmt.Sprintf("执行客户端代理当前仅支持 standalone Manager（当前 ha_mode=%s）", s.cfg.HAMode)
+			log.Printf("[ChatGateway] executor_mcp precheck failed user=%s msg=%s err=%s (fallback=%v)", u.Username, req.MessageID, reason, cfg.ShouldFallbackToBuiltin())
+			if cfg.ShouldFallbackToBuiltin() {
+				return model.ChatInboundResponse{}, false, reason
+			}
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "绑定执行器不可用：" + reason, MentionUserIDs: []string{req.SenderID}}, true, ""
+		}
+		resolvedCfg, note, resolveErr := s.resolveChatGatewayExecConfig(cfg)
+		if resolveErr != nil {
 			log.Printf("[ChatGateway] executor_mcp resolve failed user=%s msg=%s runtime=%s group=%s executor=%s err=%v (fallback=%v)",
 				u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, resolveErr, cfg.ShouldFallbackToBuiltin())
-			if cfg.ShouldFallbackToBuiltin() && ctx.Err() == nil {
-				return model.ChatInboundResponse{}, false
+			if cfg.ShouldFallbackToBuiltin() {
+				return model.ChatInboundResponse{}, false, resolveErr.Error()
 			}
-			return model.ChatInboundResponse{
-				OK:             true,
-				Action:         "error",
-				ReplyText:      fmt.Sprintf("绑定执行器不可用：%v", resolveErr),
-				MentionUserIDs: []string{req.SenderID},
-			}, true
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: fmt.Sprintf("绑定执行器不可用：%v", resolveErr), MentionUserIDs: []string{req.SenderID}}, true, ""
 		}
-	} else {
+		execCfg = resolvedCfg
+		if note != "" {
+			log.Printf("[ChatGateway] executor_mcp user=%s msg=%s runtime=%s group=%s %s", u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, note)
+		}
+		if rtErr := s.executionRuntime(execCfg, true); rtErr != nil {
+			log.Printf("[ChatGateway] executor_mcp runtime check failed user=%s msg=%s runtime=%s group=%s executor=%s err=%v (fallback=%v)",
+				u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, rtErr, cfg.ShouldFallbackToBuiltin())
+			if cfg.ShouldFallbackToBuiltin() {
+				return model.ChatInboundResponse{}, false, rtErr.Error()
+			}
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: fmt.Sprintf("绑定执行器不可用：%v", rtErr), MentionUserIDs: []string{req.SenderID}}, true, ""
+		}
+	} else if resolvedCfg, note, resolveErr := s.resolveChatGatewayExecConfig(cfg); resolveErr == nil {
 		execCfg = resolvedCfg
 		if note != "" {
 			log.Printf("[ChatGateway] executor_mcp user=%s msg=%s runtime=%s group=%s %s", u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, note)
 		}
 	}
+
+	limit := maxConcurrentChatAsyncExecPerUser
+	if cfg.MaxActiveTasksPerUser > limit {
+		limit = cfg.MaxActiveTasksPerUser
+	}
+	if limit > 5 {
+		limit = 5
+	}
+	if active := s.countActiveChatAsyncExecsForUser(u.Username); active >= limit {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "rate_limited",
+			ReplyText:      fmt.Sprintf("你当前已有 %d 个绑定执行器请求正在处理中，请等待完成或引用进度消息回复“取消”后再试。", active),
+			MentionUserIDs: []string{req.SenderID},
+		}, true, ""
+	}
+
+	plainTok, sess, revoke, err := s.issueChatEphemeralMCPToken(u, req, cfg.AllowedMCPTools, time.Duration(timeoutSec+60)*time.Second)
+	if err != nil {
+		log.Printf("[ChatGateway] failed to issue ephemeral IM MCP token user=%s msg=%s err=%v", u.Username, req.MessageID, err)
+		if cfg.ShouldFallbackToBuiltin() {
+			return model.ChatInboundResponse{}, false, "签发临时 MCP 凭证失败：" + err.Error()
+		}
+		return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "签发临时 MCP 凭证失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}, true, ""
+	}
+
+	var runtimes []model.DiagnosisRuntime
+	if s.store != nil {
+		runtimes, _ = s.store.ListDiagnosisRuntimes()
+	}
+	filteredMsgs := filterAndMergeContextMessages(req.RecentMessages, cfg.ContextWindowMinutes, 40)
+	var squads []model.AgentSquad
+	var agents []model.DiagnosisAgent
+	if filtered != nil {
+		squads = filtered.Squads
+		agents = filtered.Agents
+	}
+	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes)
+
 	execReq := model.ExecutionModelRequest{
 		System: sysPrompt,
 		Prompt: usrPrompt,
@@ -477,74 +613,177 @@ func (s *Server) routeViaBoundExecutor(
 		},
 	}
 
-	callCtx, cancel := context.WithTimeout(ctx, time.Duration(timeoutSec)*time.Second)
-	defer cancel()
-
-	var answer string
-	var callErr error
-	if s.chatExecutorCompleter != nil {
-		answer, callErr = s.chatExecutorCompleter(callCtx, execCfg, execReq)
-	} else {
-		answer, _, callErr = s.completeExecutionModel(callCtx, execCfg, execReq)
+	bgCtx, bgCancel := context.WithTimeout(s.ServerContext(), time.Duration(timeoutSec)*time.Second)
+	asyncID := diagnosis.ID("cexec-")
+	asyncRun := &chatAsyncExecutorRun{
+		ID:        asyncID,
+		Owner:     u.Username,
+		Channel:   req.Channel,
+		GroupID:   req.GroupID,
+		MessageID: req.MessageID,
+		StartedAt: time.Now().UTC(),
+		Cancel:    bgCancel,
 	}
-	if callErr != nil {
-		if ctx.Err() != nil {
-			log.Printf("[ChatGateway] executor_mcp aborted due to parent cancellation user=%s msg=%s runtime=%s group=%s executor=%s err=%v",
-				u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, ctx.Err())
-			return model.ChatInboundResponse{
+	s.chatAsyncExecMu.Lock()
+	if s.chatAsyncExecs == nil {
+		s.chatAsyncExecs = make(map[string]*chatAsyncExecutorRun)
+	}
+	s.chatAsyncExecs[asyncID] = asyncRun
+	s.chatAsyncExecMu.Unlock()
+
+	type doneResult struct {
+		resp           model.ChatInboundResponse
+		fallback       bool
+		fallbackReason string
+	}
+	doneCh := make(chan doneResult, 1)
+	var switchedToAsync atomic.Bool
+	userCopy := *u
+
+	go func() {
+		defer func() {
+			s.chatAsyncExecMu.Lock()
+			if cur := s.chatAsyncExecs[asyncID]; cur == asyncRun {
+				delete(s.chatAsyncExecs, asyncID)
+			}
+			s.chatAsyncExecMu.Unlock()
+			bgCancel()
+			revoke()
+		}()
+
+		var answer string
+		var callErr error
+		if s.chatExecutorCompleter != nil {
+			answer, callErr = s.chatExecutorCompleter(bgCtx, execCfg, execReq)
+		} else {
+			answer, _, callErr = s.completeExecutionModel(bgCtx, execCfg, execReq)
+		}
+		if asyncRun.Cancelled.Load() {
+			return
+		}
+
+		var finalResp model.ChatInboundResponse
+		var wantFallback bool
+		var fbReason string
+		if callErr != nil {
+			log.Printf("[ChatGateway] executor_mcp failed user=%s msg=%s runtime=%s group=%s executor=%s err=%v (fallback=%v)",
+				userCopy.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, callErr, cfg.ShouldFallbackToBuiltin())
+			if cfg.ShouldFallbackToBuiltin() {
+				wantFallback = true
+				fbReason = truncateChatText(callErr.Error(), 120)
+			} else {
+				finalResp = model.ChatInboundResponse{
+					OK:             true,
+					Action:         "error",
+					ReplyText:      fmt.Sprintf("绑定执行器处理失败：%v", callErr),
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+		} else {
+			actions, archiveIDs, jobID, bindingID := sess.snapshotSideEffects()
+			replyText := strings.TrimSpace(answer)
+			if replyText == "" {
+				if len(actions) > 0 {
+					replyText = "已通过执行器受理并触发后台日志上传任务，完成后我会在此回传归档链接。"
+				} else if len(archiveIDs) > 0 {
+					replyText = fmt.Sprintf("已处理完成（关联归档：%s）。", strings.Join(archiveIDs, "、"))
+				} else {
+					replyText = "执行器已完成处理，但未返回文本摘要。"
+				}
+			}
+			actionName := "executor_mcp"
+			if len(actions) > 0 {
+				actionName = "upload_pending"
+			} else if jobID != "" {
+				actionName = "task_created"
+			}
+			webURL := ""
+			if jobID != "" {
+				webURL = s.chatWebURL("job", jobID)
+			} else if len(archiveIDs) > 0 {
+				webURL = s.chatWebURL("archive", archiveIDs[0])
+			}
+			finalResp = model.ChatInboundResponse{
 				OK:             true,
-				Action:         "error",
-				ReplyText:      "绑定执行器处理中断（上游连接已断开或超时），请稍后重试。",
+				Action:         actionName,
+				ReplyText:      replyText,
+				JobID:          jobID,
+				BindingID:      bindingID,
+				WebURL:         webURL,
+				BridgeActions:  actions,
+				ArchiveIDs:     archiveIDs,
 				MentionUserIDs: []string{req.SenderID},
-			}, true
+			}
 		}
-		log.Printf("[ChatGateway] executor_mcp failed user=%s msg=%s runtime=%s group=%s executor=%s err=%v (fallback=%v)",
-			u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, callErr, cfg.ShouldFallbackToBuiltin())
-		if cfg.ShouldFallbackToBuiltin() {
-			return model.ChatInboundResponse{}, false
+
+		if switchedToAsync.CompareAndSwap(false, true) {
+			doneCh <- doneResult{resp: finalResp, fallback: wantFallback, fallbackReason: fbReason}
+			return
 		}
+		if asyncRun.Cancelled.Load() {
+			return
+		}
+		if wantFallback {
+			fbResp := s.routeChatIntentBuiltin(s.ServerContext(), &userCopy, req, text, attachedArchiveID, filtered)
+			appendExecutorFallbackNotice(&fbResp, fbReason)
+			s.publishChatAsyncInboundResult(&userCopy, req, fbResp)
+			return
+		}
+		s.publishChatAsyncInboundResult(&userCopy, req, finalResp)
+	}()
+
+	fastWait := s.chatAsyncFastAckWait
+	if fastWait <= 0 {
+		fastWait = defaultChatAsyncFastAckWait
+	}
+	timer := time.NewTimer(fastWait)
+	defer timer.Stop()
+
+	select {
+	case res := <-doneCh:
+		if res.fallback {
+			return model.ChatInboundResponse{}, false, res.fallbackReason
+		}
+		return res.resp, true, ""
+	case <-ctx.Done():
+		asyncRun.Cancelled.Store(true)
+		bgCancel()
+		log.Printf("[ChatGateway] executor_mcp aborted due to parent cancellation user=%s msg=%s runtime=%s group=%s executor=%s err=%v",
+			u.Username, req.MessageID, execCfg.RuntimeID, execCfg.RuntimeGroup, execCfg.ExecutorID, ctx.Err())
 		return model.ChatInboundResponse{
 			OK:             true,
 			Action:         "error",
-			ReplyText:      fmt.Sprintf("绑定执行器处理失败：%v", callErr),
+			ReplyText:      "绑定执行器处理中断（上游连接已断开或超时），请稍后重试。",
 			MentionUserIDs: []string{req.SenderID},
-		}, true
-	}
-
-	actions, archiveIDs, jobID, bindingID := sess.snapshotSideEffects()
-	replyText := strings.TrimSpace(answer)
-	if replyText == "" {
-		if len(actions) > 0 {
-			replyText = "已通过执行器受理并触发后台日志上传任务，完成后我会在此回传归档链接。"
-		} else if len(archiveIDs) > 0 {
-			replyText = fmt.Sprintf("已处理完成（关联归档：%s）。", strings.Join(archiveIDs, "、"))
-		} else {
-			replyText = "执行器已完成处理，但未返回文本摘要。"
+		}, true, ""
+	case <-timer.C:
+		if switchedToAsync.CompareAndSwap(false, true) {
+			bindingID := diagnosis.ID("cbind-")
+			if s.store != nil {
+				_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
+					ID:          bindingID,
+					Channel:     req.Channel,
+					GroupID:     req.GroupID,
+					ThreadID:    req.ThreadID,
+					AsyncExecID: asyncID,
+					Owner:       u.Username,
+					CreatedAt:   time.Now().UTC(),
+				})
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "executor_pending",
+				BindingID:      bindingID,
+				ReplyText:      fmt.Sprintf("⏳ 已交由绑定执行器处理中（最长等待 %ds），完成后我会自动在此回复结果。\n如需中止，请直接引用本消息回复“取消”。", timeoutSec),
+				MentionUserIDs: []string{req.SenderID},
+			}, true, ""
 		}
+		res := <-doneCh
+		if res.fallback {
+			return model.ChatInboundResponse{}, false, res.fallbackReason
+		}
+		return res.resp, true, ""
 	}
-	actionName := "executor_mcp"
-	if len(actions) > 0 {
-		actionName = "upload_pending"
-	} else if jobID != "" {
-		actionName = "task_created"
-	}
-	webURL := ""
-	if jobID != "" {
-		webURL = s.chatWebURL("job", jobID)
-	} else if len(archiveIDs) > 0 {
-		webURL = s.chatWebURL("archive", archiveIDs[0])
-	}
-	return model.ChatInboundResponse{
-		OK:             true,
-		Action:         actionName,
-		ReplyText:      replyText,
-		JobID:          jobID,
-		BindingID:      bindingID,
-		WebURL:         webURL,
-		BridgeActions:  actions,
-		ArchiveIDs:     archiveIDs,
-		MentionUserIDs: []string{req.SenderID},
-	}, true
 }
 
 // matchChatDeterministicL0 mirrors handleNewChatRequest's zero-LLM L0 shortcuts for dry-run simulation.
@@ -721,7 +960,9 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 	executorReady := false
 	executorDetail := "未启用 executor_mcp 路由模式"
 	if simCfg.RoutingMode == "executor_mcp" {
-		if execCfg, note, resolveErr := s.resolveChatGatewayExecConfig(simCfg); resolveErr != nil {
+		if s.cfg != nil && s.cfg.HAMode != "" && s.cfg.HAMode != "standalone" {
+			executorDetail = fmt.Sprintf("执行客户端代理当前仅支持 standalone Manager（当前 ha_mode=%s）", s.cfg.HAMode)
+		} else if execCfg, note, resolveErr := s.resolveChatGatewayExecConfig(simCfg); resolveErr != nil {
 			executorDetail = resolveErr.Error()
 		} else if rtErr := s.executionRuntime(execCfg, true); rtErr != nil {
 			executorDetail = rtErr.Error()

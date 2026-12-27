@@ -90,7 +90,7 @@ func (b *Bridge) getInboundClient() *http.Client {
 	if b.httpClient != nil {
 		return b.httpClient
 	}
-	return &http.Client{Timeout: 360 * time.Second}
+	return &http.Client{Timeout: 660 * time.Second}
 }
 
 func (b *Bridge) sendInboundErrorReply(ctx context.Context, msg InboundMessage, text string) {
@@ -173,7 +173,7 @@ func NewBridge(managerURL, gatewaySecret, channel, stateFile string, adapter Ada
 		StateFile:      strings.TrimSpace(stateFile),
 		Adapter:        adapter,
 		httpClient:     &http.Client{Timeout: 60 * time.Second},
-		inboundClient:  &http.Client{Timeout: 360 * time.Second},
+		inboundClient:  &http.Client{Timeout: 660 * time.Second},
 		uploadClient:   &http.Client{Timeout: 0},
 		sseClient:      &http.Client{Timeout: 0},
 		reconnectDelay: 3 * time.Second,
@@ -348,13 +348,12 @@ func (b *Bridge) getLastSeq() uint64 {
 
 func (b *Bridge) saveLastSeq(seq uint64) {
 	b.stateMu.Lock()
+	defer b.stateMu.Unlock()
 	if seq <= b.lastSeq {
-		b.stateMu.Unlock()
 		return
 	}
 	b.lastSeq = seq
 	path := b.StateFile
-	b.stateMu.Unlock()
 	if path == "" {
 		return
 	}
@@ -1147,18 +1146,21 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			return nil
 		}
 		var ev struct {
-			Seq              uint64   `json:"seq"`
-			Channel          string   `json:"channel"`
-			GroupID          string   `json:"group_id"`
-			ThreadID         string   `json:"thread_id"`
-			ReplyToMessageID string   `json:"reply_to_message_id"`
-			MentionUserIDs   []string `json:"mention_user_ids"`
-			JobID            string   `json:"job_id"`
-			BindingID        string   `json:"binding_id"`
-			Status           string   `json:"status"`
-			Title            string   `json:"title"`
-			Text             string   `json:"text"`
-			WebURL           string   `json:"web_url"`
+			Seq              uint64         `json:"seq"`
+			Channel          string         `json:"channel"`
+			GroupID          string         `json:"group_id"`
+			ThreadID         string         `json:"thread_id"`
+			ReplyToMessageID string         `json:"reply_to_message_id"`
+			MentionUserIDs   []string       `json:"mention_user_ids"`
+			JobID            string         `json:"job_id"`
+			BindingID        string         `json:"binding_id"`
+			DraftID          string         `json:"draft_id"`
+			Owner            string         `json:"owner"`
+			Status           string         `json:"status"`
+			Title            string         `json:"title"`
+			Text             string         `json:"text"`
+			WebURL           string         `json:"web_url"`
+			BridgeActions    []BridgeAction `json:"bridge_actions"`
 		}
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 			return nil
@@ -1167,45 +1169,61 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 		if seq == 0 && idStr != "" {
 			seq, _ = strconv.ParseUint(idStr, 10, 64)
 		}
-		outMsg := OutboundMessage{
-			DeliveryID:       fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1)),
-			Channel:          ev.Channel,
-			GroupID:          ev.GroupID,
-			ThreadID:         ev.ThreadID,
-			ReplyToMessageID: ev.ReplyToMessageID,
-			MentionUserIDs:   ev.MentionUserIDs,
-			JobID:            ev.JobID,
-			BindingID:        ev.BindingID,
-			Status:           ev.Status,
-			Title:            ev.Title,
-			Text:             ev.Text,
-			WebURL:           ev.WebURL,
-		}
-		var botMsgID string
-		var sendErr error
-		backoffs := []time.Duration{0, 150 * time.Millisecond, 300 * time.Millisecond}
-		for attempt, wait := range backoffs {
-			if wait > 0 {
-				select {
-				case <-ctx.Done():
-					return ctx.Err()
-				case <-time.After(wait):
+		if strings.TrimSpace(ev.Text) != "" {
+			outMsg := OutboundMessage{
+				DeliveryID:       fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1)),
+				Channel:          ev.Channel,
+				GroupID:          ev.GroupID,
+				ThreadID:         ev.ThreadID,
+				ReplyToMessageID: ev.ReplyToMessageID,
+				MentionUserIDs:   ev.MentionUserIDs,
+				JobID:            ev.JobID,
+				BindingID:        ev.BindingID,
+				DraftID:          ev.DraftID,
+				Status:           ev.Status,
+				Title:            ev.Title,
+				Text:             ev.Text,
+				WebURL:           ev.WebURL,
+			}
+			var botMsgID string
+			var sendErr error
+			backoffs := []time.Duration{0, 150 * time.Millisecond, 300 * time.Millisecond}
+			for attempt, wait := range backoffs {
+				if wait > 0 {
+					select {
+					case <-ctx.Done():
+						return ctx.Err()
+					case <-time.After(wait):
+					}
+				}
+				botMsgID, sendErr = b.Adapter.Send(ctx, outMsg)
+				if sendErr == nil || errors.Is(sendErr, errAdapterClosed) {
+					break
+				}
+				if attempt < len(backoffs)-1 {
+					outMsg.DeliveryID = fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1))
 				}
 			}
-			botMsgID, sendErr = b.Adapter.Send(ctx, outMsg)
-			if sendErr == nil || errors.Is(sendErr, errAdapterClosed) {
-				break
+			if sendErr != nil {
+				fmt.Fprintf(os.Stderr, "[chat-bridge] outbound send seq=%d failed: %v\n", seq, sendErr)
+				return sendErr
 			}
-			if attempt < len(backoffs)-1 {
-				outMsg.DeliveryID = fmt.Sprintf("ev-%d-%d", seq, b.delSeq.Add(1))
+			if botMsgID != "" && (ev.BindingID != "" || ev.JobID != "" || ev.DraftID != "") {
+				b.sendAck(ctx, ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.BindingID, ev.JobID, ev.DraftID, ev.Owner)
 			}
 		}
-		if sendErr != nil {
-			fmt.Fprintf(os.Stderr, "[chat-bridge] outbound send seq=%d failed: %v\n", seq, sendErr)
-			return sendErr
-		}
-		if botMsgID != "" && (ev.BindingID != "" || ev.JobID != "") {
-			b.sendAck(ctx, ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.BindingID, ev.JobID, "", "")
+		if len(ev.BridgeActions) > 0 {
+			sender := strings.TrimSpace(ev.Owner)
+			if sender == "" && len(ev.MentionUserIDs) > 0 {
+				sender = ev.MentionUserIDs[0]
+			}
+			go b.executeBridgeActions(ctx, InboundMessage{
+				Channel:   ev.Channel,
+				GroupID:   ev.GroupID,
+				ThreadID:  ev.ThreadID,
+				MessageID: ev.ReplyToMessageID,
+				SenderID:  sender,
+			}, ev.BridgeActions)
 		}
 		if seq > 0 {
 			b.saveLastSeq(seq)
