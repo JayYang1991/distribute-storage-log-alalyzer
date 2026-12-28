@@ -1784,8 +1784,129 @@
         pipeWhHosts.value = Array.isArray(cfg.pipeline_webhook_allowed_hosts) ? cfg.pipeline_webhook_allowed_hosts.join(", ") : "";
       }
       this.onChatGatewayRoutingModeChange();
+      this.onChatGatewayPipelinePolicyChange();
+      this.updateChatGatewayTimeoutHints();
+      this.loadChatPipelines();
 
       this.renderChatGatewaySnippets();
+    },
+
+    formatChatDurationHint(sec) {
+      const n = Number(sec);
+      if (!Number.isFinite(n) || n <= 0) return "";
+      if (n < 60) return `≈ ${Math.round(n)} 秒`;
+      if (n < 3600) {
+        const m = Math.round((n / 60) * 10) / 10;
+        return `≈ ${m} 分钟`;
+      }
+      const h = Math.round((n / 3600) * 10) / 10;
+      return `≈ ${h} 小时`;
+    },
+
+    updateChatGatewayTimeoutHints() {
+      const pairs = [
+        ["mc-chat-gw-executor-timeout", "mc-chat-gw-executor-timeout-hint"],
+        ["mc-chat-gw-pipeline-upload-timeout", "mc-chat-gw-pipeline-upload-timeout-hint"],
+        ["mc-chat-gw-pipeline-report-timeout", "mc-chat-gw-pipeline-report-timeout-hint"],
+        ["mc-chat-gw-pipeline-diagnose-timeout", "mc-chat-gw-pipeline-diagnose-timeout-hint"]
+      ];
+      for (const [inputId, hintId] of pairs) {
+        const hintEl = el(hintId);
+        const inp = el(inputId);
+        if (hintEl && inp) {
+          hintEl.textContent = this.formatChatDurationHint(inp.value);
+        }
+      }
+    },
+
+    onChatGatewayPipelinePolicyChange() {
+      const policy = (el("mc-chat-gw-default-upload-pipeline")?.value || "none").trim();
+      const sqWrap = el("mc-chat-gw-pipeline-squad-wrap");
+      const agWrap = el("mc-chat-gw-pipeline-agent-wrap");
+      const badge = el("mc-chat-gw-pipeline-policy-badge");
+      if (sqWrap) sqWrap.style.display = policy === "auto_squad" ? "block" : "none";
+      if (agWrap) agWrap.style.display = policy === "auto_solo" ? "block" : "none";
+      if (badge) {
+        const map = {
+          none: ["仅上传", "var(--text-muted)"],
+          auto_report: ["自动回传报告", "var(--primary, #3b82f6)"],
+          auto_solo: ["自动 Solo 诊断", "var(--warning, #f59e0b)"],
+          auto_squad: ["自动小队诊断", "var(--success, #10b981)"]
+        };
+        const [label, color] = map[policy] || map.none;
+        badge.textContent = label;
+        badge.style.color = color;
+      }
+    },
+
+    async loadChatPipelines() {
+      const container = el("mc-chat-gw-pipelines-list");
+      if (!container) return;
+      try {
+        const res = await fetch("/api/chat/pipelines?limit=10", { headers: authHeaders(false) });
+        if (!res.ok) {
+          container.textContent = `加载流水线记录失败（HTTP ${res.status}）`;
+          return;
+        }
+        const data = await res.json();
+        const list = Array.isArray(data?.pipelines) ? data.pipelines : [];
+        if (list.length === 0) {
+          container.innerHTML = `<span style="color: var(--text-muted);">暂无流水线运行记录。</span>`;
+          return;
+        }
+        const statusColor = (st) => {
+          if (st === "succeeded") return "var(--success, #10b981)";
+          if (st === "failed" || st === "timed_out") return "var(--danger, #ef4444)";
+          if (st === "cancelled") return "var(--text-muted)";
+          return "var(--primary, #3b82f6)";
+        };
+        const terminal = (st) => st === "succeeded" || st === "failed" || st === "timed_out" || st === "cancelled";
+        const rows = list.map((p) => {
+          const steps = Array.isArray(p.steps) ? p.steps : [];
+          const stepDots = steps.map((s) => {
+            const icon = s.status === "succeeded" ? "✅" : s.status === "skipped" ? "⏭" : (s.status === "failed" || s.status === "timed_out") ? "❌" : s.status === "cancelled" ? "🚫" : "⏳";
+            return `<span title="${esc(s.label || s.type)} (${esc(s.status)})">${icon}</span>`;
+          }).join(" ");
+          const arcTxt = Array.isArray(p.archive_ids) && p.archive_ids.length > 0 ? p.archive_ids[0] : "-";
+          const cancelBtn = terminal(p.status)
+            ? ""
+            : `<button type="button" class="btn btn-secondary btn-xs" style="color: var(--danger);" onclick="app.cancelChatPipelineFromUI('${esc(p.id)}')">取消</button>`;
+          return `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 8px;border-radius:6px;background:var(--bg-card);border:1px solid var(--border-color);margin-bottom:6px;flex-wrap:wrap;">
+            <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0;">
+              <code style="font-size:11px;">${esc(p.id)}</code>
+              <span style="font-size:11px;font-weight:600;color:${statusColor(p.status)};">${esc(p.status)}</span>
+              <span style="font-size:11px;color:var(--text-muted);">${esc(p.preset || "custom")}</span>
+              <span style="font-size:11px;">${stepDots}</span>
+              <span style="font-size:11px;color:var(--text-muted);">归档: ${esc(arcTxt)}</span>
+            </div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              ${p.last_error ? `<span title="${esc(p.last_error)}" style="font-size:11px;color:var(--danger);max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${esc(p.last_error)}</span>` : ""}
+              ${cancelBtn}
+            </div>
+          </div>`;
+        });
+        container.innerHTML = rows.join("");
+      } catch (err) {
+        container.textContent = `加载流水线记录失败：${err?.message || err}`;
+      }
+    },
+
+    async cancelChatPipelineFromUI(pipelineID) {
+      if (!pipelineID) return;
+      try {
+        const res = await fetch(`/api/chat/pipelines/${encodeURIComponent(pipelineID)}/cancel`, {
+          method: "POST",
+          headers: authHeaders(false)
+        });
+        if (!res.ok) {
+          this.showChatGatewayMessage(`取消流水线失败：HTTP ${res.status}`, true);
+          return;
+        }
+        this.showChatGatewayMessage(`已取消流水线 ${pipelineID}。`, false);
+        await this.loadChatPipelines();
+      } catch (err) {
+        this.showChatGatewayMessage(`取消流水线异常：${err?.message || err}`, true);
+      }
     },
 
     onChatGatewayRoutingModeChange() {
@@ -1903,6 +2024,14 @@
       const defaultUploadPipeline = (el("mc-chat-gw-default-upload-pipeline")?.value || "none").trim();
       const defaultPipelineSquadID = (el("mc-chat-gw-pipeline-squad-id")?.value || "").trim();
       const defaultPipelineAgentID = (el("mc-chat-gw-pipeline-agent-id")?.value || "").trim();
+      if (defaultUploadPipeline === "auto_squad" && !defaultPipelineSquadID) {
+        this.showChatGatewayMessage("启用 auto_squad 默认流水线时，请填写默认流水线小队 ID。", true);
+        return;
+      }
+      if (defaultUploadPipeline === "auto_solo" && !defaultPipelineAgentID) {
+        this.showChatGatewayMessage("启用 auto_solo 默认流水线时，请填写默认流水线 Agent ID。", true);
+        return;
+      }
       const pipelineUploadTimeoutSec = Number(el("mc-chat-gw-pipeline-upload-timeout")?.value || 900);
       const pipelineReportTimeoutSec = Number(el("mc-chat-gw-pipeline-report-timeout")?.value || 600);
       const pipelineDiagnoseTimeoutSec = Number(el("mc-chat-gw-pipeline-diagnose-timeout")?.value || 43200);

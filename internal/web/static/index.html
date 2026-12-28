@@ -2485,17 +2485,23 @@
                       <div id="mc-chat-gw-agent-shared-section" style="display: none; padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
                         <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; align-items: end;">
                           <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-executor-timeout">执行超时（秒，10~600，超 4s 自动转异步推送）</label>
-                            <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="600" value="180">
+                            <label class="form-label" for="mc-chat-gw-executor-timeout" style="display: flex; justify-content: space-between; gap: 6px;">
+                              <span>执行超时（秒，10~600）</span>
+                              <span id="mc-chat-gw-executor-timeout-hint" style="font-weight: 400; color: var(--text-muted); font-size: 11px;">≈ 3 分钟</span>
+                            </label>
+                            <input type="number" id="mc-chat-gw-executor-timeout" class="form-control form-control-sm" min="10" max="600" value="180" oninput="app.updateChatGatewayTimeoutHints()">
                           </div>
-                          <label for="mc-chat-gw-executor-fallback" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
-                            <input type="checkbox" id="mc-chat-gw-executor-fallback" checked>
-                            <span>网关/执行器不可用或失败时自动回退内置路由器</span>
-                          </label>
                           <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-allowed-mcp-tools">允许的 MCP 工具白名单（逗号分隔，留空使用安全默认）</label>
-                            <input type="text" id="mc-chat-gw-allowed-mcp-tools" class="form-control form-control-sm" placeholder="例如：im_get_context, im_list_files, im_trigger_upload, list_archives">
+                            <label class="form-label" for="mc-chat-gw-allowed-mcp-tools">允许的 MCP 工具白名单（逗号分隔）</label>
+                            <input type="text" id="mc-chat-gw-allowed-mcp-tools" class="form-control form-control-sm" placeholder="留空使用安全默认">
                           </div>
+                          <label for="mc-chat-gw-executor-fallback" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; padding: 0 10px; height: 31px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
+                            <input type="checkbox" id="mc-chat-gw-executor-fallback" checked style="margin: 0;">
+                            <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">失败时自动回退内置路由器</span>
+                          </label>
+                        </div>
+                        <div style="margin-top: 6px; font-size: 11.5px; color: var(--text-muted);">
+                          超过 4s 自动转 Fast-Ack 异步推送；长耗时“上传→分析→报告”请交由下方异步流水线托管，不受 600s 限制。
                         </div>
 
                         <div class="form-group" style="margin: 10px 0 0 0;">
@@ -2510,42 +2516,67 @@
                       </div>
 
                       <div style="padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
-                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 8px;">🔄 异步流水线策略与独立超时（脱离单次 600s 执行窗口）</div>
-                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px;">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 8px;">
+                          <div style="font-size: 12.5px; font-weight: 600;">🔄 异步流水线策略（全模式托管，脱离单次 600s 超时）</div>
+                          <span id="mc-chat-gw-pipeline-policy-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-muted);">仅上传</span>
+                        </div>
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; align-items: end;">
                           <div class="form-group" style="margin: 0;">
                             <label class="form-label" for="mc-chat-gw-default-upload-pipeline">默认上传后动作（<code>default_upload_pipeline</code>）</label>
-                            <select id="mc-chat-gw-default-upload-pipeline" class="form-control form-control-sm">
+                            <select id="mc-chat-gw-default-upload-pipeline" class="form-control form-control-sm" onchange="app.onChatGatewayPipelinePolicyChange()">
                               <option value="none">仅上传并回传归档链接（none）</option>
                               <option value="auto_report">自动等待规则报告并回传（auto_report）</option>
                               <option value="auto_solo">自动拉起单 Agent 诊断（auto_solo）</option>
                               <option value="auto_squad">自动拉起专家小队诊断（auto_squad）</option>
                             </select>
                           </div>
-                          <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-pipeline-squad-id">默认流水线小队 ID</label>
+                          <div class="form-group" id="mc-chat-gw-pipeline-squad-wrap" style="margin: 0; display: none;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-squad-id">默认流水线小队 ID <span style="color: var(--danger);">*</span></label>
                             <input type="text" id="mc-chat-gw-pipeline-squad-id" class="form-control form-control-sm" placeholder="例如：sq-sre">
                           </div>
-                          <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-pipeline-agent-id">默认流水线 Agent ID</label>
+                          <div class="form-group" id="mc-chat-gw-pipeline-agent-wrap" style="margin: 0; display: none;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-agent-id">默认流水线 Agent ID <span style="color: var(--danger);">*</span></label>
                             <input type="text" id="mc-chat-gw-pipeline-agent-id" class="form-control form-control-sm" placeholder="例如：lead">
                           </div>
-                          <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-pipeline-upload-timeout">上传超时（秒，60~7200）</label>
-                            <input type="number" id="mc-chat-gw-pipeline-upload-timeout" class="form-control form-control-sm" min="60" max="7200" value="900">
-                          </div>
-                          <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-pipeline-report-timeout">初筛报告超时（秒，60~7200）</label>
-                            <input type="number" id="mc-chat-gw-pipeline-report-timeout" class="form-control form-control-sm" min="60" max="7200" value="600">
-                          </div>
-                          <div class="form-group" style="margin: 0;">
-                            <label class="form-label" for="mc-chat-gw-pipeline-diagnose-timeout">深度诊断超时（秒，60~86400）</label>
-                            <input type="number" id="mc-chat-gw-pipeline-diagnose-timeout" class="form-control form-control-sm" min="60" max="86400" value="43200">
-                          </div>
                         </div>
-                        <div class="form-group" style="margin: 10px 0 0 0;">
-                          <label class="form-label" for="mc-chat-gw-pipeline-webhook-hosts">Webhook 回调主机白名单（逗号分隔，留空不限但仍屏蔽云元数据地址）</label>
-                          <input type="text" id="mc-chat-gw-pipeline-webhook-hosts" class="form-control form-control-sm" placeholder="例如：hooks.internal, *.example.com">
+                        <details id="mc-chat-gw-pipeline-advanced" style="margin-top: 10px;">
+                          <summary style="font-size: 12px; color: var(--text-muted); cursor: pointer;">⚙️ 高级超时与 Webhook 安全白名单</summary>
+                          <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 10px;">
+                            <div class="form-group" style="margin: 0;">
+                              <label class="form-label" for="mc-chat-gw-pipeline-upload-timeout" style="display: flex; justify-content: space-between; gap: 6px;">
+                                <span>上传超时（秒，60~7200）</span>
+                                <span id="mc-chat-gw-pipeline-upload-timeout-hint" style="font-weight: 400; color: var(--text-muted); font-size: 11px;">≈ 15 分钟</span>
+                              </label>
+                              <input type="number" id="mc-chat-gw-pipeline-upload-timeout" class="form-control form-control-sm" min="60" max="7200" value="900" oninput="app.updateChatGatewayTimeoutHints()">
+                            </div>
+                            <div class="form-group" style="margin: 0;">
+                              <label class="form-label" for="mc-chat-gw-pipeline-report-timeout" style="display: flex; justify-content: space-between; gap: 6px;">
+                                <span>初筛报告超时（秒，60~7200）</span>
+                                <span id="mc-chat-gw-pipeline-report-timeout-hint" style="font-weight: 400; color: var(--text-muted); font-size: 11px;">≈ 10 分钟</span>
+                              </label>
+                              <input type="number" id="mc-chat-gw-pipeline-report-timeout" class="form-control form-control-sm" min="60" max="7200" value="600" oninput="app.updateChatGatewayTimeoutHints()">
+                            </div>
+                            <div class="form-group" style="margin: 0;">
+                              <label class="form-label" for="mc-chat-gw-pipeline-diagnose-timeout" style="display: flex; justify-content: space-between; gap: 6px;">
+                                <span>深度诊断超时（秒，60~86400）</span>
+                                <span id="mc-chat-gw-pipeline-diagnose-timeout-hint" style="font-weight: 400; color: var(--text-muted); font-size: 11px;">≈ 12 小时</span>
+                              </label>
+                              <input type="number" id="mc-chat-gw-pipeline-diagnose-timeout" class="form-control form-control-sm" min="60" max="86400" value="43200" oninput="app.updateChatGatewayTimeoutHints()">
+                            </div>
+                          </div>
+                          <div class="form-group" style="margin: 10px 0 0 0;">
+                            <label class="form-label" for="mc-chat-gw-pipeline-webhook-hosts">Webhook 回调主机白名单（逗号分隔，留空不限但仍屏蔽云元数据地址）</label>
+                            <input type="text" id="mc-chat-gw-pipeline-webhook-hosts" class="form-control form-control-sm" placeholder="例如：hooks.internal, *.example.com">
+                          </div>
+                        </details>
+                      </div>
+
+                      <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
+                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
+                          <div style="font-size: 12.5px; font-weight: 600;">📋 异步流水线运行记录</div>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadChatPipelines()">↻ 刷新</button>
                         </div>
+                        <div id="mc-chat-gw-pipelines-list" style="font-size: 12px; color: var(--text-muted); max-height: 220px; overflow-y: auto;">点击刷新查看最近流水线运行状态。</div>
                       </div>
 
                       <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
