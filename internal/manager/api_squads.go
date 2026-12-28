@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -18,7 +19,23 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 		switch r.Method {
 		case http.MethodGet:
 			archiveFilter := strings.TrimSpace(r.URL.Query().Get("archive_id"))
-			jobs, err := s.store.ListDiagnoses()
+			limitParam, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("limit")))
+			offsetParam, _ := strconv.Atoi(strings.TrimSpace(r.URL.Query().Get("offset")))
+			if offsetParam < 0 {
+				offsetParam = 0
+			}
+			if limitParam > 500 {
+				limitParam = 500
+			}
+			if txID, tErr := s.store.CurrentTxID(); tErr == nil && txID > 0 {
+				etag := fmt.Sprintf(`W/"sq-%d-%d-%s-%s-%s-%d-%d"`, txID, s.store.UserCacheEpoch(), u.Username, u.Role, archiveFilter, offsetParam, limitParam)
+				w.Header().Set("ETag", etag)
+				if r.Header.Get("If-None-Match") == etag {
+					w.WriteHeader(http.StatusNotModified)
+					return
+				}
+			}
+			jobs, err := s.store.ListDiagnosesMeta()
 			if err != nil {
 				diagnosisError(w, err)
 				return
@@ -172,6 +189,16 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					item["solo_session_gen"] = j.SoloSessionGen
 				}
 				out = append(out, item)
+			}
+			if offsetParam > 0 || limitParam > 0 {
+				if offsetParam >= len(out) {
+					out = []map[string]interface{}{}
+				} else {
+					out = out[offsetParam:]
+					if limitParam > 0 && limitParam < len(out) {
+						out = out[:limitParam]
+					}
+				}
 			}
 			diagnosisJSON(w, 200, out)
 		case http.MethodPost:

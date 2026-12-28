@@ -271,6 +271,36 @@ func buildTemplateRegex(c logkbRawCard) *regexp.Regexp {
 	return re
 }
 
+type logkbFlight struct {
+	done  chan struct{}
+	cards []parsedLogKBCard
+	err   error
+}
+
+var (
+	logkbFlightMu sync.Mutex
+	logkbFlights  = make(map[string]*logkbFlight)
+)
+
+func normalizeVectorFloat32(v []float32) []float32 {
+	if len(v) == 0 {
+		return v
+	}
+	var sum float64
+	for _, x := range v {
+		sum += float64(x) * float64(x)
+	}
+	if sum == 0 {
+		return v
+	}
+	inv := float32(1.0 / math.Sqrt(sum))
+	out := make([]float32, len(v))
+	for i, x := range v {
+		out[i] = x * inv
+	}
+	return out
+}
+
 func loadParsedLogKBBundle(bundlePath string) ([]parsedLogKBCard, error) {
 	info, err := os.Stat(bundlePath)
 	if err != nil {
@@ -283,6 +313,29 @@ func loadParsedLogKBBundle(bundlePath string) ([]parsedLogKBCard, error) {
 	}
 	logkbCacheMu.RUnlock()
 
+	flightKey := fmt.Sprintf("%s\x00%d", bundlePath, info.ModTime().UnixNano())
+	logkbFlightMu.Lock()
+	if fl, ok := logkbFlights[flightKey]; ok {
+		logkbFlightMu.Unlock()
+		<-fl.done
+		return fl.cards, fl.err
+	}
+	fl := &logkbFlight{done: make(chan struct{})}
+	logkbFlights[flightKey] = fl
+	logkbFlightMu.Unlock()
+
+	cards, loadErr := loadParsedLogKBBundleUncached(bundlePath, info.ModTime())
+	fl.cards = cards
+	fl.err = loadErr
+	close(fl.done)
+
+	logkbFlightMu.Lock()
+	delete(logkbFlights, flightKey)
+	logkbFlightMu.Unlock()
+	return cards, loadErr
+}
+
+func loadParsedLogKBBundleUncached(bundlePath string, modTime time.Time) ([]parsedLogKBCard, error) {
 	var rawCards []logkbRawCard
 	vecMap := make(map[string]logkbVectorRecord)
 
@@ -359,14 +412,14 @@ func loadParsedLogKBBundle(bundlePath string) ([]parsedLogKBCard, error) {
 			recovery:    rec,
 		}
 		if vecRec, ok := vecMap[rc.CardID]; ok {
-			p.logVec = vecRec.Vectors["log_dense"]
-			p.causeVec = vecRec.Vectors["cause_dense"]
+			p.logVec = normalizeVectorFloat32(vecRec.Vectors["log_dense"])
+			p.causeVec = normalizeVectorFloat32(vecRec.Vectors["cause_dense"])
 		}
 		parsed = append(parsed, p)
 	}
 
 	logkbCacheMu.Lock()
-	logkbCache[bundlePath] = cachedLogKBBundle{modTime: info.ModTime(), cards: parsed}
+	logkbCache[bundlePath] = cachedLogKBBundle{modTime: modTime, cards: parsed}
 	logkbCacheMu.Unlock()
 	return parsed, nil
 }
@@ -394,12 +447,17 @@ func cosineSimFloat32(a, b []float32) float64 {
 	}
 	var dot, normA, normB float64
 	for i := range a {
-		dot += float64(a[i]) * float64(b[i])
-		normA += float64(a[i]) * float64(a[i])
-		normB += float64(b[i]) * float64(b[i])
+		ai := float64(a[i])
+		bi := float64(b[i])
+		dot += ai * bi
+		normA += ai * ai
+		normB += bi * bi
 	}
 	if normA == 0 || normB == 0 {
 		return 0
+	}
+	if math.Abs(normA-1.0) < 1e-3 && math.Abs(normB-1.0) < 1e-3 {
+		return dot
 	}
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
@@ -413,6 +471,67 @@ var teiHTTPClient = &http.Client{
 	},
 }
 
+const (
+	teiEmbedCacheMaxEntries = 512
+	teiEmbedCacheTTL        = 5 * time.Minute
+)
+
+type teiEmbedCacheEntry struct {
+	vec       []float32
+	expiresAt time.Time
+	lastUsed  time.Time
+}
+
+var (
+	teiEmbedCacheMu sync.Mutex
+	teiEmbedCache   = make(map[string]*teiEmbedCacheEntry)
+)
+
+func getTEIEmbedCache(key string, now time.Time) []float32 {
+	teiEmbedCacheMu.Lock()
+	defer teiEmbedCacheMu.Unlock()
+	entry, ok := teiEmbedCache[key]
+	if !ok {
+		return nil
+	}
+	if now.After(entry.expiresAt) {
+		delete(teiEmbedCache, key)
+		return nil
+	}
+	entry.lastUsed = now
+	return entry.vec
+}
+
+func putTEIEmbedCache(key string, vec []float32, now time.Time) {
+	if len(vec) == 0 {
+		return
+	}
+	teiEmbedCacheMu.Lock()
+	defer teiEmbedCacheMu.Unlock()
+	if len(teiEmbedCache) >= teiEmbedCacheMaxEntries {
+		var oldestKey string
+		var oldestTime time.Time
+		for k, e := range teiEmbedCache {
+			if now.After(e.expiresAt) {
+				delete(teiEmbedCache, k)
+				continue
+			}
+			if oldestKey == "" || e.lastUsed.Before(oldestTime) {
+				oldestKey = k
+				oldestTime = e.lastUsed
+			}
+		}
+		if len(teiEmbedCache) >= teiEmbedCacheMaxEntries && oldestKey != "" {
+			delete(teiEmbedCache, oldestKey)
+		}
+	}
+	teiEmbedCache[key] = &teiEmbedCacheEntry{
+		vec:       vec,
+		expiresAt: now.Add(teiEmbedCacheTTL),
+		lastUsed:  now,
+	}
+}
+
 func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query string) []float32 {
 	if s.store == nil || dim <= 0 || strings.TrimSpace(query) == "" {
 		return nil
@@ -421,6 +540,7 @@ func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query st
 	if err != nil {
 		return nil
 	}
+	now := time.Now()
 	for _, dep := range deps {
 		if dep == nil || dep.Status != "running" || dep.EndpointURL == "" || dep.Dimensions != dim {
 			continue
@@ -428,6 +548,10 @@ func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query st
 		qText := query
 		if asset, err := s.store.GetEmbeddingModel(dep.ModelID); err == nil && asset != nil && asset.RecommendedQueryPrefix != "" {
 			qText = asset.RecommendedQueryPrefix + qText
+		}
+		cacheKey := fmt.Sprintf("%d\x00%s", dim, qText)
+		if cached := getTEIEmbedCache(cacheKey, now); cached != nil {
+			return cached
 		}
 		body, _ := json.Marshal(map[string]any{
 			"input": []string{qText},
@@ -451,7 +575,9 @@ func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query st
 		err = json.NewDecoder(resp.Body).Decode(&out)
 		_ = resp.Body.Close()
 		if err == nil && len(out.Data) > 0 && len(out.Data[0].Embedding) == dim {
-			return out.Data[0].Embedding
+			normed := normalizeVectorFloat32(out.Data[0].Embedding)
+			putTEIEmbedCache(cacheKey, normed, now)
+			return normed
 		}
 	}
 	return nil

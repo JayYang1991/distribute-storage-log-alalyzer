@@ -55,8 +55,9 @@ func (m *keyedMutex) Lock(key string) func() {
 var largeLogPreparationKeyedMu keyedMutex
 
 type largeLogCache struct {
-	Hash string `json:"hash"`
-	Size int64  `json:"size"`
+	Hash        string `json:"hash"`
+	Size        int64  `json:"size"`
+	ModTimeNano int64  `json:"mod_time_nano,omitempty"`
 }
 
 func copyLogFile(ctx context.Context, src, dst string) error {
@@ -134,8 +135,22 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 	unlock := largeLogPreparationKeyedMu.Lock(cachePath)
 	defer unlock()
 	var cached largeLogCache
-	if data, e := os.ReadFile(cachePath + ".json"); e == nil && json.Unmarshal(data, &cached) == nil && cached.Size == size {
-		if logdata.VerifyFile(ctx, cachePath, cached.Hash, size) {
+	if data, e := os.ReadFile(cachePath + ".json"); e == nil && json.Unmarshal(data, &cached) == nil && cached.Size == size && cached.Hash != "" {
+		fastHit := false
+		if cached.ModTimeNano != 0 {
+			if st, se := os.Stat(cachePath); se == nil && st.Mode().IsRegular() && st.Size() == size && st.ModTime().UnixNano() == cached.ModTimeNano {
+				fastHit = true
+			}
+		}
+		if fastHit || logdata.VerifyFile(ctx, cachePath, cached.Hash, size) {
+			if !fastHit {
+				if st, se := os.Stat(cachePath); se == nil {
+					cached.ModTimeNano = st.ModTime().UnixNano()
+					if upd, me := json.Marshal(cached); me == nil {
+						_ = os.WriteFile(cachePath+".json", upd, 0600)
+					}
+				}
+			}
 			logdata.Touch(cachePath)
 			logdata.Touch(cachePath + ".json")
 			return cachePath, cached.Hash, size, version, nil
@@ -206,7 +221,11 @@ func (s *Server) stageLargeLog(ctx context.Context, a *model.LogArchive, file, o
 	if e = os.Rename(tmp.Name(), cachePath); e != nil {
 		return "", "", 0, "", e
 	}
-	data, _ := json.Marshal(largeLogCache{hash, n})
+	var modNano int64
+	if st, se := os.Stat(cachePath); se == nil {
+		modNano = st.ModTime().UnixNano()
+	}
+	data, _ := json.Marshal(largeLogCache{Hash: hash, Size: n, ModTimeNano: modNano})
 	if e = os.WriteFile(cachePath+".json", data, 0600); e != nil {
 		return "", "", 0, "", e
 	}

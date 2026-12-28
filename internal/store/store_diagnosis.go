@@ -511,6 +511,28 @@ func (s *Store) ListDiagnoses() ([]model.DiagnosisJob, error) {
 	return jobs, err
 }
 
+// ListDiagnosesMeta returns all jobs without hydrating externalized Run.Output
+// logs, avoiding unnecessary memory and copy overhead for list/summary APIs.
+func (s *Store) ListDiagnosesMeta() ([]model.DiagnosisJob, error) {
+	jobs := []model.DiagnosisJob{}
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var job model.DiagnosisJob
+			if err := json.Unmarshal(v, &job); err != nil {
+				return err
+			}
+			jobs = append(jobs, job)
+			return nil
+		})
+	})
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].CreatedAt.Before(jobs[j].CreatedAt) })
+	return jobs, err
+}
+
 func (s *Store) DeleteDiagnosis(id string) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(diagnosisBucket)

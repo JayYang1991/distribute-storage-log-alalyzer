@@ -191,7 +191,14 @@ func (c *Client) ensureWarmPool() *WarmSessionPool {
 	c.warmPoolMu.Lock()
 	defer c.warmPoolMu.Unlock()
 	if c.warmPool == nil {
-		c.warmPool = NewWarmSessionPool(defaultWarmPoolIdleTTL, defaultWarmPoolMaxSize)
+		maxSize := c.MaxConcurrency * 2
+		if maxSize < 16 {
+			maxSize = 16
+		}
+		if maxSize > 128 {
+			maxSize = 128
+		}
+		c.warmPool = NewWarmSessionPool(defaultWarmPoolIdleTTL, maxSize)
 	}
 	return c.warmPool
 }

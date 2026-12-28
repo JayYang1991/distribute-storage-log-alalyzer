@@ -693,6 +693,7 @@ func (s *Server) handleCreateMaterializationBundle(w http.ResponseWriter, r *htt
 
 	var entries []model.MaterializationManifest
 	var totalBytes int64
+	newRecords := make(map[string]*model.MaterializationRecord, len(authorizedFiles))
 
 	isRemoteWorker := archive.StorageNodeIP != "" && archive.StorageNodePort > 0 && archive.StorageNodeID != "manager_primary"
 	base, _ := filepath.EvalSymlinks(archive.ExtractPath)
@@ -819,7 +820,7 @@ func (s *Server) handleCreateMaterializationBundle(w http.ResponseWriter, r *htt
 
 		diskPath := s.materializationDataPath(matID)
 		_ = os.WriteFile(diskPath, contentBytes, 0600)
-		matRecord := &model.MaterializationRecord{
+		newRecords[matID] = &model.MaterializationRecord{
 			Manifest:  manifest,
 			Status:    "available",
 			CreatedAt: time.Now().UTC(),
@@ -827,14 +828,21 @@ func (s *Server) handleCreateMaterializationBundle(w http.ResponseWriter, r *htt
 			RuntimeID: rt.ID,
 			RunID:     req.RunID,
 		}
+	}
+
+	if len(newRecords) > 0 {
 		_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
 			if job.Materializations == nil {
-				job.Materializations = make(map[string]*model.MaterializationRecord)
+				job.Materializations = make(map[string]*model.MaterializationRecord, len(newRecords))
 			}
-			job.Materializations[matID] = matRecord
+			for matID, matRecord := range newRecords {
+				job.Materializations[matID] = matRecord
+			}
 			return nil
 		})
-		s.matJobIndex.Store(matID, j.ID)
+		for matID := range newRecords {
+			s.matJobIndex.Store(matID, j.ID)
+		}
 	}
 
 	bundleManifest := model.MaterializationBundleManifest{

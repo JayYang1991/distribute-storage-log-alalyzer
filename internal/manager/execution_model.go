@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -44,11 +45,42 @@ type modelProxyRequest struct {
 	ctx                context.Context
 	claimed, completed bool
 	claimedAt          time.Time
-	firstChunkAt       time.Time
+	firstChunkAtNano   atomic.Int64
 	streamVia          string
-	leaseUntil         time.Time
+	leaseUntilNano     atomic.Int64
 	reclaimCount       int
 	response           chan modelProxyResponse
+}
+
+func (r *modelProxyRequest) setLeaseUntil(t time.Time) {
+	if t.IsZero() {
+		r.leaseUntilNano.Store(0)
+		return
+	}
+	r.leaseUntilNano.Store(t.UnixNano())
+}
+
+func (r *modelProxyRequest) getLeaseUntil() time.Time {
+	n := r.leaseUntilNano.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
+}
+
+func (r *modelProxyRequest) markFirstChunk(t time.Time) {
+	if t.IsZero() {
+		return
+	}
+	r.firstChunkAtNano.CompareAndSwap(0, t.UnixNano())
+}
+
+func (r *modelProxyRequest) getFirstChunkAt() time.Time {
+	n := r.firstChunkAtNano.Load()
+	if n == 0 {
+		return time.Time{}
+	}
+	return time.Unix(0, n)
 }
 
 func runtimeSupportsModelConfig(rt model.DiagnosisRuntime, cfg model.AIConfig, requireOnline bool) (supported bool, canStream bool) {
@@ -260,7 +292,7 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 		completed := pending.completed
 		runtimeID := pending.runtimeID
 		claimedAt := pending.claimedAt
-		firstChunkAt := pending.firstChunkAt
+		firstChunkAt := pending.getFirstChunkAt()
 		via := pending.streamVia
 		s.modelProxyMu.Unlock()
 		if claimed && !completed && runtimeID != "" {
@@ -292,12 +324,13 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 			return emitted.String(), ai.TokenUsage{}, errors.New("Manager 已停止")
 		case <-leaseTicker.C:
 			s.modelProxyMu.Lock()
-			if pending.claimed && !pending.completed && !pending.leaseUntil.IsZero() && time.Now().After(pending.leaseUntil) {
+			leaseUntil := pending.getLeaseUntil()
+			if pending.claimed && !pending.completed && !leaseUntil.IsZero() && time.Now().After(leaseUntil) {
 				if pending.runtimeGroup != "" && pending.reclaimCount < 2 && pending.lastSequence == 0 {
 					// 租约超时且尚未输出流式，在 RuntimeGroup 内触发故障漂移
 					pending.claimed = false
 					pending.runtimeID = ""
-					pending.leaseUntil = time.Time{}
+					pending.setLeaseUntil(time.Time{})
 					pending.reclaimCount++
 					s.modelProxyMu.Unlock()
 					s.notifyTaskAvailable()
@@ -440,7 +473,7 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 	next.claimed = true
 	next.runtimeID = rt.ID
 	next.claimedAt = now
-	next.leaseUntil = now.Add(modelProxyLeaseDuration)
+	next.setLeaseUntil(now.Add(modelProxyLeaseDuration))
 	if next.task.ModelRequest != nil {
 		next.task.ModelRequest.Stream = next.wantStream && nextCanStream
 	}
@@ -590,10 +623,9 @@ func (s *Server) handleExecutionModelChunk(w http.ResponseWriter, r *http.Reques
 	s.modelProxyMu.Lock()
 	active := s.modelProxyRequests[body.RequestID] == request && request.runtimeID == rt.ID && request.claimed && !request.completed && request.ctx.Err() == nil
 	if active {
-		request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
-		if request.firstChunkAt.IsZero() {
-			request.firstChunkAt = time.Now()
-		}
+		now := time.Now()
+		request.setLeaseUntil(now.Add(modelProxyLeaseDuration))
+		request.markFirstChunk(now)
 		if request.streamVia == "" {
 			request.streamVia = "chunk"
 		}
@@ -690,7 +722,7 @@ func (s *Server) handleExecutionModelStream(w http.ResponseWriter, r *http.Reque
 				s.modelProxyMu.Lock()
 				active := s.modelProxyRequests[reqID] == request && request.runtimeID == rt.ID && request.claimed && !request.completed && request.ctx.Err() == nil
 				if active {
-					request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+					request.setLeaseUntil(time.Now().Add(modelProxyLeaseDuration))
 					request.streamVia = "stream"
 				}
 				s.modelProxyMu.Unlock()
@@ -712,12 +744,9 @@ func (s *Server) handleExecutionModelStream(w http.ResponseWriter, r *http.Reque
 					http.Error(w, "模型输出超出预算", 400)
 					return
 				}
-				s.modelProxyMu.Lock()
-				if request.firstChunkAt.IsZero() {
-					request.firstChunkAt = time.Now()
-				}
-				request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
-				s.modelProxyMu.Unlock()
+				now := time.Now()
+				request.markFirstChunk(now)
+				request.setLeaseUntil(now.Add(modelProxyLeaseDuration))
 				select {
 				case request.response <- modelProxyResponse{Delta: frame.Delta}:
 					request.streamText.WriteString(frame.Delta)

@@ -1832,7 +1832,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		pending := s.modelProxyRequests[body.RequestID]
 		active := pending != nil && pending.runtimeID == rt.ID && pending.claimed && !pending.completed && pending.ctx.Err() == nil
 		if active {
-			pending.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+			pending.setLeaseUntil(time.Now().Add(modelProxyLeaseDuration))
 		}
 		s.modelProxyMu.Unlock()
 		diagnosisJSON(w, 200, map[string]bool{"active": active})

@@ -20,6 +20,7 @@ const (
 	defaultRPCPoolIdleTTL  = 5 * time.Minute
 	defaultRPCCancelGrace  = 1500 * time.Millisecond
 	defaultRPCMaxLineBytes = 4 << 20
+	defaultRPCPoolMaxSize  = 32
 )
 
 type rpcProcess struct {
@@ -127,17 +128,26 @@ type PersistentRPCPool struct {
 	mu      sync.Mutex
 	procs   map[string]*rpcProcess
 	idleTTL time.Duration
+	maxSize int
 	seq     atomic.Int64
 	now     func() time.Time
 }
 
 func NewPersistentRPCPool(idleTTL time.Duration) *PersistentRPCPool {
+	return NewPersistentRPCPoolWithLimit(idleTTL, defaultRPCPoolMaxSize)
+}
+
+func NewPersistentRPCPoolWithLimit(idleTTL time.Duration, maxSize int) *PersistentRPCPool {
 	if idleTTL <= 0 {
 		idleTTL = defaultRPCPoolIdleTTL
+	}
+	if maxSize <= 0 {
+		maxSize = defaultRPCPoolMaxSize
 	}
 	return &PersistentRPCPool{
 		procs:   make(map[string]*rpcProcess),
 		idleTTL: idleTTL,
+		maxSize: maxSize,
 		now:     time.Now,
 	}
 }
@@ -157,7 +167,14 @@ func (c *Client) ensureRPCPool() *PersistentRPCPool {
 	c.rpcPoolMu.Lock()
 	defer c.rpcPoolMu.Unlock()
 	if c.rpcPool == nil {
-		c.rpcPool = NewPersistentRPCPool(defaultRPCPoolIdleTTL)
+		maxSize := c.MaxConcurrency * 2
+		if maxSize < 16 {
+			maxSize = 16
+		}
+		if maxSize > 128 {
+			maxSize = 128
+		}
+		c.rpcPool = NewPersistentRPCPoolWithLimit(defaultRPCPoolIdleTTL, maxSize)
 	}
 	return c.rpcPool
 }
@@ -258,14 +275,41 @@ func (p *PersistentRPCPool) getOrSpawn(key, executorID, configHash string, spawn
 	proc.configHash = configHash
 	proc.touch(p.nowTime())
 
+	var evicted []*rpcProcess
 	p.mu.Lock()
 	if existing, ok := p.procs[key]; ok && !existing.dead.Load() {
 		p.mu.Unlock()
 		proc.kill()
 		return existing, nil
 	}
+	if p.maxSize > 0 {
+		for len(p.procs) >= p.maxSize {
+			var oldestKey string
+			var oldestProc *rpcProcess
+			var oldestNano int64
+			for k, candidate := range p.procs {
+				if candidate.inFlight.Load() > 0 {
+					continue
+				}
+				ts := candidate.lastUsedUnixNano.Load()
+				if oldestProc == nil || ts < oldestNano {
+					oldestKey = k
+					oldestProc = candidate
+					oldestNano = ts
+				}
+			}
+			if oldestProc == nil {
+				break
+			}
+			delete(p.procs, oldestKey)
+			evicted = append(evicted, oldestProc)
+		}
+	}
 	p.procs[key] = proc
 	p.mu.Unlock()
+	for _, old := range evicted {
+		old.closeGraceful("")
+	}
 	return proc, nil
 }
 

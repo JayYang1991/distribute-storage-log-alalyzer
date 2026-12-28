@@ -304,8 +304,8 @@ func TestExecutionModelStreamEndpointSingleConnection(t *testing.T) {
 	if final.Text != "hello world" || final.Usage.TotalTokens != 5 {
 		t.Fatalf("unexpected final response: %+v", final)
 	}
-	if pending.streamVia != "stream" || pending.firstChunkAt.IsZero() || !pending.completed {
-		t.Fatalf("expected stream metadata recorded, got via=%q firstChunkAt=%v completed=%v", pending.streamVia, pending.firstChunkAt, pending.completed)
+	if pending.streamVia != "stream" || pending.getFirstChunkAt().IsZero() || !pending.completed {
+		t.Fatalf("expected stream metadata recorded, got via=%q firstChunkAt=%v completed=%v", pending.streamVia, pending.getFirstChunkAt(), pending.completed)
 	}
 }
 

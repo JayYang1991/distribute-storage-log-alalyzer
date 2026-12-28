@@ -431,16 +431,16 @@ func TestModelProxy_LeaseExpiryAndGroupFailover(t *testing.T) {
 		t.Fatalf("expected pending claimed by rt-node-1")
 	}
 	// 模拟租约过期
-	pending.leaseUntil = time.Now().Add(-1 * time.Second)
+	pending.setLeaseUntil(time.Now().Add(-1 * time.Second))
 	s.modelProxyMu.Unlock()
 
 	// 模拟 streamExecutionModel 租约检查触发漂移
 	s.modelProxyMu.Lock()
-	if pending.claimed && !pending.completed && time.Now().After(pending.leaseUntil) {
+	if pending.claimed && !pending.completed && time.Now().After(pending.getLeaseUntil()) {
 		if pending.runtimeGroup != "" && pending.reclaimCount < 2 && pending.lastSequence == 0 {
 			pending.claimed = false
 			pending.runtimeID = ""
-			pending.leaseUntil = time.Time{}
+			pending.setLeaseUntil(time.Time{})
 			pending.reclaimCount++
 			s.notifyTaskAvailable()
 		}

@@ -4,7 +4,7 @@
   const el = id => document.getElementById(id);
   const text = (tag, value) => { const node = document.createElement(tag); node.textContent = value; return node; };
   const button = (label, action) => { const node = text("button", label); node.className = "btn btn-secondary btn-sm"; node.onclick = action; return node; };
-  const states = { todo: "待执行", in_progress: "进行中", done: "已交付", failed: "执行失败", blocked: "等待人工处理", cancelled: "已取消" };
+  const states = { todo: "待执行", queued: "排队中", in_progress: "进行中", done: "已交付", failed: "执行失败", blocked: "等待人工处理", cancelled: "已取消" };
   Object.assign(app, {
     squadEditingID: null,
     squadTaskID: null,
@@ -1771,13 +1771,14 @@
         this.allSquadJobs = jobs || [];
 
         const running = (this.allSquadJobs || []).filter(j => j.status === "in_progress").length;
+        const queued = (this.allSquadJobs || []).filter(j => j.status === "queued").length;
         const attention = (this.allSquadJobs || []).filter(j => j.status === "blocked" || j.status === "failed").length;
         const done = (this.allSquadJobs || []).filter(j => j.status === "done").length;
         if (el("ma-kpi-tasks-running")) el("ma-kpi-tasks-running").textContent = String(running);
         if (el("ma-kpi-tasks-attention")) el("ma-kpi-tasks-attention").textContent = String(attention);
         if (el("ma-kpi-card-attention")?.classList?.toggle) el("ma-kpi-card-attention").classList.toggle("has-alert", attention > 0);
         if (el("ma-kpi-tasks-done")) el("ma-kpi-tasks-done").textContent = String(done);
-        if (el("ma-squad-tasks-badge")) el("ma-squad-tasks-badge").textContent = `${this.allSquadJobs.length} 条任务`;
+        if (el("ma-squad-tasks-badge")) el("ma-squad-tasks-badge").textContent = queued > 0 ? `${this.allSquadJobs.length} 条任务（${queued} 排队中）` : `${this.allSquadJobs.length} 条任务`;
         const navSquadBadge = el("nav-squad-attention-badge");
         if (navSquadBadge) {
           navSquadBadge.textContent = String(attention);
@@ -1802,8 +1803,8 @@
           this.squadTaskJob = job; this.renderSquadTask(job);
         }
         el("ma-squad-task-message").textContent = "";
-        if (running > 0) {
-          if (!this.squadDurationTickTimer && typeof setInterval === "function") {
+        if (running > 0 || queued > 0) {
+          if (running > 0 && !this.squadDurationTickTimer && typeof setInterval === "function") {
             this.squadDurationTickTimer = setInterval(() => {
               if (!isVisible()) {
                 this.stopSquadDurationTicker();
@@ -1811,6 +1812,8 @@
               }
               this.tickRunningSquadDurations();
             }, 1000);
+          } else if (running === 0) {
+            this.stopSquadDurationTicker();
           }
           this.squadTaskTimer = setTimeout(() => this.loadSquadTasks(), 2000);
         } else {
@@ -1954,6 +1957,10 @@
         } else if (job.status === "todo") {
           statusSpan.className = "squad-status-pill is-todo";
           statusSpan.textContent = "⏳ 待执行";
+        } else if (job.status === "queued") {
+          statusSpan.className = "squad-status-pill is-todo";
+          statusSpan.title = "系统达到并发上限，任务正在公平等待队列中";
+          statusSpan.textContent = "⏳ 排队中";
         } else if (job.status === "failed") {
           statusSpan.className = "squad-status-pill is-failed";
           statusSpan.textContent = "🔴 执行失败";
