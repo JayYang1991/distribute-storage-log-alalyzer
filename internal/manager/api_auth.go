@@ -373,6 +373,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	lockKey := getClientIP(r) + ":" + req.Username
 	if isLoginLocked(lockKey) {
+		s.recordSystemLog("WARN", "auth", "manager", fmt.Sprintf("登录触发频控锁定: user=%s ip=%s", req.Username, getClientIP(r)), "")
 		http.Error(w, "登录失败次数过多，该 IP/账号已临时锁定，请 5 分钟后再试", http.StatusTooManyRequests)
 		return
 	}
@@ -380,6 +381,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 	user, err := s.store.GetUserByUsername(req.Username)
 	if err != nil || user == nil {
 		recordLoginFailure(lockKey)
+		s.recordSystemLog("WARN", "auth", "manager", fmt.Sprintf("登录失败（用户不存在）: user=%s ip=%s", req.Username, getClientIP(r)), "")
 		s.RecordAuditLog(r, nil, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录失败", req.Username), "用户名不存在", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
@@ -387,12 +389,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(req.Password)); err != nil {
 		recordLoginFailure(lockKey)
+		s.recordSystemLog("WARN", "auth", "manager", fmt.Sprintf("登录失败（密码错误）: user=%s ip=%s", req.Username, getClientIP(r)), "")
 		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("用户 %s 登录密码错误", req.Username), "密码校验失败", "failed", "用户名或密码错误", time.Since(startTime).Milliseconds())
 		http.Error(w, "用户名或密码错误", http.StatusUnauthorized)
 		return
 	}
 
 	if user.Status != "active" {
+		s.recordSystemLog("WARN", "auth", "manager", fmt.Sprintf("登录被拒绝（账号已禁用）: user=%s ip=%s", req.Username, getClientIP(r)), "")
 		s.RecordAuditLog(r, user, "认证授权", "用户登录", req.Username, fmt.Sprintf("被禁用用户 %s 尝试登录", req.Username), "账号已被禁用", "failed", "该用户已被禁用", time.Since(startTime).Milliseconds())
 		http.Error(w, "该用户已被禁用", http.StatusForbidden)
 		return

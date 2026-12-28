@@ -803,7 +803,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			message = message[:1000]
 		}
 		var prevRootStatus string
-		_ = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
+		if updateErr := s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
 			if len(j.Issues) > 0 {
 				prevRootStatus = j.Issues[0].Status
 			}
@@ -815,7 +815,10 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 				}
 			}
 			return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now())
-		})
+		}); updateErr != nil {
+			s.recordJobLog("ERROR", "diagnosis", runtime, task.JobID, task.Run.ID, fmt.Sprintf("回写任务失败状态异常: %v", updateErr), message)
+		}
+		s.recordJobLog("ERROR", "executor", runtime, task.JobID, task.Run.ID, fmt.Sprintf("内置执行器任务失败: %s", message), lastValidationDetail)
 		if updatedJob, e := s.store.GetDiagnosis(task.JobID); e == nil {
 			s.onDiagnosisJobStateUpdated(prevRootStatus, updatedJob, diagnosis.Issue(updatedJob, task.Issue.ID))
 		}

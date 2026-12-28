@@ -12555,3 +12555,466 @@ th.sortable-th.sorted-desc .sort-indicator {
   gap: 6px;
   flex-shrink: 0;
 }
+
+/* ================= 系统日志中心 (System Logs Center) ================= */
+.syslogs-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+@media (max-width: 1100px) {
+  .syslogs-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.syslogs-kpi-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  transition: border-color 0.15s ease, transform 0.15s ease;
+}
+
+.syslogs-kpi-card.is-clickable {
+  cursor: pointer;
+}
+
+.syslogs-kpi-card.is-clickable:hover {
+  border-color: var(--primary);
+  transform: translateY(-1px);
+}
+
+.syslogs-kpi-label {
+  font-size: 11.5px;
+  color: var(--text-muted, var(--text-secondary));
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.syslogs-kpi-value {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--text-main);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.syslogs-kpi-card.is-error .syslogs-kpi-value { color: #ef4444; }
+.syslogs-kpi-card.is-warn .syslogs-kpi-value { color: #f59e0b; }
+
+.syslogs-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+  background: #64748b;
+}
+.syslogs-status-dot.is-live {
+  background: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.25);
+}
+.syslogs-status-dot.is-connecting { background: #3b82f6; }
+.syslogs-status-dot.is-paused { background: #f59e0b; }
+.syslogs-status-dot.is-error { background: #ef4444; }
+
+.syslogs-subtabs-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.syslogs-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.syslogs-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+}
+
+.syslogs-lvl-group {
+  display: inline-flex;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  overflow: hidden;
+}
+
+.syslogs-lvl-pill {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary, var(--text-main));
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 5px 10px;
+  cursor: pointer;
+}
+
+.syslogs-lvl-pill + .syslogs-lvl-pill {
+  border-left: 1px solid var(--border-color);
+}
+
+.syslogs-lvl-pill.active {
+  background: var(--primary);
+  color: #fff;
+}
+
+.syslogs-lvl-pill[data-level="ERROR"].active { background: #dc2626; }
+.syslogs-lvl-pill[data-level="WARN"].active { background: #d97706; }
+
+.syslogs-terminal-wrap {
+  position: relative;
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  overflow: hidden;
+  background: #0b1020;
+}
+
+.syslogs-terminal {
+  height: calc(100vh - 320px);
+  min-height: 420px;
+  overflow: auto;
+  padding: 8px 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #e2e8f0;
+  background: #0b1020;
+}
+
+.syslogs-terminal.is-nowrap .syslogs-row {
+  white-space: nowrap;
+}
+
+.syslogs-terminal.is-hide-ts .syslogs-col-ts {
+  display: none;
+}
+
+.syslogs-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 8px;
+  padding: 3px 12px;
+  border-left: 3px solid transparent;
+  cursor: pointer;
+}
+
+.syslogs-row:hover {
+  background: rgba(148, 163, 184, 0.08);
+}
+
+.syslogs-row.is-error {
+  background: rgba(239, 68, 68, 0.09);
+  border-left-color: #ef4444;
+}
+
+.syslogs-row.is-warn {
+  background: rgba(245, 158, 11, 0.07);
+  border-left-color: #f59e0b;
+}
+
+.syslogs-col-ts {
+  color: #94a3b8;
+  font-size: 11px;
+  flex-shrink: 0;
+}
+
+.syslogs-lvl-badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  min-width: 44px;
+  text-align: center;
+}
+
+.syslogs-lvl-badge.is-error { background: rgba(239, 68, 68, 0.25); color: #fca5a5; }
+.syslogs-lvl-badge.is-warn { background: rgba(245, 158, 11, 0.22); color: #fcd34d; }
+.syslogs-lvl-badge.is-info { background: rgba(56, 189, 248, 0.18); color: #7dd3fc; }
+.syslogs-lvl-badge.is-debug { background: rgba(148, 163, 184, 0.2); color: #cbd5e1; }
+
+.syslogs-col-comp {
+  color: #a5b4fc;
+  font-size: 11px;
+  flex-shrink: 0;
+  min-width: 68px;
+}
+
+.syslogs-col-src {
+  color: #6ee7b7;
+  font-size: 11px;
+  flex-shrink: 0;
+  max-width: 170px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.syslogs-col-msg {
+  flex: 1 1 320px;
+  word-break: break-word;
+}
+
+.syslogs-row-detail {
+  width: 100%;
+  margin: 4px 0 2px 0;
+  padding: 8px 10px;
+  background: rgba(15, 23, 42, 0.9);
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  border-radius: 6px;
+  color: #cbd5e1;
+  font-size: 11px;
+  overflow-x: auto;
+  white-space: pre-wrap;
+}
+
+.syslogs-expand-hint {
+  color: #94a3b8;
+  margin-right: 4px;
+}
+
+.syslogs-link-chip {
+  margin-left: 6px;
+  padding: 0 6px;
+  font-size: 10.5px;
+  border-radius: 4px;
+  border: 1px solid rgba(99, 102, 241, 0.45);
+  background: rgba(99, 102, 241, 0.18);
+  color: #c7d2fe;
+  cursor: pointer;
+}
+
+.syslogs-hl {
+  background: rgba(250, 204, 21, 0.35);
+  color: #fef08a;
+  border-radius: 2px;
+  padding: 0 2px;
+}
+
+.syslogs-jump-bottom {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  padding: 5px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(99, 102, 241, 0.5);
+  background: rgba(15, 23, 42, 0.92);
+  color: #e2e8f0;
+  font-size: 11.5px;
+  cursor: pointer;
+  display: none;
+  align-items: center;
+  gap: 4px;
+}
+
+.syslogs-empty {
+  padding: 36px 20px;
+  text-align: center;
+  color: #94a3b8;
+  font-size: 12.5px;
+}
+
+.syslogs-exec-grid {
+  display: grid;
+  grid-template-columns: 330px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 520px;
+}
+
+@media (max-width: 1024px) {
+  .syslogs-exec-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.syslogs-exec-sidebar {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  max-height: calc(100vh - 280px);
+  overflow: hidden;
+}
+
+.syslogs-side-title {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: var(--text-muted, var(--text-secondary));
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.syslogs-rt-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 185px;
+  overflow-y: auto;
+}
+
+.syslogs-run-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+  overflow-y: auto;
+}
+
+.syslogs-rt-item,
+.syslogs-run-item {
+  width: 100%;
+  text-align: left;
+  border: 1px solid var(--border-color);
+  background: transparent;
+  color: var(--text-main);
+  border-radius: 8px;
+  padding: 7px 9px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.syslogs-rt-item:hover,
+.syslogs-run-item:hover {
+  border-color: rgba(99, 102, 241, 0.55);
+}
+
+.syslogs-rt-item.active,
+.syslogs-run-item.active {
+  border-color: var(--primary);
+  background: rgba(99, 102, 241, 0.12);
+}
+
+.syslogs-rt-head,
+.syslogs-run-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.syslogs-rt-name {
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+}
+
+.syslogs-rt-meta,
+.syslogs-run-meta {
+  font-size: 10.5px;
+  color: var(--text-muted, var(--text-secondary));
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syslogs-run-title {
+  font-size: 12px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.syslogs-run-exec {
+  font-size: 10.5px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  color: var(--primary);
+}
+
+.syslogs-run-bytes {
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-muted, var(--text-secondary));
+}
+
+.syslogs-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+.syslogs-dot.is-online { background: #10b981; }
+.syslogs-dot.is-offline { background: #64748b; }
+
+.syslogs-mini-badge {
+  font-size: 10px;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-weight: 600;
+}
+.syslogs-mini-badge.is-err { background: rgba(239, 68, 68, 0.2); color: #ef4444; }
+.syslogs-mini-badge.is-run { background: rgba(16, 185, 129, 0.2); color: #10b981; }
+
+.syslogs-run-status {
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 4px;
+}
+.syslogs-run-status.is-running { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
+.syslogs-run-status.is-ok { background: rgba(16, 185, 129, 0.2); color: #34d399; }
+.syslogs-run-status.is-failed { background: rgba(239, 68, 68, 0.22); color: #f87171; }
+.syslogs-run-status.is-muted { background: rgba(148, 163, 184, 0.2); color: #94a3b8; }
+
+.syslogs-exec-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.syslogs-exec-header {
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 10px;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.syslogs-exec-line {
+  padding: 1px 12px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-left: 2px solid transparent;
+}
+.syslogs-exec-line.is-error { color: #fca5a5; background: rgba(239, 68, 68, 0.1); border-left-color: #ef4444; }
+.syslogs-exec-line.is-warn { color: #fcd34d; background: rgba(245, 158, 11, 0.08); border-left-color: #f59e0b; }
+.syslogs-exec-line.is-section { color: #93c5fd; font-weight: 700; }
+.syslogs-exec-line.is-tool { color: #6ee7b7; }
+
+.syslogs-side-empty {
+  padding: 16px 8px;
+  text-align: center;
+  font-size: 11.5px;
+  color: var(--text-muted, var(--text-secondary));
+}

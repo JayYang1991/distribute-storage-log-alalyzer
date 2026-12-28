@@ -92,6 +92,11 @@
           <span class="icon">👥</span>
           <span>用户与存储空间</span>
         </div>
+        <div class="nav-item" data-tab="logs" id="nav-logs" data-role="admin">
+          <span class="icon">📟</span>
+          <span>系统日志中心</span>
+          <span class="badge badge-danger" id="nav-logs-error-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
+        </div>
         <div class="nav-item" data-tab="audit" id="nav-audit" data-role="admin">
           <span class="icon">📜</span>
           <span>运维审计中心</span>
@@ -1646,6 +1651,144 @@
                   </thead>
                   <tbody></tbody>
                 </table>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- 8.5 系统日志中心 Tab (全平台运行日志、执行器实时流与审计快捷入口) -->
+        <section class="tab-pane" id="pane-logs" style="display: none;">
+          <!-- 顶部 KPI 状态条 -->
+          <div class="syslogs-kpi-grid">
+            <div class="syslogs-kpi-card is-error is-clickable" onclick="app.setSystemLogLevel('ERROR')" title="点击一键筛选 ERROR 日志">
+              <div class="syslogs-kpi-label">🔴 错误 (ERROR)</div>
+              <div class="syslogs-kpi-value" id="logs-kpi-errors">0</div>
+            </div>
+            <div class="syslogs-kpi-card is-warn is-clickable" onclick="app.setSystemLogLevel('WARN')" title="点击一键筛选 WARN 日志">
+              <div class="syslogs-kpi-label">🟡 告警 (WARN)</div>
+              <div class="syslogs-kpi-value" id="logs-kpi-warns">0</div>
+            </div>
+            <div class="syslogs-kpi-card is-clickable" onclick="app.setSystemLogLevel('ALL')" title="点击查看全部缓冲日志">
+              <div class="syslogs-kpi-label">📦 缓冲日志量</div>
+              <div class="syslogs-kpi-value" id="logs-kpi-total">0 / 5000</div>
+            </div>
+            <div class="syslogs-kpi-card is-clickable" onclick="app.switchSystemLogsSubTab('executors')" title="点击直达执行器实时日志流">
+              <div class="syslogs-kpi-label">⚡ 执行器运行端</div>
+              <div class="syslogs-kpi-value" id="logs-kpi-executors" style="font-size: 15px;">0 在线 / 0 运行中</div>
+            </div>
+            <div class="syslogs-kpi-card">
+              <div class="syslogs-kpi-label">📡 实时流状态</div>
+              <div class="syslogs-kpi-value" style="font-size: 14px; display: flex; align-items: center; gap: 8px;">
+                <span class="syslogs-status-dot is-connecting" id="logs-kpi-stream-dot"></span>
+                <span id="logs-kpi-stream-label">待连接</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- 二级视图导航 (统一收拢系统所有日志) -->
+          <div class="syslogs-subtabs-bar">
+            <div class="btn-group" style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" id="btn-logs-subtab-system" class="btn btn-primary btn-sm active" onclick="app.switchSystemLogsSubTab('system')">
+                📟 实时系统日志
+              </button>
+              <button type="button" id="btn-logs-subtab-executors" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('executors')">
+                ⚡ 执行器实时日志流
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('audit')" title="跳转查看用户变更操作审计日志">
+                📋 操作审计日志 ↗
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('im')" title="跳转查看 IM 网关动作审计日志">
+                💬 IM 动作审计 ↗
+              </button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('upgrade')" title="跳转查看集群升级历史日志">
+                🚀 升级历史日志 ↗
+              </button>
+            </div>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshSystemLogSources()">🔄 刷新来源</button>
+            </div>
+          </div>
+
+          <!-- 子视图 1: 实时系统日志 -->
+          <div id="logs-subpane-system" class="syslogs-pane">
+            <div class="syslogs-toolbar">
+              <div class="syslogs-lvl-group" role="group" aria-label="日志级别过滤">
+                <button type="button" class="syslogs-lvl-pill active" data-level="ALL" onclick="app.setSystemLogLevel('ALL')">ALL</button>
+                <button type="button" class="syslogs-lvl-pill" data-level="ERROR" onclick="app.setSystemLogLevel('ERROR')">ERROR</button>
+                <button type="button" class="syslogs-lvl-pill" data-level="WARN" onclick="app.setSystemLogLevel('WARN')">WARN</button>
+                <button type="button" class="syslogs-lvl-pill" data-level="INFO" onclick="app.setSystemLogLevel('INFO')">INFO</button>
+                <button type="button" class="syslogs-lvl-pill" data-level="DEBUG" onclick="app.setSystemLogLevel('DEBUG')">DEBUG</button>
+              </div>
+              <select id="logs-filter-component" class="form-control form-control-sm" style="width: 132px;" onchange="app.onSystemLogFilterChange()">
+                <option value="all">全部模块</option>
+              </select>
+              <select id="logs-filter-source" class="form-control form-control-sm" style="width: 165px;" onchange="app.onSystemLogFilterChange()">
+                <option value="all">全部来源</option>
+              </select>
+              <input type="text" id="logs-filter-query" class="form-control form-control-sm" style="flex: 1 1 200px; min-width: 160px;" placeholder="搜索关键字、job_id、错误原因..." oninput="app.onSystemLogFilterChange()">
+              <button type="button" id="btn-logs-regex" class="btn btn-secondary btn-sm" onclick="app.toggleSystemLogRegex()" title="启用正则表达式匹配">.*</button>
+              <button type="button" id="btn-logs-ts" class="btn btn-secondary btn-sm active" onclick="app.toggleSystemLogTimestamp()" title="显示/隐藏时间戳">⏱</button>
+              <button type="button" id="btn-logs-wrap" class="btn btn-secondary btn-sm active" onclick="app.toggleSystemLogWrap()" title="自动换行">↵</button>
+              <button type="button" id="btn-logs-pause" class="btn btn-secondary btn-sm" onclick="app.toggleSystemLogPause()">⏸ 暂停流</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportSystemLogs('log')" title="导出纯文本 .log">⬇ .log</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportSystemLogs('jsonl')" title="导出 JSONL">⬇ .jsonl</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.clearSystemLogView()">🧹 清屏</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearSystemLogBuffer()" title="清空服务端内存环形缓冲">🗑️ 清空缓冲</button>
+            </div>
+
+            <div class="syslogs-terminal-wrap">
+              <div id="syslogs-terminal-body" class="syslogs-terminal" onscroll="app.onSystemLogsScroll(this)">
+                <div class="syslogs-empty">正在连接系统日志实时流...</div>
+              </div>
+              <button type="button" id="syslogs-jump-bottom-btn" class="syslogs-jump-bottom" onclick="app.jumpSystemLogsToBottom()">⬇ 回到底部</button>
+            </div>
+          </div>
+
+          <!-- 子视图 2: 执行器实时日志流 (双栏主从工作台) -->
+          <div id="logs-subpane-executors" class="syslogs-pane" style="display: none;">
+            <div class="syslogs-exec-grid">
+              <aside class="syslogs-exec-sidebar">
+                <div class="syslogs-side-title">运行端 (Runtimes)</div>
+                <div id="syslogs-runtime-list" class="syslogs-rt-list">
+                  <div class="syslogs-side-empty">加载中...</div>
+                </div>
+                <div class="syslogs-side-title" style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
+                  <span>执行任务流 (Runs)</span>
+                  <select class="form-control form-control-sm" style="width: 96px; padding: 2px 6px; font-size: 11px;" onchange="app.onExecutorRunStatusFilter(this.value)">
+                    <option value="all">全部状态</option>
+                    <option value="running">运行中</option>
+                    <option value="failed">失败</option>
+                    <option value="succeeded">已完成</option>
+                  </select>
+                </div>
+                <input type="text" class="form-control form-control-sm" placeholder="筛选任务/执行器/专家..." oninput="app.onExecutorRunSearch(this.value)">
+                <div id="syslogs-run-list" class="syslogs-run-list">
+                  <div class="syslogs-side-empty">加载中...</div>
+                </div>
+              </aside>
+              <div class="syslogs-exec-main">
+                <div class="syslogs-exec-header">
+                  <div style="min-width: 0; flex: 1;">
+                    <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                      <strong id="syslogs-exec-title" style="font-size: 13.5px;">请选择左侧执行器或任务</strong>
+                      <span id="syslogs-exec-status-badge" class="syslogs-run-status is-muted">待选择</span>
+                    </div>
+                    <div id="syslogs-exec-meta" style="font-size: 11.5px; color: var(--text-muted, var(--text-secondary)); margin-top: 2px;">支持 SSE 实时流式查看 builtin 及各宿主机 agent-cli 执行器日志</div>
+                  </div>
+                  <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
+                    <input type="text" class="form-control form-control-sm" style="width: 150px;" placeholder="过滤当前流..." oninput="app.onExecutorLogFilterInput(this.value)">
+                    <button type="button" id="btn-logs-exec-err-only" class="btn btn-secondary btn-sm" onclick="app.toggleExecutorOnlyErrors()">仅错误/告警</button>
+                    <button type="button" id="btn-logs-exec-pause" class="btn btn-secondary btn-sm" onclick="app.toggleExecutorLogPause()">⏸ 暂停流</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.copyExecutorLogText()">📋 复制</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="app.downloadExecutorLog()">⬇ 下载</button>
+                    <button type="button" id="syslogs-exec-open-job-btn" class="btn btn-primary btn-sm" style="display: none;" onclick="app.openSelectedLogJob()">↗ 打开任务</button>
+                  </div>
+                </div>
+                <div class="syslogs-terminal-wrap">
+                  <div id="syslogs-exec-terminal" class="syslogs-terminal" style="height: calc(100vh - 350px);" onscroll="app.onExecutorLogScroll(this)">
+                    <div class="syslogs-empty">从左侧选择一个运行端或执行任务以开始实时流式查看日志。</div>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
@@ -9910,6 +10053,7 @@
 
   <script src="/js/modules/multica_hub.js?v=1.1.6"></script>
   <script src="/js/modules/audit.js?v=1.1.6"></script>
+  <script src="/js/modules/system_logs.js?v=1.1.8"></script>
   <!-- 前端总入口与生命周期启动器 -->
   <script src="/js/app.js?v=1.1.6"></script>
 </body>

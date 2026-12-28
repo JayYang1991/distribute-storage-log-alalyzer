@@ -1783,11 +1783,13 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	rt, err := s.authenticateDiagnosisRuntime(r)
 	if err != nil {
 		s.diagnosisMu.Unlock()
+		s.recordSystemLog("WARN", "executor", "manager", fmt.Sprintf("执行端认证失败 path=%s ip=%s: %v", r.URL.Path, getClientIP(r), err), "")
 		http.Error(w, "运行环境认证失败", 401)
 		return
 	}
 	if !rt.Approved {
 		s.diagnosisMu.Unlock()
+		s.recordSystemLog("WARN", "executor", "runtime:"+rt.ID, fmt.Sprintf("未批准或已停用的运行端尝试接入: %s (%s)", rt.Name, rt.ID), "")
 		http.Error(w, "运行环境尚未批准或已被停用", 403)
 		return
 	}
@@ -1798,12 +1800,17 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	}
 	s.diagnosisMu.Unlock()
 	if err != nil {
+		s.recordSystemLog("ERROR", "executor", "runtime:"+rt.ID, fmt.Sprintf("更新运行端心跳时间失败: %v", err), "")
 		diagnosisError(w, err)
 		return
 	}
 
 	if parts[0] == "control-stream" && r.Method == http.MethodGet {
 		s.handleDiagnosisControlStream(w, r, rt)
+		return
+	}
+	if parts[0] == "logs" {
+		s.handleDiagnosisClientLogs(w, r, &rt)
 		return
 	}
 	if parts[0] == "upgrade-report" {
@@ -2236,6 +2243,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			if e := diagnosis.Complete(j, body.RunID, rt.ID, body.Result, body.Revision, time.Now()); e != nil {
 				log.Printf("[Diagnosis Complete Rejection] job=%s run=%s runtime=%s action=%s: %v", body.JobID, body.RunID, rt.ID, body.Result.WorkflowAction, e)
+				s.recordJobLog("WARN", "diagnosis", rt.ID, body.JobID, body.RunID, fmt.Sprintf("执行器结果校验驳回 action=%s: %v", body.Result.WorkflowAction, e), "")
 				return e
 			}
 			for _, run := range j.Runs {
@@ -2267,6 +2275,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return errors.New("error too long")
 			}
 			now := time.Now()
+			s.recordJobLog("ERROR", "executor", rt.ID, body.JobID, body.RunID, fmt.Sprintf("远程执行器任务失败 (%s): %s", firstNonEmpty(body.ExecutorKind, "agent-cli"), body.Error), "")
 			for n := range j.Runs {
 				if j.Runs[n].ID == body.RunID {
 					if body.Error != "" {

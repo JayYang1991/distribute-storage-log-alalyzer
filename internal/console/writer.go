@@ -7,10 +7,27 @@ import (
 	"log"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
 const TimeLayout = "2006-01-02T15:04:05.000Z07:00"
+
+type logSinkHolder struct {
+	fn func(line string)
+}
+
+var globalLogSink atomic.Pointer[logSinkHolder]
+
+// SetLogSink registers an optional callback invoked with each complete line emitted
+// through ConfigureLog / standard log output. Pass nil to detach.
+func SetLogSink(fn func(line string)) {
+	if fn == nil {
+		globalLogSink.Store(nil)
+		return
+	}
+	globalLogSink.Store(&logSinkHolder{fn: fn})
+}
 
 // Writer prefixes every line, including lines split over several streaming
 // writes. It does not buffer partial lines, so interactive output stays live.
@@ -19,6 +36,8 @@ type Writer struct {
 	out           io.Writer
 	started       bool
 	inPromptBlock bool
+	mirrorSink    bool
+	sinkBuf       bytes.Buffer
 	now           func() time.Time
 }
 
@@ -30,8 +49,8 @@ func NewWriter(out io.Writer) *Writer {
 }
 
 func (w *Writer) Write(p []byte) (int, error) {
+	var completed []string
 	w.mu.Lock()
-	defer w.mu.Unlock()
 	written := 0
 	for len(p) > 0 {
 		end := bytes.IndexByte(p, '\n')
@@ -48,10 +67,15 @@ func (w *Writer) Write(p []byte) (int, error) {
 				prefix := "[" + w.now().Format(TimeLayout) + "] "
 				n, err := io.WriteString(w.out, prefix)
 				if err != nil {
+					w.mu.Unlock()
 					return written, err
 				}
 				if n != len(prefix) {
+					w.mu.Unlock()
 					return written, io.ErrShortWrite
+				}
+				if w.mirrorSink {
+					w.sinkBuf.WriteString(prefix)
 				}
 				w.inPromptBlock = true
 			} else if w.inPromptBlock {
@@ -66,10 +90,15 @@ func (w *Writer) Write(p []byte) (int, error) {
 					prefix := "[" + w.now().Format(TimeLayout) + "] "
 					n, err := io.WriteString(w.out, prefix)
 					if err != nil {
+						w.mu.Unlock()
 						return written, err
 					}
 					if n != len(prefix) {
+						w.mu.Unlock()
 						return written, io.ErrShortWrite
+					}
+					if w.mirrorSink {
+						w.sinkBuf.WriteString(prefix)
 					}
 				}
 				// 提示词正文行（角色设定、任务提示词、上下文 JSON、记忆快照）：
@@ -78,10 +107,15 @@ func (w *Writer) Write(p []byte) (int, error) {
 				prefix := "[" + w.now().Format(TimeLayout) + "] "
 				n, err := io.WriteString(w.out, prefix)
 				if err != nil {
+					w.mu.Unlock()
 					return written, err
 				}
 				if n != len(prefix) {
+					w.mu.Unlock()
 					return written, io.ErrShortWrite
+				}
+				if w.mirrorSink {
+					w.sinkBuf.WriteString(prefix)
 				}
 			}
 			w.started = true
@@ -89,16 +123,34 @@ func (w *Writer) Write(p []byte) (int, error) {
 
 		n, err := w.out.Write(line)
 		written += n
+		if w.mirrorSink && n > 0 {
+			w.sinkBuf.Write(line[:n])
+		}
 		if n > 0 && line[n-1] == '\n' {
 			w.started = false
+			if w.mirrorSink {
+				completed = append(completed, w.sinkBuf.String())
+				w.sinkBuf.Reset()
+			}
 		}
 		if err != nil {
+			w.mu.Unlock()
 			return written, err
 		}
 		if n != end {
+			w.mu.Unlock()
 			return written, io.ErrShortWrite
 		}
 		p = p[end:]
+	}
+	w.mu.Unlock()
+
+	if len(completed) > 0 {
+		if holder := globalLogSink.Load(); holder != nil && holder.fn != nil {
+			for _, ln := range completed {
+				holder.fn(ln)
+			}
+		}
 	}
 	return written, nil
 }
@@ -107,7 +159,9 @@ func (w *Writer) Write(p []byte) (int, error) {
 // Call once at executable startup, before any background work begins.
 func ConfigureLog() {
 	log.SetFlags(0)
-	log.SetOutput(NewWriter(os.Stderr))
+	w := NewWriter(os.Stderr)
+	w.mirrorSink = true
+	log.SetOutput(w)
 }
 
 // TimestampText decorates captured console chunks using their receipt time.

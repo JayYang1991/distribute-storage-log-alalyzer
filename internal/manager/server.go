@@ -15,7 +15,9 @@ import (
 
 	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/embeddingruntime"
+	"dist-log-analyzer/internal/loghub"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
 	"dist-log-analyzer/internal/sandbox"
@@ -51,11 +53,11 @@ type Server struct {
 	serverCtx                context.Context
 	serverCancel             context.CancelFunc
 	diagnosisMu              sync.Mutex
-	matJobIndex              sync.Map          // matID -> jobID
-	artifactJobIndex         sync.Map          // artifactID -> jobID
-	runtimeAuthCache         sync.Map          // tokenHash -> runtimeAuthCacheEntry
-	userAuthCache            sync.Map          // username -> userAuthCacheEntry
-	apiTokenLastUsedAt       sync.Map          // tokenID -> time.Time
+	matJobIndex              sync.Map // matID -> jobID
+	artifactJobIndex         sync.Map // artifactID -> jobID
+	runtimeAuthCache         sync.Map // tokenHash -> runtimeAuthCacheEntry
+	userAuthCache            sync.Map // username -> userAuthCacheEntry
+	apiTokenLastUsedAt       sync.Map // tokenID -> time.Time
 	lastTaskBroadcastNano    atomic.Int64
 	taskBroadcastPending     atomic.Bool
 	runtimeDiagnosisNext     map[string]bool   // guarded by diagnosisMu
@@ -95,6 +97,8 @@ type Server struct {
 	chatRPCSubs              map[string]map[chan model.ChatBridgeRPCRequest]struct{}
 	clientReleaseCacheMu     sync.RWMutex
 	clientReleaseCache       map[string]cachedClientRelease
+	logHubMu                 sync.Mutex
+	logHub                   *loghub.Hub
 }
 
 // ListenAddr returns the actual bound TCP address after Start binds the listener.
@@ -336,6 +340,11 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 }
 
 func (s *Server) Start(ctx context.Context) error {
+	// 将标准库 log 输出实时镜像到统一系统日志中心 (退出时解绑避免测试串扰)
+	console.SetLogSink(func(line string) {
+		s.getLogHub().PublishRawLine("manager", line)
+	})
+
 	// 启动 HA 状态机与数据同步
 	s.ha.Start(ctx)
 
@@ -351,6 +360,8 @@ func (s *Server) Start(ctx context.Context) error {
 	addr := fmt.Sprintf("%s:%d", s.cfg.ListenHost, s.cfg.Port)
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
+		console.SetLogSink(nil)
+		s.recordSystemLog("ERROR", "manager", "manager", fmt.Sprintf("管理节点监听端口失败 addr=%s: %v", addr, err), "")
 		return err
 	}
 	boundAddr := ln.Addr().String()
@@ -375,6 +386,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	go func() {
 		<-ctx.Done()
+		console.SetLogSink(nil)
 		if s.serverCancel != nil {
 			s.serverCancel()
 		}
@@ -383,24 +395,34 @@ func (s *Server) Start(ctx context.Context) error {
 		}
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		_ = s.server.Shutdown(shutdownCtx)
+		if err := s.server.Shutdown(shutdownCtx); err != nil {
+			s.recordSystemLog("ERROR", "manager", "manager", fmt.Sprintf("HTTP 服务优雅关闭失败: %v", err), "")
+		}
 	}()
 
 	if err := s.server.Serve(ln); err != nil && err != http.ErrServerClosed {
+		s.recordSystemLog("ERROR", "manager", "manager", fmt.Sprintf("HTTP 服务异常退出: %v", err), "")
 		return err
 	}
 	return nil
 }
 
-// Handler 返回完整装配好的 HTTP 路由处理器（包含 CORS、HA 状态守卫与 gzip 压缩，供生产运行与测试挂载使用）
+// Handler 返回完整装配好的 HTTP 路由处理器（包含 CORS、异常日志与 Panic 捕获、HA 状态守卫与 gzip 压缩，供生产运行与测试挂载使用）
 func (s *Server) Handler() http.Handler {
-	return s.corsMiddleware(s.haStateGuardMiddleware(s.gzipMiddleware(s.buildMux())))
+	return s.corsMiddleware(s.httpLogMiddleware(s.haStateGuardMiddleware(s.gzipMiddleware(s.buildMux()))))
 }
 
 // buildMux 构建系统全量 HTTP 路由分发器
 func (s *Server) buildMux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/diagnosis/", s.handleDiagnosis)
+	mux.HandleFunc("/api/logs/entries", s.handleSystemLogEntries)
+	mux.HandleFunc("/api/logs/stream", s.handleSystemLogStream)
+	mux.HandleFunc("/api/logs/sources", s.handleSystemLogSources)
+	mux.HandleFunc("/api/logs/executors/stream", s.handleExecutorLogStream)
+	mux.HandleFunc("/api/logs/executors/tail", s.handleExecutorLogTail)
+	mux.HandleFunc("/api/logs/export", s.handleSystemLogExport)
+	mux.HandleFunc("/api/logs/clear", s.handleSystemLogClear)
 	mux.HandleFunc("/api/mcp", s.handleMCP)
 	mux.HandleFunc("/.well-known/agent.json", s.handleAgentCard)
 	mux.HandleFunc("/.well-known/agent-card.json", s.handleAgentCard)

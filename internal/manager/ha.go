@@ -507,6 +507,7 @@ func (h *HAManager) Switchover() error {
 	if isAct {
 		// 主节点发起倒换：先降级自身释放 VIP 并切为 Standby，消除双写窗口
 		if err := h.DemoteToStandby("管理员手动发起主备倒换"); err != nil {
+			log.Printf("[HA] 主备倒换失败（主节点降级失败）: %v", err)
 			return fmt.Errorf("主节点降级失败: %w", err)
 		}
 
@@ -514,6 +515,7 @@ func (h *HAManager) Switchover() error {
 		promoteURL := fmt.Sprintf("%s/api/ha/promote", peerURL)
 		req, err := http.NewRequest("POST", promoteURL, nil)
 		if err != nil {
+			log.Printf("[HA] 主备倒换失败（构建晋升请求失败）: %v", err)
 			_ = h.PromoteToActive("构建晋升请求失败，回滚主节点")
 			return fmt.Errorf("构建晋升请求失败: %v", err)
 		}
@@ -521,6 +523,11 @@ func (h *HAManager) Switchover() error {
 		resp, err := h.client.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			// 对端晋升失败，回滚本机角色
+			if err != nil {
+				log.Printf("[HA] 主备倒换失败（通知对端备节点晋升失败，正在回滚）: %v", err)
+			} else {
+				log.Printf("[HA] 主备倒换失败（对端备节点晋升返回 HTTP %d，正在回滚）", resp.StatusCode)
+			}
 			_ = h.PromoteToActive("对端晋升失败，回滚主节点")
 			if err != nil {
 				return fmt.Errorf("通知对端备节点晋升失败: %v", err)
@@ -534,14 +541,17 @@ func (h *HAManager) Switchover() error {
 		demoteURL := fmt.Sprintf("%s/api/ha/demote", peerURL)
 		req, err := http.NewRequest("POST", demoteURL, nil)
 		if err != nil {
+			log.Printf("[HA] 主备倒换失败（构建降级请求失败）: %v", err)
 			return fmt.Errorf("构建降级请求失败: %v", err)
 		}
 		req.Header.Set("X-Cluster-Token", h.cfg.ClusterToken)
 		resp, err := h.client.Do(req)
 		if err != nil || resp.StatusCode != http.StatusOK {
 			if err != nil {
+				log.Printf("[HA] 主备倒换失败（通知对端主节点降级失败）: %v", err)
 				return fmt.Errorf("通知对端主节点降级失败: %v", err)
 			}
+			log.Printf("[HA] 主备倒换失败（对端主节点降级返回 HTTP %d）", resp.StatusCode)
 			return fmt.Errorf("对端主节点降级响应异常状态码: %d", resp.StatusCode)
 		}
 		resp.Body.Close()

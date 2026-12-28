@@ -311,6 +311,7 @@ func (s *Server) handleAppendArchive(w http.ResponseWriter, r *http.Request, cur
 		}
 	}
 	if targetNode == nil {
+		s.recordSystemLog("WARN", "archive", "manager", fmt.Sprintf("归档追加失败（节点离线）: archive=%s node=%s", archive.ID, archive.StorageNodeID), "")
 		http.Error(w, "原归档所在业务节点当前离线或不可达，无法追加合并", http.StatusServiceUnavailable)
 		return
 	}
@@ -320,6 +321,7 @@ func (s *Server) handleAppendArchive(w http.ResponseWriter, r *http.Request, cur
 	archive.ErrorMsg = ""
 	archive.ExtractStartTime = time.Now()
 	if err := s.store.SaveArchive(archive); err != nil {
+		s.recordSystemLog("ERROR", "store", "manager", fmt.Sprintf("归档追加更新状态失败: archive=%s err=%v", archive.ID, err), "")
 		http.Error(w, fmt.Sprintf("更新归档状态失败: %v", err), http.StatusInternalServerError)
 		return
 	}
@@ -327,9 +329,12 @@ func (s *Server) handleAppendArchive(w http.ResponseWriter, r *http.Request, cur
 	rulesList, _ := s.store.ListRules()
 	noiseRules, _ := s.store.GetAINoiseRules()
 	if err := s.forwardAppendToWorker(targetNode, uploadedHeaders, archive, currentUser.Username, rulesList, noiseRules); err != nil {
+		s.recordSystemLog("ERROR", "archive", "worker:"+targetNode.ID, fmt.Sprintf("向 Worker 追加归档失败: archive=%s err=%v", archive.ID, err), "")
 		archive.Status = prevStatus
 		archive.ErrorMsg = err.Error()
-		_ = s.store.SaveArchive(archive)
+		if saveErr := s.store.SaveArchive(archive); saveErr != nil {
+			s.recordSystemLog("ERROR", "store", "manager", fmt.Sprintf("回滚归档状态失败: archive=%s err=%v", archive.ID, saveErr), "")
+		}
 		http.Error(w, err.Error(), http.StatusBadGateway)
 		return
 	}
@@ -348,24 +353,30 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 	}
 	token := r.Header.Get("X-Cluster-Token")
 	if !s.VerifyClusterToken(token) {
+		s.recordSystemLog("WARN", "cluster", "manager", fmt.Sprintf("归档回调集群 Token 校验失败 ip=%s", getClientIP(r)), "")
 		http.Error(w, "集群通信 Token 验证失败", http.StatusUnauthorized)
 		return
 	}
 
 	var req model.ArchiveCallbackReq
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		s.recordSystemLog("ERROR", "archive", "manager", fmt.Sprintf("归档回调请求解析失败: %v", err), "")
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
 	archive, err := s.store.GetArchive(req.ArchiveID)
 	if err != nil || archive == nil {
+		s.recordSystemLog("WARN", "archive", "manager", fmt.Sprintf("归档回调未找到归档记录: archive=%s", req.ArchiveID), "")
 		http.Error(w, "归档包记录未找到", http.StatusNotFound)
 		return
 	}
 
 	archive.Status = req.Status
 	archive.ErrorMsg = req.ErrorMsg
+	if req.Status == "error" || req.Status == "failed" {
+		s.recordSystemLog("ERROR", "archive", "worker:"+archive.StorageNodeID, fmt.Sprintf("归档处理失败: archive=%s name=%s err=%s", archive.ID, archive.Filename, req.ErrorMsg), "")
+	}
 	if req.Category != "" {
 		archive.Category = req.Category
 	} else if req.Report != nil && req.Report.Category != "" {
@@ -424,12 +435,15 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 	if req.Report != nil {
 		archive.HasReport = true
 		archive.DiagnoseStatus = "completed"
-		_ = s.store.SaveReport(req.Report)
+		if err := s.store.SaveReport(req.Report); err != nil {
+			s.recordSystemLog("ERROR", "store", "manager", fmt.Sprintf("保存归档诊断报告失败: archive=%s err=%v", archive.ID, err), "")
+		}
 	} else if archive.DiagnoseStatus == "" {
 		archive.DiagnoseStatus = "running"
 	}
 
 	if err := s.store.SaveArchive(archive); err != nil {
+		s.recordSystemLog("ERROR", "store", "manager", fmt.Sprintf("归档回调保存归档状态失败: archive=%s err=%v", archive.ID, err), "")
 		http.Error(w, fmt.Sprintf("保存归档状态失败: %v", err), http.StatusInternalServerError)
 		return
 	}

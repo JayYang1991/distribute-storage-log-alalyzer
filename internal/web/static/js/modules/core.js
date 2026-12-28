@@ -896,6 +896,8 @@ const app = {
       { id: "nav-alarms", group: "平台治理", icon: "🚨", title: "实时告警中心", keywords: "alarms 告警 异常", adminOnly: true, action: () => this.switchTab("alarms") },
       { id: "nav-nodes", group: "平台治理", icon: "🖥️", title: "集群节点与安装", keywords: "nodes cluster ssh 节点 集群 安装", adminOnly: true, action: () => this.switchTab("nodes") },
       { id: "nav-users", group: "平台治理", icon: "👥", title: "用户与存储空间", keywords: "users quota rbac 用户 权限 配额", adminOnly: true, action: () => this.switchTab("users") },
+      { id: "nav-logs", group: "平台治理", icon: "📟", title: "系统日志中心", keywords: "logs system stream error 系统日志 实时流 错误", adminOnly: true, action: () => { this.logsSubTab = "system"; this.switchTab("logs"); } },
+      { id: "nav-logs-executors", group: "平台治理", icon: "⚡", title: "执行器实时日志流", keywords: "executor runtime stream 执行器 日志流 agent-cli", adminOnly: true, action: () => { this.logsSubTab = "executors"; this.switchTab("logs"); } },
       { id: "nav-audit", group: "平台治理", icon: "📜", title: "运维审计中心", keywords: "audit 审计 日志 升级历史", adminOnly: true, action: () => this.switchTab("audit") },
       { id: "act-upgrade", group: "平台治理", icon: "⬆️", title: "系统在线平滑升级", keywords: "upgrade 升级 版本", adminOnly: true, action: () => { if (typeof this.openUpgradeModal === "function") this.openUpgradeModal(); } },
       { id: "act-about", group: "平台治理", icon: "ℹ️", title: "查看系统版本与构建信息", keywords: "about version 版本 构建", action: () => { if (typeof this.openAboutModal === "function") this.openAboutModal(); } },
@@ -1642,6 +1644,8 @@ const app = {
         item.style.display = "flex";
       } else if (tab === "audit") {
         item.style.display = hasAuditPerm ? "flex" : "none";
+      } else if (tab === "logs") {
+        item.style.display = (isAdmin || this.hasPermission("audit:view")) ? "flex" : "none";
       } else if (requiredRole === "admin") {
         item.style.display = isAdmin ? "flex" : "none";
       } else {
@@ -1740,15 +1744,18 @@ const app = {
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
     const hasRulePerm = this.hasPermission("rule:view");
     const hasAuditPerm = isAdmin;
+    const hasLogsPerm = isAdmin || this.hasPermission("audit:view");
     const allowedUserTabs = ["dashboard", "archives", "diff", "squad-tasks", "skills", "runtimes", "ai-center"];
     allowedUserTabs.push("rules"); // Task access does not grant access to rule or Agent configuration.
     if (hasAuditPerm) allowedUserTabs.push("audit");
+    if (hasLogsPerm) allowedUserTabs.push("logs");
     if (!isAdmin && !allowedUserTabs.includes(tabName)) {
       console.warn(`[Permission Denied] 用户无权访问视图: ${tabName}，自动重定向至日志归档分析视图`);
       tabName = "archives";
     }
 
     if (tabName !== "rules" && tabName !== "ai-center") this.closeMultiAgentCenter?.();
+    if (tabName !== "logs" && typeof this.closeSystemLogsTab === "function") this.closeSystemLogsTab();
     clearTimeout(this.squadTaskTimer);
     clearTimeout(this.globalSquadTimer);
     this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
@@ -1770,6 +1777,7 @@ const app = {
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
+      logs: ["系统日志中心", "全平台运行日志、接口异常、执行器实时流式输出与审计历史一站式排障工作台"],
       audit: ["运维审计中心", "全面追踪系统用户变更类操作行为与全集群平滑升级历史全生命周期记录"],
     };
 
@@ -1835,6 +1843,9 @@ const app = {
       return;
     } else if (tabName === "ai-center") {
       return this.switchAICenterSubTab(this.activeAICenterSubTab || 'ai-knowledge');
+    } else if (tabName === "logs") {
+      if (typeof this.openSystemLogsTab === "function") this.openSystemLogsTab();
+      return;
     } else if (tabName === "audit") {
       this.loadAuditModules();
       this.switchAuditSubTab(this.activeAuditSubTab || 'audit');

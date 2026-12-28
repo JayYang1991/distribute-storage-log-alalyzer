@@ -1197,3 +1197,17 @@ func TestJavaScript_TaskArtifactsUI(t *testing.T) {
 	}
 	t.Logf("✔ 任务生成文件 UI 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_SystemLogsUI 看护系统日志中心一级菜单、权限守卫、KPI 与执行器流式工作台
+func TestJavaScript_SystemLogsUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_system_logs_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 系统日志中心 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 系统日志中心 UI 回归测试通过:\n%s", string(output))
+}

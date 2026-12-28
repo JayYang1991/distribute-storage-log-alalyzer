@@ -16,7 +16,7 @@
         ["/api/diagnosis/config", "diagnosis:manage"], ["/api/diagnosis/runtimes/upgrade", "admin"],
         ["/api/diagnosis/runtimes", "runtime:manage"], ["/api/diagnosis/client-packages/config-template", "runtime:manage"],
         ["/api/settings/retention", "retention:manage"], ["/api/alarms", "alarm:manage"],
-        ["/api/audit/clear", "audit:clear"], ["/api/audit/im-actions/clear", "audit:clear"], ["/api/ai/noise/import", "noise:add"]
+        ["/api/audit/clear", "audit:clear"], ["/api/audit/im-actions/clear", "audit:clear"], ["/api/logs/clear", "audit:clear"], ["/api/ai/noise/import", "noise:add"]
       ];
       // Preview and matching APIs do not persist configuration.
       if (["/api/preprocess/test", "/api/extract-scripts/test", "/api/diff/config-profiles/test"].includes(path)) return "";
