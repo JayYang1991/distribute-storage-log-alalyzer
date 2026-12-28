@@ -2182,33 +2182,49 @@ func (c *Client) preMaterializeConfiguredInputs(ctx context.Context, t diagnosis
 		emit(fmt.Sprintf("[PRECHECK] 组件 (%s) 日志配置为兼容/缺省模式，正在向平台查询已授权的组件日志列表...\n", t.Issue.Component))
 		seenEntry := map[string]bool{}
 		compParts := strings.Split(t.Issue.Component, ",")
-		for _, rawPart := range compParts {
+		type partResult struct {
+			paths []string
+		}
+		results := make([]partResult, len(compParts))
+		var findWG sync.WaitGroup
+		for idx, rawPart := range compParts {
 			part := strings.ToLower(strings.TrimSpace(rawPart))
 			if part == "" {
 				continue
 			}
-			pattern := "*" + part + "*"
-			var partOut struct {
-				Entries []struct {
-					Path string `json:"path"`
-					Name string `json:"name"`
-				} `json:"entries"`
-			}
-			err := c.call(ctx, "tool", map[string]interface{}{
-				"job_id": t.JobID,
-				"run_id": t.Run.ID,
-				"tool": diagnosis.ToolRequest{
-					Name:    "find_files",
-					Pattern: pattern,
-					Limit:   5,
-				},
-			}, &partOut)
-			if err == nil {
-				for _, entry := range partOut.Entries {
-					if entry.Path != "" && !seenEntry[entry.Path] {
-						candidates = append(candidates, entry.Path)
-						seenEntry[entry.Path] = true
+			findWG.Add(1)
+			go func(i int, p string) {
+				defer findWG.Done()
+				var partOut struct {
+					Entries []struct {
+						Path string `json:"path"`
+						Name string `json:"name"`
+					} `json:"entries"`
+				}
+				err := c.call(ctx, "tool", map[string]interface{}{
+					"job_id": t.JobID,
+					"run_id": t.Run.ID,
+					"tool": diagnosis.ToolRequest{
+						Name:    "find_files",
+						Pattern: "*" + p + "*",
+						Limit:   5,
+					},
+				}, &partOut)
+				if err == nil {
+					for _, entry := range partOut.Entries {
+						if entry.Path != "" {
+							results[i].paths = append(results[i].paths, entry.Path)
+						}
 					}
+				}
+			}(idx, part)
+		}
+		findWG.Wait()
+		for _, r := range results {
+			for _, p := range r.paths {
+				if !seenEntry[p] {
+					candidates = append(candidates, p)
+					seenEntry[p] = true
 				}
 			}
 		}

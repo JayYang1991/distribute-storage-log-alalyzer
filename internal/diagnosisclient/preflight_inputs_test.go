@@ -580,6 +580,7 @@ func TestPrefetchTimeWindowSlice_IgnoresRawFileSizeLimit(t *testing.T) {
 }
 
 func TestPreMaterializeMultiComponentAndLegacyDiscovery(t *testing.T) {
+	var mu sync.Mutex
 	searchedPatterns := []string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
@@ -587,7 +588,9 @@ func TestPreMaterializeMultiComponentAndLegacyDiscovery(t *testing.T) {
 		}
 		_ = json.NewDecoder(r.Body).Decode(&body)
 		if body.Tool.Name == "find_files" {
+			mu.Lock()
 			searchedPatterns = append(searchedPatterns, body.Tool.Pattern)
+			mu.Unlock()
 			if strings.Contains(body.Tool.Pattern, "osd") {
 				json.NewEncoder(w).Encode(struct {
 					Entries []struct {

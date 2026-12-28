@@ -397,21 +397,66 @@ func (m *keyedMutex) Lock(key string) func() {
 
 var logDownloadKeyedMu keyedMutex
 
-func verifiedLogCache(path string, m model.MaterializationManifest) bool {
+type verifiedCacheEntry struct {
+	size    int64
+	modTime int64
+	sha256  string
+}
+
+var (
+	verifiedCacheMu sync.RWMutex
+	verifiedCache   = make(map[string]verifiedCacheEntry)
+)
+
+func verifiedLogCacheFullSHA(path string, m model.MaterializationManifest) (bool, int64, int64) {
 	f, e := os.Open(path)
 	if e != nil {
-		return false
+		return false, 0, 0
 	}
 	defer f.Close()
 	i, e := f.Stat()
 	if e != nil || i.Size() != m.ContentSize {
-		return false
+		return false, 0, 0
 	}
 	h := sha256.New()
 	if _, e = io.Copy(h, f); e != nil {
+		return false, 0, 0
+	}
+	if !strings.EqualFold(hex.EncodeToString(h.Sum(nil)), m.ContentSHA256) {
+		return false, 0, 0
+	}
+	return true, i.Size(), i.ModTime().UnixNano()
+}
+
+func verifiedLogCache(path string, m model.MaterializationManifest) bool {
+	if m.ContentSHA256 == "" || m.ContentSize < 0 {
 		return false
 	}
-	return strings.EqualFold(hex.EncodeToString(h.Sum(nil)), m.ContentSHA256)
+	i, e := os.Stat(path)
+	if e != nil || i.Size() != m.ContentSize {
+		verifiedCacheMu.Lock()
+		delete(verifiedCache, path)
+		verifiedCacheMu.Unlock()
+		return false
+	}
+	modNano := i.ModTime().UnixNano()
+	verifiedCacheMu.RLock()
+	entry, ok := verifiedCache[path]
+	verifiedCacheMu.RUnlock()
+	if ok && entry.size == i.Size() && entry.modTime == modNano && strings.EqualFold(entry.sha256, m.ContentSHA256) {
+		return true
+	}
+	valid, size, mt := verifiedLogCacheFullSHA(path, m)
+	if valid {
+		verifiedCacheMu.Lock()
+		verifiedCache[path] = verifiedCacheEntry{size: size, modTime: mt, sha256: m.ContentSHA256}
+		verifiedCacheMu.Unlock()
+		return true
+	}
+	verifiedCacheMu.Lock()
+	delete(verifiedCache, path)
+	verifiedCacheMu.Unlock()
+	return false
 }
 
 type logDownloadProgress struct {
