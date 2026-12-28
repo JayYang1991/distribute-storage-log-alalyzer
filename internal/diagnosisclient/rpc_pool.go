@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	defaultRPCPoolIdleTTL  = 5 * time.Minute
+	defaultRPCPoolIdleTTL  = 45 * time.Minute
 	defaultRPCCancelGrace  = 1500 * time.Millisecond
 	defaultRPCMaxLineBytes = 4 << 20
 	defaultRPCPoolMaxSize  = 32
@@ -174,7 +174,7 @@ func (c *Client) ensureRPCPool() *PersistentRPCPool {
 		if maxSize > 128 {
 			maxSize = 128
 		}
-		c.rpcPool = NewPersistentRPCPoolWithLimit(defaultRPCPoolIdleTTL, maxSize)
+		c.rpcPool = NewPersistentRPCPoolWithLimit(c.effectiveSessionIdleTTL(), maxSize)
 	}
 	return c.rpcPool
 }

@@ -172,6 +172,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 					"created_at":              j.CreatedAt,
 					"updated_at":              j.UpdatedAt,
 					"duration_ms":             durationMs,
+					"timing_breakdown":        j.ComputeTimingBreakdown(),
 					"owner":                   j.Owner,
 					"can_manage":              canManageSquadTask(u, &j),
 					"autopilot_id":            j.AutopilotID,

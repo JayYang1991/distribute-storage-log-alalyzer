@@ -642,7 +642,7 @@ func Checkpoint(j *model.DiagnosisJob, runID, runtime, memory, phase, logChunk s
 	}
 	if logChunk != "" {
 		r.Output += console.TimestampText(logChunk, now, r.Output == "" || strings.HasSuffix(r.Output, "\n"))
-		const maxOutput = 512 * 1024
+		const maxOutput = 2 * 1024 * 1024
 		if len(r.Output) > maxOutput {
 			prefix := "[" + now.Format(console.TimeLayout) + "] [earlier output truncated] "
 			r.Output = prefix + r.Output[len(r.Output)-(maxOutput-len(prefix)):]

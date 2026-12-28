@@ -8,6 +8,7 @@ import (
 	"log"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -511,12 +512,36 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		return
 	}
 	var usage model.DiagnosisUsage
+	var inferenceMs, firstChunkMs, inferenceCalls, toolMs, toolCalls int64
+	buildRunTiming := func() *model.RunTimingBreakdown {
+		infMs := atomic.LoadInt64(&inferenceMs)
+		ttft := atomic.LoadInt64(&firstChunkMs)
+		infCalls := int(atomic.LoadInt64(&inferenceCalls))
+		tMs := atomic.LoadInt64(&toolMs)
+		tCalls := int(atomic.LoadInt64(&toolCalls))
+		if task.Run.QueueWaitMs == 0 && infMs == 0 && ttft == 0 && infCalls == 0 && tMs == 0 && tCalls == 0 {
+			return nil
+		}
+		return &model.RunTimingBreakdown{
+			QueueWaitMs:    task.Run.QueueWaitMs,
+			InferenceMs:    infMs,
+			FirstChunkMs:   ttft,
+			InferenceCalls: infCalls,
+			ToolMs:         tMs,
+			ToolCalls:      tCalls,
+		}
+	}
 	sessionID := task.Run.ID
 	if task.Issue.ID != "" {
 		sessionID = diagnosis.ID("sess-")
 	}
 
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (json.RawMessage, error) {
+		toolStart := time.Now()
+		atomic.AddInt64(&toolCalls, 1)
+		defer func() {
+			atomic.AddInt64(&toolMs, time.Since(toolStart).Milliseconds())
+		}()
 		return s.diagnosisTool(ctx, task.JobID, task.Run.ID, runtime, req)
 	}
 	checkpoint := func(memory, phase string, logChunk ...string) error {
@@ -550,6 +575,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 
 	apiCallCount := 0
 	complete := func(ctx context.Context, system, prompt string) (string, error) {
+		infStart := time.Now()
+		atomic.AddInt64(&inferenceCalls, 1)
+		defer func() {
+			atomic.AddInt64(&inferenceMs, time.Since(infStart).Milliseconds())
+		}()
 		apiCallCount++
 		// 1. Output complete Dispatched Prompt Banner
 		var startBanner strings.Builder
@@ -579,6 +609,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			SessionKey: sessionID,
 		}
 		answer, aiCfg, u, err := s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, j.Owner, selector, system, prompt, func(chunk string) error {
+			if ttft := time.Since(infStart).Milliseconds(); ttft > 0 {
+				atomic.CompareAndSwapInt64(&firstChunkMs, 0, ttft)
+			}
 			pendingChunk.WriteString(chunk)
 			if time.Since(lastFlush) >= 1500*time.Millisecond || pendingChunk.Len() >= 4096 {
 				_ = checkpoint("", "reasoning", pendingChunk.String())
@@ -664,6 +697,9 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 					if task.Run.ResolvedModelID != "" {
 						j.Runs[n].ResolvedModelID = task.Run.ResolvedModelID
 						j.Runs[n].ResolvedModelName = task.Run.ResolvedModelName
+					}
+					if timing := buildRunTiming(); timing != nil {
+						j.Runs[n].Timing = timing
 					}
 				}
 			}
@@ -765,6 +801,13 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		_ = s.updateDiagnosisWithProblems(task.JobID, func(j *model.DiagnosisJob) error {
 			if len(j.Issues) > 0 {
 				prevRootStatus = j.Issues[0].Status
+			}
+			if timing := buildRunTiming(); timing != nil {
+				for n := range j.Runs {
+					if j.Runs[n].ID == task.Run.ID {
+						j.Runs[n].Timing = timing
+					}
+				}
 			}
 			return diagnosis.Fail(j, task.Run.ID, runtime, message, time.Now())
 		})

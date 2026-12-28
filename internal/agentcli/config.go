@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"dist-log-analyzer/internal/diagnosisclient"
 )
@@ -23,6 +24,7 @@ type Config struct {
 	MaxRetries             int                        `json:"max_retries,omitempty"`
 	MaxConcurrency         int                        `json:"max_concurrency,omitempty"`
 	MaxDownloadConcurrency int                        `json:"max_download_concurrency,omitempty"`
+	SessionIdleTTLSec      int                        `json:"session_idle_ttl_sec,omitempty"`
 	RemoteConfigPolicy     string                     `json:"remote_config_policy,omitempty"`
 	Executors              []diagnosisclient.Executor `json:"executors"`
 	ManagedProcesses       []ManagedProcessConfig     `json:"managed_processes,omitempty"`
@@ -177,6 +179,7 @@ func (cfg Config) Client(configPath, version string) *diagnosisclient.Client {
 		MaxRetries:             cfg.MaxRetries,
 		MaxConcurrency:         cfg.MaxConcurrency,
 		MaxDownloadConcurrency: cfg.MaxDownloadConcurrency,
+		SessionIdleTTL:         time.Duration(cfg.SessionIdleTTLSec) * time.Second,
 		RemoteConfigPolicy:     cfg.RemoteConfigPolicy,
 		WorkDir:                cfg.StatePath(configPath),
 		ConfigPath:             configPath,

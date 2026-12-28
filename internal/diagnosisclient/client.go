@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -86,6 +87,42 @@ func (c *Client) httpClient() *http.Client {
 	return defaultOptimizedClient
 }
 
+const (
+	// DefaultSessionIdleTTL keeps warm/RPC sessions alive across long-running 30m+ squad stages.
+	DefaultSessionIdleTTL = 45 * time.Minute
+	MinSessionIdleTTL     = 60 * time.Second
+	MaxSessionIdleTTL     = 4 * time.Hour
+
+	adaptiveLogFlushInitialInterval = 1500 * time.Millisecond
+	adaptiveLogFlushSteadyInterval  = 3000 * time.Millisecond
+	adaptiveLogFlushSteadyAfter     = 5 * time.Minute
+)
+
+func adaptiveLogFlushInterval(elapsed time.Duration) time.Duration {
+	if elapsed < adaptiveLogFlushSteadyAfter {
+		return adaptiveLogFlushInitialInterval
+	}
+	return adaptiveLogFlushSteadyInterval
+}
+
+func (c *Client) effectiveSessionIdleTTL() time.Duration {
+	ttl := DefaultSessionIdleTTL
+	if c != nil && c.SessionIdleTTL > 0 {
+		ttl = c.SessionIdleTTL
+	} else if raw := strings.TrimSpace(os.Getenv("DISTLOG_AGENT_SESSION_IDLE_TTL_SEC")); raw != "" {
+		if sec, err := strconv.Atoi(raw); err == nil && sec > 0 {
+			ttl = time.Duration(sec) * time.Second
+		}
+	}
+	if ttl < MinSessionIdleTTL {
+		return MinSessionIdleTTL
+	}
+	if ttl > MaxSessionIdleTTL {
+		return MaxSessionIdleTTL
+	}
+	return ttl
+}
+
 type Client struct {
 	ManagerURL             string
 	RelayIP                string
@@ -100,6 +137,7 @@ type Client struct {
 	MaxRetries             int
 	MaxConcurrency         int
 	MaxDownloadConcurrency int
+	SessionIdleTTL         time.Duration
 	TelemetryInterval      time.Duration
 	StallWarningAfter      time.Duration
 	RemoteConfigPolicy     string
@@ -1143,6 +1181,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return err
 	}
 
+	runStartedAt := time.Now()
 	var logBufMu sync.Mutex
 	var pendingLogs strings.Builder
 	var lastLogFlush time.Time
@@ -1153,7 +1192,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			logBufMu.Unlock()
 			return
 		}
-		if !force && time.Since(lastLogFlush) < 1500*time.Millisecond {
+		interval := adaptiveLogFlushInterval(time.Since(runStartedAt))
+		if !force && time.Since(lastLogFlush) < interval {
 			logBufMu.Unlock()
 			return
 		}
@@ -1172,9 +1212,10 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if c.Logger != nil {
 			c.Logger.Print(msg)
 		}
+		interval := adaptiveLogFlushInterval(time.Since(runStartedAt))
 		logBufMu.Lock()
 		pendingLogs.WriteString(msg)
-		needFlush := time.Since(lastLogFlush) >= 1500*time.Millisecond
+		needFlush := time.Since(lastLogFlush) >= interval
 		logBufMu.Unlock()
 		if needFlush {
 			flushPendingLogs(false)
@@ -1429,8 +1470,27 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			})
 		}
 	}
+	totalPrepMs := time.Since(prepStart).Milliseconds()
 	c.logf("[AgentClient] prep timing run=%s job=%s skill_ms=%d mcp_ms=%d env_check_ms=%d materialize_ms=%d session_ms=%d total_prep_ms=%d",
-		t.Run.ID, t.JobID, skillMs, mcpMs, envCheckMs, materializeMs, sessionMs, time.Since(prepStart).Milliseconds())
+		t.Run.ID, t.JobID, skillMs, mcpMs, envCheckMs, materializeMs, sessionMs, totalPrepMs)
+	var inferenceMs, firstChunkMs, inferenceCalls, toolMs, toolCalls, retryOverheadMs int64
+	buildRunTiming := func() *model.RunTimingBreakdown {
+		return &model.RunTimingBreakdown{
+			QueueWaitMs:     t.Run.QueueWaitMs,
+			PrepMs:          totalPrepMs,
+			SkillMs:         skillMs,
+			MCPMs:           mcpMs,
+			EnvCheckMs:      envCheckMs,
+			MaterializeMs:   materializeMs,
+			SessionMs:       sessionMs,
+			InferenceMs:     atomic.LoadInt64(&inferenceMs),
+			FirstChunkMs:    atomic.LoadInt64(&firstChunkMs),
+			InferenceCalls:  int(atomic.LoadInt64(&inferenceCalls)),
+			ToolMs:          atomic.LoadInt64(&toolMs),
+			ToolCalls:       int(atomic.LoadInt64(&toolCalls)),
+			RetryOverheadMs: atomic.LoadInt64(&retryOverheadMs),
+		}
+	}
 
 	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 		task.Phase = "ready"
@@ -1468,6 +1528,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if selectErr != nil {
 			return "", selectErr
 		}
+		infStart := time.Now()
+		atomic.AddInt64(&inferenceCalls, 1)
+		defer func() {
+			atomic.AddInt64(&inferenceMs, time.Since(infStart).Milliseconds())
+		}()
 		ctx = WithTaskMeta(ctx, TaskMeta{
 			JobID:          t.JobID,
 			RunID:          t.Run.ID,
@@ -1560,6 +1625,9 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			streamOpts = append(streamOpts, ai.StreamOptions{MaxTokens: executor.Model.MaxTokens})
 		}
 		outcome, err := llm.StreamChatWithOutcome(ctx, prompt, ai.AssemblyResult{Prompt: prompt, SystemPrompt: system}, func(chunk string) error {
+			if ttft := time.Since(infStart).Milliseconds(); ttft > 0 {
+				atomic.CompareAndSwapInt64(&firstChunkMs, 0, ttft)
+			}
 			if b.Len()+len(chunk) > 1280000 {
 				return fmt.Errorf("model output exceeds budget")
 			}
@@ -1703,6 +1771,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				return "", ctx.Err()
 			}
 			if attempt < maxRetries {
+				retryStart := time.Now()
 				backoff := time.Duration(attempt*2) * time.Second
 				execID := executor.ID
 				if execID == "" {
@@ -1736,11 +1805,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				}
 				select {
 				case <-ctx.Done():
+					atomic.AddInt64(&retryOverheadMs, time.Since(retryStart).Milliseconds())
 					if lastErr != nil && !errors.Is(lastErr, ctx.Err()) {
 						return "", fmt.Errorf("%w: %v", ctx.Err(), lastErr)
 					}
 					return "", ctx.Err()
 				case <-time.After(backoff):
+					atomic.AddInt64(&retryOverheadMs, time.Since(retryStart).Milliseconds())
 				}
 			}
 		}
@@ -1750,6 +1821,11 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		if t.Kind == "solo" && (len(t.Tools) == 0 || diagnosis.FindTool(t.Tools, req.Name) == nil) {
 			return nil, fmt.Errorf("tool %q is not enabled for this solo task", req.Name)
 		}
+		toolStart := time.Now()
+		atomic.AddInt64(&toolCalls, 1)
+		defer func() {
+			atomic.AddInt64(&toolMs, time.Since(toolStart).Milliseconds())
+		}()
 		operationKey := ""
 		if t.ExecutionCapabilities.ContextProtocolVersion >= diagnosis.OperationJournalVersion && diagnosis.LocalToolNeedsJournal(req.Name) {
 			var operation struct {
@@ -2056,7 +2132,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Ok       bool `json:"ok"`
 			Terminal bool `json:"terminal"`
 		}
-		completePayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage}
+		completePayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "revision": revision, "result": result, "usage": usage, "timing": buildRunTiming()}
 		if reported := reportedSessionID(); reported != "" {
 			completePayload["session_id"] = reported
 			completePayload["executor_kind"] = execKind
@@ -2192,7 +2268,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			Ok       bool `json:"ok"`
 			Terminal bool `json:"terminal"`
 		}
-		failPayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg)}
+		failPayload := map[string]interface{}{"job_id": t.JobID, "run_id": t.Run.ID, "error": fmt.Sprintf("执行失败: %s", failMsg), "timing": buildRunTiming()}
 		if session != nil && session.ID != "" {
 			failPayload["session_id"] = session.ID
 			failPayload["executor_kind"] = execKind

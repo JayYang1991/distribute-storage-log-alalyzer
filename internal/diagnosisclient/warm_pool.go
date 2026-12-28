@@ -9,7 +9,7 @@ import (
 )
 
 const (
-	defaultWarmPoolIdleTTL = 5 * time.Minute
+	defaultWarmPoolIdleTTL = 45 * time.Minute
 	defaultWarmPoolMaxSize = 8
 )
 
@@ -198,7 +198,7 @@ func (c *Client) ensureWarmPool() *WarmSessionPool {
 		if maxSize > 128 {
 			maxSize = 128
 		}
-		c.warmPool = NewWarmSessionPool(defaultWarmPoolIdleTTL, maxSize)
+		c.warmPool = NewWarmSessionPool(c.effectiveSessionIdleTTL(), maxSize)
 	}
 	return c.warmPool
 }

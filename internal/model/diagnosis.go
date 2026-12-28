@@ -431,6 +431,7 @@ type DiagnosisJob struct {
 	StartedAt                  time.Time                         `json:"started_at,omitempty"`
 	UpdatedAt                  time.Time                         `json:"updated_at"`
 	DurationMs                 int64                             `json:"duration_ms,omitempty"`
+	TimingBreakdown            *JobTimingBreakdown               `json:"timing_breakdown,omitempty"`
 	Issues                     []DiagnosisIssue                  `json:"issues"`
 	Runs                       []DiagnosisRun                    `json:"runs"`
 	Evidence                   []DiagnosisEvidence               `json:"evidence"`
@@ -526,6 +527,72 @@ func (j *DiagnosisJob) ComputeDurationMs() int64 {
 		return 0
 	}
 	return end.Sub(j.CreatedAt).Milliseconds()
+}
+
+// ComputeTimingBreakdown aggregates the 5-segment timing breakdown (queue, prep,
+// inference, tool, retry) across all runs of the job.
+func (j *DiagnosisJob) ComputeTimingBreakdown() *JobTimingBreakdown {
+	if j == nil {
+		return nil
+	}
+	tb := &JobTimingBreakdown{
+		TotalDurationMs: j.ComputeDurationMs(),
+	}
+	if !j.CreatedAt.IsZero() && !j.StartedAt.IsZero() && j.StartedAt.After(j.CreatedAt) {
+		tb.AdmissionQueueMs = j.StartedAt.Sub(j.CreatedAt).Milliseconds()
+	}
+	for _, run := range j.Runs {
+		tb.RunCount++
+		if run.Status == "failed" || run.Status == "timed_out" || run.Status == "error" {
+			tb.FailedRunCount++
+		}
+		stageQueue := run.QueueWaitMs
+		if stageQueue <= 0 && run.Timing != nil && run.Timing.QueueWaitMs > 0 {
+			stageQueue = run.Timing.QueueWaitMs
+		}
+		if stageQueue > 0 {
+			tb.StageQueueWaitMs += stageQueue
+		}
+		if run.Timing != nil {
+			if run.Timing.PrepMs > 0 {
+				tb.PrepMs += run.Timing.PrepMs
+			}
+			if run.Timing.InferenceMs > 0 {
+				tb.InferenceMs += run.Timing.InferenceMs
+			}
+			if run.Timing.ToolMs > 0 {
+				tb.ToolMs += run.Timing.ToolMs
+			}
+			if run.Timing.RetryOverheadMs > 0 {
+				tb.RetryOverheadMs += run.Timing.RetryOverheadMs
+			}
+			if run.Timing.InferenceCalls > 0 {
+				tb.InferenceCalls += run.Timing.InferenceCalls
+			}
+			if run.Timing.ToolCalls > 0 {
+				tb.ToolCalls += run.Timing.ToolCalls
+			}
+		}
+	}
+	tb.QueueWaitMs = tb.AdmissionQueueMs + tb.StageQueueWaitMs
+
+	var maxVal int64
+	for _, p := range []struct {
+		name string
+		ms   int64
+	}{
+		{"queue", tb.QueueWaitMs},
+		{"prep", tb.PrepMs},
+		{"inference", tb.InferenceMs},
+		{"tool", tb.ToolMs},
+		{"retry", tb.RetryOverheadMs},
+	} {
+		if p.ms > maxVal {
+			maxVal = p.ms
+			tb.DominantPhase = p.name
+		}
+	}
+	return tb
 }
 
 func (j *DiagnosisJob) EffectiveDiagnosticConfig() SquadDiagnosticConfig {
@@ -638,29 +705,64 @@ type DiagnosisIssue struct {
 }
 
 type DiagnosisRun struct {
-	SourceReportHashes  map[string]string `json:"source_report_hashes,omitempty"`
-	ID                  string            `json:"id"`
-	IssueID             string            `json:"issue_id"`
-	RuntimeID           string            `json:"runtime_id"`
-	Status              string            `json:"status"`
-	StartedAt           time.Time         `json:"started_at"`
-	LeaseUntil          time.Time         `json:"lease_until"`
-	Deadline            time.Time         `json:"deadline"`
-	CompletedAt         time.Time         `json:"completed_at,omitempty"`
-	ResultHash          string            `json:"result_hash,omitempty"`
-	Output              string            `json:"output,omitempty"`
-	Usage               DiagnosisUsage    `json:"usage"`
-	MessageSequence     int               `json:"message_sequence,omitempty"`
-	ExecutionInstanceID string            `json:"execution_instance_id,omitempty"`
-	CleanupStatus       string            `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
-	CleanupError        string            `json:"cleanup_error,omitempty"`
-	CleanedAt           time.Time         `json:"cleaned_at,omitempty"`
-	ResolvedModelID     string            `json:"resolved_model_id,omitempty"`
-	ResolvedModelName   string            `json:"resolved_model_name,omitempty"`
-	ExecutorSessionID   string            `json:"executor_session_id,omitempty"`
-	ExecutorKind        string            `json:"executor_kind,omitempty"`
-	QueueWaitMs         int64             `json:"queue_wait_ms,omitempty"`
-	FencingEpoch        uint64            `json:"fencing_epoch,omitempty"`
+	SourceReportHashes  map[string]string   `json:"source_report_hashes,omitempty"`
+	ID                  string              `json:"id"`
+	IssueID             string              `json:"issue_id"`
+	RuntimeID           string              `json:"runtime_id"`
+	Status              string              `json:"status"`
+	StartedAt           time.Time           `json:"started_at"`
+	LeaseUntil          time.Time           `json:"lease_until"`
+	Deadline            time.Time           `json:"deadline"`
+	CompletedAt         time.Time           `json:"completed_at,omitempty"`
+	ResultHash          string              `json:"result_hash,omitempty"`
+	Output              string              `json:"output,omitempty"`
+	Usage               DiagnosisUsage      `json:"usage"`
+	MessageSequence     int                 `json:"message_sequence,omitempty"`
+	ExecutionInstanceID string              `json:"execution_instance_id,omitempty"`
+	CleanupStatus       string              `json:"cleanup_status,omitempty"` // pending, cleaning, cleaned, cleanup_failed
+	CleanupError        string              `json:"cleanup_error,omitempty"`
+	CleanedAt           time.Time           `json:"cleaned_at,omitempty"`
+	ResolvedModelID     string              `json:"resolved_model_id,omitempty"`
+	ResolvedModelName   string              `json:"resolved_model_name,omitempty"`
+	ExecutorSessionID   string              `json:"executor_session_id,omitempty"`
+	ExecutorKind        string              `json:"executor_kind,omitempty"`
+	QueueWaitMs         int64               `json:"queue_wait_ms,omitempty"`
+	Timing              *RunTimingBreakdown `json:"timing,omitempty"`
+	FencingEpoch        uint64              `json:"fencing_epoch,omitempty"`
+}
+
+// RunTimingBreakdown records end-to-end phase timings for a single run execution.
+type RunTimingBreakdown struct {
+	QueueWaitMs     int64 `json:"queue_wait_ms,omitempty"`
+	PrepMs          int64 `json:"prep_ms,omitempty"`
+	SkillMs         int64 `json:"skill_ms,omitempty"`
+	MCPMs           int64 `json:"mcp_ms,omitempty"`
+	EnvCheckMs      int64 `json:"env_check_ms,omitempty"`
+	MaterializeMs   int64 `json:"materialize_ms,omitempty"`
+	SessionMs       int64 `json:"session_ms,omitempty"`
+	InferenceMs     int64 `json:"inference_ms,omitempty"`
+	FirstChunkMs    int64 `json:"first_chunk_ms,omitempty"`
+	InferenceCalls  int   `json:"inference_calls,omitempty"`
+	ToolMs          int64 `json:"tool_ms,omitempty"`
+	ToolCalls       int   `json:"tool_calls,omitempty"`
+	RetryOverheadMs int64 `json:"retry_overhead_ms,omitempty"`
+}
+
+// JobTimingBreakdown aggregates the 5-segment timing breakdown across a job's runs.
+type JobTimingBreakdown struct {
+	TotalDurationMs  int64  `json:"total_duration_ms"`
+	AdmissionQueueMs int64  `json:"admission_queue_ms,omitempty"`
+	StageQueueWaitMs int64  `json:"stage_queue_wait_ms,omitempty"`
+	QueueWaitMs      int64  `json:"queue_wait_ms,omitempty"`
+	PrepMs           int64  `json:"prep_ms,omitempty"`
+	InferenceMs      int64  `json:"inference_ms,omitempty"`
+	ToolMs           int64  `json:"tool_ms,omitempty"`
+	RetryOverheadMs  int64  `json:"retry_overhead_ms,omitempty"`
+	RunCount         int    `json:"run_count"`
+	FailedRunCount   int    `json:"failed_run_count,omitempty"`
+	InferenceCalls   int    `json:"inference_calls,omitempty"`
+	ToolCalls        int    `json:"tool_calls,omitempty"`
+	DominantPhase    string `json:"dominant_phase,omitempty"`
 }
 
 type DiagnosisUsage struct {

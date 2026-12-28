@@ -438,6 +438,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosis.ReconcileSoloState(j)
 			}
 			j.CanManage = canManageSquadTask(u, j)
+			j.TimingBreakdown = j.ComputeTimingBreakdown()
 			diagnosisJSON(w, 200, j)
 			return
 		case http.MethodDelete:
@@ -1994,6 +1995,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		OperationKey string                      `json:"operation_key,omitempty"`
 		Result       model.DiagnosisFinding      `json:"result"`
 		Usage        model.DiagnosisUsage        `json:"usage"`
+		Timing       *model.RunTimingBreakdown   `json:"timing,omitempty"`
 	}
 	if err = diagnosisDecode(w, r, &body); err != nil {
 		diagnosisError(w, err)
@@ -2227,8 +2229,13 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				}
 			}
 			for n := range j.Runs {
-				if j.Runs[n].ID == body.RunID && j.Runs[n].Usage.TotalTokens == 0 {
-					j.Runs[n].Usage = body.Usage
+				if j.Runs[n].ID == body.RunID {
+					if j.Runs[n].Usage.TotalTokens == 0 {
+						j.Runs[n].Usage = body.Usage
+					}
+					if body.Timing != nil {
+						j.Runs[n].Timing = sanitizeRunTiming(body.Timing, j.Runs[n].QueueWaitMs)
+					}
 				}
 			}
 			return nil
@@ -2241,11 +2248,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			}
 			now := time.Now()
 			for n := range j.Runs {
-				if j.Runs[n].ID == body.RunID && body.Error != "" {
-					if j.Runs[n].Output != "" && !strings.HasSuffix(j.Runs[n].Output, "\n") {
-						j.Runs[n].Output += "\n"
+				if j.Runs[n].ID == body.RunID {
+					if body.Error != "" {
+						if j.Runs[n].Output != "" && !strings.HasSuffix(j.Runs[n].Output, "\n") {
+							j.Runs[n].Output += "\n"
+						}
+						j.Runs[n].Output += console.TimestampText("[ERROR] "+body.Error+"\n", now, true)
 					}
-					j.Runs[n].Output += console.TimestampText("[ERROR] "+body.Error+"\n", now, true)
+					if body.Timing != nil {
+						j.Runs[n].Timing = sanitizeRunTiming(body.Timing, j.Runs[n].QueueWaitMs)
+					}
 				}
 			}
 			return diagnosis.Fail(j, body.RunID, rt.ID, body.Error, now)
@@ -2558,4 +2570,55 @@ func (s *Server) handleDiagnosisPreflight(w http.ResponseWriter, r *http.Request
 	// quota or wait minutes when the provider is unavailable.
 	result := diagnosis.CheckPreflight(cfg, body.Symptom, runtimes, now)
 	diagnosisJSON(w, 200, result)
+}
+
+func sanitizeRunTiming(in *model.RunTimingBreakdown, existingQueueWait int64) *model.RunTimingBreakdown {
+	if in == nil {
+		return nil
+	}
+	const maxTimingMs = int64(7 * 24 * time.Hour / time.Millisecond)
+	const maxCalls = 1000000
+	clampMs := func(v int64) int64 {
+		if v < 0 {
+			return 0
+		}
+		if v > maxTimingMs {
+			return maxTimingMs
+		}
+		return v
+	}
+	clampCalls := func(v int) int {
+		if v < 0 {
+			return 0
+		}
+		if v > maxCalls {
+			return maxCalls
+		}
+		return v
+	}
+	out := &model.RunTimingBreakdown{
+		QueueWaitMs:     clampMs(in.QueueWaitMs),
+		PrepMs:          clampMs(in.PrepMs),
+		SkillMs:         clampMs(in.SkillMs),
+		MCPMs:           clampMs(in.MCPMs),
+		EnvCheckMs:      clampMs(in.EnvCheckMs),
+		MaterializeMs:   clampMs(in.MaterializeMs),
+		SessionMs:       clampMs(in.SessionMs),
+		InferenceMs:     clampMs(in.InferenceMs),
+		FirstChunkMs:    clampMs(in.FirstChunkMs),
+		InferenceCalls:  clampCalls(in.InferenceCalls),
+		ToolMs:          clampMs(in.ToolMs),
+		ToolCalls:       clampCalls(in.ToolCalls),
+		RetryOverheadMs: clampMs(in.RetryOverheadMs),
+	}
+	if existingQueueWait > 0 {
+		out.QueueWaitMs = existingQueueWait
+	}
+	if out.QueueWaitMs == 0 && out.PrepMs == 0 && out.SkillMs == 0 && out.MCPMs == 0 &&
+		out.EnvCheckMs == 0 && out.MaterializeMs == 0 && out.SessionMs == 0 &&
+		out.InferenceMs == 0 && out.FirstChunkMs == 0 && out.InferenceCalls == 0 &&
+		out.ToolMs == 0 && out.ToolCalls == 0 && out.RetryOverheadMs == 0 {
+		return nil
+	}
+	return out
 }
