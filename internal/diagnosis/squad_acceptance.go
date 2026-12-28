@@ -33,7 +33,7 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 		if f.WorkflowAction != "plan" || len(f.AcceptanceCriteria) == 0 || len(f.AcceptanceCriteria) > 12 || len(f.AcceptanceChecks) > 0 {
 			return errors.New("首次执行必须使用 plan 生成 1..12 条验收标准，不能直接分派或完成")
 		}
-		if len(j.Issues)+1 > maxSquadIssues {
+		if len(j.Issues)+1 > squadMaxIssues(j) {
 			return errors.New("流程节点数量已达上限")
 		}
 		rounds := 0
@@ -42,7 +42,7 @@ func validateSquadAcceptance(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *
 				rounds++
 			}
 		}
-		if rounds >= maxSquadRounds {
+		if rounds >= squadMaxRounds(j) {
 			return errors.New("流程轮次已达上限")
 		}
 		seen := map[string]bool{}

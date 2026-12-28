@@ -219,6 +219,11 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				EnableLogKBPreTriage *bool    `json:"enable_logkb_pre_triage,omitempty"`
 				LogKBTopK            int      `json:"logkb_top_k,omitempty"`
 				ExtraSkillIDs        []string `json:"extra_skill_ids,omitempty"`
+				DispatchMode         string   `json:"dispatch_mode,omitempty"`
+				StagePresetID        string   `json:"stage_preset_id,omitempty"`
+				RequireAgents        []string `json:"require_agents,omitempty"`
+				ExcludeAgents        []string `json:"exclude_agents,omitempty"`
+				TargetComponents     []string `json:"target_components,omitempty"`
 			}
 			if err := diagnosisDecode(w, r, &body); err != nil {
 				diagnosisError(w, err)
@@ -234,6 +239,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				return
 			}
 			body.ArchiveID = strings.TrimSpace(body.ArchiveID)
+			var archiveTags []string
 			if body.ArchiveID != "" {
 				if !s.canUserAccessArchive(u, body.ArchiveID) {
 					http.Error(w, "无归档访问权限", 403)
@@ -243,6 +249,17 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				if e != nil || archive.Status != "ready" || archive.ExtractPath == "" {
 					http.Error(w, "归档尚未就绪", 400)
 					return
+				}
+				archiveTags = append([]string(nil), archive.Tags...)
+			}
+			var dispatchOverrides *model.SquadDispatchOverrides
+			if strings.TrimSpace(body.DispatchMode) != "" || strings.TrimSpace(body.StagePresetID) != "" || len(body.RequireAgents) > 0 || len(body.ExcludeAgents) > 0 || len(body.TargetComponents) > 0 {
+				dispatchOverrides = &model.SquadDispatchOverrides{
+					DispatchMode:     strings.TrimSpace(body.DispatchMode),
+					StagePresetID:    strings.TrimSpace(body.StagePresetID),
+					RequireAgents:    body.RequireAgents,
+					ExcludeAgents:    body.ExcludeAgents,
+					TargetComponents: body.TargetComponents,
 				}
 			}
 
@@ -281,7 +298,7 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 				}
 				var fastPathDone bool
 				if targetSquad != nil {
-					if fpAgentID, fpComp, ok := diagnosis.EvaluateSquadFastPath(body.Title, body.Description, targetSquad, cfg); ok {
+					if fpAgentID, fpComp, fpReason, ok := diagnosis.EvaluateSquadFastPathWithTags(body.Title, body.Description, archiveTags, targetSquad, cfg, dispatchOverrides); ok {
 						var fpAgent model.DiagnosisAgent
 						for _, ag := range cfg.Agents {
 							if ag.ID == fpAgentID {
@@ -293,24 +310,32 @@ func (s *Server) handleSquadTasks(w http.ResponseWriter, r *http.Request, parts 
 							job, err = diagnosis.NewSoloJob(u.Username, body.Title, body.Description, fpAgentID, body.ArchiveID, cfg)
 							if err == nil {
 								job.DirectComponent = fpComp
-								diagnosis.Event(job, job.Issues[0].ID, "squad.fast_path_solo", fmt.Sprintf("单组件任务命中快速通道，直接由专家 %s (%s) 执行", fpAgentID, fpComp))
+								detail := fmt.Sprintf("任务命中快速通道，直接由专家 %s", fpAgentID)
+								if fpComp != "" {
+									detail += fmt.Sprintf(" (%s)", fpComp)
+								}
+								if fpReason != "" {
+									detail += "：" + fpReason
+								}
+								diagnosis.Event(job, job.Issues[0].ID, "squad.fast_path_solo", detail)
 								fastPathDone = true
 							}
 						}
 					}
 				}
 				if !fastPathDone {
-					var opts diagnosis.SquadJobOptions
+					opts := diagnosis.SquadJobOptions{
+						ArchiveTags:       archiveTags,
+						DispatchOverrides: dispatchOverrides,
+					}
 					if targetSquad != nil && targetSquad.SchedulingPolicy != nil && targetSquad.SchedulingPolicy.EnableTemplateReuse {
 						wfType := body.WorkflowType
 						if wfType == "" {
 							wfType = targetSquad.EffectiveWorkflowType()
 						}
 						arcTag := ""
-						if body.ArchiveID != "" {
-							if arc, e := s.store.GetArchive(body.ArchiveID); e == nil && arc != nil && len(arc.Tags) > 0 {
-								arcTag = arc.Tags[0]
-							}
+						if len(archiveTags) > 0 {
+							arcTag = archiveTags[0]
 						}
 						tplKey := diagnosis.SquadTemplateKey(targetSquad.ID, wfType, arcTag)
 						if tpl, tErr := s.store.GetSquadTemplate(tplKey); tErr == nil && tpl != nil && len(tpl.Criteria) > 0 {
@@ -847,7 +872,58 @@ func (s *Server) squadTool(j *model.DiagnosisJob, runID, runtime string, req dia
 		return json.Marshal(map[string]bool{"ok": true})
 	case "list_squad_members":
 		task := diagnosis.MakeTask(j, *run)
-		return json.Marshal(task.Squad.Members)
+		roster := make([]map[string]interface{}, 0, len(task.Squad.Members))
+		for _, m := range task.Squad.Members {
+			entry := map[string]interface{}{
+				"id":           m.ID,
+				"name":         m.Name,
+				"instructions": m.Instructions,
+				"skill_ids":    m.SkillIDs,
+			}
+			if p := j.Squad.MemberProfile(m.ID); p != nil {
+				if p.Role != "" {
+					entry["role"] = p.Role
+				}
+				if p.Responsibility != "" {
+					entry["responsibility"] = p.Responsibility
+				}
+				if len(p.Capabilities) > 0 {
+					entry["capabilities"] = p.Capabilities
+				}
+				if p.DispatchMode != "" {
+					entry["dispatch_mode"] = p.DispatchMode
+				}
+				if p.Priority > 0 {
+					entry["priority"] = p.Priority
+				}
+				if p.FallbackAgentID != "" {
+					entry["fallback_agent_id"] = p.FallbackAgentID
+				}
+				if p.MaxTasksPerJob > 0 {
+					entry["max_tasks_per_job"] = p.MaxTasksPerJob
+				}
+			}
+			var comps []string
+			for _, b := range j.Config.Bindings {
+				if b.AgentID == m.ID && strings.TrimSpace(b.Component) != "" {
+					dup := false
+					for _, c := range comps {
+						if c == b.Component {
+							dup = true
+							break
+						}
+					}
+					if !dup {
+						comps = append(comps, b.Component)
+					}
+				}
+			}
+			if len(comps) > 0 {
+				entry["components"] = comps
+			}
+			roster = append(roster, entry)
+		}
+		return json.Marshal(roster)
 	case "invite_specialist":
 		callerIssue := diagnosis.Issue(j, run.IssueID)
 		if callerIssue == nil || callerIssue.Kind != "squad_leader" {
@@ -1032,4 +1108,127 @@ func (s *Server) runSquadLogKBPreTriage(ctx context.Context, job *model.Diagnosi
 	if len(job.Issues) > 0 {
 		diagnosis.Event(job, job.Issues[0].ID, "squad.logkb_pretriage", fmt.Sprintf("LogKB 预检索定界完成：命中 %d 条知识卡，定位 %d 个疑似组件", len(hits), len(candidates)))
 	}
+}
+
+func (s *Server) handleSquadsMeta(w http.ResponseWriter, r *http.Request, parts []string, u *model.User) {
+	if len(parts) == 3 && parts[2] == "preview-dispatch" {
+		if r.Method != http.MethodPost {
+			w.Header().Set("Allow", http.MethodPost)
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		}
+		var body struct {
+			Title            string            `json:"title"`
+			Description      string            `json:"description"`
+			ArchiveID        string            `json:"archive_id"`
+			ArchiveTags      []string          `json:"archive_tags"`
+			DispatchMode     string            `json:"dispatch_mode"`
+			StagePresetID    string            `json:"stage_preset_id"`
+			RequireAgents    []string          `json:"require_agents"`
+			ExcludeAgents    []string          `json:"exclude_agents"`
+			TargetComponents []string          `json:"target_components"`
+			SquadDraft       *model.AgentSquad `json:"squad_draft"`
+		}
+		if err := diagnosisDecode(w, r, &body); err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			diagnosisError(w, err)
+			return
+		}
+		var targetSquad *model.AgentSquad
+		if body.SquadDraft != nil {
+			if !u.HasPermission(model.PermDiagnosisManage) {
+				http.Error(w, "缺少小队配置预览权限 (diagnosis:manage)", http.StatusForbidden)
+				return
+			}
+			draftCopy := *body.SquadDraft
+			if strings.TrimSpace(draftCopy.ID) == "" {
+				draftCopy.ID = "draft"
+			}
+			if strings.TrimSpace(draftCopy.Name) == "" {
+				draftCopy.Name = "草稿预览小队"
+			}
+			tmpCfg := cfg
+			tmpCfg.Squads = []model.AgentSquad{draftCopy}
+			if err := diagnosis.ValidateSquads(tmpCfg); err != nil {
+				diagnosisJSON(w, http.StatusOK, map[string]interface{}{
+					"ok":    false,
+					"valid": false,
+					"error": err.Error(),
+				})
+				return
+			}
+			targetSquad = &draftCopy
+		} else {
+			squadID := strings.TrimSpace(parts[1])
+			for i := range cfg.Squads {
+				if cfg.Squads[i].ID == squadID {
+					if !diagnosis.CanUserUseSquad(u, cfg.Squads[i]) {
+						http.Error(w, "无权使用所选小队", http.StatusForbidden)
+						return
+					}
+					sqCopy := cfg.Squads[i]
+					targetSquad = &sqCopy
+					break
+				}
+			}
+			if targetSquad == nil {
+				http.Error(w, "小队不存在", http.StatusNotFound)
+				return
+			}
+		}
+
+		archiveTags := append([]string(nil), body.ArchiveTags...)
+		if len(archiveTags) == 0 && strings.TrimSpace(body.ArchiveID) != "" {
+			arcID := strings.TrimSpace(body.ArchiveID)
+			if !s.canUserAccessArchive(u, arcID) {
+				http.Error(w, "无归档访问权限", http.StatusForbidden)
+				return
+			}
+			if arc, e := s.store.GetArchive(arcID); e == nil && arc != nil {
+				archiveTags = append(archiveTags, arc.Tags...)
+			}
+		}
+
+		var overrides *model.SquadDispatchOverrides
+		if strings.TrimSpace(body.DispatchMode) != "" || strings.TrimSpace(body.StagePresetID) != "" || len(body.RequireAgents) > 0 || len(body.ExcludeAgents) > 0 || len(body.TargetComponents) > 0 {
+			overrides = &model.SquadDispatchOverrides{
+				DispatchMode:     strings.TrimSpace(body.DispatchMode),
+				StagePresetID:    strings.TrimSpace(body.StagePresetID),
+				RequireAgents:    body.RequireAgents,
+				ExcludeAgents:    body.ExcludeAgents,
+				TargetComponents: body.TargetComponents,
+			}
+			if err := diagnosis.ValidateSquadDispatchOverrides(targetSquad, overrides); err != nil {
+				diagnosisJSON(w, http.StatusOK, map[string]interface{}{
+					"ok":    false,
+					"valid": false,
+					"error": err.Error(),
+				})
+				return
+			}
+		}
+
+		decision := diagnosis.EvaluateSquadRouting(body.Title, body.Description, archiveTags, targetSquad, cfg, overrides)
+		var fastPath map[string]interface{}
+		if decision.FastPathSolo {
+			fastPath = map[string]interface{}{
+				"enabled":   true,
+				"agent_id":  decision.FastPathAgentID,
+				"component": decision.FastPathComponent,
+				"reason":    decision.FastPathReason,
+			}
+		}
+		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":        true,
+			"valid":     true,
+			"decision":  decision,
+			"fast_path": fastPath,
+		})
+		return
+	}
+	http.NotFound(w, r)
 }

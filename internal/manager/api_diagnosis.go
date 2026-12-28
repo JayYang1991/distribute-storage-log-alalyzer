@@ -120,6 +120,10 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleSquadTasks(w, r, parts, u)
 		return
 	}
+	if parts[0] == "squads" {
+		s.handleSquadsMeta(w, r, parts, u)
+		return
+	}
 	if parts[0] == "tasks" {
 		s.handleDiagnosisTasksAPI(w, r, parts, u)
 		return

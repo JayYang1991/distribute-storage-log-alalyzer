@@ -205,7 +205,15 @@ func routeCandidates(j *model.DiagnosisJob, i *model.DiagnosisIssue) []string {
 			}
 			candidates = append(candidates, fbID)
 		}
-		// Prefer exact component match first, then any binding owned by the same agent.
+		// Prefer squad-scoped MemberProfile fallback first, then exact component match, then any binding owned by the same agent.
+		if p := j.Squad.MemberProfile(i.AgentID); p != nil && p.FallbackAgentID != "" {
+			addFallback(p.FallbackAgentID)
+		}
+		for _, triedID := range i.RoutingTried {
+			if p := j.Squad.MemberProfile(triedID); p != nil && p.FallbackAgentID != "" {
+				addFallback(p.FallbackAgentID)
+			}
+		}
 		if strings.TrimSpace(i.Component) != "" {
 			for _, b := range j.Config.Bindings {
 				if b.Component == i.Component && (b.AgentID == i.AgentID || containsString(i.RoutingTried, b.AgentID)) && b.FallbackAgentID != "" {

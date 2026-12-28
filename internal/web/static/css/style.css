@@ -13018,3 +13018,116 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-size: 11.5px;
   color: var(--text-muted, var(--text-secondary));
 }
+
+/* 可配置小队分工与分发策略编辑器 */
+.ma-squad-config-section {
+  margin-bottom: 12px;
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-elevated, var(--bg-surface));
+  padding: 10px 14px;
+}
+
+.ma-squad-config-section > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  user-select: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ma-squad-config-body {
+  margin-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ma-squad-config-item {
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  padding: 10px 12px;
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ma-squad-config-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.ma-squad-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.ma-squad-config-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin: 0;
+}
+
+.ma-squad-config-field input,
+.ma-squad-config-field select,
+.ma-squad-config-field textarea {
+  font-size: 12px;
+}
+
+.ma-squad-config-preview-box {
+  margin-top: 6px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px dashed var(--border-color);
+  background: var(--bg-surface);
+  font-size: 12px;
+  color: var(--text-main);
+  line-height: 1.5;
+}
+
+.ma-squad-policy-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.ma-squad-policy-badge {
+  font-size: 11px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  background: var(--bg-elevated, var(--bg-surface));
+}
+
+.ma-squad-config-warn {
+  color: var(--warning-color, #d97706);
+  font-size: 11.5px;
+}
+
+.ma-squad-config-err {
+  color: var(--danger, #ef4444);
+  font-size: 11.5px;
+}
+
+.ma-squad-override-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}

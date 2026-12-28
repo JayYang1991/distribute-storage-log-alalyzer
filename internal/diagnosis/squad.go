@@ -62,6 +62,9 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 		if len(s.AllowedUsers) > 128 {
 			return fmt.Errorf("小队 %s allowed_users 不能超过 128 人", s.ID)
 		}
+		if err := ValidateSquadDispatchExtensions(s, members); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -70,6 +73,8 @@ type SquadJobOptions struct {
 	EscalatedFromJobID string
 	TemplateCriteria   []model.SquadAcceptanceCriterion
 	TemplateKey        string
+	ArchiveTags        []string
+	DispatchOverrides  *model.SquadDispatchOverrides
 }
 
 // SquadTemplateKey builds a deterministic cache key for squad plan template reuse.
@@ -85,43 +90,21 @@ func SquadTemplateKey(squadID, workflowType, archiveTag string) string {
 // EvaluateSquadFastPath checks whether a squad job configured with EnableFastPathSolo
 // unambiguously maps to a single squad member component so it can execute directly in solo mode.
 func EvaluateSquadFastPath(title, description string, squad *model.AgentSquad, cfg model.DiagnosisConfig) (agentID, component string, ok bool) {
-	if squad == nil || squad.SchedulingPolicy == nil || !squad.SchedulingPolicy.EnableFastPathSolo {
-		return "", "", false
+	aid, comp, _, matched := EvaluateSquadFastPathWithTags(title, description, nil, squad, cfg, nil)
+	return aid, comp, matched
+}
+
+// EvaluateSquadFastPathWithTags evaluates fast-path solo eligibility using routing rules,
+// archive tags, member profile capabilities, per-job overrides, and legacy bindings.
+func EvaluateSquadFastPathWithTags(title, description string, archiveTags []string, squad *model.AgentSquad, cfg model.DiagnosisConfig, overrides *model.SquadDispatchOverrides) (agentID, component, reason string, ok bool) {
+	if squad == nil {
+		return "", "", "", false
 	}
-	if len(cfg.Bindings) == 0 || len(squad.MemberIDs) == 0 {
-		return "", "", false
+	decision := EvaluateSquadRouting(title, description, archiveTags, squad, cfg, overrides)
+	if decision.FastPathSolo && decision.FastPathAgentID != "" {
+		return decision.FastPathAgentID, decision.FastPathComponent, decision.FastPathReason, true
 	}
-	var filteredBindings []model.DiagnosisBinding
-	for _, b := range cfg.Bindings {
-		if containsString(squad.MemberIDs, b.AgentID) {
-			filteredBindings = append(filteredBindings, b)
-		}
-	}
-	if len(filteredBindings) == 0 {
-		return "", "", false
-	}
-	filteredCfg := cfg
-	filteredCfg.Bindings = filteredBindings
-	// Only match components explicitly mentioned in the request text.
-	text := strings.ToLower(strings.TrimSpace(title + " " + description))
-	var matched []model.DiagnosisBinding
-	for _, b := range filteredBindings {
-		comp := strings.ToLower(strings.TrimSpace(b.Component))
-		if comp != "" && strings.Contains(text, comp) {
-			matched = append(matched, b)
-		}
-	}
-	if len(matched) == 1 {
-		return matched[0].AgentID, matched[0].Component, true
-	}
-	if len(matched) > 1 {
-		return "", "", false
-	}
-	triage := fallbackSRETriage(title+" "+description, filteredCfg)
-	if triage != nil && len(triage.DispatchedTasks) == 1 && len(filteredBindings) == 1 {
-		return filteredBindings[0].AgentID, filteredBindings[0].Component, true
-	}
-	return "", "", false
+	return "", "", "", false
 }
 
 func NewSquadJob(owner, title, description, squadID string, cfg model.DiagnosisConfig) (*model.DiagnosisJob, error) {
@@ -158,6 +141,9 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 	if squad.EffectiveWorkflowType() == "diagnostic" && archiveID == "" {
 		return nil, errors.New("专业日志诊断流程小队必须关联具体的日志归档")
 	}
+	if err := ValidateSquadDispatchOverrides(squad, opts.DispatchOverrides); err != nil {
+		return nil, err
+	}
 	// Detach slices and maps so later config edits cannot alter an active workflow.
 	data, _ := json.Marshal(cfg)
 	var snapshot model.DiagnosisConfig
@@ -170,6 +156,12 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 			squad = &copy
 			break
 		}
+	}
+	if opts.DispatchOverrides != nil && strings.TrimSpace(opts.DispatchOverrides.DispatchMode) != "" {
+		if squad.DispatchPolicy == nil {
+			squad.DispatchPolicy = &model.SquadDispatchPolicy{}
+		}
+		squad.DispatchPolicy.Mode = strings.TrimSpace(opts.DispatchOverrides.DispatchMode)
 	}
 	members := []model.DiagnosisAgent{}
 	for _, a := range snapshot.Agents {
@@ -196,9 +188,16 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = squad.LeaderAgentID
 	now := time.Now().UTC()
+
+	decision := EvaluateSquadRouting(title, description, opts.ArchiveTags, squad, snapshot, opts.DispatchOverrides)
+	shouldSeedBlueprint := (decision.EffectiveMode == "blueprint_seed" || decision.EffectiveMode == "blueprint_strict") && len(decision.SeededStages) > 0
+
 	hasTemplate := len(opts.TemplateCriteria) > 0
+	hasDefaultCriteria := !hasTemplate && squad.DispatchPolicy != nil && len(squad.DispatchPolicy.DefaultCriteria) > 0
 	acceptance := &model.SquadAcceptance{Version: 1, Status: "planning"}
 	leaderTitle := "生成并固化任务验收标准"
+	var criteriaSourceEvent string
+	var criteriaSourceMsg string
 	if hasTemplate {
 		acceptance = &model.SquadAcceptance{
 			Version:  1,
@@ -206,16 +205,152 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 			Criteria: append([]model.SquadAcceptanceCriterion(nil), opts.TemplateCriteria...),
 		}
 		leaderTitle = "依据复用的验收标准组织任务执行"
+		criteriaSourceEvent = "squad.template_reused"
+		criteriaSourceMsg = fmt.Sprintf("已复用验收模板 %s（共 %d 条标准），跳过规划回合", opts.TemplateKey, len(opts.TemplateCriteria))
+	} else if hasDefaultCriteria {
+		acceptance = &model.SquadAcceptance{
+			Version:  1,
+			Status:   "frozen",
+			Criteria: append([]model.SquadAcceptanceCriterion(nil), squad.DispatchPolicy.DefaultCriteria...),
+		}
+		leaderTitle = "依据默认验收标准组织任务执行"
+		criteriaSourceEvent = "squad.default_criteria_applied"
+		criteriaSourceMsg = fmt.Sprintf("已应用小队固定验收标准（共 %d 条），跳过首轮规划回合", len(squad.DispatchPolicy.DefaultCriteria))
+	} else if shouldSeedBlueprint {
+		synth := make([]model.SquadAcceptanceCriterion, 0, len(decision.SeededStages))
+		for idx, bp := range decision.SeededStages {
+			if idx >= 12 {
+				break
+			}
+			synth = append(synth, model.SquadAcceptanceCriterion{
+				ID:           fmt.Sprintf("C%d", idx+1),
+				Description:  fmt.Sprintf("完成阶段 [%s]：%s", bp.ID, bp.Title),
+				Verification: fmt.Sprintf("核验由成员 %s 提交的阶段交付报告及依据", bp.AgentID),
+			})
+		}
+		acceptance = &model.SquadAcceptance{
+			Version:  1,
+			Status:   "frozen",
+			Criteria: synth,
+		}
 	}
+
 	j := &model.DiagnosisJob{ID: ID("task-"), Kind: "squad", ExecutionMode: "orchestrated", EscalatedFromJobID: strings.TrimSpace(opts.EscalatedFromJobID), ArchiveID: archiveID, Acceptance: acceptance, Owner: owner, Symptom: title, TaskDescription: description, Squad: squad, Config: snapshot, CreatedAt: now}
 	root := model.DiagnosisIssue{ID: ID("issue-"), Kind: "root", Title: title, Question: description, AgentID: squad.LeaderAgentID, Status: "in_progress", Phase: "squad_workflow", StartedAt: now}
-	leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: leaderTitle, Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
-	j.Issues = []model.DiagnosisIssue{root, leader}
-	PrepareJobSkillSnapshot(j)
-	if hasTemplate {
-		Event(j, root.ID, "squad.template_reused", fmt.Sprintf("已复用验收模板 %s（共 %d 条标准），跳过规划回合", opts.TemplateKey, len(opts.TemplateCriteria)))
+
+	if shouldSeedBlueprint {
+		root.Phase = "waiting_members"
+		j.Issues = []model.DiagnosisIssue{root}
+		bpIssueIDs := make(map[string]string, len(decision.SeededStages))
+		for _, bp := range decision.SeededStages {
+			bpIssueIDs[bp.ID] = ID("issue-")
+		}
+		allSeededIDs := make([]string, 0, len(decision.SeededStages))
+		for _, bp := range decision.SeededStages {
+			comp := strings.TrimSpace(bp.Component)
+			if comp == "" {
+				var agentComps []string
+				for _, b := range j.Config.Bindings {
+					if b.AgentID == bp.AgentID && b.Component != "" && !containsString(agentComps, b.Component) {
+						agentComps = append(agentComps, b.Component)
+					}
+				}
+				if len(agentComps) == 1 {
+					comp = agentComps[0]
+				} else if len(agentComps) > 1 {
+					comp = strings.Join(agentComps, ", ")
+				}
+			}
+			var deps []string
+			for _, depID := range bp.DependsOn {
+				if mapped := bpIssueIDs[depID]; mapped != "" {
+					deps = append(deps, mapped)
+				}
+			}
+			queuedAt := time.Time{}
+			if len(deps) == 0 {
+				queuedAt = now
+			}
+			rendered := RenderBlueprintInstructions(bp.Instructions, title, description, archiveID)
+			child := model.DiagnosisIssue{
+				ID:           bpIssueIDs[bp.ID],
+				ParentID:     root.ID,
+				Kind:         "squad_member",
+				AgentID:      bp.AgentID,
+				Component:    comp,
+				Title:        bp.Title,
+				Question:     rendered,
+				Status:       "todo",
+				Phase:        "queued",
+				QueuedAt:     queuedAt,
+				RequestKey:   "bp-" + bp.ID,
+				Dependencies: deps,
+			}
+			j.Issues = append(j.Issues, child)
+			allSeededIDs = append(allSeededIDs, child.ID)
+			squadMessage(j, root.ID, child.ID, child.ID, squad.LeaderAgentID, "system", "dispatch", child.Title+"\n"+child.Question, now)
+		}
+		reviewLeader := model.DiagnosisIssue{
+			ID:           ID("issue-"),
+			ParentID:     root.ID,
+			Kind:         "squad_leader",
+			Title:        "复核预设流水线阶段结果并决定后续流程",
+			Question:     description,
+			AgentID:      squad.LeaderAgentID,
+			Status:       "todo",
+			Phase:        "waiting_members",
+			Dependencies: allSeededIDs,
+		}
+		j.Issues = append(j.Issues, reviewLeader)
+	} else {
+		leader := model.DiagnosisIssue{ID: ID("issue-"), ParentID: root.ID, Kind: "squad_leader", Title: leaderTitle, Question: description, AgentID: squad.LeaderAgentID, Status: "todo", Phase: "queued", QueuedAt: now}
+		j.Issues = []model.DiagnosisIssue{root, leader}
 	}
-	Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
+
+	PrepareJobSkillSnapshot(j)
+	if criteriaSourceEvent != "" {
+		Event(j, root.ID, criteriaSourceEvent, criteriaSourceMsg)
+	}
+	if shouldSeedBlueprint {
+		groupLabel := decision.ActivePresetGroup
+		if groupLabel == "" {
+			groupLabel = "默认分组"
+		}
+		Event(j, root.ID, "squad.blueprint_seeded", fmt.Sprintf("已按预设蓝图 [%s] 自动预置 %d 个阶段任务（模式: %s）", groupLabel, len(decision.SeededStages), decision.EffectiveMode))
+	}
+	for _, mr := range decision.MatchedRules {
+		Event(j, root.ID, "squad.routing_rule_matched", fmt.Sprintf("命中路由规则 [%s] (%s)：%s", mr.RuleID, mr.Name, strings.Join(mr.MatchedReasons, ", ")))
+	}
+	if len(decision.ExtraInstructions) > 0 {
+		j.HumanGuidance = append(j.HumanGuidance, model.DiagnosisHumanGuidance{
+			ID:        ID("guidance-"),
+			Author:    "System Routing Engine",
+			Content:   "【命中路由规则补充指引】\n- " + strings.Join(decision.ExtraInstructions, "\n- "),
+			CreatedAt: now,
+		})
+	}
+	hasOverrideConstraint := opts.DispatchOverrides != nil && (len(opts.DispatchOverrides.RequireAgents) > 0 || len(opts.DispatchOverrides.ExcludeAgents) > 0 || len(opts.DispatchOverrides.TargetComponents) > 0)
+	hasRuleConstraint := decision.HasEnforcedRule || ((decision.RoutingStrategy == "rules_first" || decision.RoutingStrategy == "rules_only") && (len(decision.RequiredAgents) > 0 || len(decision.TargetComponents) > 0))
+	if !shouldSeedBlueprint && (hasOverrideConstraint || hasRuleConstraint) {
+		j.SquadDirectives = append(j.SquadDirectives, model.SquadLeaderDirective{
+			ID:                ID("dir-"),
+			Author:            "System Routing Engine",
+			Directive:         "依据小队路由规则或单次任务分派约束执行分派",
+			RequireAgents:     append([]string(nil), decision.RequiredAgents...),
+			ExcludeAgents:     append([]string(nil), decision.ExcludedAgents...),
+			RequireComponents: append([]string(nil), decision.TargetComponents...),
+			Status:            "pending",
+			CreatedAt:         now,
+		})
+	}
+	for _, warn := range decision.Warnings {
+		Event(j, root.ID, "squad.routing_warning", warn)
+	}
+	if shouldSeedBlueprint {
+		Event(j, root.ID, "squad.created", "任务已按预设阶段蓝图自动编排并启动，完成后由默认接收智能体复核交付")
+	} else {
+		Event(j, root.ID, "squad.created", "任务已交给默认接收智能体；由其决定分派与后续流程")
+	}
 	return j, nil
 }
 
@@ -278,6 +413,9 @@ type SquadContext struct {
 	Instructions      string                      `json:"instructions,omitempty"`
 	TaskDescription   string                      `json:"task_description"`
 	Members           []model.DiagnosisAgent      `json:"members"`
+	MemberProfiles    []model.SquadMemberProfile  `json:"member_profiles,omitempty"`
+	DispatchPolicy    *model.SquadDispatchPolicy  `json:"dispatch_policy,omitempty"`
+	StageBlueprints   []model.SquadStageBlueprint `json:"stage_blueprints,omitempty"`
 	Tasks             []SquadTaskView             `json:"tasks"`
 	RoundLimit        int                         `json:"round_limit"`
 	LogKBPreTriage    []model.LogKBScopeCandidate `json:"logkb_pre_triage,omitempty"`
@@ -381,12 +519,31 @@ func MakeSquadTask(j *model.DiagnosisJob, r model.DiagnosisRun, t Task) Task {
 	if i.Kind == "squad_leader" {
 		squadAcceptance = j.Acceptance
 	}
-	sc := &SquadContext{Acceptance: squadAcceptance, ID: j.Squad.ID, Name: j.Squad.Name, LeaderAgentID: j.Squad.LeaderAgentID, WorkflowType: j.EffectiveWorkflowType(), ExecutionMode: j.EffectiveExecutionMode(), TaskDescription: j.TaskDescription, RoundLimit: maxSquadRounds, LogKBPreTriage: j.LogKBPreTriage}
+	sc := &SquadContext{
+		Acceptance:      squadAcceptance,
+		ID:              j.Squad.ID,
+		Name:            j.Squad.Name,
+		LeaderAgentID:   j.Squad.LeaderAgentID,
+		WorkflowType:    j.EffectiveWorkflowType(),
+		ExecutionMode:   j.EffectiveExecutionMode(),
+		TaskDescription: j.TaskDescription,
+		MemberProfiles:  append([]model.SquadMemberProfile(nil), j.Squad.MemberProfiles...),
+		DispatchPolicy:  j.Squad.DispatchPolicy,
+		StageBlueprints: append([]model.SquadStageBlueprint(nil), j.Squad.StageBlueprints...),
+		RoundLimit:      squadMaxRounds(j),
+		LogKBPreTriage:  j.LogKBPreTriage,
+	}
 	if i.Kind == "squad_leader" {
 		for _, stage := range j.Issues {
 			sc.PendingOperations += stage.UnverifiedOperations
 		}
 		sc.Instructions = j.Squad.Instructions
+		if divHint := FormatSquadDivisionGuidance(j.Squad, j.Config.Bindings); divHint != "" {
+			if strings.TrimSpace(sc.Instructions) != "" {
+				sc.Instructions += "\n\n"
+			}
+			sc.Instructions += divHint
+		}
 		if kbHint := formatLogKBPreTriageGuidance(j.LogKBPreTriage, ""); kbHint != "" {
 			if strings.TrimSpace(sc.Instructions) != "" {
 				sc.Instructions += "\n\n"
@@ -747,6 +904,67 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 				return fmt.Errorf("存在未满足的人工专家分派强指令（要求分派: %s），不能直接交付结案", strings.Join(d.RequireAgents, ", "))
 			}
 		}
+		if j.Squad != nil {
+			excludedSet := map[string]bool{}
+			for _, d := range j.SquadDirectives {
+				for _, ex := range d.ExcludeAgents {
+					excludedSet[ex] = true
+				}
+			}
+			doneMemberAgents := map[string]bool{}
+			for _, stage := range j.Issues {
+				if stage.Kind == "squad_member" && stage.Status == "done" {
+					doneMemberAgents[stage.AgentID] = true
+				}
+			}
+			for _, p := range j.Squad.MemberProfiles {
+				if p.DispatchMode == "required" && p.AgentID != j.Squad.LeaderAgentID && !excludedSet[p.AgentID] {
+					if !doneMemberAgents[p.AgentID] {
+						return fmt.Errorf("必派成员 %s 尚未完成任何阶段任务，不能直接交付结案", p.AgentID)
+					}
+				}
+			}
+			if j.Squad.DispatchPolicy != nil && j.Squad.DispatchPolicy.RequireIndependentReview {
+				var reviewers []string
+				for _, p := range j.Squad.MemberProfiles {
+					if p.DispatchMode == "reviewer" && p.AgentID != j.Squad.LeaderAgentID && !excludedSet[p.AgentID] {
+						reviewers = append(reviewers, p.AgentID)
+					}
+				}
+				if len(reviewers) > 0 {
+					reviewed := false
+					for _, rid := range reviewers {
+						if doneMemberAgents[rid] {
+							reviewed = true
+							break
+						}
+					}
+					if !reviewed {
+						return fmt.Errorf("独立复核策略要求结案前至少由一名复核成员（%s）完成阶段交付", strings.Join(reviewers, ", "))
+					}
+				} else {
+					hasNonLeaderMember := false
+					for _, mid := range j.Squad.MemberIDs {
+						if mid != j.Squad.LeaderAgentID && !excludedSet[mid] {
+							hasNonLeaderMember = true
+							break
+						}
+					}
+					if hasNonLeaderMember {
+						reviewed := false
+						for aid := range doneMemberAgents {
+							if aid != j.Squad.LeaderAgentID && !excludedSet[aid] {
+								reviewed = true
+								break
+							}
+						}
+						if !reviewed {
+							return errors.New("独立复核策略要求结案前至少由一名非队长成员完成阶段交付")
+						}
+					}
+				}
+			}
+		}
 	}
 	if err := validateSquadAcceptance(j, i, f); err != nil {
 		return err
@@ -791,8 +1009,11 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 			}
 		}
 	}
-	if len(f.Assignments) == 0 || len(f.Assignments) > 16 || len(j.Issues)+len(f.Assignments)+1 > maxSquadIssues {
-		return errors.New("小队阶段任务数超限或 assignments 为空")
+	maxAssign := squadMaxAssignmentsPerRound(j)
+	maxIssues := squadMaxIssues(j)
+	maxRounds := squadMaxRounds(j)
+	if len(f.Assignments) == 0 || len(f.Assignments) > maxAssign || len(j.Issues)+len(f.Assignments)+1 > maxIssues {
+		return fmt.Errorf("小队阶段任务数超限（单轮上限 %d，总节点上限 %d）或 assignments 为空", maxAssign, maxIssues)
 	}
 	rounds := 0
 	for _, stage := range j.Issues {
@@ -800,13 +1021,40 @@ func validateSquadResult(j *model.DiagnosisJob, i *model.DiagnosisIssue, f *mode
 			rounds++
 		}
 	}
-	if rounds >= maxSquadRounds {
-		return errors.New("小队已达到 16 轮流程上限，请交付结果或请求人工处理")
+	if rounds >= maxRounds {
+		return fmt.Errorf("小队已达到 %d 轮流程上限，请交付结果或请求人工处理", maxRounds)
 	}
+	existingMemberCount := map[string]int{}
+	failedMemberAgents := map[string]bool{}
+	for _, stage := range j.Issues {
+		if stage.Kind == "squad_member" && stage.Status != "cancelled" {
+			existingMemberCount[stage.AgentID]++
+		}
+		if stage.Kind == "squad_member" && stage.Status == "failed" {
+			failedMemberAgents[stage.AgentID] = true
+		}
+	}
+	blueprintAllowed := map[string]bool{}
+	strictBlueprint := j.Squad != nil && j.Squad.EffectiveDispatchMode() == "blueprint_strict" && len(j.Squad.StageBlueprints) > 0
+	if strictBlueprint {
+		for _, bp := range j.Squad.StageBlueprints {
+			blueprintAllowed[bp.AgentID] = true
+		}
+	}
+	batchMemberCount := map[string]int{}
 	byKey := map[string]model.SquadAssignment{}
 	for _, a := range f.Assignments {
 		if strings.TrimSpace(a.RequestID) == "" || len(a.RequestID) > 80 || !containsString(j.Squad.MemberIDs, a.AgentID) || strings.TrimSpace(a.Title) == "" || len(a.Title) > 200 || strings.TrimSpace(a.Instructions) == "" || len(a.Instructions) > 16000 {
 			return errors.New("分派必须提供有效 request_id、小队成员、标题及具体任务说明")
+		}
+		if strictBlueprint && !blueprintAllowed[a.AgentID] && !failedMemberAgents[a.AgentID] {
+			return fmt.Errorf("blueprint_strict 模式拒绝分派非蓝图成员 %s（仅允许蓝图阶段成员或失败阶段整改）", a.AgentID)
+		}
+		batchMemberCount[a.AgentID]++
+		if p := j.Squad.MemberProfile(a.AgentID); p != nil && p.MaxTasksPerJob > 0 {
+			if existingMemberCount[a.AgentID]+batchMemberCount[a.AgentID] > p.MaxTasksPerJob {
+				return fmt.Errorf("成员 %s 超过单任务最大分派次数上限 (%d)", a.AgentID, p.MaxTasksPerJob)
+			}
 		}
 		if a.WindowStart != "" || a.WindowEnd != "" {
 			if err := ValidateTimeWindowFormat(a.WindowStart, a.WindowEnd); err != nil {
@@ -1108,7 +1356,7 @@ func maybeScheduleIncrementalReview(j *model.DiagnosisJob, triggerIssueID, reaso
 			return false
 		}
 	}
-	if rounds >= maxSquadRounds || len(j.Issues) >= maxSquadIssues {
+	if rounds >= squadMaxRounds(j) || len(j.Issues) >= squadMaxIssues(j) {
 		return false
 	}
 	review := model.DiagnosisIssue{
@@ -1198,7 +1446,7 @@ func ResumeSquad(j *model.DiagnosisJob, guidance string, now time.Time, authors 
 			rounds++
 		}
 	}
-	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
+	if len(j.Issues) >= squadMaxIssues(j) || rounds >= squadMaxRounds(j) {
 		return errors.New("小队流程已达轮次或节点上限，请新建任务")
 	}
 	j.CreatedAt = now
@@ -1432,7 +1680,7 @@ func RetrySquadJob(j *model.DiagnosisJob, guidance string, now time.Time, author
 			rounds++
 		}
 	}
-	if len(j.Issues) >= maxSquadIssues || rounds >= maxSquadRounds {
+	if len(j.Issues) >= squadMaxIssues(j) || rounds >= squadMaxRounds(j) {
 		return errors.New("小队流程已达轮次或节点上限，请新建任务")
 	}
 	continuationMsg := guidance
@@ -1688,8 +1936,8 @@ func InjectSquadStage(j *model.DiagnosisJob, req model.SquadInjectStageRequest, 
 		req.WindowStart = j.WindowStart
 		req.WindowEnd = j.WindowEnd
 	}
-	if len(j.Issues)+2 > maxSquadIssues {
-		return nil, errors.New("小队总阶段数已达系统上限 (96)")
+	if len(j.Issues)+2 > squadMaxIssues(j) {
+		return nil, fmt.Errorf("小队总阶段数已达上限 (%d)", squadMaxIssues(j))
 	}
 	for _, id := range req.ArtifactIssueIDs {
 		source := Issue(j, id)
@@ -1844,8 +2092,8 @@ func SteerSquadStage(j *model.DiagnosisJob, stageID string, guidance string, pre
 			if waitingLeader != nil {
 				waitingLeader.Question += fmt.Sprintf("\n\n【人工专家补充追问/指令】(%s 下达于 %s):\n%s", author, now.Format("15:04:05"), guidance)
 			} else {
-				if len(j.Issues)+1 > maxSquadIssues {
-					return errors.New("小队总阶段数已达系统上限 (96)")
+				if len(j.Issues)+1 > squadMaxIssues(j) {
+					return fmt.Errorf("小队总阶段数已达上限 (%d)", squadMaxIssues(j))
 				}
 				j.Issues = append(j.Issues, model.DiagnosisIssue{
 					ID:       ID("issue-"),
@@ -1975,6 +2223,9 @@ func InviteSquadSpecialist(j *model.DiagnosisJob, target model.DiagnosisAgent, t
 	if caller.ID != "" {
 		if !callerIsLeader {
 			return errors.New("仅小队队长可动态邀请新专家加入")
+		}
+		if j.Squad != nil && !j.Squad.AllowsDynamicInvite() {
+			return errors.New("当前小队分发策略禁止队长动态邀请外部专家")
 		}
 		if allowed, reason := CanAgentInvokeAgent(caller, target, true); !allowed {
 			return fmt.Errorf("A2A 策略拒绝邀请专家 %s: %s", targetID, reason)

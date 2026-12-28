@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/url"
@@ -219,12 +220,19 @@ func platformMCPToolDefinitions() []mcpToolDef {
 				"type":     "object",
 				"required": []string{"id", "name", "leader_agent_id", "member_ids"},
 				"properties": map[string]interface{}{
-					"id":              map[string]interface{}{"type": "string"},
-					"name":            map[string]interface{}{"type": "string"},
-					"leader_agent_id": map[string]interface{}{"type": "string"},
-					"member_ids":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
-					"description":     map[string]interface{}{"type": "string"},
-					"workflow_type":   map[string]interface{}{"type": "string", "enum": []string{"generic", "diagnostic"}},
+					"id":                     map[string]interface{}{"type": "string"},
+					"name":                   map[string]interface{}{"type": "string"},
+					"leader_agent_id":        map[string]interface{}{"type": "string"},
+					"member_ids":             map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"description":            map[string]interface{}{"type": "string"},
+					"instructions":           map[string]interface{}{"type": "string"},
+					"workflow_type":          map[string]interface{}{"type": "string", "enum": []string{"generic", "diagnostic"}},
+					"max_concurrent_members": map[string]interface{}{"type": "integer"},
+					"max_concurrent_jobs":    map[string]interface{}{"type": "integer"},
+					"member_profiles":        map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
+					"dispatch_policy":        map[string]interface{}{"type": "object"},
+					"routing_rules":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
+					"stage_blueprints":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
 				},
 			},
 		},
@@ -1090,25 +1098,75 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		replaced := false
 		for i := range cfg.Squads {
 			if cfg.Squads[i].ID == sqID {
-				if cfg.Squads[i].Owner != "" {
-					sq.Owner = cfg.Squads[i].Owner
+				old := cfg.Squads[i]
+				if old.Owner != "" {
+					sq.Owner = old.Owner
 				}
 				if sq.Description == "" {
-					sq.Description = cfg.Squads[i].Description
+					sq.Description = old.Description
 				}
 				if sq.WorkflowType == "" {
-					sq.WorkflowType = cfg.Squads[i].WorkflowType
+					sq.WorkflowType = old.WorkflowType
 				}
-				sq.Instructions = cfg.Squads[i].Instructions
-				sq.SkillIDs = cfg.Squads[i].SkillIDs
-				sq.Visibility = cfg.Squads[i].Visibility
-				sq.AllowedUsers = cfg.Squads[i].AllowedUsers
-				cfg.Squads[i] = sq
+				sq.Instructions = old.Instructions
+				sq.SkillIDs = old.SkillIDs
+				sq.Visibility = old.Visibility
+				sq.AllowedUsers = old.AllowedUsers
+				sq.DiagnosticCfg = old.DiagnosticCfg
+				sq.SchedulingPolicy = old.SchedulingPolicy
+				sq.MaxConcurrentMembers = old.MaxConcurrentMembers
+				sq.MaxConcurrentJobs = old.MaxConcurrentJobs
+				sq.MemberProfiles = old.MemberProfiles
+				sq.DispatchPolicy = old.DispatchPolicy
+				sq.RoutingRules = old.RoutingRules
+				sq.StageBlueprints = old.StageBlueprints
 				replaced = true
 				break
 			}
 		}
-		if !replaced {
+		if _, ok := args["instructions"]; ok {
+			sq.Instructions = mcpArgString(args, "instructions")
+		}
+		if _, ok := args["max_concurrent_members"]; ok {
+			sq.MaxConcurrentMembers = mcpArgInt(args, "max_concurrent_members", sq.MaxConcurrentMembers)
+		}
+		if _, ok := args["max_concurrent_jobs"]; ok {
+			sq.MaxConcurrentJobs = mcpArgInt(args, "max_concurrent_jobs", sq.MaxConcurrentJobs)
+		}
+		decodeArg := func(key string, dst interface{}) error {
+			rawVal, ok := args[key]
+			if !ok {
+				return nil
+			}
+			b, e := json.Marshal(rawVal)
+			if e != nil {
+				return fmt.Errorf("invalid %s: %w", key, e)
+			}
+			if e := json.Unmarshal(b, dst); e != nil {
+				return fmt.Errorf("invalid %s: %w", key, e)
+			}
+			return nil
+		}
+		if err := decodeArg("member_profiles", &sq.MemberProfiles); err != nil {
+			return nil, true, err
+		}
+		if err := decodeArg("dispatch_policy", &sq.DispatchPolicy); err != nil {
+			return nil, true, err
+		}
+		if err := decodeArg("routing_rules", &sq.RoutingRules); err != nil {
+			return nil, true, err
+		}
+		if err := decodeArg("stage_blueprints", &sq.StageBlueprints); err != nil {
+			return nil, true, err
+		}
+		if replaced {
+			for i := range cfg.Squads {
+				if cfg.Squads[i].ID == sqID {
+					cfg.Squads[i] = sq
+					break
+				}
+			}
+		} else {
 			cfg.Squads = append(cfg.Squads, sq)
 		}
 		if err := diagnosis.ValidateConfig(cfg); err != nil {

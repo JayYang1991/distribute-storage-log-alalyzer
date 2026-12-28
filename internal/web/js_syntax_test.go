@@ -1211,3 +1211,17 @@ func TestJavaScript_SystemLogsUI(t *testing.T) {
 	}
 	t.Logf("✔ 系统日志中心 UI 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_SquadDispatchConfigUI 看护 AI 小队分工矩阵、分发策略、路由规则、蓝图 DAG、预览与单次覆盖 UI
+func TestJavaScript_SquadDispatchConfigUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_squad_dispatch_config_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ AI 小队分工与分发配置 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ AI 小队分工与分发配置 UI 回归测试通过:\n%s", string(output))
+}

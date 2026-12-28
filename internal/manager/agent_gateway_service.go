@@ -969,6 +969,11 @@ type agentCreateTaskRequest struct {
 	EnableLogKBPreTriage *bool    `json:"enable_logkb_pre_triage,omitempty"`
 	LogKBTopK            int      `json:"logkb_top_k,omitempty"`
 	ExtraSkillIDs        []string `json:"extra_skill_ids,omitempty"`
+	DispatchMode         string   `json:"dispatch_mode,omitempty"`
+	StagePresetID        string   `json:"stage_preset_id,omitempty"`
+	RequireAgents        []string `json:"require_agents,omitempty"`
+	ExcludeAgents        []string `json:"exclude_agents,omitempty"`
+	TargetComponents     []string `json:"target_components,omitempty"`
 	IdempotencyKey       string   `json:"idempotency_key,omitempty"`
 	CallbackURL          string   `json:"callback_url,omitempty"`
 	CallbackSecret       string   `json:"callback_secret,omitempty"`
@@ -1054,7 +1059,24 @@ func (s *Server) agentCreateTask(u *model.User, req agentCreateTaskRequest) (*mo
 				return nil, false, newAgentError(http.StatusForbidden, "forbidden", "无权使用所选小队")
 			}
 		}
-		job, err = diagnosis.NewSquadJobWithOptions(u.Username, strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), squadID, req.ArchiveID, cfg, diagnosis.SquadJobOptions{})
+		var overrides *model.SquadDispatchOverrides
+		if strings.TrimSpace(req.DispatchMode) != "" || strings.TrimSpace(req.StagePresetID) != "" || len(req.RequireAgents) > 0 || len(req.ExcludeAgents) > 0 || len(req.TargetComponents) > 0 {
+			overrides = &model.SquadDispatchOverrides{
+				DispatchMode:     strings.TrimSpace(req.DispatchMode),
+				StagePresetID:    strings.TrimSpace(req.StagePresetID),
+				RequireAgents:    req.RequireAgents,
+				ExcludeAgents:    req.ExcludeAgents,
+				TargetComponents: req.TargetComponents,
+			}
+		}
+		var arcTags []string
+		if archive != nil {
+			arcTags = archive.Tags
+		}
+		job, err = diagnosis.NewSquadJobWithOptions(u.Username, strings.TrimSpace(req.Title), strings.TrimSpace(req.Description), squadID, req.ArchiveID, cfg, diagnosis.SquadJobOptions{
+			ArchiveTags:       arcTags,
+			DispatchOverrides: overrides,
+		})
 	}
 	if err != nil {
 		return nil, false, newAgentError(http.StatusBadRequest, "invalid_request", err.Error())

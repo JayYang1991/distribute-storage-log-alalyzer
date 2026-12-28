@@ -8855,6 +8855,43 @@
             </details>
           </div>
 
+          <div class="form-group" style="margin-bottom: 14px;">
+            <details id="ma-squad-task-dispatch-overrides-wrap" class="ma-squad-config-section" style="margin-bottom: 0;">
+              <summary style="font-size:12px;color:var(--text-muted);font-weight:500;">🧭 分发策略单次覆盖（可选）</summary>
+              <div class="ma-squad-config-body">
+                <div class="ma-squad-override-grid">
+                  <label class="ma-squad-config-field">分发模式覆盖
+                    <select id="ma-squad-task-dispatch-mode" class="form-control">
+                      <option value="">跟随小队默认</option>
+                      <option value="leader_free">队长自由编排 (leader_free)</option>
+                      <option value="blueprint_seed">预设流水线起步 (blueprint_seed)</option>
+                      <option value="blueprint_strict">严格蓝图受控 (blueprint_strict)</option>
+                    </select>
+                  </label>
+                  <label class="ma-squad-config-field">预设蓝图分组
+                    <select id="ma-squad-task-stage-preset" class="form-control">
+                      <option value="">默认 / 由规则决定</option>
+                      <option value="none">不使用蓝图</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="ma-squad-override-grid">
+                  <div class="ma-squad-config-field">
+                    <span>本次必派成员</span>
+                    <div id="ma-squad-task-require-agents" class="ma-checkbox-grid" style="margin-top:4px;"></div>
+                  </div>
+                  <div class="ma-squad-config-field">
+                    <span>本次排除成员</span>
+                    <div id="ma-squad-task-exclude-agents" class="ma-checkbox-grid" style="margin-top:4px;"></div>
+                  </div>
+                </div>
+                <label class="ma-squad-config-field">限定排查组件（逗号分隔）
+                  <input id="ma-squad-task-target-components" class="form-control" type="text" placeholder="例如：osd, mon">
+                </label>
+              </div>
+            </details>
+          </div>
+
           <div id="ma-squad-task-message" class="text-sm" style="margin-bottom: 12px; min-height: 18px; color: var(--accent-color, #38bdf8); font-size: 12px;"></div>
 
           <div class="modal-footer" style="padding: 12px 0 0 0; display: flex; justify-content: flex-end; gap: 10px; border-top: 1px solid var(--border-color);">
@@ -8944,7 +8981,7 @@
 
   <!-- 模态框: 创建与编辑专家小队 -->
   <div class="modal-overlay" id="modal-squad-editor" style="z-index: 1100;">
-    <div class="modal-content modal-workbench-md" id="ma-squad-editor" style="max-width: 780px;">
+    <div class="modal-content modal-workbench-md" id="ma-squad-editor" style="max-width: 920px;">
       <div class="modal-header">
         <h3 class="modal-title" style="display: flex; align-items: center; gap: 8px;">
           <span>🛠️</span> <span id="ma-squad-editor-title">编辑小队配置</span>
@@ -9013,6 +9050,110 @@
             </label>
           </div>
         </div>
+        <details class="ma-squad-config-section" id="ma-squad-member-profiles-section">
+          <summary>
+            <span>🧩 成员分工与备选矩阵（角色 / 能力 / 备选 / 次数上限）</span>
+          </summary>
+          <div class="ma-squad-config-body">
+            <span class="ma-hint" style="margin:0;">为当前小队内的成员配置专属角色、职责补充、能力标签（用于快速通道匹配）、调度属性、小队内备选兜底及单任务最大分派次数（不会修改全局 Agent 配置）。</span>
+            <div id="ma-squad-member-profiles-list" class="ma-squad-config-body" style="margin-top:0;"></div>
+          </div>
+        </details>
+        <details class="ma-squad-config-section" id="ma-squad-dispatch-policy-section">
+          <summary>
+            <span>🧭 分发模式、治理护栏与固定验收标准</span>
+          </summary>
+          <div class="ma-squad-config-body">
+            <div class="ma-squad-config-grid">
+              <label class="ma-squad-config-field">分发模式
+                <select id="ma-squad-dispatch-mode" class="form-control">
+                  <option value="leader_free">队长自由编排 (leader_free)</option>
+                  <option value="blueprint_seed">预设流水线起步 (blueprint_seed)</option>
+                  <option value="blueprint_strict">严格蓝图受控 (blueprint_strict)</option>
+                </select>
+              </label>
+              <label class="ma-squad-config-field">路由策略
+                <select id="ma-squad-routing-strategy" class="form-control">
+                  <option value="llm">LLM 自主决策 (llm)</option>
+                  <option value="rules_first">规则优先强制 (rules_first)</option>
+                  <option value="rules_only">仅按规则限定 (rules_only)</option>
+                </select>
+              </label>
+              <label class="ma-squad-config-field">最大轮次 (1..32，0=默认16)
+                <input id="ma-squad-max-rounds" class="form-control" type="number" min="0" max="32" value="0">
+              </label>
+              <label class="ma-squad-config-field">单轮分派上限 (1..32，0=默认16)
+                <input id="ma-squad-max-assignments-per-round" class="form-control" type="number" min="0" max="32" value="0">
+              </label>
+              <label class="ma-squad-config-field">总阶段上限 (4..128，0=默认96)
+                <input id="ma-squad-max-total-stages" class="form-control" type="number" min="0" max="128" value="0">
+              </label>
+            </div>
+            <div class="ma-checkbox-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
+              <label class="ma-checkbox-card" style="margin: 0;">
+                <input id="ma-squad-allow-dynamic-invite" type="checkbox" checked>
+                <span><strong>允许动态邀请外部专家</strong><small style="display:block;color:var(--text-muted);font-size:11px;">关闭后队长不可调用 invite_specialist</small></span>
+              </label>
+              <label class="ma-checkbox-card" style="margin: 0;">
+                <input id="ma-squad-require-independent-review" type="checkbox">
+                <span><strong>强制独立复核结案</strong><small style="display:block;color:var(--text-muted);font-size:11px;">优先要求 reviewer 角色，否则非队长成员完成</small></span>
+              </label>
+            </div>
+            <div>
+              <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px;">
+                <span style="font-size:12px;font-weight:600;color:var(--text-main);">固定默认验收标准（配置后自动跳过首轮规划回合，最多 12 条）</span>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.addSquadDefaultCriterion()">＋ 添加标准</button>
+              </div>
+              <div id="ma-squad-default-criteria-list" class="ma-squad-config-body" style="margin-top:0;"></div>
+            </div>
+          </div>
+        </details>
+        <details class="ma-squad-config-section" id="ma-squad-routing-rules-section">
+          <summary>
+            <span>🔀 条件路由规则引擎（关键词 / 正则 / 归档标签）</span>
+          </summary>
+          <div class="ma-squad-config-body">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="ma-hint" style="margin:0;">按优先级降序评估启用规则，支持必派/排除、切换预设蓝图分组及强制直降 Solo 快速通道。</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.addSquadRoutingRule()">＋ 添加规则</button>
+            </div>
+            <div id="ma-squad-routing-rules-list" class="ma-squad-config-body" style="margin-top:0;"></div>
+          </div>
+        </details>
+        <details class="ma-squad-config-section" id="ma-squad-blueprints-section">
+          <summary>
+            <span>🗺️ 预设阶段流水线蓝图 (DAG)</span>
+          </summary>
+          <div class="ma-squad-config-body">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+              <span class="ma-hint" style="margin:0;">同分组阶段组成可复用 DAG；任务指引支持占位符 <code>{{title}}</code>、<code>{{description}}</code>、<code>{{archive_id}}</code>。</span>
+              <button type="button" class="btn btn-secondary btn-xs" onclick="app.addSquadBlueprintStage()">＋ 添加阶段</button>
+            </div>
+            <div id="ma-squad-blueprints-list" class="ma-squad-config-body" style="margin-top:0;"></div>
+          </div>
+        </details>
+        <details class="ma-squad-config-section" id="ma-squad-preview-section">
+          <summary>
+            <span>🧪 分发路由模拟预览（Dry-Run）</span>
+          </summary>
+          <div class="ma-squad-config-body">
+            <div class="ma-squad-config-grid">
+              <label class="ma-squad-config-field">模拟任务标题
+                <input id="ma-squad-preview-title" class="form-control" type="text" placeholder="例如：OSD 节点 IO 抖动超时">
+              </label>
+              <label class="ma-squad-config-field">模拟归档标签（逗号分隔）
+                <input id="ma-squad-preview-tags" class="form-control" type="text" placeholder="例如：ceph, prod">
+              </label>
+            </div>
+            <label class="ma-squad-config-field">模拟任务描述
+              <textarea id="ma-squad-preview-desc" class="form-control" rows="2" placeholder="输入症状或背景描述，验证当前草稿规则与蓝图匹配结果"></textarea>
+            </label>
+            <div>
+              <button type="button" id="ma-squad-preview-btn" class="btn btn-secondary btn-xs" onclick="app.previewSquadDispatch()">🔍 运行路由模拟预览</button>
+            </div>
+            <div id="ma-squad-preview-result" class="ma-squad-config-preview-box" hidden></div>
+          </div>
+        </details>
         <div class="mc-visibility-card">
           <div style="font-size: 12.5px; font-weight: 600; color: var(--text-main);">🔒 访问可见性与权限隔离</div>
           <div class="mc-form-grid-2">
