@@ -229,3 +229,26 @@ func TestProcessSupervisorReloadIncrementalDiff(t *testing.T) {
 		}
 	}
 }
+
+func TestIsUpgradeTrialGuard(t *testing.T) {
+	t.Setenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID", "")
+	if isUpgradeTrial(false) {
+		t.Fatal("expected standalone daemon not to be treated as upgrade trial")
+	}
+	if isUpgradeTrial(true) {
+		t.Fatal("expected normal supervised daemon worker (empty DISTLOG_AGENT_UPGRADE_TRIAL_ID) not to be treated as upgrade trial")
+	}
+
+	t.Setenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID", "   ")
+	if isUpgradeTrial(true) {
+		t.Fatal("expected whitespace DISTLOG_AGENT_UPGRADE_TRIAL_ID not to be treated as upgrade trial")
+	}
+
+	t.Setenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID", "upgrade-12345")
+	if !isUpgradeTrial(true) {
+		t.Fatal("expected supervised worker with DISTLOG_AGENT_UPGRADE_TRIAL_ID to be treated as upgrade trial")
+	}
+	if isUpgradeTrial(false) {
+		t.Fatal("expected unsupervised process not to be treated as upgrade trial")
+	}
+}

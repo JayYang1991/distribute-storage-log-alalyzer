@@ -665,7 +665,7 @@ API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查
 
 #### 运行特性与护栏
 
-- **升级试运行防双开**：`agent-cli` 在升级健康试运行（`supervised == true`）期间**不会**拉起 `managed_processes`，防止新旧进程短暂并存时重复启动 IM 适配器抢占长连接。
+- **升级试运行防双开**：`agent-cli` 仅在升级健康试运行（`supervised == true` 且环境变量 `DISTLOG_AGENT_UPGRADE_TRIAL_ID` 非空）期间**不会**拉起 `managed_processes`，正常 `daemon start` / `run-worker` 托管模式下会正常拉起并监督全部已启用的伴生进程。
 - **指数退避重启**：进程异常退出后按 `1s → 2s → 4s → ... → 60s` 退避拉起。
 - **状态可观测**：`agent-cli daemon status` 输出的 JSON 中包含 `managed_processes` 数组（`name`、`state`、`pid`、`restarts`、`last_exit_code`、`last_error`、`log_file`）。
 

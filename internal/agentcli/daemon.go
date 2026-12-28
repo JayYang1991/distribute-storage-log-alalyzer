@@ -283,6 +283,10 @@ func RunDaemon(parent context.Context, path, version string) error {
 func RunUpgradeWorker(parent context.Context, path, version string) error {
 	return runDaemon(parent, path, version, true)
 }
+func isUpgradeTrial(supervised bool) bool {
+	return supervised && strings.TrimSpace(os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID")) != ""
+}
+
 func runDaemon(parent context.Context, path, version string, supervised bool) error {
 	cfg, err := LoadConfig(path)
 	if err != nil {
@@ -369,7 +373,7 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 		mu.Unlock()
 	}
 	var supervisor *ProcessSupervisor
-	if !supervised {
+	if !isUpgradeTrial(supervised) {
 		absCfgPath, _ := filepath.Abs(path)
 		selfExe, _ := os.Executable()
 		sup, supErr := NewProcessSupervisor(cfg.ManagedProcesses, SupervisorVars{
