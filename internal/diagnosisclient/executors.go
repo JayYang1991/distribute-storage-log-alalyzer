@@ -1438,6 +1438,43 @@ func resolveExecutable(command string) (string, error) {
 	return path, nil
 }
 
+type execCacheEntry struct {
+	path      string
+	err       error
+	expiresAt time.Time
+}
+
+var (
+	execCacheMu sync.RWMutex
+	execCache   = make(map[string]execCacheEntry)
+)
+
+const resolveExecutableCacheTTL = 60 * time.Second
+
+func resolveExecutableCached(command string) (string, error) {
+	now := time.Now()
+	execCacheMu.RLock()
+	entry, ok := execCache[command]
+	execCacheMu.RUnlock()
+	if ok && now.Before(entry.expiresAt) {
+		if entry.err != nil {
+			return "", entry.err
+		}
+		if _, statErr := os.Stat(entry.path); statErr == nil {
+			return entry.path, nil
+		}
+	}
+	path, err := resolveExecutable(command)
+	execCacheMu.Lock()
+	execCache[command] = execCacheEntry{
+		path:      path,
+		err:       err,
+		expiresAt: now.Add(resolveExecutableCacheTTL),
+	}
+	execCacheMu.Unlock()
+	return path, err
+}
+
 func windowsEscapeArg(s string) string {
 	if s == "" {
 		return `""`

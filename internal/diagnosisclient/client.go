@@ -1212,12 +1212,119 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		}
 	}()
 
-	echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
-	skillRoot, skillErr := InstallTaskSkillsForConfig(ws, executor, t.Skills, func(chunk string) {
-		echo(chunk)
-	})
+	cleaner := NewTaskCleaner(c)
+	procRuntime := NewDefaultHostProcessRuntime()
+	broker := NewTaskBroker(c, ws)
+
+	prepStart := time.Now()
+	prepCtx, cancelPrep := context.WithCancel(ctx)
+	defer cancelPrep()
+
+	var (
+		skillRoot        string
+		skillErr         error
+		mcpConfigFile    string
+		activeMCPServers []model.AgentMCPServer
+		mcpErr           error
+		skippedInputs    []string
+		sandboxProxy     *SandboxProxy
+
+		skillMs       int64
+		mcpMs         int64
+		envCheckMs    int64
+		materializeMs int64
+		prepWG        sync.WaitGroup
+	)
+
+	// Run skills+MCP setup, executable readiness check, and log preparation concurrently
+	// so total prep latency is max(steps) instead of sum(steps).
+	prepWG.Add(3)
+
+	// Branch A: Skills + MCP config materialization
+	go func() {
+		defer prepWG.Done()
+		sStart := time.Now()
+		echo(fmt.Sprintf("[STEP 3/5 技能加载] 加载并注入诊断技能 (共 %d 项)...\n", len(t.Skills)))
+		skillRoot, skillErr = InstallTaskSkillsForConfig(ws, executor, t.Skills, func(chunk string) {
+			echo(chunk)
+		})
+		skillMs = time.Since(sStart).Milliseconds()
+		if skillErr != nil {
+			echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", skillErr))
+			cancelPrep()
+			return
+		}
+		echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
+
+		mStart := time.Now()
+		mcpConfigFile, activeMCPServers, mcpErr = MaterializeTaskMCPConfig(ws, t.Agent.MCPServers)
+		mcpMs = time.Since(mStart).Milliseconds()
+		if mcpErr != nil {
+			echo(fmt.Sprintf("[ERROR] MCP 配置注入失败: %v\n", mcpErr))
+			cancelPrep()
+			return
+		}
+		if len(activeMCPServers) > 0 {
+			echo(fmt.Sprintf("  • 已注入托管 MCP Server: %d 个 (%s)\n", len(activeMCPServers), mcpConfigFile))
+		}
+	}()
+
+	// Branch B: Environment / executable readiness check (cached LookPath)
+	go func() {
+		defer prepWG.Done()
+		eStart := time.Now()
+		echo("[STEP 4/5 环境检查] 检查执行器环境与权限...\n")
+		if executor.Command != "" || executor.Kind != "" {
+			cmdToCheck := executor.Command
+			if cmdToCheck == "" {
+				cmdToCheck = executor.Kind
+			}
+			resolvedPath, resErr := resolveExecutableCached(cmdToCheck)
+			if resErr == nil {
+				echo(fmt.Sprintf("  • 执行器可执行文件: %s (就绪，具备执行权限)\n", resolvedPath))
+			} else {
+				echo(fmt.Sprintf("  • 执行器可执行文件检查: %v\n", resErr))
+			}
+		}
+		if len(t.ConfiguredFiles) > 0 {
+			echo(fmt.Sprintf("  • 组件日志配置: 显式包含规则 = %v\n", t.ConfiguredFiles))
+		} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
+			echo(fmt.Sprintf("  • 组件日志配置: 授权白名单规则 = %v\n", t.FileAccess.Include))
+		} else if t.Issue.Component != "" {
+			echo(fmt.Sprintf("  • 组件日志配置: 组件 (%s) 使用兼容旧版/缺省全量授权规则\n", t.Issue.Component))
+		} else {
+			echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
+		}
+		envCheckMs = time.Since(eStart).Milliseconds()
+	}()
+
+	// Branch C: Remote sandbox IPC proxy OR local log pre-materialization
+	go func() {
+		defer prepWG.Done()
+		lStart := time.Now()
+		if t.RemoteSandbox {
+			echo("[STEP 5/5 日志准备] 已启用远端 Docker 沙箱模式 (remote_sandbox)：零日志下载，授权日志目录已在目标节点 /inputs 只读挂载。\n")
+			if sp, spErr := c.startSandboxProxy(ws, t.JobID, t.Run.ID); spErr == nil {
+				sandboxProxy = sp
+				echo("  • 已启动本地沙箱 IPC 代理 (兼容 bwrap workspace_strict 断网隔离)\n")
+			} else {
+				echo(fmt.Sprintf("  • [WARN] 本地沙箱代理启动失败: %v\n", spErr))
+			}
+		} else {
+			echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
+			skippedInputs = c.preMaterializeConfiguredInputs(prepCtx, t, broker, func(chunk string) {
+				echo(chunk)
+			})
+			echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
+		}
+		materializeMs = time.Since(lStart).Milliseconds()
+	}()
+
+	prepWG.Wait()
+	if sandboxProxy != nil {
+		defer sandboxProxy.Close()
+	}
 	if skillErr != nil {
-		echo(fmt.Sprintf("[ERROR] 技能安装失败: %v\n", skillErr))
 		_ = ws.Cleanup()
 		failParent := parent
 		if failParent == nil || failParent.Err() != nil {
@@ -1228,11 +1335,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "skill installation failed: " + skillErr.Error()}, nil)
 		return
 	}
-	t.SkillRoot = skillRoot
-	echo("[STEP 3/5 技能加载] 诊断技能注入就绪。\n")
-	mcpConfigFile, activeMCPServers, mcpErr := MaterializeTaskMCPConfig(ws, t.Agent.MCPServers)
 	if mcpErr != nil {
-		echo(fmt.Sprintf("[ERROR] MCP 配置注入失败: %v\n", mcpErr))
 		_ = ws.Cleanup()
 		failParent := parent
 		if failParent == nil || failParent.Err() != nil {
@@ -1243,55 +1346,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		_ = c.call(failCtx, "fail", map[string]interface{}{"job_id": t.JobID, "issue_id": t.Issue.ID, "run_id": t.Run.ID, "error": "mcp config injection failed: " + mcpErr.Error()}, nil)
 		return
 	}
-	if len(activeMCPServers) > 0 {
-		echo(fmt.Sprintf("  • 已注入托管 MCP Server: %d 个 (%s)\n", len(activeMCPServers), mcpConfigFile))
-	}
-
-	cleaner := NewTaskCleaner(c)
-	procRuntime := NewDefaultHostProcessRuntime()
-	broker := NewTaskBroker(c, ws)
-
-	echo("[STEP 4/5 环境检查] 检查执行器环境与权限...\n")
-	if executor.Command != "" || executor.Kind != "" {
-		cmdToCheck := executor.Command
-		if cmdToCheck == "" {
-			cmdToCheck = executor.Kind
-		}
-		resolvedPath, resErr := resolveExecutable(cmdToCheck)
-		if resErr == nil {
-			echo(fmt.Sprintf("  • 执行器可执行文件: %s (就绪，具备执行权限)\n", resolvedPath))
-		} else {
-			echo(fmt.Sprintf("  • 执行器可执行文件检查: %v\n", resErr))
-		}
-	}
-	if len(t.ConfiguredFiles) > 0 {
-		echo(fmt.Sprintf("  • 组件日志配置: 显式包含规则 = %v\n", t.ConfiguredFiles))
-	} else if t.FileAccess != nil && len(t.FileAccess.Include) > 0 {
-		echo(fmt.Sprintf("  • 组件日志配置: 授权白名单规则 = %v\n", t.FileAccess.Include))
-	} else if t.Issue.Component != "" {
-		echo(fmt.Sprintf("  • 组件日志配置: 组件 (%s) 使用兼容旧版/缺省全量授权规则\n", t.Issue.Component))
-	} else {
-		echo("  • 组件日志配置: 使用兼容旧版/缺省全量授权规则\n")
-	}
-
-	var skippedInputs []string
-	var sandboxProxy *SandboxProxy
-	if t.RemoteSandbox {
-		echo("[STEP 5/5 日志准备] 已启用远端 Docker 沙箱模式 (remote_sandbox)：零日志下载，授权日志目录已在目标节点 /inputs 只读挂载。\n")
-		if sp, spErr := c.startSandboxProxy(ws, t.JobID, t.Run.ID); spErr == nil {
-			sandboxProxy = sp
-			defer sp.Close()
-			echo("  • 已启动本地沙箱 IPC 代理 (兼容 bwrap workspace_strict 断网隔离)\n")
-		} else {
-			echo(fmt.Sprintf("  • [WARN] 本地沙箱代理启动失败: %v\n", spErr))
-		}
-	} else {
-		echo("[STEP 5/5 日志准备] 自动检索并预下载授权的组件日志到 inputs/...\n")
-		skippedInputs = c.preMaterializeConfiguredInputs(ctx, t, broker, func(chunk string) {
-			echo(chunk)
-		})
-		echo("[STEP 5/5 日志准备] 组件日志前置准备完成。\n")
-	}
+	t.SkillRoot = skillRoot
 
 	// Inject downloaded local inputs and unmaterialized files into Task execution context
 	if localManifests, err := broker.ListLocalInputs(); err == nil && len(localManifests) > 0 {
@@ -1310,9 +1365,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 
 	echo("==================== 前置流程全部就绪，命令正式下达至 Agent ====================\n\n")
 
+	var sessionMs int64
 	var unverifiedInheritedResume bool
 	if selectErr == nil && supportsNativeSessionForTask(t, executor) {
+		sessStart := time.Now()
 		session, selectErr = c.runSession(t, executor, ws)
+		sessionMs = time.Since(sessStart).Milliseconds()
 		if selectErr == nil && session != nil {
 			unverifiedInheritedResume = session.RanOnce
 			sessIDToLog := session.ID
@@ -1327,6 +1385,8 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			})
 		}
 	}
+	c.logf("[AgentClient] prep timing run=%s job=%s skill_ms=%d mcp_ms=%d env_check_ms=%d materialize_ms=%d session_ms=%d total_prep_ms=%d",
+		t.Run.ID, t.JobID, skillMs, mcpMs, envCheckMs, materializeMs, sessionMs, time.Since(prepStart).Milliseconds())
 
 	c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 		task.Phase = "ready"
