@@ -459,13 +459,13 @@ func mcpToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "submit_chat_pipeline",
-			Description: "Submit a durable event-driven IM pipeline (upload -> report/diagnosis -> outbound reply/webhook). Returns immediately without blocking the executor timeout.",
+			Description: "Submit a durable event-driven IM pipeline (upload -> report/diagnosis -> outbound reply/webhook). IMPORTANT: For new uploads, you MUST call im_trigger_upload first to emit the bridge upload action and obtain a cact- upload_action_id (do NOT pass a ref_id). Returns immediately without blocking the executor timeout.",
 			InputSchema: map[string]interface{}{
 				"type": "object",
 				"properties": map[string]interface{}{
 					"preset":           map[string]interface{}{"type": "string", "description": "upload_and_report | upload_and_solo | upload_and_squad | upload_report_and_escalate"},
 					"archive_ids":      map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
-					"upload_action_id": map[string]interface{}{"type": "string"},
+					"upload_action_id": map[string]interface{}{"type": "string", "description": "MUST be the cact-... action_id returned by im_trigger_upload; NEVER pass an im_list_files ref_id (f-...)."},
 					"squad_id":         map[string]interface{}{"type": "string"},
 					"agent_id":         map[string]interface{}{"type": "string"},
 					"title":            map[string]interface{}{"type": "string"},

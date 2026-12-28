@@ -1007,6 +1007,27 @@ func (s *Server) mcpSubmitChatPipeline(ctx context.Context, u *model.User, args 
 		sourceMode = "executor_mcp"
 	}
 
+	if actionID != "" && !strings.HasPrefix(actionID, "cact-") {
+		return nil, fmt.Errorf("upload_action_id=%q 无效：该值应为 im_trigger_upload 返回的 cact- 动作 ID，禁止传入 im_list_files 的 ref_id（如 f-...）。请先调用 im_trigger_upload(target_ref_ids=[...]) 触发桥接上传后再提交流水线。", actionID)
+	}
+	if sess != nil && actionID != "" {
+		foundAction := false
+		sess.mu.Lock()
+		for _, ba := range sess.BridgeActions {
+			if ba.ActionID == actionID {
+				foundAction = true
+				break
+			}
+		}
+		sess.mu.Unlock()
+		if !foundAction {
+			return nil, fmt.Errorf("当前会话中未找到 upload_action_id=%q 对应的桥接上传动作，请先调用 im_trigger_upload 下发上传任务。", actionID)
+		}
+	}
+	if sess != nil && actionID == "" && len(archiveIDs) == 0 {
+		return nil, errors.New("未找到可关联的归档 ID 或上传动作（cact-...）：请先调用 im_trigger_upload 触发日志包上传，或传入已有 archive_ids。")
+	}
+
 	var customSteps []model.ChatPipelineStep
 	if webhookURL != "" {
 		cfg := s.effectiveChatGatewayConfig()

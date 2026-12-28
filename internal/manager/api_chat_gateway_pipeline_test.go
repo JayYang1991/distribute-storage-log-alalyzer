@@ -349,3 +349,56 @@ func TestChatPipelineConfigRoundTripAndDefaultPolicy(t *testing.T) {
 		t.Fatalf("expected default pipeline_diagnose_timeout_sec=43200, got %+v", defResp["pipeline_diagnose_timeout_sec"])
 	}
 }
+
+func TestChatPipelineRejectsRefIDAsUploadActionID(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	sess := &chatEphemeralMCPSession{
+		InboundReq: model.ChatInboundRequest{
+			Channel:   "im",
+			GroupID:   "grp-refid",
+			MessageID: "msg-refid-1",
+			SenderID:  admin.Username,
+		},
+	}
+	ctx := context.WithValue(context.Background(), chatMCPSessionCtxKey{}, sess)
+
+	// 1. Passing adapter ref_id (f-...) as upload_action_id must be rejected.
+	if _, err := srv.mcpSubmitChatPipeline(ctx, admin, map[string]interface{}{
+		"preset":           "upload_and_report",
+		"upload_action_id": "f-baec410e637f1ada-1",
+	}); err == nil || !strings.Contains(err.Error(), "im_trigger_upload") {
+		t.Fatalf("expected rejection with im_trigger_upload guidance for ref_id, got err=%v", err)
+	}
+
+	// 2. Passing an unissued cact- action_id not in session BridgeActions must be rejected.
+	if _, err := srv.mcpSubmitChatPipeline(ctx, admin, map[string]interface{}{
+		"preset":           "upload_and_report",
+		"upload_action_id": "cact-not-in-session",
+	}); err == nil || !strings.Contains(err.Error(), "当前会话中未找到") {
+		t.Fatalf("expected rejection for unissued cact- action_id, got err=%v", err)
+	}
+
+	// 3. Submitting with neither archive_ids nor BridgeActions in IM session must be rejected.
+	if _, err := srv.mcpSubmitChatPipeline(ctx, admin, map[string]interface{}{
+		"preset": "upload_and_report",
+	}); err == nil || !strings.Contains(err.Error(), "im_trigger_upload") {
+		t.Fatalf("expected rejection when no upload action or archive_id exists, got err=%v", err)
+	}
+
+	// 4. Valid flow: BridgeAction issued by im_trigger_upload exists in session -> succeeds.
+	sess.addBridgeActions([]model.ChatBridgeAction{{
+		Type:     "upload_files",
+		ActionID: "cact-valid-12345",
+	}})
+	res, err := srv.mcpSubmitChatPipeline(ctx, admin, map[string]interface{}{
+		"preset":           "upload_and_report",
+		"upload_action_id": "cact-valid-12345",
+	})
+	if err != nil {
+		t.Fatalf("expected valid cact- action_id to succeed, got err=%v", err)
+	}
+	m := res.(map[string]interface{})
+	if m["status"] != "waiting_event" || m["pipeline_id"] == "" {
+		t.Fatalf("unexpected pipeline response: %+v", m)
+	}
+}
