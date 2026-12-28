@@ -2112,6 +2112,7 @@
               <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 进入完整工作台</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-escalate" onclick="app.escalateSquadTask()" hidden style="margin-right:6px;">⬆️ 升级为完整小队协同</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button><button type="button" class="btn btn-secondary btn-sm" id="btn-squad-detail-close" onclick="app.closeSquadTaskDetailPreview()" title="收起摘要预览">✕ 关闭预览</button></div></div><div class="card-body">
               <p id="ma-squad-task-status" role="status"></p>
               <div id="ma-squad-task-timing" class="ma-timing-mount" hidden></div>
+              <div id="ma-squad-task-artifacts" class="ma-artifacts-mount" hidden></div>
               <!-- 独立专家多轮对话工作台（预览视图） -->
               <section id="ma-solo-chat-panel" class="ma-solo-chat-panel" hidden>
                 <div class="ma-solo-chat-meta" id="ma-solo-chat-meta"></div>
@@ -5259,6 +5260,10 @@
           <div class="ma-drawer-section" id="ma-drawer-timing-section" hidden>
             <div class="ma-drawer-section-title"><span>⏱️ 端到端五段耗时拆解 (Timing Breakdown)</span></div>
             <div id="ma-drawer-timing-breakdown"></div>
+          </div>
+          <div class="ma-drawer-section" id="ma-drawer-artifacts-section" hidden>
+            <div class="ma-drawer-section-title"><span>📎 任务生成文件与下载链接</span></div>
+            <div id="ma-drawer-artifacts-list"></div>
           </div>
         </div>
       </div>

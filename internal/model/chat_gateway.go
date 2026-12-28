@@ -323,8 +323,19 @@ type ChatOutboundEvent struct {
 	Title            string             `json:"title,omitempty"`
 	Text             string             `json:"text"`
 	WebURL           string             `json:"web_url,omitempty"`
+	Artifacts        []ChatArtifactLink `json:"artifacts,omitempty"`
 	BridgeActions    []ChatBridgeAction `json:"bridge_actions,omitempty"`
 	CreatedAt        time.Time          `json:"created_at"`
+}
+
+// ChatArtifactLink describes a downloadable generated file attached to an IM notification.
+type ChatArtifactLink struct {
+	ArtifactID  string `json:"artifact_id"`
+	Filename    string `json:"filename"`
+	FileType    string `json:"file_type,omitempty"`
+	Description string `json:"description,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	DownloadURL string `json:"download_url"`
 }
 
 // ChatBridgeRPCRequest asks a connected chat-bridge instance to perform a lightweight synchronous

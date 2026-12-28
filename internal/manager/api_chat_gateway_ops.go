@@ -281,6 +281,61 @@ func (s *Server) formatChatMCPToolResult(toolName string, res interface{}) (repl
 			reply += "\n详情：" + link
 		}
 		return reply, link
+	case "upload_task_artifact":
+		fn, _ := m["filename"].(string)
+		desc, _ := m["description"].(string)
+		sizeF, _ := m["size_bytes"].(float64)
+		dl, _ := m["share_download_url"].(string)
+		if dl == "" {
+			dl, _ = m["download_url"].(string)
+		}
+		reply := fmt.Sprintf("📎 已生成并绑定文件：%s（%s）", fn, formatArtifactSizeHuman(int64(sizeF)))
+		if strings.TrimSpace(desc) != "" {
+			reply += "\n作用：" + truncateChatText(strings.TrimSpace(desc), 200)
+		}
+		if dl != "" {
+			reply += "\n下载：" + dl
+		}
+		return reply, dl
+	case "get_task_result":
+		id, _ := m["job_id"].(string)
+		title, _ := m["title"].(string)
+		st, _ := m["status"].(string)
+		sum, _ := m["summary"].(string)
+		link, _ := m["web_url"].(string)
+		lines := []string{fmt.Sprintf("[%s] %s · %s", id, firstNonEmpty(title, id), st)}
+		if strings.TrimSpace(sum) != "" {
+			lines = append(lines, "摘要："+truncateChatText(strings.TrimSpace(sum), 500))
+		}
+		if rawArts, ok := m["artifacts"].([]interface{}); ok && len(rawArts) > 0 {
+			var artLinks []model.ChatArtifactLink
+			for _, item := range rawArts {
+				am, ok2 := item.(map[string]interface{})
+				if !ok2 {
+					continue
+				}
+				dl, _ := am["share_download_url"].(string)
+				if dl == "" {
+					dl, _ = am["download_url"].(string)
+				}
+				fn, _ := am["filename"].(string)
+				desc, _ := am["description"].(string)
+				sizeF, _ := am["size_bytes"].(float64)
+				artLinks = append(artLinks, model.ChatArtifactLink{
+					Filename:    fn,
+					Description: desc,
+					SizeBytes:   int64(sizeF),
+					DownloadURL: dl,
+				})
+			}
+			if sec := formatChatArtifactSection(artLinks); sec != "" {
+				lines = append(lines, sec)
+			}
+		}
+		if link != "" {
+			lines = append(lines, "详情："+link)
+		}
+		return strings.Join(lines, "\n"), link
 	case "manage_alarm":
 		if cnt, ok := m["cleared_count"].(float64); ok {
 			return fmt.Sprintf("✅ 已清理 %.0f 条已恢复告警。", cnt), ""

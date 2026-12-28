@@ -421,6 +421,14 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 		s.handleUserLogAnalysis(w, r, j, parts[3], u)
 		return
 	}
+	if len(parts) == 3 && parts[2] == "artifacts" {
+		s.handleListDiagnosisArtifacts(w, r, j, u)
+		return
+	}
+	if len(parts) == 5 && parts[2] == "artifacts" && parts[4] == "download" {
+		s.handleDownloadDiagnosisArtifact(w, r, j, parts[3], u)
+		return
+	}
 	if len(parts) == 2 {
 		switch r.Method {
 		case http.MethodGet:
@@ -439,6 +447,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 			}
 			j.CanManage = canManageSquadTask(u, j)
 			j.TimingBreakdown = j.ComputeTimingBreakdown()
+			s.populateJobArtifactLinks(j, u.Username)
 			diagnosisJSON(w, 200, j)
 			return
 		case http.MethodDelete:
@@ -453,6 +462,7 @@ func (s *Server) handleDiagnosis(w http.ResponseWriter, r *http.Request) {
 				diagnosisError(w, err)
 				return
 			}
+			s.cleanupDiagnosisArtifactFiles(j)
 			diagnosisJSON(w, 200, map[string]bool{"ok": true})
 			return
 		default:
@@ -2116,6 +2126,16 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	var beforeRunsSnapshot *model.DiagnosisJob
 	if parts[0] == "complete" {
 		beforeRunsSnapshot, _ = s.store.GetDiagnosis(body.JobID)
+		if beforeRunsSnapshot != nil && len(body.Result.OutputFiles) > 0 {
+			runIssueID := ""
+			for _, run := range beforeRunsSnapshot.Runs {
+				if run.ID == body.RunID {
+					runIssueID = run.IssueID
+					break
+				}
+			}
+			s.materializeFindingOutputFiles(beforeRunsSnapshot, body.RunID, runIssueID, rt.ID, &body.Result)
+		}
 	}
 	updateFn := s.updateDiagnosisWithProblems
 	if parts[0] == "heartbeat" {

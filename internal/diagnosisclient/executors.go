@@ -701,6 +701,7 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 		"4. Fast Evidence Registration: Once relevant error lines are identified, directly invoke register_local_evidence using the MaterializationID (or file path) and 1-based line numbers to mint platform evidence IDs.\n" +
 		"\n" +
 		"Diagnostic platform tools (list_directory, search_logs, read_log_context, request_log_materialization, register_local_evidence, submit_analysis_artifact, etc.) are available.\n" +
+		"To publish generated files for download & chat delivery, write them to ../outputs/<filename> and call submit_analysis_artifact (with description explaining file purpose) or declare them in result.output_files.\n" +
 		"To invoke platform tools, your process can emit JSON to stdout:\n" +
 		"{\"tool\": {\"name\": \"<tool_name>\", ...}, \"memory\": \"<thoughts>\"}\n" +
 		"NOTE: Platform tools (register_local_evidence, read_log_context, etc.) are handled by the platform runner protocol, NOT as local binaries or MCP tools. Do NOT search for them via local ToolSearch or ExecuteTool; emit the JSON envelope to invoke them.\n"
@@ -713,6 +714,7 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 	} else if meta := getTaskMeta(ctx); meta != nil && meta.Kind == "solo" && !meta.HasTools {
 		readmeContent = "NOTICE: This is an isolated workspace for a standalone expert task.\n" +
 			"Host native capabilities (Shell, Python, scripts, local file analysis) are available; outputs may be written to ../outputs.\n" +
+			"To deliver downloadable files, write them to ../outputs/<filename> and either emit submit_analysis_artifact with description or declare result.output_files.\n" +
 			"Follow system.txt and prompt.txt and return your final report directly.\n"
 		if meta.SkillRoot != "" {
 			readmeContent += fmt.Sprintf("\n[INSTALLED SKILLS]:\n"+

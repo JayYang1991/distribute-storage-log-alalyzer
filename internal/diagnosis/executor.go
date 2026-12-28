@@ -562,6 +562,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			} else {
 				instructions += "\n\n【工具与权限声明】：当前独立任务未关联任何日志归档，平台未开放日志/文件/证据工具；仅开放共享技能按需读取工具（read_skill / read_skill_file）。"
 			}
+			instructions += "\n如需交付可下载文件（如脚本、报表、配置），可在最终 JSON 的 result.output_files 数组中声明 {\"filename\",\"description\"(文件作用),\"file_type\",\"content\",\"content_encoding\":\"utf-8|base64\"}，平台会自动保存并提供下载链接。"
 		}
 	} else if t.Kind == "squad" {
 		if t.Issue.Kind == "squad_leader" {
@@ -572,6 +573,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	}
 	if FindTool(t.Tools, "append_memory") != nil {
 		instructions += "\n\n【结构化记忆协议】\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组（最多 32 条），每条结构为 {\"id\":\"唯一短ID(<=160B)\",\"kind\":\"fact|hypothesis|excluded|decision|todo|unknown\",\"content\":\"精炼内容(非空且<=8000B，长篇详述请放入 report)\",\"evidence_ids\":[...](<=32)}；使用 source_issue_ids(<=64) 声明额外来源，memory_references:[{issue_id,record_id}](<=64) 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"
+	}
+	if FindTool(t.Tools, "submit_analysis_artifact") != nil {
+		instructions += "\n\n【生成文件与下载链接交付】\n若本次分析或执行产出了供用户下载的文件（如脚本、报表、CSV/JSON、图表等），请调用 submit_analysis_artifact 上传并绑定到当前任务（推荐填写 description 说明文件作用；远程执行器优先写入 outputs/ 并传 filename/source_path，内置网关直接传 content），或在最终 result.output_files 中声明 [{\"filename\",\"description\",\"file_type\",\"content\",\"content_encoding\":\"utf-8|base64\"}]。平台会自动生成下载链接并同步推送至关联聊天。"
 	}
 	if len(t.Tools) > 0 {
 		instructions += "\n\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"

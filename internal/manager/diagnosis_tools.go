@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -108,6 +109,44 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 				}
 			}
 		}()
+	}
+	if req.Name == "submit_analysis_artifact" {
+		desc := strings.TrimSpace(req.Description)
+		if desc == "" {
+			desc = strings.TrimSpace(req.Summary)
+		}
+		content := req.Content
+		if content == "" && req.Script != "" {
+			content = req.Script
+		}
+		if strings.TrimSpace(req.Filename) == "" {
+			return nil, errors.New("filename is required for submit_analysis_artifact")
+		}
+		if content == "" {
+			return nil, errors.New("content is required when calling submit_analysis_artifact via builtin gateway")
+		}
+		art, aErr := s.createDirectTaskArtifact(j, runID, r.IssueID, runtime, model.TaskOutputFileSpec{
+			Filename:        req.Filename,
+			FileType:        req.FileType,
+			Description:     desc,
+			Content:         content,
+			ContentEncoding: req.ContentEncoding,
+		}, req.SourceMaterialization, req.Script)
+		if aErr != nil {
+			return nil, aErr
+		}
+		return json.Marshal(map[string]interface{}{
+			"artifact_id":        art.ID,
+			"artifact":           art,
+			"filename":           art.Filename,
+			"file_type":          art.FileType,
+			"description":        art.Description,
+			"size_bytes":         art.SizeBytes,
+			"sha256":             art.SHA256,
+			"download_url":       art.DownloadURL,
+			"share_download_url": art.ShareDownloadURL,
+			"status":             "finalized",
+		})
 	}
 	if j.Kind == "squad" {
 		issue := diagnosis.Issue(j, r.IssueID)

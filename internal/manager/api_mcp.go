@@ -94,6 +94,22 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "upload_task_artifact",
+			Description: "Upload and bind a generated file artifact (report, script, CSV/JSON, etc.) to a task, returning download_url and share_download_url.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id", "filename", "content"},
+				"properties": map[string]interface{}{
+					"job_id":           map[string]interface{}{"type": "string"},
+					"filename":         map[string]interface{}{"type": "string"},
+					"description":      map[string]interface{}{"type": "string", "description": "Purpose of the generated file shown in UI and IM chat"},
+					"file_type":        map[string]interface{}{"type": "string"},
+					"content":          map[string]interface{}{"type": "string"},
+					"content_encoding": map[string]interface{}{"type": "string", "enum": []string{"utf-8", "base64"}},
+				},
+			},
+		},
+		{
 			Name:        "get_run_messages",
 			Description: "Inspect chronological events, collaboration messages, and run outputs for a task.",
 			InputSchema: map[string]interface{}{
@@ -1037,9 +1053,69 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 				resp["web_url"] = webURL
 				resp["report_url"] = webURL
 			}
+			if len(job.Artifacts) > 0 {
+				s.populateJobArtifactLinks(job, u.Username)
+				var arts []map[string]interface{}
+				for _, a := range job.Artifacts {
+					if a.Status != "finalized" && a.Status != "verified" {
+						continue
+					}
+					arts = append(arts, map[string]interface{}{
+						"id":                 a.ID,
+						"filename":           a.Filename,
+						"file_type":          a.FileType,
+						"description":        a.Description,
+						"size_bytes":         a.SizeBytes,
+						"download_url":       a.DownloadURL,
+						"share_download_url": a.ShareDownloadURL,
+					})
+				}
+				if len(arts) > 0 {
+					resp["artifacts"] = arts
+				}
+			}
 			return resp, nil
 		}
 		return s.agentJobWithShareURLs(job, u.Username), nil
+	case "upload_task_artifact":
+		jobID := mcpArgString(args, "job_id")
+		if jobID == "" {
+			return nil, errors.New("job_id is required")
+		}
+		filename := mcpArgString(args, "filename")
+		content := mcpArgString(args, "content")
+		if filename == "" || content == "" {
+			return nil, errors.New("filename and content are required")
+		}
+		job, err := s.store.GetDiagnosis(jobID)
+		if err != nil {
+			return nil, err
+		}
+		if !s.canViewDiagnosis(u, job) || !canManageSquadTask(u, job) {
+			return nil, errors.New("仅管理员和任务创建者可以上传任务产物")
+		}
+		art, err := s.createDirectTaskArtifact(job, "mcp", "", "mcp", model.TaskOutputFileSpec{
+			Filename:        filename,
+			FileType:        mcpArgString(args, "file_type"),
+			Description:     mcpArgString(args, "description"),
+			Content:         content,
+			ContentEncoding: mcpArgString(args, "content_encoding"),
+		}, nil, "")
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{
+			"artifact_id":        art.ID,
+			"job_id":             job.ID,
+			"filename":           art.Filename,
+			"file_type":          art.FileType,
+			"description":        art.Description,
+			"size_bytes":         art.SizeBytes,
+			"sha256":             art.SHA256,
+			"download_url":       art.DownloadURL,
+			"share_download_url": art.ShareDownloadURL,
+			"status":             art.Status,
+		}, nil
 	case "get_task_result":
 		return s.agentGetTaskResult(u, mcpArgString(args, "job_id"), mcpArgInt(args, "max_report_chars", 16000))
 	case "wait_for_task":

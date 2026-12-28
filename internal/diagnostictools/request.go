@@ -20,6 +20,10 @@ type ToolRequest struct {
 	Excerpt                  string                          `json:"excerpt,omitempty"`
 	Filename                 string                          `json:"filename,omitempty"`
 	FileType                 string                          `json:"file_type,omitempty"`
+	Description              string                          `json:"description,omitempty"`
+	Content                  string                          `json:"content,omitempty"`
+	ContentEncoding          string                          `json:"content_encoding,omitempty"`
+	SourcePath               string                          `json:"source_path,omitempty"`
 	SourceMaterialization    []string                        `json:"source_materializations,omitempty"`
 	Script                   string                          `json:"script,omitempty"`
 	SkillID                  string                          `json:"skill_id,omitempty"`

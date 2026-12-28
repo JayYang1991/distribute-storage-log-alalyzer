@@ -1818,7 +1818,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		return "", lastErr
 	}
 	tool := func(ctx context.Context, req diagnosis.ToolRequest) (output json.RawMessage, toolErr error) {
-		if t.Kind == "solo" && (len(t.Tools) == 0 || diagnosis.FindTool(t.Tools, req.Name) == nil) {
+		if t.Kind == "solo" && req.Name != "submit_analysis_artifact" && (len(t.Tools) == 0 || diagnosis.FindTool(t.Tools, req.Name) == nil) {
 			return nil, fmt.Errorf("tool %q is not enabled for this solo task", req.Name)
 		}
 		toolStart := time.Now()
@@ -2074,20 +2074,43 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			var args struct {
 				Filename              string   `json:"filename"`
 				FileType              string   `json:"file_type"`
+				Description           string   `json:"description"`
+				Summary               string   `json:"summary"`
+				Content               string   `json:"content"`
+				ContentEncoding       string   `json:"content_encoding"`
+				SourcePath            string   `json:"source_path"`
 				SourceMaterialization []string `json:"source_materializations"`
 				Script                string   `json:"script"`
 			}
 			if err := json.Unmarshal(reqBytes, &args); err != nil {
 				return nil, fmt.Errorf("invalid submit_analysis_artifact arguments: %w", err)
 			}
-			art, err := broker.SubmitAnalysisArtifact(ctx, args.Filename, args.FileType, args.SourceMaterialization, args.Script)
+			desc := strings.TrimSpace(args.Description)
+			if desc == "" {
+				desc = strings.TrimSpace(args.Summary)
+			}
+			art, err := broker.SubmitAnalysisArtifactWithOptions(ctx, SubmitAnalysisArtifactOptions{
+				Filename:              args.Filename,
+				FileType:              args.FileType,
+				Description:           desc,
+				Content:               args.Content,
+				ContentEncoding:       args.ContentEncoding,
+				SourcePath:            args.SourcePath,
+				SourceMaterialization: args.SourceMaterialization,
+				Script:                args.Script,
+			})
 			if err != nil {
 				return nil, err
 			}
 			return json.Marshal(map[string]interface{}{
-				"artifact_id": art.ID,
-				"artifact":    art,
-				"status":      "finalized",
+				"artifact_id":        art.ID,
+				"artifact":           art,
+				"filename":           art.Filename,
+				"description":        art.Description,
+				"size_bytes":         art.SizeBytes,
+				"download_url":       art.DownloadURL,
+				"share_download_url": art.ShareDownloadURL,
+				"status":             "finalized",
 			})
 		default:
 			var out json.RawMessage
@@ -2122,6 +2145,34 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		result, err = execute(executionCtx, t, complete, tool, checkpoint)
 		if err != nil {
 			break
+		}
+		if len(result.OutputFiles) > 0 && broker != nil {
+			limit := len(result.OutputFiles)
+			if limit > 20 {
+				limit = 20
+			}
+			for idx := 0; idx < limit; idx++ {
+				spec := &result.OutputFiles[idx]
+				if strings.TrimSpace(spec.ArtifactID) != "" || strings.TrimSpace(spec.Filename) == "" {
+					continue
+				}
+				art, upErr := broker.SubmitAnalysisArtifactWithOptions(executionCtx, SubmitAnalysisArtifactOptions{
+					Filename:        spec.Filename,
+					FileType:        spec.FileType,
+					Description:     spec.Description,
+					Content:         spec.Content,
+					ContentEncoding: spec.ContentEncoding,
+					SourcePath:      spec.SourcePath,
+				})
+				if upErr != nil {
+					c.logf("[AgentClient] auto-upload output_file %q failed for run %s: %v", spec.Filename, t.Run.ID, upErr)
+					continue
+				}
+				if art != nil {
+					spec.ArtifactID = art.ID
+					spec.Content = ""
+				}
+			}
 		}
 		c.trackTaskUpdate(t.Run.ID, func(task *ActiveTask) {
 			task.Phase = "reporting"

@@ -12455,3 +12455,103 @@ th.sortable-th.sorted-desc .sort-indicator {
 [data-theme="dark"] .ma-run-timing-pill.is-warn {
   color: #fbbf24;
 }
+
+/* 任务生成文件产物卡片 (Task Artifacts) */
+.ma-artifacts-mount {
+  margin: 8px 0 12px;
+}
+
+.ma-artifacts-card {
+  margin: 8px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ma-artifacts-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.ma-artifacts-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ma-artifact-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  flex-wrap: wrap;
+}
+
+.ma-artifact-main {
+  min-width: 0;
+  flex: 1 1 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ma-artifact-name-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.ma-artifact-name {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  word-break: break-all;
+}
+
+.ma-artifact-type {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.14);
+  color: #4f46e5;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ma-artifact-type {
+  color: #a5b4fc;
+}
+
+.ma-artifact-size {
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ma-artifact-desc {
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.ma-artifact-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}

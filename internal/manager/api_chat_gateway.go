@@ -648,38 +648,12 @@ func (s *Server) ensureJobShareURL(jobID, archiveID, createdBy string) string {
 	if base == "" || jobID == "" {
 		return ""
 	}
-	if s.store != nil {
-		if archiveID == "" {
-			if job, err := s.store.GetDiagnosis(jobID); err == nil && job != nil {
-				archiveID = strings.TrimSpace(job.ArchiveID)
-			}
+	shareID, resolvedArchiveID := s.ensureJobShareToken(jobID, archiveID, createdBy)
+	if shareID != "" {
+		if resolvedArchiveID != "" {
+			return fmt.Sprintf("%s/?archive_id=%s&job_id=%s&share=%s", base, url.QueryEscape(resolvedArchiveID), url.QueryEscape(jobID), url.QueryEscape(shareID))
 		}
-		if existing := s.store.FindJobShareLink(jobID); existing != nil && existing.ID != "" {
-			if existing.ArchiveID != "" {
-				return fmt.Sprintf("%s/?archive_id=%s&job_id=%s&share=%s", base, url.QueryEscape(existing.ArchiveID), url.QueryEscape(jobID), url.QueryEscape(existing.ID))
-			}
-			return fmt.Sprintf("%s/?job_id=%s&share=%s", base, url.QueryEscape(jobID), url.QueryEscape(existing.ID))
-		}
-		tokenBytes := make([]byte, 16)
-		if _, err := rand.Read(tokenBytes); err == nil {
-			shareID := "sh_" + hex.EncodeToString(tokenBytes)
-			if createdBy == "" {
-				createdBy = "im-bot"
-			}
-			share := &model.ShareLink{
-				ID:        shareID,
-				ArchiveID: archiveID,
-				JobID:     jobID,
-				CreatedBy: createdBy,
-				CreatedAt: time.Now(),
-			}
-			if err := s.store.SaveShareLink(share); err == nil {
-				if archiveID != "" {
-					return fmt.Sprintf("%s/?archive_id=%s&job_id=%s&share=%s", base, url.QueryEscape(archiveID), url.QueryEscape(jobID), url.QueryEscape(shareID))
-				}
-				return fmt.Sprintf("%s/?job_id=%s&share=%s", base, url.QueryEscape(jobID), url.QueryEscape(shareID))
-			}
-		}
+		return fmt.Sprintf("%s/?job_id=%s&share=%s", base, url.QueryEscape(jobID), url.QueryEscape(shareID))
 	}
 	if archiveID != "" {
 		return fmt.Sprintf("%s/?archive_id=%s&job_id=%s", base, url.QueryEscape(archiveID), url.QueryEscape(jobID))
@@ -2549,13 +2523,18 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 		title = job.ID
 	}
 	webURL := s.chatWebURL("job", job.ID)
+	artLinks := s.buildChatArtifactLinks(job)
 	var lines []string
 	switch status {
 	case "done":
 		lines = append(lines, fmt.Sprintf("[%s] 诊断完成：%s", job.ID, title))
 		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
 			if s := strings.TrimSpace(job.Issues[0].Result.Summary); s != "" {
-				lines = append(lines, "结论摘要："+truncateChatText(s, 700))
+				sumLimit := 700
+				if len(artLinks) > 0 {
+					sumLimit = 500
+				}
+				lines = append(lines, "结论摘要："+truncateChatText(s, sumLimit))
 			}
 			if rc := strings.TrimSpace(job.Issues[0].Result.RootCauseComponent); rc != "" {
 				lines = append(lines, "根因组件："+truncateChatText(rc, 300))
@@ -2590,6 +2569,9 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 	default:
 		return
 	}
+	if artSection := formatChatArtifactSection(artLinks); artSection != "" {
+		lines = append(lines, artSection)
+	}
 	if webURL != "" {
 		lines = append(lines, "详情："+webURL)
 	}
@@ -2616,8 +2598,9 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 		BindingID:        bindingID,
 		Status:           status,
 		Title:            title,
-		Text:             truncateChatText(strings.Join(lines, "\n"), 1200),
+		Text:             truncateChatText(strings.Join(lines, "\n"), 3200),
 		WebURL:           webURL,
+		Artifacts:        artLinks,
 		CreatedAt:        time.Now().UTC(),
 	}
 	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {

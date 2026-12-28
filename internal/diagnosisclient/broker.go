@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -182,32 +184,81 @@ func (b *TaskBroker) RegisterLocalEvidence(ctx context.Context, matID string, st
 	return &resp.Evidence, nil
 }
 
-func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileType string, sourceMats []string, script string) (*model.AnalysisArtifact, error) {
-	if b.ws == nil {
-		return nil, errors.New("workspace is required")
-	}
-	cleanName := filepath.Base(filename)
-	if cleanName == "." || cleanName == ".." || cleanName == "" {
-		return nil, errors.New("invalid artifact filename")
-	}
-	ext := strings.ToLower(filepath.Ext(cleanName))
-	if ext == ".svg" || ext == ".html" || ext == ".htm" {
-		return nil, fmt.Errorf("safety check failed: active content file type %s is not permitted", ext)
-	}
+// SubmitAnalysisArtifactOptions configures an artifact upload from workspace files or inline content.
+type SubmitAnalysisArtifactOptions struct {
+	Filename              string
+	FileType              string
+	Description           string
+	Content               string
+	ContentEncoding       string // utf-8 (default) or base64
+	SourcePath            string // optional relative path under outputs/ or workspace/
+	SourceMaterialization []string
+	Script                string
+}
 
-	filePath := filepath.Join(b.ws.OutputsDir, cleanName)
+func inferClientArtifactFileType(filename, explicit string) string {
+	ft := strings.ToLower(strings.TrimSpace(explicit))
+	if ft != "" {
+		return ft
+	}
+	switch strings.ToLower(filepath.Ext(filename)) {
+	case ".py", ".sh", ".bash", ".go", ".js", ".ts", ".ps1", ".bat", ".pl", ".rb", ".sql":
+		return "script"
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".svg", ".pdf":
+		return "chart"
+	case ".md", ".txt", ".html", ".htm", ".docx":
+		return "report"
+	case ".csv", ".tsv", ".xlsx":
+		return "table"
+	case ".json", ".jsonl", ".yaml", ".yml", ".xml":
+		return "json"
+	case ".log":
+		return "log"
+	case ".zip", ".tar", ".gz", ".tgz":
+		return "archive"
+	default:
+		return "data"
+	}
+}
+
+func resolveSafeRelativeArtifactPath(baseDir, rel string) (string, error) {
+	rel = strings.TrimSpace(strings.ReplaceAll(rel, "\\", "/"))
+	rel = strings.TrimPrefix(rel, "./")
+	if rel == "" || strings.HasPrefix(rel, "/") || filepath.IsAbs(rel) {
+		return "", errors.New("artifact source path must be relative")
+	}
+	cleaned := filepath.Clean(filepath.FromSlash(rel))
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", errors.New("artifact source path traversal is not permitted")
+	}
+	absBase, err := filepath.Abs(baseDir)
+	if err != nil {
+		return "", err
+	}
+	full := filepath.Join(absBase, cleaned)
+	absFull, err := filepath.Abs(full)
+	if err != nil {
+		return "", err
+	}
+	if absFull != absBase && !strings.HasPrefix(absFull, absBase+string(filepath.Separator)) {
+		return "", errors.New("artifact source path escapes allowed directory")
+	}
+	return absFull, nil
+}
+
+func readRegularArtifactFile(filePath, label string) ([]byte, error) {
 	info, err := os.Lstat(filePath)
 	if err != nil {
-		return nil, fmt.Errorf("artifact file %q not found in outputs/: %w", cleanName, err)
+		return nil, err
 	}
 	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("safety check failed: artifact %q is a symbolic link", cleanName)
+		return nil, fmt.Errorf("safety check failed: artifact %q is a symbolic link", label)
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("safety check failed: artifact %q is not a regular file", cleanName)
+		return nil, fmt.Errorf("safety check failed: artifact %q is not a regular file", label)
 	}
 	if info.Size() > 32<<20 {
-		return nil, fmt.Errorf("artifact %q size (%d bytes) exceeds 32 MiB budget", cleanName, info.Size())
+		return nil, fmt.Errorf("artifact %q size (%d bytes) exceeds 32 MiB budget", label, info.Size())
 	}
 
 	f, err := os.OpenFile(filePath, os.O_RDONLY, 0)
@@ -221,13 +272,94 @@ func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileT
 	if err != nil || !postInfo.Mode().IsRegular() || postInfo.Size() > 32<<20 {
 		return nil, errors.New("file modified or invalid during read")
 	}
-
 	data, err := io.ReadAll(io.LimitReader(f, (32<<20)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading artifact file: %w", err)
 	}
 	if int64(len(data)) > 32<<20 {
 		return nil, errors.New("artifact size exceeds 32 MiB budget")
+	}
+	return data, nil
+}
+
+func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileType string, sourceMats []string, script string) (*model.AnalysisArtifact, error) {
+	return b.SubmitAnalysisArtifactWithOptions(ctx, SubmitAnalysisArtifactOptions{
+		Filename:              filename,
+		FileType:              fileType,
+		SourceMaterialization: sourceMats,
+		Script:                script,
+	})
+}
+
+func (b *TaskBroker) SubmitAnalysisArtifactWithOptions(ctx context.Context, opts SubmitAnalysisArtifactOptions) (*model.AnalysisArtifact, error) {
+	if b.ws == nil {
+		return nil, errors.New("workspace is required")
+	}
+	cleanName := filepath.Base(strings.TrimSpace(strings.ReplaceAll(opts.Filename, "\\", "/")))
+	if cleanName == "." || cleanName == ".." || cleanName == "" || cleanName == "/" {
+		return nil, errors.New("invalid artifact filename")
+	}
+
+	var data []byte
+	var err error
+	hasInlineContent := opts.Content != ""
+	if hasInlineContent {
+		enc := strings.ToLower(strings.TrimSpace(opts.ContentEncoding))
+		if enc == "base64" {
+			data, err = base64.StdEncoding.DecodeString(strings.TrimSpace(opts.Content))
+			if err != nil {
+				return nil, fmt.Errorf("invalid base64 artifact content: %w", err)
+			}
+		} else {
+			data = []byte(opts.Content)
+		}
+		if int64(len(data)) > 32<<20 {
+			return nil, errors.New("artifact size exceeds 32 MiB budget")
+		}
+	} else {
+		relCandidate := strings.TrimSpace(opts.SourcePath)
+		if relCandidate == "" {
+			relCandidate = cleanName
+		}
+		var triedErr error
+		searchDirs := []string{b.ws.OutputsDir, b.ws.WorkspaceDir}
+		found := false
+		for _, dir := range searchDirs {
+			if dir == "" {
+				continue
+			}
+			resolved, rErr := resolveSafeRelativeArtifactPath(dir, relCandidate)
+			if rErr != nil {
+				return nil, rErr
+			}
+			fileData, fErr := readRegularArtifactFile(resolved, relCandidate)
+			if fErr == nil {
+				data = fileData
+				found = true
+				break
+			}
+			if os.IsNotExist(fErr) {
+				triedErr = fErr
+				continue
+			}
+			return nil, fErr
+		}
+		if !found {
+			if opts.Script != "" {
+				data = []byte(opts.Script)
+				if int64(len(data)) > 32<<20 {
+					return nil, errors.New("artifact size exceeds 32 MiB budget")
+				}
+			} else {
+				return nil, fmt.Errorf("artifact file %q not found in outputs/ or workspace/: %w", relCandidate, triedErr)
+			}
+		}
+	}
+
+	fileType := inferClientArtifactFileType(cleanName, opts.FileType)
+	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(cleanName)))
+	if contentType == "" {
+		contentType = "application/octet-stream"
 	}
 
 	h := sha256.Sum256(data)
@@ -238,10 +370,12 @@ func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileT
 		RunID:                 b.ws.RunID,
 		Filename:              cleanName,
 		FileType:              fileType,
+		Description:           strings.TrimSpace(opts.Description),
+		ContentType:           contentType,
 		SizeBytes:             int64(len(data)),
 		SHA256:                contentHash,
-		SourceMaterialization: sourceMats,
-		ReproducibleScript:    script,
+		SourceMaterialization: opts.SourceMaterialization,
+		ReproducibleScript:    opts.Script,
 	}
 
 	var prepResp struct {
@@ -281,13 +415,19 @@ func (b *TaskBroker) SubmitAnalysisArtifact(ctx context.Context, filename, fileT
 		"run_id": b.ws.RunID,
 	}
 	var finResp struct {
-		ArtifactID string `json:"artifact_id"`
-		Status     string `json:"status"`
+		ArtifactID       string `json:"artifact_id"`
+		Status           string `json:"status"`
+		DownloadURL      string `json:"download_url"`
+		ShareDownloadURL string `json:"share_download_url"`
 	}
 	if err := b.client.call(ctx, fmt.Sprintf("artifacts/%s/finalize", prepResp.ArtifactID), finReq, &finResp); err != nil {
 		return nil, fmt.Errorf("finalizing artifact failed: %w", err)
 	}
 
 	prepResp.Artifact.Status = "finalized"
+	prepResp.Artifact.SizeBytes = int64(len(data))
+	prepResp.Artifact.SHA256 = contentHash
+	prepResp.Artifact.DownloadURL = finResp.DownloadURL
+	prepResp.Artifact.ShareDownloadURL = finResp.ShareDownloadURL
 	return &prepResp.Artifact, nil
 }

@@ -44,6 +44,7 @@ func (s *Server) agentJobWithShareURLs(job *model.DiagnosisJob, createdBy string
 	if sanitized == nil {
 		return nil
 	}
+	s.populateJobArtifactLinks(sanitized, createdBy)
 	webURL := s.ensureJobShareURL(sanitized.ID, sanitized.ArchiveID, createdBy)
 	if webURL == "" {
 		return sanitized
@@ -144,6 +145,9 @@ func (s *Server) dispatchJobCallbackAsync(job *model.DiagnosisJob, newStatus str
 		"archive_id":           job.ArchiveID,
 		"duration_ms":          job.ComputeDurationMs(),
 		"timestamp":            time.Now().UTC().Format(time.RFC3339),
+	}
+	if artLinks := s.buildChatArtifactLinks(job); len(artLinks) > 0 {
+		payload["artifacts"] = artLinks
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -1410,6 +1414,27 @@ func (s *Server) agentGetTaskResult(u *model.User, jobID string, maxReportChars 
 	if webURL := s.ensureJobShareURL(job.ID, job.ArchiveID, u.Username); webURL != "" {
 		resp["web_url"] = webURL
 		resp["report_url"] = webURL
+	}
+	if len(job.Artifacts) > 0 {
+		s.populateJobArtifactLinks(job, u.Username)
+		arts := make([]map[string]interface{}, 0, len(job.Artifacts))
+		for _, a := range job.Artifacts {
+			if a.Status != "finalized" && a.Status != "verified" {
+				continue
+			}
+			arts = append(arts, map[string]interface{}{
+				"id":                 a.ID,
+				"filename":           a.Filename,
+				"file_type":          a.FileType,
+				"description":        a.Description,
+				"size_bytes":         a.SizeBytes,
+				"download_url":       a.DownloadURL,
+				"share_download_url": a.ShareDownloadURL,
+			})
+		}
+		if len(arts) > 0 {
+			resp["artifacts"] = arts
+		}
 	}
 	if acceptance != nil {
 		resp["acceptance"] = acceptance

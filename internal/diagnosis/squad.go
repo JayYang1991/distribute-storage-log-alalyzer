@@ -298,6 +298,7 @@ func SquadToolCatalog() []ToolDefinition {
 		{Name: "read_skill", Description: "按技能 ID 读取当前任务已授权共享技能的完整 SKILL.md 正文与附属文件列表（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID"}},
 		{Name: "read_skill_file", Description: "按技能 ID 与相对路径读取共享技能的附属参考文档或脚本内容（渐进式按需加载）。", Parameters: map[string]string{"skill_id": "必填共享技能 ID", "path": "必填附属文件相对路径，如 references/checklist.md"}},
 		{Name: "invite_specialist", Description: "仅队长可调用：在当前小队任务运行期间动态邀请一名平台已配置的专家智能体加入本小队并同步绑定其日志组件权限。", Parameters: map[string]string{"id": "目标专家 Agent ID", "summary": "邀请原因与期望协助事项（可选）"}},
+		{Name: "submit_analysis_artifact", Description: "生成或上传分析产物文件并绑定到当前任务，返回下载链接与免登录分享下载链接。", Parameters: map[string]string{"filename": "必填产物文件名", "description": "推荐填写文件作用说明（展示在界面与 IM 聊天中）", "file_type": "可选类型：report, script, chart, data, table, json, csv, log, archive", "content": "可选文件正文（UTF-8 或 base64）", "content_encoding": "utf-8（默认）或 base64", "source_path": "可选远程执行器相对路径（outputs/ 或 workspace/）", "source_materializations": "可选关联物化 ID 清单", "script": "可选复现脚本或内容"}},
 	}
 }
 

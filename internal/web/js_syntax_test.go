@@ -1183,3 +1183,17 @@ func TestJavaScript_TimingBreakdownAndConcurrencyUI(t *testing.T) {
 	}
 	t.Logf("✔ 五段耗时与并发治理 UI 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_TaskArtifactsUI 看护任务生成文件产物卡片、文件作用说明、免登录分享下载链接与指标胶囊 UI
+func TestJavaScript_TaskArtifactsUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_task_artifacts_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 任务生成文件 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 任务生成文件 UI 回归测试通过:\n%s", string(output))
+}

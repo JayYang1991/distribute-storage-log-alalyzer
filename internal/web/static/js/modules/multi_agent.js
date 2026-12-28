@@ -3780,6 +3780,196 @@
           }
         }
       }
+
+      // 8. Finalized Generated Artifacts Pill
+      const finalizedArtifacts = (job.artifacts || []).filter(a => a && (a.status === "finalized" || a.status === "verified"));
+      if (finalizedArtifacts.length > 0) {
+        const p8 = document.createElement("div");
+        p8.className = "ma-metric-pill info";
+        p8.innerHTML = `<span>📎 生成文件:</span> <strong>${finalizedArtifacts.length} 个</strong>`;
+        p8.title = finalizedArtifacts.map(a => `${a.filename}${a.description ? " — " + a.description : ""}`).join("\n");
+        if (isSquad && typeof this.openSquadContextDrawer === "function") {
+          p8.style.cursor = "pointer";
+          p8.onclick = () => this.openSquadContextDrawer("directives");
+        }
+        metricsContainer.append(p8);
+      }
+    },
+
+    formatArtifactBytes(bytes) {
+      const val = Number(bytes || 0);
+      if (!Number.isFinite(val) || val <= 0) return "0 B";
+      if (val < 1024) return `${Math.round(val)} B`;
+      const kb = val / 1024;
+      if (kb < 1024) return `${kb.toFixed(1)} KB`;
+      return `${(kb / 1024).toFixed(1)} MB`;
+    },
+
+    getArtifactIcon(fileType, filename) {
+      const ft = String(fileType || "").toLowerCase();
+      if (ft === "script") return "📜";
+      if (ft === "chart") return "📊";
+      if (ft === "report") return "📄";
+      if (ft === "table" || ft === "csv") return "📋";
+      if (ft === "json") return "🧾";
+      if (ft === "archive") return "📦";
+      if (ft === "log") return "🪵";
+      const ext = String(filename || "").toLowerCase().split(".").pop();
+      if (["py", "sh", "go", "js"].includes(ext)) return "📜";
+      if (["png", "jpg", "jpeg", "svg", "pdf"].includes(ext)) return "📊";
+      if (["csv", "tsv", "xlsx"].includes(ext)) return "📋";
+      if (["zip", "tar", "gz", "tgz"].includes(ext)) return "📦";
+      return "📎";
+    },
+
+    resolveArtifactDownloadHref(jobID, art) {
+      if (!art) return "";
+      const baseHref = art.download_url || (jobID && art.id ? `/api/diagnosis/jobs/${encodeURIComponent(jobID)}/artifacts/${encodeURIComponent(art.id)}/download` : "");
+      if (art.share_download_url) return art.share_download_url;
+      if (this.shareToken && baseHref) {
+        const sep = baseHref.includes("?") ? "&" : "?";
+        return `${baseHref}${sep}share=${encodeURIComponent(this.shareToken)}`;
+      }
+      return baseHref;
+    },
+
+    resolveArtifactShareLink(jobID, art) {
+      const href = this.resolveArtifactDownloadHref(jobID, art);
+      if (!href) return "";
+      if (/^https?:\/\//i.test(href)) return href;
+      const origin = typeof window !== "undefined" && window.location && window.location.origin ? window.location.origin : "";
+      return origin ? origin + href : href;
+    },
+
+    async downloadTaskArtifact(jobID, art) {
+      const shareHref = art?.share_download_url || "";
+      const relHref = art?.download_url || (jobID && art?.id ? `/api/diagnosis/jobs/${encodeURIComponent(jobID)}/artifacts/${encodeURIComponent(art.id)}/download` : "");
+      const directHref = shareHref || (this.shareToken && relHref ? `${relHref}${relHref.includes("?") ? "&" : "?"}share=${encodeURIComponent(this.shareToken)}` : "");
+      if (directHref && typeof document !== "undefined") {
+        const a = document.createElement("a");
+        a.href = directHref;
+        a.download = art?.filename || "artifact";
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        if (typeof a.click === "function") a.click();
+        return;
+      }
+      if (!relHref || typeof this.api !== "function") return;
+      try {
+        const resp = await this.api(relHref, "GET");
+        if (!resp || !resp.ok) {
+          throw new Error(`下载失败 (HTTP ${resp?.status || 0})`);
+        }
+        const blob = await resp.blob();
+        const objURL = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = objURL;
+        a.download = art?.filename || "artifact";
+        if (typeof a.click === "function") a.click();
+        setTimeout(() => URL.revokeObjectURL(objURL), 1000);
+      } catch (err) {
+        if (typeof this.showNotification === "function") {
+          this.showNotification("下载文件失败: " + err.message, "danger");
+        }
+      }
+    },
+
+    renderTaskArtifactsCard(container, job, options = {}) {
+      if (!container) return false;
+      const list = (job?.artifacts || []).filter(a => a && (a.status === "finalized" || a.status === "verified"));
+      if (list.length === 0) {
+        if (typeof container.replaceChildren === "function") container.replaceChildren();
+        container.hidden = true;
+        return false;
+      }
+      container.hidden = false;
+      const card = document.createElement("div");
+      card.className = "ma-artifacts-card";
+
+      if (!options.hideHeader) {
+        const header = document.createElement("div");
+        header.className = "ma-artifacts-header";
+        const title = document.createElement("span");
+        title.textContent = `📎 生成文件与产物（共 ${list.length} 个）`;
+        header.append(title);
+        card.append(header);
+      }
+
+      const itemsWrap = document.createElement("div");
+      itemsWrap.className = "ma-artifacts-list";
+      list.forEach(art => {
+        const item = document.createElement("div");
+        item.className = "ma-artifact-item";
+
+        const main = document.createElement("div");
+        main.className = "ma-artifact-main";
+
+        const nameRow = document.createElement("div");
+        nameRow.className = "ma-artifact-name-row";
+        const nameEl = document.createElement("span");
+        nameEl.className = "ma-artifact-name";
+        nameEl.textContent = `${this.getArtifactIcon(art.file_type, art.filename)} ${art.filename}`;
+        nameRow.append(nameEl);
+
+        if (art.file_type) {
+          const typeEl = document.createElement("span");
+          typeEl.className = "ma-artifact-type";
+          typeEl.textContent = art.file_type;
+          nameRow.append(typeEl);
+        }
+        const sizeEl = document.createElement("span");
+        sizeEl.className = "ma-artifact-size";
+        sizeEl.textContent = this.formatArtifactBytes(art.size_bytes);
+        nameRow.append(sizeEl);
+        main.append(nameRow);
+
+        if (art.description) {
+          const descEl = document.createElement("div");
+          descEl.className = "ma-artifact-desc";
+          descEl.textContent = `作用：${art.description}`;
+          main.append(descEl);
+        }
+
+        const actions = document.createElement("div");
+        actions.className = "ma-artifact-actions";
+
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn btn-primary btn-xs";
+        dlBtn.textContent = "⬇️ 下载";
+        dlBtn.title = `下载 ${art.filename}`;
+        dlBtn.onclick = () => this.downloadTaskArtifact(job.id, art);
+        actions.append(dlBtn);
+
+        const shareLink = this.resolveArtifactShareLink(job.id, art);
+        if (shareLink) {
+          const copyBtn = document.createElement("button");
+          copyBtn.type = "button";
+          copyBtn.className = "btn btn-secondary btn-xs";
+          copyBtn.textContent = "🔗 复制链接";
+          copyBtn.title = art.share_download_url ? "复制免登录分享下载链接" : "复制文件下载链接";
+          copyBtn.onclick = async () => {
+            if (typeof this.copyToClipboard === "function") {
+              const ok = await this.copyToClipboard(shareLink);
+              if (ok && typeof this.showNotification === "function") {
+                this.showNotification("下载链接已复制到剪贴板", "success");
+              }
+            }
+          };
+          actions.append(copyBtn);
+        }
+
+        item.append(main, actions);
+        itemsWrap.append(item);
+      });
+
+      card.append(itemsWrap);
+      if (typeof container.replaceChildren === "function") {
+        container.replaceChildren(card);
+      } else {
+        container.append(card);
+      }
+      return true;
     },
 
     formatCompactDurationMs(ms) {

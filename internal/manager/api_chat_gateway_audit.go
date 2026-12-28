@@ -80,7 +80,7 @@ func classifyIMNonQueryMCPTool(name string) (string, bool) {
 		return "upload", true
 	case "submit_chat_pipeline", "cancel_chat_pipeline":
 		return "pipeline", true
-	case "create_squad_task", "create_solo_task", "send_solo_turn", "post_task_comment", "rerun_task", "answer_blocking_question":
+	case "create_squad_task", "create_solo_task", "send_solo_turn", "upload_task_artifact", "post_task_comment", "rerun_task", "answer_blocking_question":
 		return "diagnosis", true
 	case "cancel_task", "delete_task":
 		return "control", true

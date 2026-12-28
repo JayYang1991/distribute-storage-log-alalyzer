@@ -673,6 +673,11 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		conclusionBanner := formatTaskConclusionBanner(result)
 		_ = checkpoint(result.Memory, "reporting", conclusionBanner)
+		if len(result.OutputFiles) > 0 {
+			if latestJob, lErr := s.store.GetDiagnosis(task.JobID); lErr == nil && latestJob != nil {
+				s.materializeFindingOutputFiles(latestJob, task.Run.ID, task.Issue.ID, runtime, &result)
+			}
+		}
 		if j.Kind != "squad" && j.Kind != "solo" {
 			result.Report = diagnosisReport(&result)
 		}

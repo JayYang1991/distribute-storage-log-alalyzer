@@ -1410,14 +1410,27 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			}
 		}
 
+		cleanName, nErr := sanitizeArtifactFilename(req.Filename)
+		if nErr != nil {
+			http.Error(w, nErr.Error(), http.StatusBadRequest)
+			return
+		}
+		if qErr := checkArtifactJobQuota(j, req.SizeBytes); qErr != nil {
+			http.Error(w, qErr.Error(), http.StatusBadRequest)
+			return
+		}
+
 		artID := diagnosis.ID("art-")
 		artifact := model.AnalysisArtifact{
 			ID:                    artID,
 			JobID:                 req.JobID,
+			IssueID:               targetRun.IssueID,
 			RunID:                 req.RunID,
 			RuntimeID:             rt.ID,
-			Filename:              filepath.Base(req.Filename),
-			FileType:              req.FileType,
+			Filename:              cleanName,
+			FileType:              inferArtifactFileType(cleanName, req.FileType),
+			Description:           truncateArtifactDescription(req.Description),
+			ContentType:           strings.TrimSpace(req.ContentType),
 			SizeBytes:             0,
 			SHA256:                "",
 			ExpectedSizeBytes:     req.SizeBytes,
@@ -1623,9 +1636,13 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			return
 		}
 
+		dlURL := s.artifactRelativeDownloadURL(j.ID, artID)
+		shareURL := s.ensureArtifactShareDownloadURL(j.ID, j.ArchiveID, artID, j.Owner)
 		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
-			"artifact_id": artID,
-			"status":      "finalized",
+			"artifact_id":        artID,
+			"status":             "finalized",
+			"download_url":       dlURL,
+			"share_download_url": shareURL,
 		})
 		return
 	}

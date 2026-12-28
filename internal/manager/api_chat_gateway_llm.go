@@ -64,6 +64,7 @@ var chatGatewayToolDomains = map[string][]string{
 		"list_task_runs",
 		"get_run_messages",
 		"send_solo_turn",
+		"upload_task_artifact",
 		"post_task_comment",
 		"rerun_task",
 		"delete_task",

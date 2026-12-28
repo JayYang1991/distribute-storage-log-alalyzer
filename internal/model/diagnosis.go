@@ -817,6 +817,18 @@ type DiagnosisFinding struct {
 	SuggestedActions   []SuggestedAction           `json:"suggested_actions,omitempty"`
 	CausalLinks        []DiagnosisCausalLink       `json:"causal_links,omitempty"`
 	SchedulingProblems []DiagnosisProblem          `json:"scheduling_problems,omitempty"`
+	OutputFiles        []TaskOutputFileSpec        `json:"output_files,omitempty"`
+}
+
+// TaskOutputFileSpec declares a generated file artifact to bind and upload with a task result.
+type TaskOutputFileSpec struct {
+	Filename        string `json:"filename"`
+	FileType        string `json:"file_type,omitempty"`
+	Description     string `json:"description,omitempty"`
+	Content         string `json:"content,omitempty"`
+	ContentEncoding string `json:"content_encoding,omitempty"` // utf-8 (default) or base64
+	SourcePath      string `json:"source_path,omitempty"`      // optional relative path under outputs/ or workspace/
+	ArtifactID      string `json:"artifact_id,omitempty"`      // populated after upload
 }
 
 type DiagnosisCausalLink struct {
@@ -1510,7 +1522,9 @@ type AnalysisArtifactPrepareRequest struct {
 	JobID                 string   `json:"job_id"`
 	RunID                 string   `json:"run_id"`
 	Filename              string   `json:"filename"`
-	FileType              string   `json:"file_type"` // chart, table, script, log, json, csv
+	FileType              string   `json:"file_type"` // chart, table, script, log, json, csv, report, data, archive
+	Description           string   `json:"description,omitempty"`
+	ContentType           string   `json:"content_type,omitempty"`
 	SizeBytes             int64    `json:"size_bytes"`
 	SHA256                string   `json:"sha256,omitempty"`
 	SourceMaterialization []string `json:"source_materializations,omitempty"`
@@ -1521,10 +1535,13 @@ type AnalysisArtifactPrepareRequest struct {
 type AnalysisArtifact struct {
 	ID                    string    `json:"id"`
 	JobID                 string    `json:"job_id"`
+	IssueID               string    `json:"issue_id,omitempty"`
 	RunID                 string    `json:"run_id"`
 	RuntimeID             string    `json:"runtime_id,omitempty"`
 	Filename              string    `json:"filename"`
 	FileType              string    `json:"file_type"`
+	Description           string    `json:"description,omitempty"`
+	ContentType           string    `json:"content_type,omitempty"`
 	SizeBytes             int64     `json:"size_bytes"`
 	SHA256                string    `json:"sha256"`
 	ExpectedSizeBytes     int64     `json:"expected_size_bytes,omitempty"`
@@ -1532,6 +1549,8 @@ type AnalysisArtifact struct {
 	SourceMaterialization []string  `json:"source_materializations,omitempty"`
 	ReproducibleScript    string    `json:"reproducible_script,omitempty"`
 	Status                string    `json:"status"` // prepared, uploaded, finalized, verified
+	DownloadURL           string    `json:"download_url,omitempty"`
+	ShareDownloadURL      string    `json:"share_download_url,omitempty"`
 	StoragePath           string    `json:"-"`
 	CreatedAt             time.Time `json:"created_at"`
 }

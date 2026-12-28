@@ -1032,6 +1032,7 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if err := s.store.DeleteDiagnosis(jobID); err != nil {
 			return nil, true, err
 		}
+		s.cleanupDiagnosisArtifactFiles(job)
 		s.RecordAuditLog(nil, u, "diagnosis", "delete_task", jobID, job.Symptom, "MCP 删除诊断任务", "success", "", 0)
 		return map[string]interface{}{"ok": true, "deleted_job_id": jobID}, true, nil
 

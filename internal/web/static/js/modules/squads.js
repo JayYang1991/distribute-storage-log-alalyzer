@@ -934,6 +934,15 @@
       } else if (timingSection) {
         timingSection.hidden = true;
       }
+
+      const artSection = el("ma-drawer-artifacts-section");
+      const artMount = el("ma-drawer-artifacts-list");
+      if (artMount && typeof this.renderTaskArtifactsCard === "function") {
+        const hasArts = this.renderTaskArtifactsCard(artMount, job, { hideHeader: true });
+        if (artSection) artSection.hidden = !hasArts;
+      } else if (artSection) {
+        artSection.hidden = true;
+      }
     },
 
     async resumeSquadFromWorkbench() {
@@ -2379,6 +2388,10 @@
       const detailTimingEl = el("ma-squad-task-timing");
       if (detailTimingEl && typeof this.renderTimingBreakdownCard === "function") {
         this.renderTimingBreakdownCard(detailTimingEl, job.timing_breakdown);
+      }
+      const detailArtifactsEl = el("ma-squad-task-artifacts");
+      if (detailArtifactsEl && typeof this.renderTaskArtifactsCard === "function") {
+        this.renderTaskArtifactsCard(detailArtifactsEl, job);
       }
       const taskResultEl = el("ma-squad-task-result");
       const contentEl = el("ma-squad-task-result-content");
