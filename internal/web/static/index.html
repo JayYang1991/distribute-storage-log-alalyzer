@@ -1621,6 +1621,9 @@
               <button type="button" data-view-permission="upgrade:view" id="btn-subtab-upgrade-logs" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('upgrade')">
                 🚀 全集群平滑升级历史记录
               </button>
+              <button type="button" data-view-permission="audit:view" id="btn-subtab-im-audit" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('im')">
+                💬 IM 动作审计日志
+              </button>
             </div>
           </div>
 
@@ -1770,6 +1773,145 @@
                       <tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 点击加载升级记录...</td></tr>
                     </tbody>
                   </table>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 子视图 3: IM 非查询动作独立审计日志 -->
+          <div id="audit-subpane-im" style="display: none;">
+            <div class="stats-grid" style="margin-bottom: 16px;">
+              <div class="stat-card" style="border-left: 4px solid #38bdf8;">
+                <div class="stat-icon blue">💬</div>
+                <div>
+                  <div class="stat-label">IM 非查询动作总计</div>
+                  <div class="stat-val" id="im-audit-stat-total">0</div>
+                </div>
+              </div>
+              <div class="stat-card" style="border-left: 4px solid #10b981;">
+                <div class="stat-icon green">✅</div>
+                <div>
+                  <div class="stat-label">执行成功</div>
+                  <div class="stat-val" id="im-audit-stat-success">0</div>
+                </div>
+              </div>
+              <div class="stat-card" style="border-left: 4px solid #ef4444;">
+                <div class="stat-icon red">❌</div>
+                <div>
+                  <div class="stat-label">执行失败</div>
+                  <div class="stat-val" id="im-audit-stat-failed">0</div>
+                </div>
+              </div>
+              <div class="stat-card" style="border-left: 4px solid #f59e0b;">
+                <div class="stat-icon yellow">🚫</div>
+                <div>
+                  <div class="stat-label">权限拒绝</div>
+                  <div class="stat-val" id="im-audit-stat-denied">0</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card" style="margin-bottom: 16px;">
+              <div class="card-body" style="padding: 14px 18px;">
+                <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; align-items: end;">
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">路由模式</label>
+                    <select class="form-control form-control-sm" id="im-audit-filter-mode">
+                      <option value="">全部模式</option>
+                      <option value="builtin">builtin</option>
+                      <option value="llm_gateway_mcp">llm_gateway_mcp</option>
+                      <option value="executor_mcp">executor_mcp</option>
+                      <option value="l0_command">l0_command</option>
+                      <option value="draft_reply">draft_reply</option>
+                      <option value="callback">callback</option>
+                      <option value="auth">auth</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">动作分类</label>
+                    <select class="form-control form-control-sm" id="im-audit-filter-category">
+                      <option value="">全部分类</option>
+                      <option value="upload">upload (上传)</option>
+                      <option value="diagnosis">diagnosis (诊断)</option>
+                      <option value="pipeline">pipeline (流水线)</option>
+                      <option value="control">control (控制/鉴权)</option>
+                      <option value="confirm">confirm (确认草稿)</option>
+                      <option value="mcp_write">mcp_write (MCP写入)</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">执行状态</label>
+                    <select class="form-control form-control-sm" id="im-audit-filter-status">
+                      <option value="">全部状态</option>
+                      <option value="success">✅ success</option>
+                      <option value="pending">⏳ pending</option>
+                      <option value="cancelled">🚫 cancelled</option>
+                      <option value="failed">❌ failed</option>
+                      <option value="denied">🔒 denied</option>
+                    </select>
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">操作人账号</label>
+                    <input type="text" class="form-control form-control-sm" id="im-audit-filter-user" placeholder="用户名 / sender_id" />
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">群聊 ID</label>
+                    <input type="text" class="form-control form-control-sm" id="im-audit-filter-group" placeholder="group_id" />
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">关键字</label>
+                    <input type="text" class="form-control form-control-sm" id="im-audit-filter-keyword" placeholder="动作 / 归档 / 任务 / 工具..." />
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">起始时间</label>
+                    <input type="datetime-local" class="form-control form-control-sm" id="im-audit-filter-start" />
+                  </div>
+                  <div class="form-group" style="margin-bottom: 0;">
+                    <label class="form-label" style="font-size: 11px; margin-bottom: 4px;">截止时间</label>
+                    <input type="datetime-local" class="form-control form-control-sm" id="im-audit-filter-end" />
+                  </div>
+                </div>
+                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="app.resetIMAuditFilters()">🔄 重置条件</button>
+                  <button type="button" class="btn btn-primary btn-sm" onclick="app.loadIMActionAudits(1)">🔍 检索 IM 审计</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-view-permission="audit:export" onclick="app.exportIMActionAudits()">📥 导出 CSV</button>
+                  <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearIMActionAuditsConfirm()" style="color: #ef4444;">🧹 清空 IM 审计</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header" style="display: flex; justify-content: space-between; align-items: center;">
+                <span class="card-title">💬 IM 消息非查询动作独立审计流水（<code>im_audit_logs_v1</code>）</span>
+                <span id="im-audit-pagination-info" style="font-size: 12px; color: var(--text-dim); font-family: monospace;">第 1 / 1 页</span>
+              </div>
+              <div class="card-body" style="padding: 0;">
+                <div class="table-responsive">
+                  <table id="table-im-audit-logs" class="table" style="margin-bottom: 0;">
+                    <thead>
+                      <tr>
+                        <th style="width: 150px;">操作时间</th>
+                        <th style="width: 120px;">渠道 / 群聊</th>
+                        <th style="width: 110px;">操作人</th>
+                        <th style="width: 125px;">路由模式</th>
+                        <th style="width: 150px;">分类 / 动作</th>
+                        <th style="width: 165px;">关联对象</th>
+                        <th>摘要 / 错误</th>
+                        <th style="width: 85px;">状态</th>
+                        <th style="width: 65px;">详情</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 点击切换或检索加载...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+                <div style="display: flex; justify-content: space-between; align-items: center; padding: 12px 18px; border-top: 1px solid var(--border-color);">
+                  <span style="font-size: 12px; color: var(--text-dim);">独立于系统通用审计表存储，仅记录 IM 触发的非查询写/控制动作</span>
+                  <div style="display: flex; gap: 8px;">
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-im-audit-prev" onclick="app.onIMAuditPageChange(-1)" disabled>◀ 上一页</button>
+                    <button type="button" class="btn btn-secondary btn-xs" id="btn-im-audit-next" onclick="app.onIMAuditPageChange(1)" disabled>下一页 ▶</button>
+                  </div>
                 </div>
               </div>
             </div>

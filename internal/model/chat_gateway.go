@@ -413,3 +413,55 @@ func (c ChatGatewayConfig) EffectiveDefaultUploadPipeline() string {
 		return "none"
 	}
 }
+
+// IMActionAuditLog records a single non-query action triggered via IM messages.
+// Stored separately from general system AuditLog (bbolt bucket: im_audit_logs_v1).
+type IMActionAuditLog struct {
+	ID          string    `json:"id"`
+	Timestamp   time.Time `json:"timestamp"`
+	Channel     string    `json:"channel,omitempty"`
+	GroupID     string    `json:"group_id,omitempty"`
+	ThreadID    string    `json:"thread_id,omitempty"`
+	MessageID   string    `json:"message_id,omitempty"`
+	SenderID    string    `json:"sender_id,omitempty"`
+	Username    string    `json:"username,omitempty"`
+	UserRole    string    `json:"user_role,omitempty"`
+	RoutingMode string    `json:"routing_mode,omitempty"` // builtin | llm_gateway_mcp | executor_mcp | l0_command | draft_reply | callback
+	Category    string    `json:"category,omitempty"`     // upload | diagnosis | pipeline | control | confirm | mcp_write
+	Action      string    `json:"action"`
+	TargetID    string    `json:"target_id,omitempty"`
+	ArchiveID   string    `json:"archive_id,omitempty"`
+	JobID       string    `json:"job_id,omitempty"`
+	PipelineID  string    `json:"pipeline_id,omitempty"`
+	ToolName    string    `json:"tool_name,omitempty"`
+	Summary     string    `json:"summary,omitempty"`
+	Status      string    `json:"status"` // success | failed | denied | cancelled | pending
+	ErrorMsg    string    `json:"error_msg,omitempty"`
+	DurationMs  int64     `json:"duration_ms,omitempty"`
+}
+
+// IMActionAuditFilter filters dedicated IM action audit log queries.
+type IMActionAuditFilter struct {
+	Channel     string
+	GroupID     string
+	Username    string
+	RoutingMode string
+	Category    string
+	Action      string
+	Status      string
+	Keyword     string
+	StartTime   *time.Time
+	EndTime     *time.Time
+	Page        int
+	PageSize    int
+}
+
+// IMActionAuditStats aggregates summary counts for the filtered IM audit set.
+type IMActionAuditStats struct {
+	Total     int `json:"total"`
+	Success   int `json:"success"`
+	Failed    int `json:"failed"`
+	Denied    int `json:"denied"`
+	Cancelled int `json:"cancelled"`
+	Pending   int `json:"pending"`
+}

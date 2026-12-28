@@ -871,6 +871,20 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 			ReplyText:      err.Error(),
 			MentionUserIDs: []string{req.SenderID},
 		}
+		s.recordIMActionAudit(model.IMActionAuditLog{
+			Channel:     firstNonEmpty(req.Channel, "im"),
+			GroupID:     req.GroupID,
+			ThreadID:    req.ThreadID,
+			MessageID:   req.MessageID,
+			SenderID:    req.SenderID,
+			Username:    req.SenderID,
+			RoutingMode: "auth",
+			Category:    "control",
+			Action:      "user_denied",
+			Summary:     err.Error(),
+			Status:      "denied",
+			ErrorMsg:    err.Error(),
+		})
 		_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
 		writeAgentJSON(w, http.StatusOK, resp)
 		return
@@ -878,11 +892,13 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 
 	var resp model.ChatInboundResponse
 	text := stripLeadingMentions(req.Text)
+	startTime := time.Now()
 
 	// Path A: reply to an earlier bot message bound to a pending draft or diagnosis job.
 	if req.ReplyToMessageID != "" {
 		if binding, bErr := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); bErr == nil && binding != nil {
 			resp = s.handleBoundChatReply(r.Context(), u, req, binding, text)
+			s.auditIMInboundResponse(req, u, "draft_reply", resp, time.Since(startTime).Milliseconds())
 			if r.Context().Err() == nil {
 				_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
 			}
@@ -892,7 +908,12 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Path B: new group command or natural-language prompt.
+	routingMode := s.effectiveChatGatewayConfig().RoutingMode
+	if strings.HasPrefix(strings.TrimSpace(text), "/") {
+		routingMode = "l0_command"
+	}
 	resp = s.handleNewChatRequest(r.Context(), u, req, text)
+	s.auditIMInboundResponse(req, u, routingMode, resp, time.Since(startTime).Milliseconds())
 	if r.Context().Err() == nil {
 		_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
 	}

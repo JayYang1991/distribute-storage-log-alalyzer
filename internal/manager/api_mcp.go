@@ -927,7 +927,13 @@ func mcpArgPriority(args map[string]interface{}) int {
 	return 0
 }
 
-func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string, args map[string]interface{}) (interface{}, error) {
+func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string, args map[string]interface{}) (res interface{}, err error) {
+	if sess := chatMCPSessionFromContext(ctx); sess != nil {
+		start := time.Now()
+		defer func() {
+			s.auditIMMCPToolCall(sess, u, s.effectiveChatGatewayConfig().RoutingMode, name, args, res, err, time.Since(start).Milliseconds())
+		}()
+	}
 	switch name {
 	case "search_tasks":
 		return s.searchDiagnosisTasks(u, taskSearchOptions{

@@ -40,33 +40,41 @@ Object.assign(window.app, {
     }[m]));
   },
 
-  // 切换审计中心子标签页 (操作审计 vs 系统升级历史)
+  // 切换审计中心子标签页 (操作审计 vs 系统升级历史 vs IM 动作审计)
   switchAuditSubTab(subTab) {
     if (subTab === "upgrade" && !this.hasPermission("upgrade:view")) subTab = "audit";
+    if (subTab === "im" && !this.hasPermission("audit:view")) subTab = "audit";
     this.activeAuditSubTab = subTab;
     const isAudit = subTab === 'audit';
+    const isUpgrade = subTab === 'upgrade';
+    const isIM = subTab === 'im';
 
     const btnAudit = document.getElementById('btn-subtab-audit-logs');
     const btnUpgrade = document.getElementById('btn-subtab-upgrade-logs');
-    if (btnAudit && btnUpgrade) {
-      btnAudit.classList.toggle('active', isAudit);
-      btnAudit.classList.toggle('btn-primary', isAudit);
-      btnAudit.classList.toggle('btn-secondary', !isAudit);
-
-      btnUpgrade.classList.toggle('active', !isAudit);
-      btnUpgrade.classList.toggle('btn-primary', !isAudit);
-      btnUpgrade.classList.toggle('btn-secondary', isAudit);
-    }
+    const btnIM = document.getElementById('btn-subtab-im-audit');
+    const toggleBtn = (btn, active) => {
+      if (!btn) return;
+      btn.classList.toggle('active', active);
+      btn.classList.toggle('btn-primary', active);
+      btn.classList.toggle('btn-secondary', !active);
+    };
+    toggleBtn(btnAudit, isAudit);
+    toggleBtn(btnUpgrade, isUpgrade);
+    toggleBtn(btnIM, isIM);
 
     const paneAudit = document.getElementById('audit-subpane-audit');
     const paneUpgrade = document.getElementById('audit-subpane-upgrade');
+    const paneIM = document.getElementById('audit-subpane-im');
     if (paneAudit) paneAudit.style.display = isAudit ? 'block' : 'none';
-    if (paneUpgrade) paneUpgrade.style.display = !isAudit ? 'block' : 'none';
+    if (paneUpgrade) paneUpgrade.style.display = isUpgrade ? 'block' : 'none';
+    if (paneIM) paneIM.style.display = isIM ? 'block' : 'none';
 
     if (isAudit) {
       this.loadAuditLogs(this.auditCurrentPage);
-    } else {
+    } else if (isUpgrade) {
       this.loadUpgradeLogs();
+    } else if (isIM) {
+      this.loadIMActionAudits(this.imAuditCurrentPage || 1);
     }
   },
 
@@ -582,5 +590,159 @@ Object.assign(window.app, {
     } catch (e) {
       alert('加载升级详情失败: ' + e.message);
     }
+  },
+
+  // --- IM 非查询动作独立审计日志 (im_audit_logs_v1) ---
+  imAuditCurrentPage: 1,
+  imAuditPageSize: 20,
+  imAuditTotal: 0,
+  imAuditLogs: [],
+
+  _buildIMAuditFilterParams(includePagination = true) {
+    const params = new URLSearchParams();
+    if (includePagination) {
+      params.set('page', String(this.imAuditCurrentPage || 1));
+      params.set('page_size', String(this.imAuditPageSize || 20));
+    }
+    const mode = document.getElementById('im-audit-filter-mode')?.value || '';
+    const category = document.getElementById('im-audit-filter-category')?.value || '';
+    const status = document.getElementById('im-audit-filter-status')?.value || '';
+    const username = (document.getElementById('im-audit-filter-user')?.value || '').trim();
+    const groupId = (document.getElementById('im-audit-filter-group')?.value || '').trim();
+    const keyword = (document.getElementById('im-audit-filter-keyword')?.value || '').trim();
+    const start = document.getElementById('im-audit-filter-start')?.value || '';
+    const end = document.getElementById('im-audit-filter-end')?.value || '';
+    if (mode) params.set('routing_mode', mode);
+    if (category) params.set('category', category);
+    if (status) params.set('status', status);
+    if (username) params.set('username', username);
+    if (groupId) params.set('group_id', groupId);
+    if (keyword) params.set('keyword', keyword);
+    if (start) params.set('start_time', new Date(start).toISOString());
+    if (end) params.set('end_time', new Date(end).toISOString());
+    return params;
+  },
+
+  resetIMAuditFilters() {
+    ['im-audit-filter-mode', 'im-audit-filter-category', 'im-audit-filter-status',
+      'im-audit-filter-user', 'im-audit-filter-group', 'im-audit-filter-keyword',
+      'im-audit-filter-start', 'im-audit-filter-end'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
+    this.loadIMActionAudits(1);
+  },
+
+  async loadIMActionAudits(page = 1) {
+    this.imAuditCurrentPage = Math.max(1, page || 1);
+    const tbody = document.querySelector('#table-im-audit-logs tbody');
+    if (tbody) {
+      tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 正在加载 IM 动作审计日志...</td></tr>';
+    }
+    try {
+      const params = this._buildIMAuditFilterParams(true);
+      const res = await this.api(`/api/audit/im-actions?${params.toString()}`);
+      if (!res.ok) {
+        if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 24px; color: #ef4444;">加载失败: HTTP ${res.status}</td></tr>`;
+        return;
+      }
+      const data = await res.json();
+      const logs = Array.isArray(data.logs) ? data.logs : [];
+      this.imAuditLogs = logs;
+      this.imAuditTotal = Number(data.total || 0);
+      const stats = data.stats || {};
+      const setTxt = (id, v) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = String(v || 0);
+      };
+      setTxt('im-audit-stat-total', stats.total ?? this.imAuditTotal);
+      setTxt('im-audit-stat-success', stats.success);
+      setTxt('im-audit-stat-failed', stats.failed);
+      setTxt('im-audit-stat-denied', stats.denied);
+
+      const totalPages = Math.max(1, Math.ceil(this.imAuditTotal / (this.imAuditPageSize || 20)));
+      const infoEl = document.getElementById('im-audit-pagination-info');
+      if (infoEl) infoEl.textContent = `第 ${this.imAuditCurrentPage} / ${totalPages} 页 (共 ${this.imAuditTotal} 条)`;
+      const prevBtn = document.getElementById('btn-im-audit-prev');
+      const nextBtn = document.getElementById('btn-im-audit-next');
+      if (prevBtn) prevBtn.disabled = this.imAuditCurrentPage <= 1;
+      if (nextBtn) nextBtn.disabled = this.imAuditCurrentPage >= totalPages;
+
+      if (!tbody) return;
+      if (logs.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">暂无符合条件的 IM 非查询动作审计记录。</td></tr>';
+        return;
+      }
+      const statusBadge = (st) => {
+        if (st === 'success') return '<span class="badge" style="background: rgba(16,185,129,0.15); color: #10b981;">success</span>';
+        if (st === 'pending') return '<span class="badge" style="background: rgba(59,130,246,0.15); color: #60a5fa;">pending</span>';
+        if (st === 'cancelled') return '<span class="badge" style="background: rgba(148,163,184,0.15); color: #94a3b8;">cancelled</span>';
+        if (st === 'denied') return '<span class="badge" style="background: rgba(245,158,11,0.15); color: #f59e0b;">denied</span>';
+        return '<span class="badge" style="background: rgba(239,68,68,0.15); color: #ef4444;">failed</span>';
+      };
+      tbody.innerHTML = logs.map((r, idx) => {
+        const refs = [];
+        if (r.pipeline_id) refs.push(`<code>${this.escapeHtml(r.pipeline_id)}</code>`);
+        if (r.job_id) refs.push(`<code>${this.escapeHtml(r.job_id)}</code>`);
+        if (r.archive_id) refs.push(`<code>${this.escapeHtml(r.archive_id)}</code>`);
+        if (r.tool_name && r.tool_name !== r.action) refs.push(`<span style="font-size:11px;color:var(--text-dim);">tool:${this.escapeHtml(r.tool_name)}</span>`);
+        const summary = r.error_msg ? `${r.error_msg}` : (r.summary || '-');
+        return `<tr>
+          <td style="font-family: monospace; font-size: 11.5px;">${this.escapeHtml(this.formatDateTime(r.timestamp))}</td>
+          <td style="font-size: 12px;"><div>${this.escapeHtml(r.channel || 'im')}</div><div style="font-family: monospace; font-size: 11px; color: var(--text-dim);">${this.escapeHtml(r.group_id || '-')}</div></td>
+          <td style="font-size: 12px;"><strong>${this.escapeHtml(r.username || r.sender_id || '-')}</strong></td>
+          <td><span class="badge" style="background: rgba(56,189,248,0.12); color: #38bdf8; font-family: monospace; font-size: 11px;">${this.escapeHtml(r.routing_mode || '-')}</span></td>
+          <td style="font-size: 12px;"><div style="color: var(--text-dim); font-size: 11px;">${this.escapeHtml(r.category || '-')}</div><code>${this.escapeHtml(r.action || '-')}</code></td>
+          <td style="font-size: 11px;">${refs.length > 0 ? refs.join('<br>') : this.escapeHtml(r.target_id || '-')}</td>
+          <td style="font-size: 12px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: ${r.error_msg ? '#ef4444' : 'inherit'};" title="${this.escapeHtml(summary)}">${this.escapeHtml(summary)}</td>
+          <td>${statusBadge(r.status)}</td>
+          <td><button type="button" class="btn btn-secondary btn-xs" onclick="app.showIMActionAuditDetail(${idx})">详情</button></td>
+        </tr>`;
+      }).join('');
+    } catch (e) {
+      if (tbody) tbody.innerHTML = `<tr><td colspan="9" style="text-align: center; padding: 24px; color: #ef4444;">请求异常: ${this.escapeHtml(e.message)}</td></tr>`;
+    }
+  },
+
+  onIMAuditPageChange(delta) {
+    const totalPages = Math.max(1, Math.ceil(this.imAuditTotal / (this.imAuditPageSize || 20)));
+    const next = this.imAuditCurrentPage + delta;
+    if (next >= 1 && next <= totalPages) {
+      this.loadIMActionAudits(next);
+    }
+  },
+
+  exportIMActionAudits() {
+    const params = this._buildIMAuditFilterParams(false);
+    const token = localStorage.getItem('dla_token') || this.token || '';
+    const url = `/api/audit/im-actions/export?${params.toString()}&token=${encodeURIComponent(token)}`;
+    window.open(url, '_blank');
+  },
+
+  async clearIMActionAuditsConfirm() {
+    if (!confirm('确认清空全部 IM 动作独立审计日志？该操作不会影响系统通用操作审计表。')) return;
+    try {
+      const res = await this.api('/api/audit/im-actions/clear', 'POST');
+      if (!res.ok) {
+        alert('清空失败: HTTP ' + res.status);
+        return;
+      }
+      this.loadIMActionAudits(1);
+    } catch (e) {
+      alert('清空异常: ' + e.message);
+    }
+  },
+
+  showIMActionAuditDetail(idx) {
+    const rec = this.imAuditLogs[idx];
+    if (!rec) return;
+    alert(JSON.stringify(rec, null, 2));
+  },
+
+  openIMAuditView() {
+    if (typeof this.switchTab === 'function') {
+      this.switchTab('audit');
+    }
+    this.switchAuditSubTab('im');
   },
 });

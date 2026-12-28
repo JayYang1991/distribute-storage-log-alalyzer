@@ -687,6 +687,22 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 	if req.ActionID != "" {
 		s.onChatPipelineUploadComplete(req.ActionID, archiveIDs, "")
 	}
+	s.recordIMActionAudit(model.IMActionAuditLog{
+		Channel:     firstNonEmpty(req.Channel, "im"),
+		GroupID:     req.GroupID,
+		ThreadID:    req.ThreadID,
+		MessageID:   req.ReplyToMessageID,
+		SenderID:    req.SenderID,
+		Username:    u.Username,
+		UserRole:    u.Role,
+		RoutingMode: "callback",
+		Category:    "upload",
+		Action:      "upload_complete",
+		TargetID:    firstArcID,
+		ArchiveID:   firstArcID,
+		Summary:     fmt.Sprintf("上传完成，归档 ID：%s", strings.Join(archiveIDs, "、")),
+		Status:      "success",
+	})
 
 	if req.FollowUp != nil {
 		if strings.EqualFold(req.FollowUp.Kind, "pipeline") || strings.TrimSpace(req.FollowUp.PipelineID) != "" {
