@@ -34,8 +34,18 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 	}
 	ctx, cancel := context.WithTimeout(parent, budget)
 	defer cancel()
-	// Stop local work when the caller cancels, the Manager restarts, or access is revoked.
+	c.registerRunCancel(task.Run.ID, cancel)
+	defer c.unregisterRunCancel(task.Run.ID)
+	// Defer fallback model-status polling for 5s; short API calls rely on instant
+	// control-stream run.cancel signals instead of hammering Manager every 2s.
 	go func() {
+		deferTimer := time.NewTimer(5 * time.Second)
+		select {
+		case <-ctx.Done():
+			deferTimer.Stop()
+			return
+		case <-deferTimer.C:
+		}
 		ticker := time.NewTicker(2 * time.Second)
 		defer ticker.Stop()
 		failures := 0
@@ -68,34 +78,89 @@ func (c *Client) executeModelProxy(parent context.Context, task diagnosis.Task) 
 	if task.ModelRequest != nil && task.ModelRequest.Target != nil {
 		targetDesc = fmt.Sprintf("target=%s, model=%s", task.ModelRequest.Target.BaseURL, task.ModelRequest.Target.Model)
 	}
+	startedAt := time.Now()
+	var firstChunkAt time.Time
 	c.logf("[ModelProxy] 开始执行模型代理任务 (id: %s, %s)", task.Run.ID, targetDesc)
-	var relay *modelChunkRelay
+
+	var streamSender *modelStreamSender
 	var onChunk ai.StreamCallback
 	if task.ModelRequest != nil && task.ModelRequest.Stream {
-		relay = newModelChunkRelay(ctx, c, task.Run.ID)
-		onChunk = relay.Add
+		streamSender = newModelStreamSender(ctx, c, task.Run.ID)
+		onChunk = func(chunk string) error {
+			if firstChunkAt.IsZero() && chunk != "" {
+				firstChunkAt = time.Now()
+			}
+			return streamSender.Add(chunk)
+		}
 	}
 	answer, usage, err := c.completeModelProxyStream(ctx, task, onChunk)
-	if relay != nil {
-		if streamErr := relay.Finish(); streamErr != nil && err == nil {
-			err = streamErr
-		}
-	}
-	body := map[string]interface{}{"request_id": task.Run.ID, "text": answer, "usage": usage}
-	if relay != nil {
-		body["final_sequence"] = relay.sequence
-		body["text"] = ""
-	}
+	errDetail := ""
 	if err != nil {
-		c.logf("[ModelProxy] 任务 %s 执行失败: %v", task.Run.ID, err)
-		body["text"] = ""
-		detail := err.Error()
-		if len(detail) > 2000 {
-			detail = detail[:2000]
+		errDetail = err.Error()
+		if len(errDetail) > 2000 {
+			errDetail = errDetail[:2000]
 		}
-		body["error"] = detail
+	}
+	firstChunkMs := int64(-1)
+	if !firstChunkAt.IsZero() {
+		firstChunkMs = firstChunkAt.Sub(startedAt).Milliseconds()
+	}
+
+	if streamSender != nil {
+		unsupported, streamErr := streamSender.Finish(usage, errDetail)
+		if !unsupported {
+			if streamErr != nil && err == nil {
+				err = streamErr
+			}
+			if err != nil {
+				c.logf("[ModelProxy] 任务 %s 执行失败 (via=stream, first_chunk_ms=%d, total_ms=%d): %v", task.Run.ID, firstChunkMs, time.Since(startedAt).Milliseconds(), err)
+			} else {
+				c.logf("[ModelProxy] 任务 %s 执行完成 (via=stream, first_chunk_ms=%d, total_ms=%d)", task.Run.ID, firstChunkMs, time.Since(startedAt).Milliseconds())
+			}
+			if streamErr == nil {
+				return
+			}
+			// If the single-stream request failed with a transport/server error,
+			// do not retry silently on a possibly partially-accepted stream.
+			return
+		}
+		// Older Manager without model-stream endpoint: replay via model-chunk + model-complete.
+		c.logf("[ModelProxy] Manager 不支持 model-stream，回退到 model-chunk 协议 (id: %s)", task.Run.ID)
+		relay := newModelChunkRelay(ctx, c, task.Run.ID)
+		if answer != "" {
+			if addErr := relay.Add(answer); addErr != nil && err == nil {
+				err = addErr
+			}
+		}
+		if relayErr := relay.Finish(); relayErr != nil && err == nil {
+			err = relayErr
+		}
+		body := map[string]interface{}{"request_id": task.Run.ID, "text": "", "usage": usage, "final_sequence": relay.sequence}
+		if err != nil {
+			detail := err.Error()
+			if len(detail) > 2000 {
+				detail = detail[:2000]
+			}
+			body["error"] = detail
+			c.logf("[ModelProxy] 任务 %s 执行失败 (via=chunk, first_chunk_ms=%d, total_ms=%d): %v", task.Run.ID, firstChunkMs, time.Since(startedAt).Milliseconds(), err)
+		} else {
+			c.logf("[ModelProxy] 任务 %s 执行完成 (via=chunk, first_chunk_ms=%d, total_ms=%d)", task.Run.ID, firstChunkMs, time.Since(startedAt).Milliseconds())
+		}
+		submit, stop := context.WithTimeout(parent, 10*time.Second)
+		defer stop()
+		if callErr := c.retryModelProxyCall(submit, "model-complete", body); callErr != nil {
+			c.logf("[ModelProxy] result submission failed: %v", callErr)
+		}
+		return
+	}
+
+	body := map[string]interface{}{"request_id": task.Run.ID, "text": answer, "usage": usage}
+	if err != nil {
+		c.logf("[ModelProxy] 任务 %s 执行失败 (via=complete, total_ms=%d): %v", task.Run.ID, time.Since(startedAt).Milliseconds(), err)
+		body["text"] = ""
+		body["error"] = errDetail
 	} else {
-		c.logf("[ModelProxy] 任务 %s 执行完成，正在回传结果", task.Run.ID)
+		c.logf("[ModelProxy] 任务 %s 执行完成，正在回传结果 (via=complete, total_ms=%d)", task.Run.ID, time.Since(startedAt).Milliseconds())
 	}
 	// Submit failures even when the execution deadline has just expired.
 	submit, stop := context.WithTimeout(parent, 10*time.Second)

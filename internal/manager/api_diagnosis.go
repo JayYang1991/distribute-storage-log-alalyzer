@@ -1734,7 +1734,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 	// Streaming batches can arrive every 25ms; avoid a bbolt write per delta.
-	if parts[0] != "model-chunk" || time.Since(rt.LastSeen) >= 5*time.Second {
+	if (parts[0] != "model-chunk" && parts[0] != "model-stream") || time.Since(rt.LastSeen) >= 5*time.Second {
 		rt.LastSeen = time.Now().UTC()
 		err = s.store.SaveDiagnosisRuntime(rt)
 	}
@@ -1759,6 +1759,10 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	// Dispatch new multi-part endpoints
 	if parts[0] == "model-chunk" {
 		s.handleExecutionModelChunk(w, r, rt)
+		return
+	}
+	if parts[0] == "model-stream" {
+		s.handleExecutionModelStream(w, r, rt)
 		return
 	}
 	if parts[0] == "model-complete" {

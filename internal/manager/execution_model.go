@@ -1,11 +1,14 @@
 package manager
 
 import (
+	"bufio"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
@@ -41,6 +44,8 @@ type modelProxyRequest struct {
 	ctx                context.Context
 	claimed, completed bool
 	claimedAt          time.Time
+	firstChunkAt       time.Time
+	streamVia          string
 	leaseUntil         time.Time
 	reclaimCount       int
 	response           chan modelProxyResponse
@@ -193,14 +198,9 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	wantStream := onChunk != nil
 	request.Stream = false
 	if wantStream && cfg.RuntimeID != "" {
-		runtimes, err := s.store.ListDiagnosisRuntimes()
-		if err == nil {
-			for _, runtime := range runtimes {
-				if runtime.ID == cfg.RuntimeID {
-					if _, canStream := runtimeSupportsModelConfig(runtime, cfg, false); canStream {
-						request.Stream = true
-					}
-				}
+		if runtime, err := s.store.GetDiagnosisRuntime(cfg.RuntimeID); err == nil {
+			if _, canStream := runtimeSupportsModelConfig(runtime, cfg, false); canStream {
+				request.Stream = true
 			}
 		}
 	}
@@ -230,6 +230,7 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 			Agent: model.DiagnosisAgent{ExecutorID: cfg.ExecutorID},
 		},
 	}
+	enqueuedAt := time.Now()
 	s.modelProxyMu.Lock()
 	if s.modelProxyRequests == nil {
 		s.modelProxyRequests = make(map[string]*modelProxyRequest)
@@ -242,7 +243,33 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	s.modelProxyMu.Unlock()
 	s.notifyTaskAvailable()
 
-	defer func() { s.modelProxyMu.Lock(); delete(s.modelProxyRequests, id); s.modelProxyMu.Unlock() }()
+	defer func() {
+		s.modelProxyMu.Lock()
+		delete(s.modelProxyRequests, id)
+		claimed := pending.claimed
+		completed := pending.completed
+		runtimeID := pending.runtimeID
+		claimedAt := pending.claimedAt
+		firstChunkAt := pending.firstChunkAt
+		via := pending.streamVia
+		s.modelProxyMu.Unlock()
+		if claimed && !completed && runtimeID != "" {
+			s.pushRunCancel(runtimeID, id, id, "model_proxy_aborted")
+		}
+		totalMs := time.Since(enqueuedAt).Milliseconds()
+		queueMs := int64(-1)
+		if !claimedAt.IsZero() {
+			queueMs = claimedAt.Sub(enqueuedAt).Milliseconds()
+		}
+		firstChunkMs := int64(-1)
+		if !firstChunkAt.IsZero() {
+			firstChunkMs = firstChunkAt.Sub(enqueuedAt).Milliseconds()
+		}
+		if via == "" {
+			via = "complete"
+		}
+		log.Printf("[ModelProxy] id=%s runtime=%s via=%s queue_wait_ms=%d first_chunk_ms=%d total_ms=%d completed=%v", id, runtimeID, via, queueMs, firstChunkMs, totalMs, completed)
+	}()
 	var emitted strings.Builder
 	leaseTicker := time.NewTicker(2 * time.Second)
 	defer leaseTicker.Stop()
@@ -318,6 +345,30 @@ func (s *Server) claimExecutionModel(rt model.DiagnosisRuntime) *diagnosis.Task 
 
 func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosis.Task, error) {
 	if !rt.ModelProxy || !rt.Approved {
+		return nil, nil
+	}
+	// Fast-path: avoid scanning all diagnosis jobs in bbolt when no unclaimed
+	// model proxy request can run on this runtime.
+	s.modelProxyMu.Lock()
+	hasCandidate := false
+	for _, request := range s.modelProxyRequests {
+		if request.completed || request.claimed || request.ctx.Err() != nil {
+			continue
+		}
+		if request.runtimeID != "" && request.runtimeID == rt.ID {
+			if ok, _ := runtimeSupportsModelConfig(rt, request.cfg, true); ok {
+				hasCandidate = true
+				break
+			}
+		} else if request.runtimeID == "" && request.runtimeGroup != "" && rt.HasGroup(request.runtimeGroup) {
+			if ok, _ := runtimeSupportsModelConfig(rt, request.cfg, true); ok {
+				hasCandidate = true
+				break
+			}
+		}
+	}
+	s.modelProxyMu.Unlock()
+	if !hasCandidate {
 		return nil, nil
 	}
 	jobs, err := s.store.ListDiagnoses()
@@ -530,6 +581,12 @@ func (s *Server) handleExecutionModelChunk(w http.ResponseWriter, r *http.Reques
 	active := s.modelProxyRequests[body.RequestID] == request && request.runtimeID == rt.ID && request.claimed && !request.completed && request.ctx.Err() == nil
 	if active {
 		request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+		if request.firstChunkAt.IsZero() {
+			request.firstChunkAt = time.Now()
+		}
+		if request.streamVia == "" {
+			request.streamVia = "chunk"
+		}
 	}
 	s.modelProxyMu.Unlock()
 	if !active || request.task.ModelRequest == nil || !request.task.ModelRequest.Stream {
@@ -559,6 +616,154 @@ func (s *Server) handleExecutionModelChunk(w http.ResponseWriter, r *http.Reques
 		http.Error(w, "模型流已取消", 409)
 	case <-r.Context().Done():
 		http.Error(w, "模型增量提交已取消", 409)
+	}
+}
+
+// handleExecutionModelStream accepts a single persistent NDJSON POST stream from
+// the execution client, forwarding each delta immediately with zero 25ms batching
+// and zero per-chunk HTTP round-trips.
+//
+// Each line is a JSON object:
+//   - First/delta frame: {"request_id":"...","delta":"..."}
+//   - Terminal frame:    {"request_id":"...","done":true,"text":"...","usage":{...},"error":"..."}
+func (s *Server) handleExecutionModelStream(w http.ResponseWriter, r *http.Request, rt model.DiagnosisRuntime) {
+	if r.Method != http.MethodPost {
+		w.WriteHeader(405)
+		return
+	}
+	reader := bufio.NewReaderSize(r.Body, 32<<10)
+	var request *modelProxyRequest
+	var reqID string
+	defer func() {
+		if request != nil {
+			request.streamMu.Unlock()
+		}
+	}()
+
+	type streamFrame struct {
+		RequestID string        `json:"request_id"`
+		Delta     string        `json:"delta,omitempty"`
+		Done      bool          `json:"done,omitempty"`
+		Text      string        `json:"text,omitempty"`
+		Error     string        `json:"error,omitempty"`
+		Usage     ai.TokenUsage `json:"usage,omitempty"`
+	}
+
+	var totalBytes int64
+	const maxStreamBytes = int64(model.MaxExecutionModelOutputBytes*2 + 256<<10)
+
+	for {
+		line, err := reader.ReadBytes('\n')
+		if len(line) > 0 {
+			totalBytes += int64(len(line))
+			if totalBytes > maxStreamBytes {
+				http.Error(w, "模型流超出预算", 400)
+				return
+			}
+			var frame streamFrame
+			if decErr := json.Unmarshal(line, &frame); decErr != nil {
+				http.Error(w, "无效的模型流帧", 400)
+				return
+			}
+			if request == nil {
+				reqID = strings.TrimSpace(frame.RequestID)
+				if reqID == "" {
+					http.Error(w, "缺少 request_id", 400)
+					return
+				}
+				request = s.pendingModelRequest(reqID)
+				if request == nil {
+					http.Error(w, "模型请求已结束", 409)
+					return
+				}
+				request.streamMu.Lock()
+				s.modelProxyMu.Lock()
+				active := s.modelProxyRequests[reqID] == request && request.runtimeID == rt.ID && request.claimed && !request.completed && request.ctx.Err() == nil
+				if active {
+					request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+					request.streamVia = "stream"
+				}
+				s.modelProxyMu.Unlock()
+				if !active || request.task.ModelRequest == nil || !request.task.ModelRequest.Stream {
+					http.Error(w, "模型流不可用", 409)
+					return
+				}
+			} else if frame.RequestID != "" && frame.RequestID != reqID {
+				http.Error(w, "模型流 request_id 不一致", 400)
+				return
+			}
+
+			if frame.Delta != "" {
+				if len(frame.Delta) > 64<<10 || !utf8.ValidString(frame.Delta) {
+					http.Error(w, "无效的模型增量", 400)
+					return
+				}
+				if request.streamText.Len()+len(frame.Delta) > model.MaxExecutionModelOutputBytes {
+					http.Error(w, "模型输出超出预算", 400)
+					return
+				}
+				s.modelProxyMu.Lock()
+				if request.firstChunkAt.IsZero() {
+					request.firstChunkAt = time.Now()
+				}
+				request.leaseUntil = time.Now().Add(modelProxyLeaseDuration)
+				s.modelProxyMu.Unlock()
+				select {
+				case request.response <- modelProxyResponse{Delta: frame.Delta}:
+					request.streamText.WriteString(frame.Delta)
+					request.lastSequence++
+				case <-request.ctx.Done():
+					http.Error(w, "模型流已取消", 409)
+					return
+				case <-r.Context().Done():
+					http.Error(w, "模型流连接已中断", 409)
+					return
+				}
+			}
+
+			if frame.Done {
+				if len(frame.Error) > 2000 || frame.Usage.PromptTokens < 0 || frame.Usage.CompletionTokens < 0 || frame.Usage.TotalTokens < 0 {
+					http.Error(w, "无效的模型代理响应", 400)
+					return
+				}
+				resp := modelProxyResponse{
+					Text:  request.streamText.String(),
+					Error: frame.Error,
+					Usage: frame.Usage,
+				}
+				if frame.Text != "" && frame.Text != resp.Text {
+					http.Error(w, "模型流终态文本不一致", 409)
+					return
+				}
+				if strings.TrimSpace(resp.Text) == "" && resp.Error == "" {
+					http.Error(w, "空模型流", 400)
+					return
+				}
+				s.modelProxyMu.Lock()
+				request.completed = true
+				s.modelProxyMu.Unlock()
+				select {
+				case request.response <- resp:
+					diagnosisJSON(w, 200, map[string]bool{"ok": true})
+				case <-request.ctx.Done():
+					http.Error(w, "模型请求已取消", 409)
+				case <-r.Context().Done():
+					select {
+					case request.response <- resp:
+					case <-request.ctx.Done():
+					}
+				}
+				return
+			}
+		}
+		if err != nil {
+			if err == io.EOF {
+				http.Error(w, "模型流未正常结束", 400)
+				return
+			}
+			http.Error(w, "读取模型流失败", 400)
+			return
+		}
 	}
 }
 

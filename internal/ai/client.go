@@ -72,12 +72,16 @@ func (c *Client) setLastUsage(u TokenUsage) {
 	c.usageMu.Unlock()
 }
 
-// NewClient 实例化 LLMClient
-func NewClient(cfg model.AIConfig) *Client {
-	cfg = cloneAIConfig(cfg)
-	timeout := time.Duration(cfg.TimeoutSec) * time.Second
-	if timeout <= 0 {
-		timeout = 600 * time.Second
+var (
+	sharedTransportsMu sync.Mutex
+	sharedTransports   = make(map[time.Duration]*http.Transport)
+)
+
+func sharedHTTPTransport(responseHeaderTimeout time.Duration) *http.Transport {
+	sharedTransportsMu.Lock()
+	defer sharedTransportsMu.Unlock()
+	if tr, ok := sharedTransports[responseHeaderTimeout]; ok {
+		return tr
 	}
 	tr := &http.Transport{
 		Proxy: http.ProxyFromEnvironment,
@@ -87,15 +91,27 @@ func NewClient(cfg model.AIConfig) *Client {
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          100,
+		MaxIdleConnsPerHost:   32,
 		IdleConnTimeout:       120 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
-		ResponseHeaderTimeout: timeout,
+		ResponseHeaderTimeout: responseHeaderTimeout,
+	}
+	sharedTransports[responseHeaderTimeout] = tr
+	return tr
+}
+
+// NewClient 实例化 LLMClient
+func NewClient(cfg model.AIConfig) *Client {
+	cfg = cloneAIConfig(cfg)
+	timeout := time.Duration(cfg.TimeoutSec) * time.Second
+	if timeout <= 0 {
+		timeout = 600 * time.Second
 	}
 	return &Client{
 		cfg: cfg,
 		httpClient: &http.Client{
-			Transport: tr,
+			Transport: sharedHTTPTransport(timeout),
 			Timeout:   timeout,
 		},
 	}

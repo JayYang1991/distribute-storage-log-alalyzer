@@ -266,3 +266,55 @@ func TestModelChunkHeartbeatDoesNotWritePerDelta(t *testing.T) {
 		t.Fatal("streaming runtime heartbeat never refreshed")
 	}
 }
+
+func TestExecutionModelStreamEndpointSingleConnection(t *testing.T) {
+	s, _, pending := streamFixture(t)
+	ndjson := strings.Join([]string{
+		`{"request_id":"stream","delta":"hello "}`,
+		`{"request_id":"stream","delta":"world"}`,
+		`{"request_id":"stream","done":true,"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`,
+		"",
+	}, "\n")
+	req := httptest.NewRequest(http.MethodPost, "/api/diagnosis/client/model-stream", strings.NewReader(ndjson))
+	req.Header.Set("Authorization", "Bearer proxy-token")
+	req.Header.Set("Content-Type", "application/x-ndjson")
+	w := httptest.NewRecorder()
+	s.handleDiagnosis(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("model-stream status %d: %s", w.Code, w.Body.String())
+	}
+
+	var got strings.Builder
+	var final modelProxyResponse
+	for i := 0; i < 3; i++ {
+		select {
+		case resp := <-pending.response:
+			if resp.Delta != "" {
+				got.WriteString(resp.Delta)
+			} else {
+				final = resp
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("timed out waiting for frame %d", i)
+		}
+	}
+	if got.String() != "hello world" {
+		t.Fatalf("expected deltas %q, got %q", "hello world", got.String())
+	}
+	if final.Text != "hello world" || final.Usage.TotalTokens != 5 {
+		t.Fatalf("unexpected final response: %+v", final)
+	}
+	if pending.streamVia != "stream" || pending.firstChunkAt.IsZero() || !pending.completed {
+		t.Fatalf("expected stream metadata recorded, got via=%q firstChunkAt=%v completed=%v", pending.streamVia, pending.firstChunkAt, pending.completed)
+	}
+}
+
+func TestClaimExecutionModelShortCircuitsWhenEmpty(t *testing.T) {
+	s, rt, _ := streamFixture(t)
+	s.modelProxyMu.Lock()
+	delete(s.modelProxyRequests, "stream")
+	s.modelProxyMu.Unlock()
+	if task := s.claimExecutionModel(rt); task != nil {
+		t.Fatalf("expected nil task when no pending model proxy requests exist, got %+v", task)
+	}
+}

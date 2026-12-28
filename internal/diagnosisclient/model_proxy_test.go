@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"dist-log-analyzer/internal/ai"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
 )
@@ -159,5 +160,56 @@ func TestExecuteModelProxyLifecycleLogging(t *testing.T) {
 	}
 	if !strings.Contains(logs, "[ModelProxy] 任务 run-test-proxy-123 执行失败") {
 		t.Fatalf("missing failure lifecycle log in: %s", logs)
+	}
+}
+
+func TestModelStreamSenderStreamsAndFallsBackOn404(t *testing.T) {
+	var received []modelStreamFrame
+	streamSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/diagnosis/client/model-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		dec := json.NewDecoder(r.Body)
+		for dec.More() {
+			var f modelStreamFrame
+			if err := dec.Decode(&f); err != nil {
+				http.Error(w, err.Error(), 400)
+				return
+			}
+			received = append(received, f)
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer streamSrv.Close()
+
+	c := &Client{ManagerURL: streamSrv.URL, Token: "tok"}
+	sender := newModelStreamSender(context.Background(), c, "req-1")
+	if err := sender.Add("hel"); err != nil {
+		t.Fatalf("Add 1 failed: %v", err)
+	}
+	if err := sender.Add("lo"); err != nil {
+		t.Fatalf("Add 2 failed: %v", err)
+	}
+	unsupported, err := sender.Finish(ai.TokenUsage{TotalTokens: 7}, "")
+	if unsupported || err != nil {
+		t.Fatalf("expected clean stream finish, got unsupported=%v err=%v", unsupported, err)
+	}
+	if len(received) != 3 || received[0].Delta != "hel" || received[1].Delta != "lo" || !received[2].Done || received[2].Usage.TotalTokens != 7 {
+		t.Fatalf("unexpected stream frames: %+v", received)
+	}
+
+	// Verify 404 fallback detection for older Managers without model-stream.
+	oldSrv := httptest.NewServer(http.NotFoundHandler())
+	defer oldSrv.Close()
+	cOld := &Client{ManagerURL: oldSrv.URL, Token: "tok"}
+	senderOld := newModelStreamSender(context.Background(), cOld, "req-2")
+	if err := senderOld.Add("chunk-after-404"); err != nil {
+		t.Fatalf("expected Add to ignore 404 for clean fallback, got %v", err)
+	}
+	unsupported, err = senderOld.Finish(ai.TokenUsage{}, "")
+	if !unsupported || err != nil {
+		t.Fatalf("expected unsupported=true err=nil on 404, got unsupported=%v err=%v", unsupported, err)
 	}
 }

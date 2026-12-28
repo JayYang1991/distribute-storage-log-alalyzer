@@ -947,7 +947,7 @@ func (c *Client) Run(ctx context.Context) error {
 		}
 
 		delayDuration := 3 * time.Second
-		if len(sem) == 0 {
+		if len(sem) < cap(sem) {
 			delayDuration = 500 * time.Millisecond
 		}
 		select {
