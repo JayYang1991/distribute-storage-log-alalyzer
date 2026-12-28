@@ -609,3 +609,70 @@ API 与通用 `command` 执行器同样遵循单次 Run 独立工作区与检查
 - `agent-cli mcp [--config FILE] [--manager-url URL] [--api-token TOKEN]`：启动 Stdio JSON-RPC 2.0 MCP 桥接器，透传至 Manager `/api/mcp`（可直接接入 Claude Code、Codex CLI、Cursor）。
 
 鉴权 Token 支持通过 `--api-token` 参数或 `DIAGNOSIS_API_TOKEN` 环境变量传入。
+
+### 伴生进程托管 (`managed_processes` / `proc`)
+
+`agent-cli` 内置通用的本地声明式子进程监督器（`ProcessSupervisor`），可用于随 `agent-cli` 开机自启并托管 IM 适配器（如 `chat-bridge`）及其他任意常驻进程，后续新增进程只需在 `config.json` 增加一条配置。
+
+> **安全边界**：`managed_processes` 为**纯本地配置**，严禁通过 Manager 远程配置同步（`OnExecutorsUpdated`）下发或修改，防止远程命令执行风险。
+
+#### 配置示例（`config.json`）
+
+```json
+{
+  "manager_url": "https://dla.example.com",
+  "state_dir": "state",
+  "managed_processes": [
+    {
+      "name": "im-adapter",
+      "enabled": true,
+      "command": "${SELF_EXE}",
+      "args": ["chat-bridge", "--manager-url", "${MANAGER_URL}", "--config", "${CONFIG_DIR}/bridge.json"],
+      "work_dir": "${CONFIG_DIR}",
+      "env_from": ["DLA_CHAT_GATEWAY_SECRET", "FEISHU_APP_SECRET"],
+      "restart_policy": "always",
+      "stop_grace_sec": 10,
+      "log_file": "${STATE_DIR}/logs/im-adapter.log"
+    },
+    {
+      "name": "custom-exporter",
+      "enabled": true,
+      "command": "/usr/local/bin/my-exporter",
+      "args": ["--listen", "127.0.0.1:9109"],
+      "restart_policy": "on_failure",
+      "max_restarts": 10,
+      "env": {
+        "LOG_LEVEL": "info"
+      }
+    }
+  ]
+}
+```
+
+#### 字段说明
+
+| 字段 | 说明 |
+| --- | --- |
+| `name` | 唯一名称（仅允许字母、数字、`-`、`_`，最长 64 位，防路径穿越） |
+| `enabled` | 是否启用，默认 `true` |
+| `command` | 可执行文件路径，支持 `${SELF_EXE}` 复用当前 `agent-cli` 二进制 |
+| `args` / `work_dir` | 支持占位符：`${SELF_EXE}`、`${MANAGER_URL}`、`${CONFIG_DIR}`、`${STATE_DIR}` |
+| `env` / `env_from` | 普通环境变量写 `env`；敏感密钥推荐通过 `env_from` 按变量名从宿主环境透传，避免明文落盘 |
+| `restart_policy` | `on_failure`（默认，非 0 退出重启）、`always`（总是重启）、`never`（仅拉起一次） |
+| `max_restarts` | 连续重试上限，`0` 表示不限制（稳定运行满 `60s` 自动重置退避计数与重试次数） |
+| `stop_grace_sec` | 优雅停止等待秒数，默认 `10s`；超时强杀整棵进程树（Unix 进程组 `SIGTERM`/`SIGKILL`，Windows `taskkill /T`） |
+| `log_file` | 标准输出与错误日志路径，默认 `{state_dir}/logs/{name}.log`（满 `10 MiB` 自动滚动保留 `.1`） |
+
+#### 运行特性与护栏
+
+- **升级试运行防双开**：`agent-cli` 在升级健康试运行（`supervised == true`）期间**不会**拉起 `managed_processes`，防止新旧进程短暂并存时重复启动 IM 适配器抢占长连接。
+- **指数退避重启**：进程异常退出后按 `1s → 2s → 4s → ... → 60s` 退避拉起。
+- **状态可观测**：`agent-cli daemon status` 输出的 JSON 中包含 `managed_processes` 数组（`name`、`state`、`pid`、`restarts`、`last_exit_code`、`last_error`、`log_file`）。
+
+#### 常用控制命令（免重启主守护进程）
+
+- `agent-cli proc list [--config FILE] [--json]`：查看所有托管伴生进程状态。
+- `agent-cli proc start <name> [--config FILE] [--json]`：启动指定伴生进程。
+- `agent-cli proc stop <name> [--config FILE] [--json]`：优雅停止指定伴生进程。
+- `agent-cli proc restart <name> [--config FILE] [--json]`：重启指定伴生进程。
+- `agent-cli proc reload [--config FILE] [--json]`：重读 `config.json` 并执行增量 diff（新增启动、删除停止、变更重启，未变更进程保持原 PID 不断流）。

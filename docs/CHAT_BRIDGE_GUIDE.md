@@ -351,3 +351,37 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
   - HTTP API：`GET /api/chat/pipelines`、`GET /api/chat/pipelines/{id}`、`POST /api/chat/pipelines/{id}/cancel`。
   - 群聊交互：引用流水线回执回复“**状态**”可查询步骤进度，回复“**取消**”可中止流水线并级联取消关联诊断任务。
 - **网关配置项**（Web UI 与 `PUT /api/chat/config`）：`default_upload_pipeline`（`none | auto_report | auto_solo | auto_squad`）、`default_pipeline_squad_id`、`default_pipeline_agent_id`、`pipeline_upload_timeout_sec`（默认 `900s`）、`pipeline_report_timeout_sec`（默认 `600s`）、`pipeline_diagnose_timeout_sec`（默认 `43200s`）、`pipeline_webhook_allowed_hosts`。
+- **Web UI 可观测与交互优化**：IM 聊天网关卡片已支持策略状态徽章、按需展开默认小队/Agent ID（保存前校验必填项）、高级超时与 Webhook 白名单折叠区、可读时长实时换算提示（如 `≈ 12 小时`），以及内置 **「异步流水线运行记录」** 面板（支持查看步骤进度图标、错误摘要及一键取消）。
+- **严格上传调用顺序**：涉及新日志包上传时，**必须**先调用 `im_list_files` 获取 `ref_id`，再调用 `im_trigger_upload(target_ref_ids=[ref_id], ...)` 下发桥接上传并拿到 **`cact-`** 开头的 `action_id`；`submit_chat_pipeline` 后端会硬校验拒绝传入 `ref_id`（如 `f-...`）、未下发的 `cact-` ID 或空上传源，避免产生永久 `waiting_event` 死锁。
+
+### 6.11 IM 非查询动作独立审计日志（`im_audit_logs_v1`）
+
+为区分日常只读查询与真实的变更/控制动作，所有由 IM 消息触发的非查询动作均记录到**独立的 `bbolt` 存储表 `im_audit_logs_v1`**（上限 10,000 条，与系统通用审计表 `audit_logs_v1` 物理隔离，互不影响）：
+
+- **记录范围**：自动过滤 `ignored`、`deduplicated`、`help`、`health`、`quick_query`、`report`、`search_logs`、`pipeline_status` 等纯查询响应及只读 MCP 工具；覆盖上传发起/完成/失败、确认草稿与补现象提示（`symptom_required`）、创建/恢复/取消诊断任务、提交/取消流水线、鉴权/权限拒绝及所有写类 MCP 工具调用。
+- **独立接口**（复用 RBAC）：
+  - `GET /api/audit/im-actions`（`audit:view` / `admin`）：支持按 `routing_mode`、`category`、`status`、`username`、`group_id`、`keyword`、`start_time`/`end_time` 多维筛选与分页，返回聚合统计 `stats`（总计/成功/失败/拒绝）。
+  - `GET /api/audit/im-actions/export`（`audit:export` / `admin`）：导出带 UTF-8 BOM 的 CSV 文件。
+  - `POST /api/audit/im-actions/clear`（`audit:clear` / `admin`）：仅清空 `im_audit_logs_v1`（不影响通用操作审计表），并同步在通用审计表留痕“清空IM动作审计”。
+- **Web UI 入口**：进入 **「运维审计中心」→「💬 IM 动作审计日志」** 子标签页即可单独查看、筛选、导出和清空。
+
+### 6.12 证据门禁与故障现象引导追问
+
+为避免用户在群聊仅发送“将刚刚上传的日志包下发给AI小队分析”等泛指令时，AI 小队在无目标情况下盲扫海量日志（耗时数小时且易受噪音干扰），平台增加了证据门禁（`hasMeaningfulChatSymptom`）：
+
+- **A. 有明确现象**（消息/群聊上下文含具体异常词、节点、组件或时间窗）：直接启动诊断。
+- **B. 无现象，但归档规则初筛已发现高危线索**：暂停拉起小队并生成 `collect_symptom` 草稿，列出 Top 1~3 条规则告警供用户回复编号（如 `1`）快速定向排查。
+- **C. 无现象且无初筛线索**：暂停拉起小队并提示用户用 1 句话补充 **故障现象 / 时间窗口 / 影响节点**（任意一项即可），同时提供逃生口：回复 **`全局体检`** / **`跳过`** 会注入结构化的三步探索式体检 Prompt（汇总 `get_archive_report` → 时间窗聚类尖峰 → 硬件/存储层交叉核对与反证清单）；回复 **`取消`** 可中止。
+- **流水线与 MCP 一致性**：`submit_chat_pipeline` 在 `upload_and_squad` / `upload_and_solo` 预设缺少有效现象时返回软门禁提示，仅在用户明确选择无目标全量巡检时才允许传入 `allow_blank_symptom=true`；流水线运行到诊断阶段缺现象时会自动停在 `waiting_confirm` 并挂接追问草稿，补充后自动恢复推进。
+
+### 6.13 IM 归档免登录分享直达链接
+
+IM 回复（包括上传完成回调、上传去重、高危初筛告警及流水线报告）中的归档链接现已统一通过 `ensureArchiveShareURL` 生成并**复用**未过期的归档级 `ShareLink`：
+
+- 统一格式：`{public_web_url}/?archive_id={archive_id}&share=sh_...`（与 Web UI 手动分享格式完全一致，免登录点击即可直接打开日志浏览）。
+- 重复引用同一归档时会自动复用已有分享 ID，避免生成大量重复 token；MCP `create_share_link` 工具返回的 `share_url` 亦已补齐 `archive_id` 查询参数。
+- 前端 [`core.js`](../internal/web/static/js/modules/core.js) 对失效/不存在的分享链接新增了明显的错误横幅提示，并对旧版 `#archives/<id>` 哈希链接保留已登录兼容。
+
+### 6.14 随 `agent-cli` 自动拉起与托管
+
+不再需要为 `chat-bridge` 或自定义 IM 适配器单独编写 systemd/Windows 服务脚本：直接在 `agent-cli` 的本地 `config.json` 中配置 `managed_processes` 即可随 `agent-cli` 开机自启、进程树回收、日志轮转与崩溃退避重启，并支持 `agent-cli proc reload` 免重启热重载。完整配置字段与示例见 [`docs/AGENT_CLI.md`](AGENT_CLI.md)。
