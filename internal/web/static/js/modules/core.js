@@ -1336,23 +1336,42 @@ const app = {
           return;
         } else {
           console.warn("分享链接不存在或已失效");
+          const banner = document.getElementById("share-view-banner");
+          if (banner) {
+            banner.style.display = "flex";
+            const nameEl = document.getElementById("share-banner-archive-name");
+            if (nameEl) nameEl.innerText = "分享链接不存在或已失效";
+            const fileEl = document.getElementById("share-banner-file-info");
+            if (fileEl) fileEl.textContent = "（请确认链接是否完整，或联系发送者重新生成分享链接）";
+          }
         }
       } catch (e) {
         console.error("解析分享链接异常:", e);
+        const banner = document.getElementById("share-view-banner");
+        if (banner) {
+          banner.style.display = "flex";
+          const nameEl = document.getElementById("share-banner-archive-name");
+          if (nameEl) nameEl.innerText = "分享链接加载失败";
+          const fileEl = document.getElementById("share-banner-file-info");
+          if (fileEl) fileEl.textContent = `（${e?.message || "网络异常"}）`;
+        }
       }
     }
+
+    const legacyArchiveMatch = String(window.location.hash || "").match(/^#archives\/([^/?#]+)/);
+    const effectiveArchiveParam = archiveParam || (legacyArchiveMatch ? decodeURIComponent(legacyArchiveMatch[1]) : "");
 
     if (this.token) {
       this.fetchMe();
       if (jobParam) {
         if (typeof this.viewDiagnosis === "function") {
-          await this.viewDiagnosis(archiveParam || "", false);
+          await this.viewDiagnosis(effectiveArchiveParam, false);
         }
         if (typeof this.openJobInWorkbench === "function") {
           await this.openJobInWorkbench(jobParam);
         }
-      } else if (archiveParam) {
-        this.viewFiles(archiveParam, fileParam || "");
+      } else if (effectiveArchiveParam) {
+        this.viewFiles(effectiveArchiveParam, fileParam || "");
       }
     } else {
       if (archiveParam || jobParam) {

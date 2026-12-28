@@ -293,6 +293,36 @@ func (s *Store) DeleteShareLink(id string) error {
 	})
 }
 
+// FindArchiveShareLink returns an existing unexpired archive-level share link (empty FilePath and JobID), if any.
+func (s *Store) FindArchiveShareLink(archiveID string) *model.ShareLink {
+	archiveID = strings.TrimSpace(archiveID)
+	if archiveID == "" {
+		return nil
+	}
+	var found *model.ShareLink
+	_ = s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucketShares)
+		if b == nil {
+			return nil
+		}
+		now := time.Now()
+		return b.ForEach(func(_, v []byte) error {
+			var sh model.ShareLink
+			if err := json.Unmarshal(v, &sh); err != nil {
+				return nil
+			}
+			if sh.ArchiveID == archiveID && sh.FilePath == "" && sh.JobID == "" {
+				if sh.ExpiresAt.IsZero() || now.Before(sh.ExpiresAt) {
+					cp := sh
+					found = &cp
+				}
+			}
+			return nil
+		})
+	})
+	return found
+}
+
 // ================= 诊断报告存取 =================
 
 func (s *Store) reportFilePath(archiveID string) string {

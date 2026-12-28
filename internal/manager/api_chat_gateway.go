@@ -2,12 +2,15 @@ package manager
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"sort"
@@ -608,6 +611,36 @@ func (s *Server) waitChatOutboundNotify() <-chan struct{} {
 	return s.chatOutboundCh
 }
 
+func (s *Server) ensureArchiveShareURL(archiveID, createdBy string) string {
+	base := s.effectiveChatGatewayConfig().PublicWebURL
+	archiveID = strings.TrimSpace(archiveID)
+	if base == "" || archiveID == "" {
+		return ""
+	}
+	if s.store != nil {
+		if existing := s.store.FindArchiveShareLink(archiveID); existing != nil && existing.ID != "" {
+			return fmt.Sprintf("%s/?archive_id=%s&share=%s", base, url.QueryEscape(archiveID), url.QueryEscape(existing.ID))
+		}
+		tokenBytes := make([]byte, 16)
+		if _, err := rand.Read(tokenBytes); err == nil {
+			shareID := "sh_" + hex.EncodeToString(tokenBytes)
+			if createdBy == "" {
+				createdBy = "im-bot"
+			}
+			share := &model.ShareLink{
+				ID:        shareID,
+				ArchiveID: archiveID,
+				CreatedBy: createdBy,
+				CreatedAt: time.Now(),
+			}
+			if err := s.store.SaveShareLink(share); err == nil {
+				return fmt.Sprintf("%s/?archive_id=%s&share=%s", base, url.QueryEscape(archiveID), url.QueryEscape(shareID))
+			}
+		}
+	}
+	return fmt.Sprintf("%s/?archive_id=%s", base, url.QueryEscape(archiveID))
+}
+
 func (s *Server) chatWebURL(kind, id string) string {
 	base := s.effectiveChatGatewayConfig().PublicWebURL
 	if base == "" || id == "" {
@@ -617,7 +650,7 @@ func (s *Server) chatWebURL(kind, id string) string {
 	case "job":
 		return base + "/#diagnosis/" + id
 	case "archive":
-		return base + "/#archives/" + id
+		return s.ensureArchiveShareURL(id, "im-bot")
 	default:
 		return base
 	}

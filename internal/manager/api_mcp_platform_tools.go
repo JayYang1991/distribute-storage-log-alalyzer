@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
@@ -634,7 +635,7 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		base := s.effectiveChatGatewayConfig().PublicWebURL
 		shareURL := ""
 		if base != "" {
-			shareURL = base + "/?share=" + shareID
+			shareURL = fmt.Sprintf("%s/?archive_id=%s&share=%s", base, url.QueryEscape(arcID), url.QueryEscape(shareID))
 		}
 		return map[string]interface{}{
 			"ok":           true,
