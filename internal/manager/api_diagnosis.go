@@ -2115,7 +2115,11 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	if parts[0] == "complete" {
 		beforeRunsSnapshot, _ = s.store.GetDiagnosis(body.JobID)
 	}
-	err = s.updateDiagnosisWithProblems(body.JobID, func(j *model.DiagnosisJob) error {
+	updateFn := s.updateDiagnosisWithProblems
+	if parts[0] == "heartbeat" {
+		updateFn = s.updateDiagnosisBatchedWithProblems
+	}
+	err = updateFn(body.JobID, func(j *model.DiagnosisJob) error {
 		if len(j.Issues) > 0 {
 			prevRootStatus = j.Issues[0].Status
 		}

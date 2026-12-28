@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/ai"
@@ -55,6 +56,8 @@ type Server struct {
 	runtimeAuthCache         sync.Map          // tokenHash -> runtimeAuthCacheEntry
 	userAuthCache            sync.Map          // username -> userAuthCacheEntry
 	apiTokenLastUsedAt       sync.Map          // tokenID -> time.Time
+	lastTaskBroadcastNano    atomic.Int64
+	taskBroadcastPending     atomic.Bool
 	runtimeDiagnosisNext     map[string]bool   // guarded by diagnosisMu
 	fairServeSeq             uint64            // guarded by diagnosisMu
 	fairServeCursor          map[string]uint64 // guarded by diagnosisMu

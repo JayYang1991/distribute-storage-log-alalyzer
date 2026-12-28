@@ -37,6 +37,22 @@ func (s *Server) updateDiagnosisWithProblems(jobID string, mutate func(*model.Di
 	return err
 }
 
+func (s *Server) updateDiagnosisBatchedWithProblems(jobID string, mutate func(*model.DiagnosisJob) error) error {
+	var problems []model.DiagnosisProblem
+	err := s.store.UpdateDiagnosisBatched(jobID, func(job *model.DiagnosisJob) error {
+		count := len(job.Problems)
+		if err := mutate(job); err != nil {
+			return err
+		}
+		problems = append(problems, job.Problems[count:]...)
+		return nil
+	})
+	if err == nil {
+		logDiagnosisProblems(jobID, problems)
+	}
+	return err
+}
+
 // All scheduler admission and runtime updates share this lock. bbolt provides
 // atomic per-job mutations; this lock also enforces runtime capacity across jobs.
 func (s *Server) claimDiagnosis(runtime string) (*diagnosis.Task, error) {
@@ -475,7 +491,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 			case <-ctx.Done():
 				return
 			case now := <-ticker.C:
-				err := s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
+				err := s.store.UpdateDiagnosisBatched(task.JobID, func(j *model.DiagnosisJob) error {
 					r, e := diagnosis.ActiveRun(j, task.Run.ID, runtime, now)
 					if e != nil {
 						return e
@@ -508,7 +524,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		if len(logChunk) > 0 {
 			chunk = logChunk[0]
 		}
-		err := s.store.UpdateDiagnosis(task.JobID, func(j *model.DiagnosisJob) error {
+		err := s.store.UpdateDiagnosisBatched(task.JobID, func(j *model.DiagnosisJob) error {
 			return diagnosis.Checkpoint(j, task.Run.ID, runtime, memory, phase, chunk, revision, time.Now())
 		})
 		if err == nil && memory != "" {
@@ -554,8 +570,8 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		startBanner.WriteString(strings.Repeat("=", 80) + "\n\n")
 		_ = checkpoint("", "reasoning", startBanner.String())
 
-		// 2. Stream tokens in real time
-		var lastFlush time.Time
+		// 2. Stream tokens with coalesced persistence (1500ms or 4 KiB)
+		lastFlush := time.Now()
 		var pendingChunk strings.Builder
 		selector := ai.ModelSelector{
 			ModelGroup: task.Agent.ModelGroup,
@@ -564,7 +580,7 @@ func (s *Server) executeDiagnosis(parent context.Context, task diagnosis.Task) {
 		}
 		answer, aiCfg, u, err := s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, j.Owner, selector, system, prompt, func(chunk string) error {
 			pendingChunk.WriteString(chunk)
-			if time.Since(lastFlush) > 200*time.Millisecond || strings.Contains(chunk, "\n") {
+			if time.Since(lastFlush) >= 1500*time.Millisecond || pendingChunk.Len() >= 4096 {
 				_ = checkpoint("", "reasoning", pendingChunk.String())
 				pendingChunk.Reset()
 				lastFlush = time.Now()

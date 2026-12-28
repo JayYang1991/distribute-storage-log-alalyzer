@@ -311,10 +311,80 @@ func (s *Store) CreateDiagnosis(job *model.DiagnosisJob) error {
 	})
 }
 
+var diagnosisRunLogsBucket = []byte("diagnosis_run_logs_v1")
+
+func runLogKey(jobID, runID string) []byte {
+	return []byte(jobID + "\x00" + runID)
+}
+
+func hydrateDiagnosisRunLogs(tx *bolt.Tx, job *model.DiagnosisJob) {
+	if tx == nil || job == nil || len(job.Runs) == 0 {
+		return
+	}
+	logs := tx.Bucket(diagnosisRunLogsBucket)
+	if logs == nil {
+		return
+	}
+	for i := range job.Runs {
+		if job.Runs[i].Output == "" && job.Runs[i].ID != "" {
+			if raw := logs.Get(runLogKey(job.ID, job.Runs[i].ID)); len(raw) > 0 {
+				job.Runs[i].Output = string(raw)
+			}
+		}
+	}
+}
+
+func deleteDiagnosisRunLogs(tx *bolt.Tx, jobID string) {
+	if tx == nil || jobID == "" {
+		return
+	}
+	logs := tx.Bucket(diagnosisRunLogsBucket)
+	if logs == nil {
+		return
+	}
+	prefix := []byte(jobID + "\x00")
+	c := logs.Cursor()
+	var keysToDelete [][]byte
+	for k, _ := c.Seek(prefix); k != nil && len(k) >= len(prefix) && string(k[:len(prefix)]) == string(prefix); k, _ = c.Next() {
+		keysToDelete = append(keysToDelete, append([]byte(nil), k...))
+	}
+	for _, k := range keysToDelete {
+		_ = logs.Delete(k)
+	}
+}
+
 func putDiagnosis(b *bolt.Bucket, job *model.DiagnosisJob) error {
 	job.Revision++
 	job.UpdatedAt = time.Now().UTC()
-	data, err := json.Marshal(job)
+
+	stored := *job
+	var logsBucket *bolt.Bucket
+	var copiedRuns []model.DiagnosisRun
+	for i := range job.Runs {
+		if job.Runs[i].Output == "" || job.Runs[i].ID == "" {
+			continue
+		}
+		if logsBucket == nil {
+			var err error
+			logsBucket, err = b.Tx().CreateBucketIfNotExists(diagnosisRunLogsBucket)
+			if err != nil {
+				return err
+			}
+		}
+		if err := logsBucket.Put(runLogKey(job.ID, job.Runs[i].ID), []byte(job.Runs[i].Output)); err != nil {
+			return err
+		}
+		if copiedRuns == nil {
+			copiedRuns = make([]model.DiagnosisRun, len(job.Runs))
+			copy(copiedRuns, job.Runs)
+		}
+		copiedRuns[i].Output = ""
+	}
+	if copiedRuns != nil {
+		stored.Runs = copiedRuns
+	}
+
+	data, err := json.Marshal(&stored)
 	if err != nil {
 		return err
 	}
@@ -334,32 +404,51 @@ func (s *Store) GetDiagnosis(id string) (*model.DiagnosisJob, error) {
 		if b == nil || b.Get([]byte(id)) == nil {
 			return ErrDiagnosisNotFound
 		}
-		return json.Unmarshal(b.Get([]byte(id)), &job)
+		if err := json.Unmarshal(b.Get([]byte(id)), &job); err != nil {
+			return err
+		}
+		hydrateDiagnosisRunLogs(tx, &job)
+		return nil
 	})
 	return &job, err
+}
+
+func applyDiagnosisUpdate(tx *bolt.Tx, id string, fn func(*model.DiagnosisJob) error) error {
+	b := tx.Bucket(diagnosisBucket)
+	if b == nil || b.Get([]byte(id)) == nil {
+		return ErrDiagnosisNotFound
+	}
+	var job model.DiagnosisJob
+	if err := json.Unmarshal(b.Get([]byte(id)), &job); err != nil {
+		return err
+	}
+	hydrateDiagnosisRunLogs(tx, &job)
+	if err := fn(&job); err != nil {
+		return err
+	}
+	return putDiagnosis(b, &job)
 }
 
 // UpdateDiagnosis atomically checks and mutates one job, including leases and events.
 func (s *Store) UpdateDiagnosis(id string, fn func(*model.DiagnosisJob) error) error {
 	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(diagnosisBucket)
-		if b == nil || b.Get([]byte(id)) == nil {
-			return ErrDiagnosisNotFound
-		}
-		var job model.DiagnosisJob
-		if err := json.Unmarshal(b.Get([]byte(id)), &job); err != nil {
-			return err
-		}
-		if err := fn(&job); err != nil {
-			return err
-		}
-		return putDiagnosis(b, &job)
+		return applyDiagnosisUpdate(tx, id, fn)
+	})
+}
+
+// UpdateDiagnosisBatched behaves like UpdateDiagnosis but uses bbolt.Batch to
+// coalesce concurrent fsyncs from heartbeats, checkpoints, and reservations.
+func (s *Store) UpdateDiagnosisBatched(id string, fn func(*model.DiagnosisJob) error) error {
+	return s.batch(func(tx *bolt.Tx) error {
+		return applyDiagnosisUpdate(tx, id, fn)
 	})
 }
 
 // ListActiveDiagnoses returns only schedulable jobs (in_progress, todo, or holding
 // a running run) using diagnosis_active_idx_v1 so terminal jobs are skipped during
 // scheduling polls. Upgraded databases are lazily backfilled on first access.
+// Run.Output is intentionally NOT hydrated here because scheduling hot paths do
+// not inspect streamed run logs.
 func (s *Store) ListActiveDiagnoses() ([]model.DiagnosisJob, error) {
 	needBackfill := false
 	_ = s.view(func(tx *bolt.Tx) error {
@@ -413,6 +502,7 @@ func (s *Store) ListDiagnoses() ([]model.DiagnosisJob, error) {
 			if err := json.Unmarshal(v, &job); err != nil {
 				return err
 			}
+			hydrateDiagnosisRunLogs(tx, &job)
 			jobs = append(jobs, job)
 			return nil
 		})
@@ -440,6 +530,7 @@ func (s *Store) DeleteDiagnosis(id string) error {
 				return err
 			}
 		}
+		deleteDiagnosisRunLogs(tx, id)
 		if err := b.Delete([]byte(id)); err != nil {
 			return err
 		}

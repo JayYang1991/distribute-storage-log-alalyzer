@@ -15,7 +15,7 @@ func (s *Server) inferenceContext(ctx context.Context, job, run, runtime string)
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			return s.store.UpdateDiagnosis(job, func(j *model.DiagnosisJob) error {
+			return s.store.UpdateDiagnosisBatched(job, func(j *model.DiagnosisJob) error {
 				if _, err := diagnosis.ActiveRun(j, run, runtime, time.Now()); err != nil {
 					return err
 				}

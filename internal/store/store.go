@@ -256,6 +256,16 @@ func (s *Store) update(fn func(tx *bolt.Tx) error) error {
 	return s.db.Update(fn)
 }
 
+// batch 使用 bbolt.Batch 合并高并发写事务的 fsync，适合心跳/租约/日志分片等高频写入。
+func (s *Store) batch(fn func(tx *bolt.Tx) error) error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.db == nil {
+		return errors.New("database is closed")
+	}
+	return s.db.Batch(fn)
+}
+
 // BackupSnapshot 将 bbolt 数据库以只读事务流式导出到 writer (零阻塞一致性热快照)
 func (s *Store) BackupSnapshot(w io.Writer) error {
 	return s.view(func(tx *bolt.Tx) error {
@@ -283,15 +293,31 @@ func (s *Store) CurrentTxID() (int, error) {
 	return txID, err
 }
 
-// ExportSnapshot 导出 bbolt 当前数据快照流 (并发安全)
+// ExportSnapshot 导出 bbolt 当前数据快照流 (并发安全)。
+// 先在短只读事务内将快照拷贝到本地临时文件并立即释放读事务，防止慢网络流传输
+// 长时间阻塞 bbolt 空闲页回收引发文件膨胀。
 func (s *Store) ExportSnapshot(w io.Writer) (int64, error) {
-	var written int64
-	err := s.view(func(tx *bolt.Tx) error {
-		n, err := tx.WriteTo(w)
-		written = n
-		return err
+	tmp, err := os.CreateTemp("", "analyzer-ha-snap-*.db")
+	if err != nil {
+		return 0, err
+	}
+	tmpName := tmp.Name()
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmpName)
+	}()
+
+	err = s.view(func(tx *bolt.Tx) error {
+		_, e := tx.WriteTo(tmp)
+		return e
 	})
-	return written, err
+	if err != nil {
+		return 0, err
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return 0, err
+	}
+	return io.Copy(w, tmp)
 }
 
 // BackupTo 将当前数据库安全热备份至目标文件 (事务级只读一致性快照)

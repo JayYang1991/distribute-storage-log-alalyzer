@@ -61,27 +61,53 @@ func (s *Server) notifyRuntimeControl(runtimeID string, ev runtimeControlEvent) 
 	s.runtimeStreamsMu.Unlock()
 }
 
-func (s *Server) broadcastTaskAvailableToRuntimes(targetRuntimeIDs []string) {
+const taskBroadcastCoalesceWindow = 100 * time.Millisecond
+
+func (s *Server) flushBroadcastTaskAvailableLocked() {
 	ev := runtimeControlEvent{Type: "task.available"}
 	s.runtimeStreamsMu.Lock()
-	if len(targetRuntimeIDs) == 0 {
-		for rtID, subs := range s.runtimeStreams {
-			ev.RuntimeID = rtID
-			for ch := range subs {
-				select {
-				case ch <- ev:
-				default:
-				}
+	for rtID, subs := range s.runtimeStreams {
+		ev.RuntimeID = rtID
+		for ch := range subs {
+			select {
+			case ch <- ev:
+			default:
 			}
 		}
-	} else {
-		for _, rtID := range targetRuntimeIDs {
-			ev.RuntimeID = rtID
-			for ch := range s.runtimeStreams[rtID] {
-				select {
-				case ch <- ev:
-				default:
+	}
+	s.runtimeStreamsMu.Unlock()
+}
+
+func (s *Server) broadcastTaskAvailableToRuntimes(targetRuntimeIDs []string) {
+	if len(targetRuntimeIDs) == 0 {
+		nowNano := time.Now().UnixNano()
+		last := s.lastTaskBroadcastNano.Load()
+		if last != 0 && time.Duration(nowNano-last) < taskBroadcastCoalesceWindow {
+			if s.taskBroadcastPending.CompareAndSwap(false, true) {
+				wait := taskBroadcastCoalesceWindow - time.Duration(nowNano-last)
+				if wait < 5*time.Millisecond {
+					wait = 5 * time.Millisecond
 				}
+				time.AfterFunc(wait, func() {
+					s.taskBroadcastPending.Store(false)
+					s.lastTaskBroadcastNano.Store(time.Now().UnixNano())
+					s.flushBroadcastTaskAvailableLocked()
+				})
+			}
+			return
+		}
+		s.lastTaskBroadcastNano.Store(nowNano)
+		s.flushBroadcastTaskAvailableLocked()
+		return
+	}
+	ev := runtimeControlEvent{Type: "task.available"}
+	s.runtimeStreamsMu.Lock()
+	for _, rtID := range targetRuntimeIDs {
+		ev.RuntimeID = rtID
+		for ch := range s.runtimeStreams[rtID] {
+			select {
+			case ch <- ev:
+			default:
 			}
 		}
 	}
