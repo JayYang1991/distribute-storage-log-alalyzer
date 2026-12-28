@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/diagnosisclient"
@@ -37,13 +38,19 @@ type ClientRoute struct {
 	BytesSentToClient  int64     `json:"bytes_sent_to_client"`
 	LastEndpoint       string    `json:"last_endpoint,omitempty"`
 	LastError          string    `json:"last_error,omitempty"`
+
+	// Hot-path atomic counters avoid exclusive write locks on high-frequency relays.
+	reqCount         atomic.Int64
+	bytesToManager   atomic.Int64
+	bytesToClient    atomic.Int64
+	lastSeenUnixNano atomic.Int64
 }
 
 // ForwardingRouter maintains thread-safe forwarding routing state for multiple downstream clients.
 type ForwardingRouter struct {
 	mu            sync.RWMutex
 	routes        map[string]*ClientRoute // clientID -> route
-	tokenToClient map[string]string       // tokenHash -> clientID
+	tokenToClient map[[32]byte]string     // sha256(token) -> clientID
 	runToClient   map[string]string       // runID -> clientID
 	ipToClient    map[string]string       // clientIP -> clientID
 }
@@ -52,54 +59,63 @@ type ForwardingRouter struct {
 func NewForwardingRouter() *ForwardingRouter {
 	return &ForwardingRouter{
 		routes:        make(map[string]*ClientRoute),
-		tokenToClient: make(map[string]string),
+		tokenToClient: make(map[[32]byte]string),
 		runToClient:   make(map[string]string),
 		ipToClient:    make(map[string]string),
 	}
 }
 
-func clientTokenHash(token string) string {
+func clientTokenKey(token string) ([32]byte, bool) {
 	token = strings.TrimSpace(token)
 	if token == "" {
+		return [32]byte{}, false
+	}
+	return sha256.Sum256([]byte(token)), true
+}
+
+func clientTokenHash(token string) string {
+	key, ok := clientTokenKey(token)
+	if !ok {
 		return ""
 	}
-	h := sha256.Sum256([]byte(token))
-	return hex.EncodeToString(h[:])
+	return hex.EncodeToString(key[:])
 }
 
 // IdentifyClient attempts to deduce the ClientID and TokenHash from request metadata and body preview.
 func (r *ForwardingRouter) IdentifyClient(req *http.Request, body []byte) (clientID, tokenHash string) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-
 	// 1. Direct explicit header
 	if id := strings.TrimSpace(req.Header.Get("X-Client-ID")); id != "" {
 		clientID = id
 	}
 
-	// 2. Authorization Bearer Token
+	// 2. Authorization Bearer Token (compute SHA-256 outside lock)
+	var tokenKey [32]byte
+	var hasToken bool
 	auth := strings.TrimSpace(req.Header.Get("Authorization"))
 	if strings.HasPrefix(auth, "Bearer ") {
-		token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
-		if token != "" {
-			tokenHash = clientTokenHash(token)
-			if mapped, ok := r.tokenToClient[tokenHash]; ok && mapped != "" {
-				clientID = mapped
-			}
+		tokenKey, hasToken = clientTokenKey(strings.TrimPrefix(auth, "Bearer "))
+		if hasToken {
+			tokenHash = hex.EncodeToString(tokenKey[:])
 		}
 	}
 
-	// 3. Inspect JSON body for client_id or task run_id if still unknown
-	if len(body) > 0 {
+	r.mu.RLock()
+	if hasToken {
+		if mapped, ok := r.tokenToClient[tokenKey]; ok && mapped != "" {
+			clientID = mapped
+		}
+	}
+
+	// 3. Only inspect JSON body when headers did not already identify the client.
+	if clientID == "" && len(body) > 0 {
 		var peek struct {
 			ClientID string `json:"client_id"`
 			RunID    string `json:"run_id"`
 		}
 		if json.Unmarshal(body, &peek) == nil {
-			if clientID == "" && peek.ClientID != "" {
+			if peek.ClientID != "" {
 				clientID = peek.ClientID
-			}
-			if clientID == "" && peek.RunID != "" {
+			} else if peek.RunID != "" {
 				if mapped, ok := r.runToClient[peek.RunID]; ok && mapped != "" {
 					clientID = mapped
 				}
@@ -118,6 +134,7 @@ func (r *ForwardingRouter) IdentifyClient(req *http.Request, body []byte) (clien
 			}
 		}
 	}
+	r.mu.RUnlock()
 
 	if clientID == "" {
 		clientID = "unknown-client"
@@ -127,11 +144,26 @@ func (r *ForwardingRouter) IdentifyClient(req *http.Request, body []byte) (clien
 
 // RecordRequest tracks a request arriving from a downstream client headed for Manager.
 func (r *ForwardingRouter) RecordRequest(clientID, remoteAddr, endpoint string, reqBytes int64) {
+	now := time.Now().UTC()
+
+	// Fast path: existing route updates atomic counters under RLock when metadata is unchanged.
+	r.mu.RLock()
+	route, exists := r.routes[clientID]
+	if exists && route != nil && (remoteAddr == "" || route.RemoteAddr == remoteAddr) && route.LastEndpoint == endpoint {
+		route.lastSeenUnixNano.Store(now.UnixNano())
+		route.reqCount.Add(1)
+		if reqBytes > 0 {
+			route.bytesToManager.Add(reqBytes)
+		}
+		r.mu.RUnlock()
+		return
+	}
+	r.mu.RUnlock()
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
-	route, exists := r.routes[clientID]
-	now := time.Now().UTC()
+	route, exists = r.routes[clientID]
 	if !exists || route == nil {
 		route = &ClientRoute{
 			ClientID:    clientID,
@@ -146,32 +178,53 @@ func (r *ForwardingRouter) RecordRequest(clientID, remoteAddr, endpoint string, 
 	if remoteAddr != "" {
 		route.RemoteAddr = remoteAddr
 		if host, _, err := net.SplitHostPort(remoteAddr); err == nil && host != "" {
-			if cur, exists := r.ipToClient[host]; !exists || cur == clientID || cur == "" {
+			if cur, ok := r.ipToClient[host]; !ok || cur == clientID || cur == "" {
 				r.ipToClient[host] = clientID
 			}
 		}
 	}
 
-	if len(r.routes) > 50 {
-		for cid, rt := range r.routes {
-			if rt == nil || now.Sub(rt.LastSeen) > 24*time.Hour {
-				delete(r.routes, cid)
-				if rt != nil && rt.TokenHash != "" {
-					delete(r.tokenToClient, rt.TokenHash)
-				}
-			}
-		}
-	}
-
 	route.LastSeen = now
+	route.lastSeenUnixNano.Store(0)
 	route.Status = "active"
-	route.RequestCount++
-	route.BytesSentToManager += reqBytes
+	route.reqCount.Add(1)
+	if reqBytes > 0 {
+		route.bytesToManager.Add(reqBytes)
+	}
 	route.LastEndpoint = endpoint
+}
+
+// addBytesToManager updates the streamed request byte counter without taking a write lock.
+func (r *ForwardingRouter) addBytesToManager(clientID string, n int64) {
+	if clientID == "" || n <= 0 {
+		return
+	}
+	r.mu.RLock()
+	if route := r.routes[clientID]; route != nil {
+		route.bytesToManager.Add(n)
+	}
+	r.mu.RUnlock()
 }
 
 // RecordResponse updates route metadata and active tasks based on Manager's response.
 func (r *ForwardingRouter) RecordResponse(clientID, endpoint string, statusCode int, respBytes int64, respBody []byte, reqBody []byte) {
+	needMetadataUpdate := statusCode >= 400 ||
+		(strings.HasSuffix(endpoint, "/register") && statusCode == 200 && len(respBody) > 0) ||
+		(strings.HasSuffix(endpoint, "/claim") && statusCode == 200 && len(respBody) > 0) ||
+		((strings.HasSuffix(endpoint, "/complete") || strings.HasSuffix(endpoint, "/fail")) && statusCode == 200 && len(reqBody) > 0)
+
+	// Fast path: non-control responses only update atomic byte counter under RLock.
+	if !needMetadataUpdate {
+		r.mu.RLock()
+		if route := r.routes[clientID]; route != nil {
+			if respBytes > 0 {
+				route.bytesToClient.Add(respBytes)
+			}
+		}
+		r.mu.RUnlock()
+		return
+	}
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 
@@ -179,7 +232,9 @@ func (r *ForwardingRouter) RecordResponse(clientID, endpoint string, statusCode 
 	if route == nil {
 		return
 	}
-	route.BytesSentToClient += respBytes
+	if respBytes > 0 {
+		route.bytesToClient.Add(respBytes)
+	}
 
 	if statusCode >= 400 {
 		errMsg := strings.TrimSpace(string(respBody))
@@ -229,14 +284,15 @@ func (r *ForwardingRouter) RecordResponse(clientID, endpoint string, statusCode 
 				route.ClientVersion = regResp.Runtime.ClientVersion
 			}
 			if regResp.Token != "" {
-				tHash := clientTokenHash(regResp.Token)
-				route.TokenHash = tHash
-				pfx := regResp.Token
-				if len(pfx) > 8 {
-					pfx = pfx[:8] + "..."
+				if tKey, ok := clientTokenKey(regResp.Token); ok {
+					route.TokenHash = hex.EncodeToString(tKey[:])
+					pfx := regResp.Token
+					if len(pfx) > 8 {
+						pfx = pfx[:8] + "..."
+					}
+					route.TokenPrefix = pfx
+					r.tokenToClient[tKey] = clientID
 				}
-				route.TokenPrefix = pfx
-				r.tokenToClient[tHash] = clientID
 			}
 		}
 	}
@@ -295,8 +351,29 @@ func (r *ForwardingRouter) GetRoutes() []ClientRoute {
 		if route == nil {
 			continue
 		}
-		cp := *route
-		cp.ActiveTasks = append([]string(nil), route.ActiveTasks...)
+		cp := ClientRoute{
+			ClientID:           route.ClientID,
+			Name:               route.Name,
+			RemoteAddr:         route.RemoteAddr,
+			TokenPrefix:        route.TokenPrefix,
+			TokenHash:          route.TokenHash,
+			Platform:           route.Platform,
+			ClientVersion:      route.ClientVersion,
+			FirstSeen:          route.FirstSeen,
+			LastSeen:           route.LastSeen,
+			ActiveTasks:        append([]string(nil), route.ActiveTasks...),
+			RequestCount:       route.reqCount.Load(),
+			BytesSentToManager: route.bytesToManager.Load(),
+			BytesSentToClient:  route.bytesToClient.Load(),
+			LastEndpoint:       route.LastEndpoint,
+			LastError:          route.LastError,
+		}
+		if ns := route.lastSeenUnixNano.Load(); ns > 0 {
+			t := time.Unix(0, ns).UTC()
+			if t.After(cp.LastSeen) {
+				cp.LastSeen = t
+			}
+		}
 		if now.Sub(cp.LastSeen) > 90*time.Second {
 			cp.Status = "idle"
 		} else {
@@ -332,10 +409,20 @@ func (r *ForwardingRouter) PruneStale(now time.Time) int {
 			delete(r.routes, cid)
 			continue
 		}
-		if now.Sub(route.LastSeen) > 24*time.Hour {
+		lastSeen := route.LastSeen
+		if ns := route.lastSeenUnixNano.Load(); ns > 0 {
+			if t := time.Unix(0, ns).UTC(); t.After(lastSeen) {
+				lastSeen = t
+			}
+		}
+		if now.Sub(lastSeen) > 24*time.Hour {
 			delete(r.routes, cid)
 			if route.TokenHash != "" {
-				delete(r.tokenToClient, route.TokenHash)
+				if raw, err := hex.DecodeString(route.TokenHash); err == nil && len(raw) == 32 {
+					var key [32]byte
+					copy(key[:], raw)
+					delete(r.tokenToClient, key)
+				}
 			}
 			for _, runID := range route.ActiveTasks {
 				delete(r.runToClient, runID)
@@ -346,6 +433,91 @@ func (r *ForwardingRouter) PruneStale(now time.Time) int {
 	return pruned
 }
 
+// relayCopyBufPool reuses 64KB buffers across concurrent streaming forwards.
+var relayCopyBufPool = sync.Pool{
+	New: func() interface{} {
+		buf := make([]byte, 64*1024)
+		return &buf
+	},
+}
+
+// hopByHopHeaders lists RFC 7230 §6.1 connection-specific headers that must not be forwarded.
+var hopByHopHeaders = map[string]struct{}{
+	"Connection":          {},
+	"Keep-Alive":          {},
+	"Proxy-Authenticate":  {},
+	"Proxy-Authorization": {},
+	"Te":                  {},
+	"Trailer":             {},
+	"Transfer-Encoding":   {},
+	"Upgrade":             {},
+}
+
+func copyHeadersStrippingHopByHop(dst, src http.Header) {
+	var extraDrop map[string]struct{}
+	for _, connVal := range src.Values("Connection") {
+		for _, tok := range strings.Split(connVal, ",") {
+			if name := http.CanonicalHeaderKey(strings.TrimSpace(tok)); name != "" {
+				if extraDrop == nil {
+					extraDrop = make(map[string]struct{})
+				}
+				extraDrop[name] = struct{}{}
+			}
+		}
+	}
+	for k, vv := range src {
+		ck := http.CanonicalHeaderKey(k)
+		if _, drop := hopByHopHeaders[ck]; drop {
+			continue
+		}
+		if _, drop := extraDrop[ck]; drop {
+			continue
+		}
+		for _, v := range vv {
+			dst.Add(k, v)
+		}
+	}
+}
+
+func needsReqBodyInspect(endpoint string) bool {
+	return strings.HasSuffix(endpoint, "/register") ||
+		strings.HasSuffix(endpoint, "/complete") ||
+		strings.HasSuffix(endpoint, "/fail")
+}
+
+func needsRespBodyInspect(endpoint string, statusCode int) bool {
+	if statusCode >= 400 {
+		return true
+	}
+	return strings.HasSuffix(endpoint, "/register") ||
+		strings.HasSuffix(endpoint, "/claim")
+}
+
+func isLowLatencyStream(endpoint, contentType string) bool {
+	ct := strings.ToLower(contentType)
+	return strings.HasPrefix(ct, "text/event-stream") ||
+		strings.HasPrefix(ct, "application/x-ndjson") ||
+		strings.HasSuffix(endpoint, "/control-stream") ||
+		strings.HasSuffix(endpoint, "/model-stream")
+}
+
+type countingReadCloser struct {
+	rc    io.ReadCloser
+	count atomic.Int64
+}
+
+func (c *countingReadCloser) Read(p []byte) (int, error) {
+	n, err := c.rc.Read(p)
+	if n > 0 {
+		c.count.Add(int64(n))
+	}
+	return n, err
+}
+
+func (c *countingReadCloser) Close() error {
+	return c.rc.Close()
+}
+
 // RelayServer forwards HTTP requests between downstream clients and upstream Manager.
 type RelayServer struct {
 	ManagerURL string
@@ -354,9 +526,11 @@ type RelayServer struct {
 	HTTPClient *http.Client
 	Logger     *log.Logger
 
-	listener net.Listener
-	server   *http.Server
-	ready    chan struct{}
+	listener  net.Listener
+	server    *http.Server
+	ready     chan struct{}
+	stopPrune chan struct{}
+	stopOnce  sync.Once
 }
 
 // NewRelayServer creates a RelayServer instance.
@@ -371,8 +545,8 @@ func NewRelayServer(managerURL, listenAddr string, logger *log.Logger) *RelaySer
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          256,
-		MaxIdleConnsPerHost:   64,
+		MaxIdleConns:          512,
+		MaxIdleConnsPerHost:   256,
 		IdleConnTimeout:       90 * time.Second,
 		TLSHandshakeTimeout:   10 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -384,12 +558,13 @@ func NewRelayServer(managerURL, listenAddr string, logger *log.Logger) *RelaySer
 		Logger:     logger,
 		HTTPClient: &http.Client{
 			Transport: transport,
-			Timeout:   0, // No blanket timeout to support large file downloads and long-polling
+			Timeout:   0, // No blanket timeout to support large file downloads, SSE, and model-stream
 			CheckRedirect: func(_ *http.Request, _ []*http.Request) error {
 				return http.ErrUseLastResponse
 			},
 		},
-		ready: make(chan struct{}),
+		ready:     make(chan struct{}),
+		stopPrune: make(chan struct{}),
 	}
 }
 
@@ -420,7 +595,9 @@ func (s *RelayServer) Start() error {
 	})
 
 	s.server = &http.Server{
-		Handler: mux,
+		Handler:           mux,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
 	}
 
 	go func() {
@@ -430,6 +607,22 @@ func (s *RelayServer) Start() error {
 			}
 		}
 	}()
+
+	// Periodic background pruning keeps stale route cleanup off the request hot path.
+	if s.Router != nil && s.stopPrune != nil {
+		go func() {
+			ticker := time.NewTicker(10 * time.Minute)
+			defer ticker.Stop()
+			for {
+				select {
+				case <-s.stopPrune:
+					return
+				case now := <-ticker.C:
+					s.Router.PruneStale(now.UTC())
+				}
+			}
+		}()
+	}
 
 	if s.Logger != nil {
 		s.Logger.Printf("[RelayServer] forwarding enabled, listening on %s -> %s", ln.Addr().String(), s.ManagerURL)
@@ -449,6 +642,11 @@ func (s *RelayServer) WaitReady(ctx context.Context) error {
 
 // Shutdown stops the relay HTTP server gracefully.
 func (s *RelayServer) Shutdown(ctx context.Context) error {
+	s.stopOnce.Do(func() {
+		if s.stopPrune != nil {
+			close(s.stopPrune)
+		}
+	})
 	if s.server != nil {
 		return s.server.Shutdown(ctx)
 	}
@@ -464,23 +662,31 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	// Read body into memory for control requests up to 32MB
-	var bodyBytes []byte
-	var bodyReader io.Reader = req.Body
-	if req.Body != nil {
-		var buf bytes.Buffer
-		n, err := io.Copy(&buf, io.LimitReader(req.Body, 32<<20))
-		if err != nil {
-			http.Error(w, "reading request body failed", http.StatusBadRequest)
-			return
-		}
-		bodyBytes = buf.Bytes()
-		bodyReader = bytes.NewReader(bodyBytes)
-		_ = n
-	}
-
 	endpoint := req.URL.Path
 	trackRoute := !(req.Method == http.MethodGet && endpoint == "/api/diagnosis/client/capabilities")
+
+	// Buffer request body ONLY for small control endpoints we inspect for routing/task metadata.
+	// Everything else (including model-stream NDJSON, model-complete, tool results) streams zero-copy.
+	var bodyBytes []byte
+	var bodyReader io.Reader
+	var streamedReqCounter *countingReadCloser
+	if req.Body != nil {
+		if needsReqBodyInspect(endpoint) {
+			var buf bytes.Buffer
+			if _, err := io.Copy(&buf, io.LimitReader(req.Body, 4<<20)); err != nil {
+				http.Error(w, "reading request body failed", http.StatusBadRequest)
+				return
+			}
+			bodyBytes = buf.Bytes()
+			bodyReader = bytes.NewReader(bodyBytes)
+		} else if trackRoute {
+			streamedReqCounter = &countingReadCloser{rc: req.Body}
+			bodyReader = streamedReqCounter
+		} else {
+			bodyReader = req.Body
+		}
+	}
+
 	clientID := ""
 	if trackRoute {
 		clientID, _ = s.Router.IdentifyClient(req, bodyBytes)
@@ -494,13 +700,13 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 		http.Error(w, "constructing upstream request failed: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-
-	// Copy all headers
-	for k, vv := range req.Header {
-		for _, v := range vv {
-			upstreamReq.Header.Add(k, v)
-		}
+	if streamedReqCounter == nil && bodyBytes != nil {
+		upstreamReq.ContentLength = int64(len(bodyBytes))
+	} else if req.ContentLength >= 0 {
+		upstreamReq.ContentLength = req.ContentLength
 	}
+
+	copyHeadersStrippingHopByHop(upstreamReq.Header, req.Header)
 
 	// Forward client source IP
 	clientIP, _, err := net.SplitHostPort(req.RemoteAddr)
@@ -524,6 +730,9 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 	}
 
 	resp, err := client.Do(upstreamReq)
+	if streamedReqCounter != nil {
+		s.Router.addBytesToManager(clientID, streamedReqCounter.count.Load())
+	}
 	if err != nil {
 		if trackRoute {
 			s.Router.RecordResponse(clientID, endpoint, http.StatusBadGateway, 0, nil, bodyBytes)
@@ -533,54 +742,59 @@ func (s *RelayServer) handleForward(w http.ResponseWriter, req *http.Request) {
 	}
 	defer resp.Body.Close()
 
-	// Copy response headers
-	for k, vv := range resp.Header {
-		for _, v := range vv {
-			w.Header().Add(k, v)
-		}
-	}
+	copyHeadersStrippingHopByHop(w.Header(), resp.Header)
 	w.WriteHeader(resp.StatusCode)
 
 	flusher, _ := w.(http.Flusher)
+	respCT := resp.Header.Get("Content-Type")
 
-	// For JSON control messages, buffer response to inspect tokens and tasks
-	isStreaming := strings.HasPrefix(resp.Header.Get("Content-Type"), "application/octet-stream") ||
-		strings.Contains(endpoint, "/materializations/") ||
-		strings.Contains(endpoint, "/upgrade-package/")
+	// 1. Low-latency event/token streams (control-stream SSE, model-stream NDJSON): flush every chunk immediately.
+	if isLowLatencyStream(endpoint, respCT) {
+		if flusher != nil {
+			flusher.Flush()
+		}
+		bufPtr := relayCopyBufPool.Get().(*[]byte)
+		defer relayCopyBufPool.Put(bufPtr)
+		buf := *bufPtr
+		var totalCopied int64
+		for {
+			nr, rerr := resp.Body.Read(buf)
+			if nr > 0 {
+				nw, werr := w.Write(buf[:nr])
+				if nw > 0 {
+					totalCopied += int64(nw)
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+				if werr != nil {
+					break
+				}
+			}
+			if rerr != nil {
+				break
+			}
+		}
+		if trackRoute {
+			s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, totalCopied, nil, bodyBytes)
+		}
+		return
+	}
 
-	if !isStreaming {
+	// 2. Small control responses (/register, /claim, errors): buffer to update router metadata.
+	if needsRespBodyInspect(endpoint, resp.StatusCode) {
 		respBodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
 		if trackRoute {
 			s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, int64(len(respBodyBytes)), respBodyBytes, bodyBytes)
 		}
 		_, _ = w.Write(respBodyBytes)
-		if flusher != nil {
-			flusher.Flush()
-		}
 		return
 	}
 
-	// Streaming copy for materialization downloads and package binaries
-	buf := make([]byte, 64*1024)
-	var totalCopied int64
-	for {
-		nr, rerr := resp.Body.Read(buf)
-		if nr > 0 {
-			nw, werr := w.Write(buf[:nr])
-			if nw > 0 {
-				totalCopied += int64(nw)
-			}
-			if flusher != nil {
-				flusher.Flush()
-			}
-			if werr != nil {
-				break
-			}
-		}
-		if rerr != nil {
-			break
-		}
-	}
+	// 3. Bulk downloads and ordinary responses: stream zero-copy without forced per-read Flush().
+	bufPtr := relayCopyBufPool.Get().(*[]byte)
+	defer relayCopyBufPool.Put(bufPtr)
+	totalCopied, _ := io.CopyBuffer(w, resp.Body, *bufPtr)
 	if trackRoute {
 		s.Router.RecordResponse(clientID, endpoint, resp.StatusCode, totalCopied, nil, bodyBytes)
 	}

@@ -597,3 +597,180 @@ func TestResolveRelayEndpoints_MultiAndFailover(t *testing.T) {
 		t.Fatalf("unexpected response from failover relay: %+v", rt)
 	}
 }
+
+func TestRelayServerModelStreamRealTimeForwarding(t *testing.T) {
+	firstChunkAtManager := make(chan string, 1)
+	mockManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/diagnosis/client/model-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		buf := make([]byte, 256)
+		n, err := r.Body.Read(buf)
+		if n > 0 {
+			firstChunkAtManager <- string(buf[:n])
+		}
+		if err != nil && err != io.EOF {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_, _ = io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockManager.Close()
+
+	relay := NewRelayServer(mockManager.URL, "127.0.0.1:0", nil)
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay start failed: %v", err)
+	}
+	defer relay.Shutdown(context.Background())
+
+	pr, pw := io.Pipe()
+	reqDone := make(chan error, 1)
+	go func() {
+		req, err := http.NewRequest(http.MethodPost, "http://"+relay.Addr()+"/api/diagnosis/client/model-stream", pr)
+		if err != nil {
+			reqDone <- err
+			return
+		}
+		req.Header.Set("Content-Type", "application/x-ndjson")
+		req.Header.Set("X-Client-ID", "stream-client")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			reqDone <- err
+			return
+		}
+		defer resp.Body.Close()
+		_, _ = io.ReadAll(resp.Body)
+		if resp.StatusCode != http.StatusOK {
+			reqDone <- fmt.Errorf("unexpected status %d", resp.StatusCode)
+			return
+		}
+		reqDone <- nil
+	}()
+
+	// Write the first delta and do NOT close pw yet; Manager must receive it immediately.
+	if _, err := pw.Write([]byte("{\"request_id\":\"r1\",\"delta\":\"hi\"}\n")); err != nil {
+		t.Fatalf("pipe write failed: %v", err)
+	}
+	select {
+	case got := <-firstChunkAtManager:
+		if !strings.Contains(got, `"delta":"hi"`) {
+			t.Fatalf("unexpected first chunk: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay buffered model-stream request body instead of streaming immediately")
+	}
+
+	_ = pw.Close()
+	if err := <-reqDone; err != nil {
+		t.Fatalf("model-stream request failed: %v", err)
+	}
+}
+
+func TestRelayServerControlStreamSSERealTimeForwarding(t *testing.T) {
+	release := make(chan struct{})
+	mockManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/diagnosis/client/control-stream" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("event: task.available\ndata: {\"type\":\"task.available\"}\n\n"))
+		w.(http.Flusher).Flush()
+		select {
+		case <-release:
+		case <-r.Context().Done():
+		}
+	}))
+	defer mockManager.Close()
+	defer close(release)
+
+	relay := NewRelayServer(mockManager.URL, "127.0.0.1:0", nil)
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay start failed: %v", err)
+	}
+	defer relay.Shutdown(context.Background())
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+relay.Addr()+"/api/diagnosis/client/control-stream", nil)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("X-Client-ID", "sse-client")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("control-stream request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	lineCh := make(chan string, 1)
+	go func() {
+		buf := make([]byte, 256)
+		n, _ := resp.Body.Read(buf)
+		lineCh <- string(buf[:n])
+	}()
+	select {
+	case got := <-lineCh:
+		if !strings.Contains(got, "task.available") {
+			t.Fatalf("unexpected SSE chunk: %q", got)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("relay blocked control-stream SSE response instead of flushing immediately")
+	}
+}
+
+func TestRelayServerStripsHopByHopHeaders(t *testing.T) {
+	mockManager := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Custom-Hop") != "" || r.Header.Get("Keep-Alive") != "" || r.Header.Get("Upgrade") != "" {
+			http.Error(w, "hop-by-hop request header leaked", http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Connection", "X-Resp-Hop")
+		w.Header().Set("X-Resp-Hop", "secret")
+		w.Header().Set("X-Normal", "ok")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"ok":true}`))
+	}))
+	defer mockManager.Close()
+
+	relay := NewRelayServer(mockManager.URL, "127.0.0.1:0", nil)
+	if err := relay.Start(); err != nil {
+		t.Fatalf("relay start failed: %v", err)
+	}
+	defer relay.Shutdown(context.Background())
+
+	req, _ := http.NewRequest(http.MethodPost, "http://"+relay.Addr()+"/api/diagnosis/client/heartbeat", strings.NewReader(`{}`))
+	req.Header.Set("X-Client-ID", "hdr-client")
+	req.Header.Set("Connection", "X-Custom-Hop, Keep-Alive")
+	req.Header.Set("X-Custom-Hop", "should-drop")
+	req.Header.Set("Keep-Alive", "timeout=5")
+	req.Header.Set("Upgrade", "websocket")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("expected 200 OK, got %d: %s", resp.StatusCode, string(b))
+	}
+	if resp.Header.Get("X-Resp-Hop") != "" {
+		t.Fatalf("expected X-Resp-Hop to be stripped, got %q", resp.Header.Get("X-Resp-Hop"))
+	}
+	if resp.Header.Get("X-Normal") != "ok" {
+		t.Fatalf("expected X-Normal=ok preserved, got %q", resp.Header.Get("X-Normal"))
+	}
+}
+
+func TestForwardingRouterIdentifySkipsBodyWhenHeaderPresent(t *testing.T) {
+	router := NewForwardingRouter()
+	req := httptest.NewRequest(http.MethodPost, "/api/diagnosis/client/tool", nil)
+	req.Header.Set("X-Client-ID", "header-node")
+	// Even with a conflicting client_id inside invalid/large JSON, header wins without body unmarshal.
+	id, _ := router.IdentifyClient(req, []byte(`{"client_id":"body-node"`))
+	if id != "header-node" {
+		t.Fatalf("expected header-node, got %q", id)
+	}
+}
