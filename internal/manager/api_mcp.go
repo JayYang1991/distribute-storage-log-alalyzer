@@ -1192,12 +1192,24 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		s.bindChatJobToMCPSession(sess, u, job)
 		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "send_solo_turn":
-		return s.agentSendSoloTurn(u, mcpArgString(args, "job_id"), mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))
-	case "post_task_comment":
-		if err := s.agentPostTaskComment(u, mcpArgString(args, "job_id"), mcpArgString(args, "issue_id"), mcpArgString(args, "content")); err != nil {
+		jobID := mcpArgString(args, "job_id")
+		res, err := s.agentSendSoloTurn(u, jobID, mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))
+		if err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, nil
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			if updated, e := s.store.GetDiagnosis(jobID); e == nil {
+				s.bindChatJobToMCPSession(sess, u, updated)
+				s.refreshJobChatOrigin(jobID, sess.InboundReq)
+			}
+		}
+		return res, nil
+	case "post_task_comment":
+		jobID := mcpArgString(args, "job_id")
+		if err := s.agentPostTaskComment(u, jobID, mcpArgString(args, "issue_id"), mcpArgString(args, "content")); err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{"ok": true, "job_id": jobID}, nil
 	case "cancel_task":
 		jobID := mcpArgString(args, "job_id")
 		job, err := s.store.GetDiagnosis(jobID)
@@ -1223,16 +1235,26 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			if !canManageSquadTask(u, job) || !s.canViewDiagnosis(u, job) {
 				return errors.New("无权重试此任务")
 			}
+			now := time.Now().UTC()
 			if job.IsSolo() {
-				return diagnosis.ResumeSolo(job, guidance, time.Now().UTC(), u.Username)
+				return diagnosis.ResumeSolo(job, guidance, now, u.Username)
 			}
-			return diagnosis.RetrySquadJob(job, guidance, time.Now().UTC(), u.Username)
+			if len(job.Issues) > 0 && job.Issues[0].Status == "done" && strings.TrimSpace(guidance) != "" {
+				return diagnosis.SteerSquadStage(job, job.Issues[0].ID, guidance, false, now, u.Username)
+			}
+			return diagnosis.RetrySquadJob(job, guidance, now, u.Username)
 		})
 		if err != nil {
 			return nil, err
 		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			if updated, e := s.store.GetDiagnosis(jobID); e == nil {
+				s.bindChatJobToMCPSession(sess, u, updated)
+				s.refreshJobChatOrigin(jobID, sess.InboundReq)
+			}
+		}
 		s.notifyTaskAvailable()
-		return map[string]bool{"ok": true}, nil
+		return map[string]interface{}{"ok": true, "job_id": jobID}, nil
 	case "list_agents_and_squads":
 		cfg, err := s.store.GetDiagnosisConfig()
 		if err != nil {
@@ -1347,6 +1369,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		unread, attention, _ := s.store.GetInboxSummary(u.Username)
 		return map[string]interface{}{"items": items, "unread": unread, "attention": attention}, nil
 	case "answer_blocking_question":
+		jobID := mcpArgString(args, "job_id")
 		var answers []agentBlockingAnswer
 		if rawAnswers, ok := args["answers"].([]interface{}); ok {
 			for _, item := range rawAnswers {
@@ -1369,10 +1392,16 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 				})
 			}
 		}
-		if err := s.agentAnswerBlockingQuestion(u, mcpArgString(args, "job_id"), mcpArgString(args, "guidance"), answers, false); err != nil {
+		if err := s.agentAnswerBlockingQuestion(u, jobID, mcpArgString(args, "guidance"), answers, false); err != nil {
 			return nil, err
 		}
-		return map[string]bool{"ok": true}, nil
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			if updated, e := s.store.GetDiagnosis(jobID); e == nil {
+				s.bindChatJobToMCPSession(sess, u, updated)
+				s.refreshJobChatOrigin(jobID, sess.InboundReq)
+			}
+		}
+		return map[string]interface{}{"ok": true, "job_id": jobID}, nil
 	case "im_get_context":
 		return s.mcpIMGetContext(ctx, u, args)
 	case "im_list_files":

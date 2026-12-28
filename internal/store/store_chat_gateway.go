@@ -33,6 +33,10 @@ func chatBotMessageIndexKey(channel, groupID, botMsgID string) []byte {
 	return []byte("msg\x00" + strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.TrimSpace(botMsgID))
 }
 
+func chatThreadIndexKey(channel, groupID, threadID string) []byte {
+	return []byte("thr\x00" + strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.TrimSpace(threadID))
+}
+
 func chatDedupKey(channel, messageID string) []byte {
 	h := sha256.Sum256([]byte(strings.TrimSpace(channel) + "\x00" + strings.TrimSpace(messageID)))
 	return []byte(hex.EncodeToString(h[:]))
@@ -85,6 +89,11 @@ func (s *Store) SaveChatBinding(rec *model.ChatBindingRecord) error {
 				return err
 			}
 		}
+		if strings.TrimSpace(copyRec.ThreadID) != "" && (strings.TrimSpace(copyRec.JobID) != "" || strings.TrimSpace(copyRec.DraftID) != "") {
+			if err := b.Put(chatThreadIndexKey(copyRec.Channel, copyRec.GroupID, copyRec.ThreadID), data); err != nil {
+				return err
+			}
+		}
 		return nil
 	})
 }
@@ -126,6 +135,11 @@ func (s *Store) BindChatBotMessage(bindingID, channel, groupID, botMsgID string)
 		if err := b.Put(chatBotMessageIndexKey(rec.Channel, rec.GroupID, rec.BotMessageID), data); err != nil {
 			return err
 		}
+		if strings.TrimSpace(rec.ThreadID) != "" && (strings.TrimSpace(rec.JobID) != "" || strings.TrimSpace(rec.DraftID) != "") {
+			if err := b.Put(chatThreadIndexKey(rec.Channel, rec.GroupID, rec.ThreadID), data); err != nil {
+				return err
+			}
+		}
 		out = &rec
 		return nil
 	})
@@ -143,6 +157,32 @@ func (s *Store) GetChatBindingByBotMessage(channel, groupID, botMsgID string) (*
 			return nil
 		}
 		raw := b.Get(chatBotMessageIndexKey(channel, groupID, botMsgID))
+		if raw == nil {
+			return nil
+		}
+		var rec model.ChatBindingRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		out = &rec
+		return nil
+	})
+	return out, err
+}
+
+// GetLatestChatBindingByThread returns the most recent job/draft binding recorded for the given IM thread.
+func (s *Store) GetLatestChatBindingByThread(channel, groupID, threadID string) (*model.ChatBindingRecord, error) {
+	threadID = strings.TrimSpace(threadID)
+	if threadID == "" {
+		return nil, nil
+	}
+	var out *model.ChatBindingRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatBindingsBucket)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get(chatThreadIndexKey(channel, groupID, threadID))
 		if raw == nil {
 			return nil
 		}

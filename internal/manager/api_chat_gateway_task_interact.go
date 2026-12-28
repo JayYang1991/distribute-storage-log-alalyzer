@@ -1,0 +1,867 @@
+package manager
+
+import (
+	"context"
+	"fmt"
+	"regexp"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+
+	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/model"
+)
+
+var (
+	chatTaskIDRe       = regexp.MustCompile(`\btask-[a-zA-Z0-9_-]{4,80}\b`)
+	chatHybridChoiceRe = regexp.MustCompile(`^(?:选|选择|第)?\s*(\d+(?:\s*[,，、/\s]\s*\d+)*)\s*(?:个|项|号)?(?:\s*[:：,，。.!！;；-]\s*(.*)|\s+(.*))?$`)
+	chatMultiQLineRe   = regexp.MustCompile(`^(?:[Qq]?\s*(\d+))\s*[:：.、)\]]\s*(.+)$`)
+	chatMentionHeadRe  = regexp.MustCompile(`^@([a-zA-Z0-9_.-]+)\s+([\s\S]+)$`)
+)
+
+func extractTaskIDFromText(s string) string {
+	return chatTaskIDRe.FindString(strings.TrimSpace(s))
+}
+
+// extractSquadMemberMention parses a leading "@memberID <instruction>" (skipping any
+// preceding non-member bot mention such as "@bot @worker ...") using the raw IM text
+// so stripLeadingMentions does not erase Squad member routing targets.
+func extractSquadMemberMention(rawText string, memberIDs []string) (memberID, instr string, ok bool) {
+	if len(memberIDs) == 0 {
+		return "", "", false
+	}
+	cur := strings.TrimSpace(rawText)
+	for cur != "" {
+		m := chatMentionHeadRe.FindStringSubmatch(cur)
+		if len(m) != 3 {
+			return "", "", false
+		}
+		mention, rest := m[1], strings.TrimSpace(m[2])
+		if slices.Contains(memberIDs, mention) && rest != "" {
+			return mention, rest, true
+		}
+		// Skip non-member leading mention (e.g. @bot) and check the next token.
+		cur = rest
+	}
+	return "", "", false
+}
+
+func isGlobalChatShortcut(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	if strings.HasPrefix(t, "/") {
+		return true
+	}
+	switch strings.ToLower(t) {
+	case "help", "帮助", "系统状态", "健康检查", "运行端列表", "执行器列表", "告警列表", "系统告警", "集群节点":
+		return true
+	}
+	return false
+}
+
+func isRetryWord(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "重试", "重新执行", "再试一次", "重跑", "retry", "rerun":
+		return true
+	}
+	return false
+}
+
+func isStatusWord(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "状态", "进度", "进展", "status", "progress":
+		return true
+	}
+	return false
+}
+
+func isCancelTurnWord(t string) bool {
+	switch strings.ToLower(strings.TrimSpace(t)) {
+	case "取消本轮", "停止本轮", "中止本轮", "cancel turn", "stop turn":
+		return true
+	}
+	return false
+}
+
+func stripPrefixAny(text string, prefixes ...string) (rest string, matched bool) {
+	trimmed := strings.TrimSpace(text)
+	low := strings.ToLower(trimmed)
+	for _, p := range prefixes {
+		if strings.HasPrefix(low, strings.ToLower(p)) {
+			return strings.TrimSpace(trimmed[len(p):]), true
+		}
+	}
+	return trimmed, false
+}
+
+func looksLikeNewChatTaskOrQuery(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	if low == "" {
+		return false
+	}
+	for _, kw := range []string{
+		"帮我查", "查一下", "查看归档", "有哪些日志", "列出归档", "上传", "新建任务", "创建任务",
+		"用小队", "用专家", "用存储", "启动小队", "删除归档", "总结", "summarize",
+	} {
+		if strings.Contains(low, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func collectJobBlockingQuestions(job *model.DiagnosisJob) []model.DiagnosisBlockingQuestion {
+	if job == nil || len(job.Issues) == 0 {
+		return nil
+	}
+	if job.Issues[0].Result != nil && len(job.Issues[0].Result.BlockingQuestions) > 0 {
+		return job.Issues[0].Result.BlockingQuestions
+	}
+	for i := len(job.Issues) - 1; i >= 1; i-- {
+		iss := job.Issues[i]
+		if iss.Result != nil && len(iss.Result.BlockingQuestions) > 0 && (iss.Status == "blocked" || iss.Phase == "member_blocked" || iss.Phase == "expert_blocked") {
+			return iss.Result.BlockingQuestions
+		}
+	}
+	return nil
+}
+
+func parseOptionIndicesFromList(raw string, maxOpt int) ([]int, bool) {
+	if maxOpt <= 0 {
+		return nil, false
+	}
+	parts := regexp.MustCompile(`[,，、/\s]+`).Split(strings.TrimSpace(raw), -1)
+	if len(parts) == 0 {
+		return nil, false
+	}
+	seen := map[int]bool{}
+	var out []int
+	for _, p := range parts {
+		if p == "" {
+			continue
+		}
+		n, err := strconv.Atoi(p)
+		if err != nil || n < 1 || n > maxOpt {
+			return nil, false
+		}
+		if !seen[n] {
+			seen[n] = true
+			out = append(out, n)
+		}
+	}
+	return out, len(out) > 0
+}
+
+// parseChatBlockingAnswers maps numeric option replies (single, multi, hybrid note) or
+// line-by-line Q1/1: replies onto structured agentBlockingAnswer entries.
+func parseChatBlockingAnswers(job *model.DiagnosisJob, rawText string) (guidance string, answers []agentBlockingAnswer, echoSummary string) {
+	text := strings.TrimSpace(rawText)
+	if text == "" {
+		return "", nil, ""
+	}
+	qs := collectJobBlockingQuestions(job)
+	if len(qs) == 0 {
+		return text, nil, ""
+	}
+
+	if len(qs) == 1 && len(qs[0].Options) > 0 {
+		q := qs[0]
+		if m := chatHybridChoiceRe.FindStringSubmatch(text); len(m) == 4 {
+			idxs, ok := parseOptionIndicesFromList(m[1], len(q.Options))
+			if ok {
+				vals := make([]string, 0, len(idxs))
+				for _, idx := range idxs {
+					vals = append(vals, q.Options[idx-1])
+				}
+				note := strings.TrimSpace(firstNonEmpty(m[2], m[3]))
+				ans := agentBlockingAnswer{
+					ID:     q.ID,
+					Prompt: q.Prompt,
+					Values: vals,
+				}
+				echo := "已选择选项：" + strings.Join(vals, "、")
+				if note != "" {
+					echo += "（附注：" + truncateChatText(note, 80) + "）"
+				}
+				return note, []agentBlockingAnswer{ans}, echo
+			}
+		}
+		return text, nil, ""
+	}
+
+	if len(qs) >= 2 {
+		lines := strings.Split(text, "\n")
+		var parsed []agentBlockingAnswer
+		var leftover []string
+		var echoParts []string
+		for _, ln := range lines {
+			ln = strings.TrimSpace(ln)
+			if ln == "" {
+				continue
+			}
+			m := chatMultiQLineRe.FindStringSubmatch(ln)
+			if len(m) != 3 {
+				leftover = append(leftover, ln)
+				continue
+			}
+			qIdx, err := strconv.Atoi(m[1])
+			if err != nil || qIdx < 1 || qIdx > len(qs) {
+				leftover = append(leftover, ln)
+				continue
+			}
+			q := qs[qIdx-1]
+			valRaw := strings.TrimSpace(m[2])
+			var vals []string
+			if len(q.Options) > 0 {
+				if idxs, ok := parseOptionIndicesFromList(valRaw, len(q.Options)); ok {
+					for _, idx := range idxs {
+						vals = append(vals, q.Options[idx-1])
+					}
+				}
+			}
+			if len(vals) == 0 && valRaw != "" {
+				vals = []string{valRaw}
+			}
+			if len(vals) == 0 {
+				leftover = append(leftover, ln)
+				continue
+			}
+			parsed = append(parsed, agentBlockingAnswer{
+				ID:     q.ID,
+				Prompt: q.Prompt,
+				Values: vals,
+			})
+			echoParts = append(echoParts, fmt.Sprintf("Q%d=%s", qIdx, strings.Join(vals, "、")))
+		}
+		if len(parsed) > 0 {
+			return strings.Join(leftover, "\n"), parsed, "已记录回答：" + strings.Join(echoParts, "；")
+		}
+	}
+
+	return text, nil, ""
+}
+
+func (s *Server) saveChatJobReplyBinding(req model.ChatInboundRequest, job *model.DiagnosisJob) string {
+	if s.store == nil || job == nil {
+		return ""
+	}
+	bindingID := diagnosis.ID("cbind-")
+	if err := s.store.SaveChatBinding(&model.ChatBindingRecord{
+		ID:        bindingID,
+		Channel:   req.Channel,
+		GroupID:   req.GroupID,
+		ThreadID:  req.ThreadID,
+		JobID:     job.ID,
+		Owner:     job.Owner,
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		return ""
+	}
+	return bindingID
+}
+
+func (s *Server) refreshJobChatOrigin(jobID string, req model.ChatInboundRequest) {
+	if s.store == nil || strings.TrimSpace(jobID) == "" {
+		return
+	}
+	_ = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+		if strings.TrimSpace(req.Channel) != "" && strings.TrimSpace(j.ExternalChannel) == "" {
+			j.ExternalChannel = strings.TrimSpace(req.Channel)
+		}
+		if strings.TrimSpace(req.GroupID) != "" && strings.TrimSpace(j.ExternalGroupID) == "" {
+			j.ExternalGroupID = strings.TrimSpace(req.GroupID)
+		}
+		if strings.TrimSpace(req.ThreadID) != "" && strings.TrimSpace(j.ExternalThreadID) == "" {
+			j.ExternalThreadID = strings.TrimSpace(req.ThreadID)
+		}
+		if strings.TrimSpace(req.MessageID) != "" {
+			j.ExternalMessageID = strings.TrimSpace(req.MessageID)
+		}
+		return nil
+	})
+}
+
+func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundRequest, text string) (binding *model.ChatBindingRecord, autoMatched bool, disambiguate *model.ChatInboundResponse) {
+	// Tier 1: exact quote-reply bot message binding.
+	if req.ReplyToMessageID != "" && s.store != nil {
+		if b, err := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); err == nil && b != nil {
+			return b, false, nil
+		}
+	}
+
+	// Tier 2: quoted message text contains [task-...] fallback.
+	if req.ReplyToMessageID != "" && req.QuotedMessage != nil && s.store != nil {
+		taskID := extractTaskIDFromText(req.QuotedMessage.Text)
+		if taskID == "" && req.QuotedMessage.ParentQuote != nil {
+			taskID = extractTaskIDFromText(req.QuotedMessage.ParentQuote.Text)
+		}
+		if taskID != "" {
+			if job, err := s.store.GetDiagnosis(taskID); err == nil && job != nil && s.canViewDiagnosis(u, job) {
+				return &model.ChatBindingRecord{
+					Channel:  req.Channel,
+					GroupID:  req.GroupID,
+					ThreadID: req.ThreadID,
+					JobID:    job.ID,
+					Owner:    job.Owner,
+				}, true, nil
+			}
+		}
+	}
+
+	// Tier 3: dedicated IM thread binding (when not issuing global shortcuts or uploading files).
+	if req.ThreadID != "" && req.ThreadID != req.GroupID && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
+		if b, err := s.store.GetLatestChatBindingByThread(req.Channel, req.GroupID, req.ThreadID); err == nil && b != nil && b.JobID != "" {
+			if job, gErr := s.store.GetDiagnosis(b.JobID); gErr == nil && job != nil && s.canViewDiagnosis(u, job) {
+				st := ""
+				if len(job.Issues) > 0 {
+					st = job.Issues[0].Status
+				}
+				if st != "cancelled" {
+					return b, true, nil
+				}
+			}
+		}
+	}
+
+	// Tier 4: direct @bot message auto-match against user's pending blocked tasks in the same group.
+	if req.Mentioned && req.ReplyToMessageID == "" && text != "" && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
+		if looksLikeNewChatTaskOrQuery(text) {
+			return nil, false, nil
+		}
+		jobs, err := s.store.ListDiagnoses()
+		if err != nil {
+			return nil, false, nil
+		}
+		var blocked []model.DiagnosisJob
+		for _, j := range jobs {
+			if j.Owner != u.Username || j.ExternalChannel != req.Channel || j.ExternalGroupID != req.GroupID {
+				continue
+			}
+			if len(j.Issues) > 0 && j.Issues[0].Status == "blocked" {
+				blocked = append(blocked, j)
+			}
+		}
+		if len(blocked) == 1 {
+			job := blocked[0]
+			return &model.ChatBindingRecord{
+				Channel:  req.Channel,
+				GroupID:  req.GroupID,
+				ThreadID: req.ThreadID,
+				JobID:    job.ID,
+				Owner:    job.Owner,
+			}, true, nil
+		}
+		if len(blocked) >= 2 && (parseOptionIndex(text) > 0 || len([]rune(text)) <= 120) {
+			sort.Slice(blocked, func(i, j int) bool { return blocked[i].UpdatedAt.After(blocked[j].UpdatedAt) })
+			var lines []string
+			lines = append(lines, fmt.Sprintf("你在当前群有 %d 个待人工介入（blocked）的任务，请指定任务 ID 回复以避免答错：", len(blocked)))
+			for idx, j := range blocked {
+				if idx >= 5 {
+					break
+				}
+				lines = append(lines, fmt.Sprintf("%d. [%s] %s", idx+1, j.ID, truncateChatText(firstNonEmpty(j.Symptom, j.ID), 40)))
+			}
+			lines = append(lines, fmt.Sprintf("用法：/reply %s <选项编号或答复内容>", blocked[0].ID))
+			resp := model.ChatInboundResponse{
+				OK:             true,
+				Action:         "clarify",
+				ReplyText:      strings.Join(lines, "\n"),
+				MentionUserIDs: []string{req.SenderID},
+			}
+			return nil, false, &resp
+		}
+	}
+
+	return nil, false, nil
+}
+
+func (s *Server) formatLiveChatJobStatus(job *model.DiagnosisJob) string {
+	if job == nil {
+		return "任务不存在。"
+	}
+	st, phase := jobRootStatusPhase(job)
+	title := firstNonEmpty(job.Symptom, job.ID)
+	kindLabel := "小队任务"
+	if job.IsSolo() {
+		kindLabel = "Solo 专家任务"
+	}
+	durMs := job.ComputeDurationMs()
+	lines := []string{
+		fmt.Sprintf("[%s] %s · 状态：%s%s", job.ID, kindLabel, st, func() string {
+			if phase != "" {
+				return " (" + phase + ")"
+			}
+			return ""
+		}()),
+		fmt.Sprintf("标题：%s", title),
+	}
+	if durMs > 0 {
+		lines = append(lines, fmt.Sprintf("已耗时：%s", (time.Duration(durMs)*time.Millisecond).Round(time.Second)))
+	}
+	for i := len(job.Issues) - 1; i >= 1; i-- {
+		iss := job.Issues[i]
+		if iss.Status == "in_progress" || iss.Status == "blocked" {
+			lines = append(lines, fmt.Sprintf("当前阶段：%s（%s / %s）", firstNonEmpty(iss.Title, iss.ID), firstNonEmpty(iss.AgentID, iss.Kind), iss.Status))
+			break
+		}
+	}
+	if st == "blocked" {
+		if qs := collectJobBlockingQuestions(job); len(qs) > 0 {
+			lines = append(lines, "待确认问题：")
+			lines = append(lines, formatBlockingQuestionsLines(qs)...)
+		} else if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
+			lines = append(lines, "阻塞原因："+truncateChatText(job.Issues[0].Error, 300))
+		}
+	} else if len(job.Issues) > 0 && job.Issues[0].Result != nil && strings.TrimSpace(job.Issues[0].Result.Summary) != "" {
+		lines = append(lines, "最新摘要："+truncateChatText(job.Issues[0].Result.Summary, 400))
+	}
+	if webURL := s.chatWebURL("job", job.ID); webURL != "" {
+		lines = append(lines, "详情："+webURL)
+	}
+	return strings.Join(lines, "\n")
+}
+
+func formatBlockingQuestionsLines(qs []model.DiagnosisBlockingQuestion) []string {
+	var lines []string
+	for i, q := range qs {
+		if i >= 5 {
+			break
+		}
+		var flags []string
+		if q.MultiSelect {
+			flags = append(flags, "可多选")
+		}
+		if q.AllowCustom {
+			flags = append(flags, "可自定义")
+		}
+		suffix := ""
+		if len(flags) > 0 {
+			suffix = " [" + strings.Join(flags, "/") + "]"
+		}
+		lines = append(lines, fmt.Sprintf("%d. %s%s", i+1, q.Prompt, suffix))
+		if len(q.Options) > 0 {
+			optParts := make([]string, 0, len(q.Options))
+			for j, opt := range q.Options {
+				optParts = append(optParts, fmt.Sprintf("(%d) %s", j+1, opt))
+			}
+			lines = append(lines, "   选项："+strings.Join(optParts, " / "))
+		}
+	}
+	return lines
+}
+
+func (s *Server) pickSteerTargetIssueID(job *model.DiagnosisJob, preempt bool) string {
+	if job == nil || len(job.Issues) == 0 {
+		return ""
+	}
+	if preempt {
+		for i := len(job.Issues) - 1; i >= 1; i-- {
+			if job.Issues[i].Kind == "squad_leader" && job.Issues[i].Status == "in_progress" {
+				return job.Issues[i].ID
+			}
+		}
+		for i := len(job.Issues) - 1; i >= 1; i-- {
+			if job.Issues[i].Kind == "squad_member" && job.Issues[i].Status == "in_progress" {
+				return job.Issues[i].ID
+			}
+		}
+		return job.Issues[0].ID
+	}
+	for i := len(job.Issues) - 1; i >= 1; i-- {
+		if job.Issues[i].Kind == "squad_leader" && (job.Issues[i].Status == "in_progress" || job.Issues[i].Status == "todo") {
+			return job.Issues[i].ID
+		}
+	}
+	for i := len(job.Issues) - 1; i >= 1; i-- {
+		if job.Issues[i].Kind == "squad_member" && job.Issues[i].Status == "in_progress" {
+			return job.Issues[i].ID
+		}
+	}
+	return job.Issues[0].ID
+}
+
+func (s *Server) handleBoundJobReply(ctx context.Context, u *model.User, req model.ChatInboundRequest, binding *model.ChatBindingRecord, text string, autoMatched bool) model.ChatInboundResponse {
+	_ = ctx
+	job, err := s.store.GetDiagnosis(binding.JobID)
+	if err != nil || job == nil {
+		return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("关联任务 %s 不存在。", binding.JobID), MentionUserIDs: []string{req.SenderID}}
+	}
+	if !s.canViewDiagnosis(u, job) {
+		return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("你没有任务 %s 的访问权限。", job.ID), MentionUserIDs: []string{req.SenderID}}
+	}
+
+	rootStatus := ""
+	if len(job.Issues) > 0 {
+		rootStatus = job.Issues[0].Status
+	}
+	prefix := ""
+	if autoMatched {
+		prefix = fmt.Sprintf("（已自动关联任务 %s）\n", job.ID)
+	}
+	webURL := s.chatWebURL("job", job.ID)
+
+	// Live status shortcut.
+	if isStatusWord(text) {
+		newBind := s.saveChatJobReplyBinding(req, job)
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "task_status",
+			ReplyText:      prefix + s.formatLiveChatJobStatus(job),
+			JobID:          job.ID,
+			BindingID:      firstNonEmpty(newBind, binding.ID),
+			WebURL:         webURL,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+
+	// Cancel whole task.
+	if isCancelWord(text) {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员操作取消。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if err := s.store.UpdateDiagnosis(job.ID, diagnosis.Cancel); err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "取消任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if updated, e := s.store.GetDiagnosis(job.ID); e == nil {
+			s.syncAutopilotRunForJob(updated)
+			s.dispatchJobCallbackAsync(updated, "cancelled")
+			s.publishChatJobEvent(updated, "cancelled", nil)
+		}
+		return model.ChatInboundResponse{OK: true, Action: "task_cancelled", ReplyText: fmt.Sprintf("[%s] 任务已取消。", job.ID), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+	}
+
+	// Cancel only the active Solo turn.
+	if job.IsSolo() && rootStatus == "in_progress" && isCancelTurnWord(text) {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该 Solo 任务由 @%s 发起，请由 @%s 或管理员操作。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+			return diagnosis.CancelSoloTurn(j, time.Now().UTC(), u.Username)
+		}); err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "取消当前轮次失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		newBind := s.saveChatJobReplyBinding(req, job)
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "solo_turn_cancelled",
+			ReplyText:      prefix + fmt.Sprintf("[%s] 已停止当前轮次，已完成的历史轮次仍保留。", job.ID),
+			JobID:          job.ID,
+			BindingID:      firstNonEmpty(newBind, binding.ID),
+			WebURL:         webURL,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+
+	now := time.Now().UTC()
+
+	// Blocked state: answer structured questions or retry.
+	if rootStatus == "blocked" {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员回复确认。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if isRetryWord(text) {
+			if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+				if j.IsSolo() {
+					return diagnosis.ResumeSolo(j, "", now, u.Username)
+				}
+				return diagnosis.RetrySquadJob(j, "", now, u.Username)
+			}); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "重试任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			s.notifyTaskAvailable()
+			newBind := s.saveChatJobReplyBinding(req, job)
+			return model.ChatInboundResponse{OK: true, Action: "task_resumed", ReplyText: prefix + fmt.Sprintf("[%s] 已触发重试并恢复执行。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+		guidance, answers, echo := parseChatBlockingAnswers(job, text)
+		if err := s.agentAnswerBlockingQuestion(u, job.ID, guidance, answers, true); err != nil {
+			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "恢复任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		s.refreshJobChatOrigin(job.ID, req)
+		newBind := s.saveChatJobReplyBinding(req, job)
+		reply := prefix + fmt.Sprintf("[%s] 已收到你的答复，任务已恢复执行。", job.ID)
+		if echo != "" {
+			reply += "\n" + echo
+		}
+		return model.ChatInboundResponse{OK: true, Action: "task_resumed", ReplyText: reply, JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+	}
+
+	// Completed state: allow follow-up turns for both Solo and Squad.
+	if rootStatus == "done" {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员继续追问（你也可以直接 @我 发起新任务）。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		if job.IsSolo() {
+			prompt, reset := stripPrefixAny(text, "重置会话：", "重置会话:", "重置会话 ", "/reset ")
+			if _, err := s.agentSendSoloTurn(u, job.ID, prompt, reset); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追问发送失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			newBind := s.saveChatJobReplyBinding(req, job)
+			note := "已提交新一轮追问，结果出来后我会回传。"
+			if reset {
+				note = "已重置专家会话上下文并提交新问题，结果出来后我会回传。"
+			}
+			return model.ChatInboundResponse{OK: true, Action: "solo_turn_sent", ReplyText: prefix + fmt.Sprintf("[%s] %s", job.ID, note), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+		if job.Kind == "squad" {
+			memberID, instr, ok := extractSquadMemberMention(text, func() []string {
+				if job.Squad == nil {
+					return nil
+				}
+				return job.Squad.MemberIDs
+			}())
+			if !ok && job.Squad != nil {
+				memberID, instr, ok = extractSquadMemberMention(req.Text, job.Squad.MemberIDs)
+			}
+			if ok {
+				if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+					_, e := diagnosis.InjectSquadStage(j, model.SquadInjectStageRequest{
+						AgentID:      memberID,
+						Title:        "IM 定向追问：" + truncateChatText(instr, 48),
+						Instructions: instr,
+						Author:       u.Username,
+					}, now)
+					return e
+				}); err != nil {
+					return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "指派专家追问失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+				}
+				s.refreshJobChatOrigin(job.ID, req)
+				s.notifyTaskAvailable()
+				newBind := s.saveChatJobReplyBinding(req, job)
+				return model.ChatInboundResponse{OK: true, Action: "stage_injected", ReplyText: prefix + fmt.Sprintf("[%s] 已重新唤醒小队并定向指派 @%s 执行追问，完成后我会回传结果。", job.ID, memberID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+			}
+			if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+				return diagnosis.SteerSquadStage(j, j.Issues[0].ID, text, false, now, u.Username)
+			}); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "小队追问失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			s.notifyTaskAvailable()
+			newBind := s.saveChatJobReplyBinding(req, job)
+			return model.ChatInboundResponse{OK: true, Action: "squad_followup_sent", ReplyText: prefix + fmt.Sprintf("[%s] 已将你的追问/新线索交给小队继续推进，结果出来后我会回传。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+	}
+
+	// Failed state: retry or retry with new clues.
+	if rootStatus == "failed" {
+		if !canManageSquadTask(u, job) {
+			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员重试。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+		}
+		retryOnly := isRetryWord(text)
+		if job.IsSolo() {
+			prompt, reset := stripPrefixAny(text, "重置会话：", "重置会话:", "重置会话 ", "/reset ")
+			if retryOnly {
+				prompt = ""
+			}
+			if _, err := s.agentSendSoloTurn(u, job.ID, prompt, reset); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "重试失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			newBind := s.saveChatJobReplyBinding(req, job)
+			action := "solo_turn_sent"
+			msg := fmt.Sprintf("[%s] 已携带新线索重新发起 Solo 任务，结果出来后我会回传。", job.ID)
+			if retryOnly {
+				action = "task_retried"
+				msg = fmt.Sprintf("[%s] 已触发 Solo 任务重试，结果出来后我会回传。", job.ID)
+			}
+			return model.ChatInboundResponse{OK: true, Action: action, ReplyText: prefix + msg, JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+		if job.Kind == "squad" {
+			guidance := text
+			if retryOnly {
+				guidance = ""
+			}
+			if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+				return diagnosis.RetrySquadJob(j, guidance, now, u.Username)
+			}); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "重试小队任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			s.notifyTaskAvailable()
+			newBind := s.saveChatJobReplyBinding(req, job)
+			return model.ChatInboundResponse{OK: true, Action: "task_retried", ReplyText: prefix + fmt.Sprintf("[%s] 已重新触发小队任务执行，完成后我会回传结果。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+	}
+
+	// Active/queued state: steer, preempt, directive, inject, or post comment.
+	if (rootStatus == "in_progress" || rootStatus == "todo" || rootStatus == "queued") && canManageSquadTask(u, job) {
+		if job.Kind == "squad" {
+			if clue, preempt := stripPrefixAny(text, "抢占：", "抢占:", "抢占 ", "立即改查：", "立即改查:", "/preempt "); preempt && clue != "" {
+				stageID := s.pickSteerTargetIssueID(job, true)
+				if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+					return diagnosis.SteerSquadStage(j, stageID, clue, true, now, u.Username)
+				}); err != nil {
+					return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "抢占纠偏失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+				}
+				s.refreshJobChatOrigin(job.ID, req)
+				s.notifyTaskAvailable()
+				newBind := s.saveChatJobReplyBinding(req, job)
+				return model.ChatInboundResponse{OK: true, Action: "task_steered", ReplyText: prefix + fmt.Sprintf("[%s] 已抢占当前阶段并按新指令重新入队执行。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+			}
+			if dirText, isDir := stripPrefixAny(text, "强指令：", "强指令:", "必派 ", "强制排查 "); isDir && dirText != "" {
+				var reqAgents []string
+				if job.Squad != nil {
+					for _, mid := range job.Squad.MemberIDs {
+						if strings.Contains(dirText, mid) {
+							reqAgents = append(reqAgents, mid)
+						}
+					}
+				}
+				if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+					_, e := diagnosis.AddSquadLeaderDirective(j, dirText, reqAgents, nil, nil, u.Username, now)
+					return e
+				}); err != nil {
+					return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "下达强指令失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+				}
+				s.refreshJobChatOrigin(job.ID, req)
+				newBind := s.saveChatJobReplyBinding(req, job)
+				note := fmt.Sprintf("[%s] 已下达队长调度强指令。", job.ID)
+				if len(reqAgents) > 0 {
+					note += "（必派成员：" + strings.Join(reqAgents, ", ") + "）"
+				}
+				return model.ChatInboundResponse{OK: true, Action: "directive_added", ReplyText: prefix + note, JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+			}
+			var squadMembers []string
+			if job.Squad != nil {
+				squadMembers = job.Squad.MemberIDs
+			}
+			memberID, instr, ok := extractSquadMemberMention(text, squadMembers)
+			if !ok {
+				memberID, instr, ok = extractSquadMemberMention(req.Text, squadMembers)
+			}
+			if ok {
+				if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+					_, e := diagnosis.InjectSquadStage(j, model.SquadInjectStageRequest{
+						AgentID:      memberID,
+						Title:        "IM 插入排查：" + truncateChatText(instr, 48),
+						Instructions: instr,
+						Author:       u.Username,
+					}, now)
+					return e
+				}); err != nil {
+					return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "插入专家阶段失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+				}
+				s.refreshJobChatOrigin(job.ID, req)
+				s.notifyTaskAvailable()
+				newBind := s.saveChatJobReplyBinding(req, job)
+				return model.ChatInboundResponse{OK: true, Action: "stage_injected", ReplyText: prefix + fmt.Sprintf("[%s] 已直接插单指派 @%s 执行补充排查。", job.ID, memberID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+			}
+			stageID := s.pickSteerTargetIssueID(job, false)
+			if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+				return diagnosis.SteerSquadStage(j, stageID, text, false, now, u.Username)
+			}); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "注入线索失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			newBind := s.saveChatJobReplyBinding(req, job)
+			return model.ChatInboundResponse{OK: true, Action: "task_steered", ReplyText: prefix + fmt.Sprintf("[%s] 已将新线索注入当前小队任务（如需中断重跑可使用“抢占：<新指令>”）。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+		if job.IsSolo() {
+			appendedQueued := false
+			if err := s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+				if err := diagnosis.PostHumanGuidance(j, u.Username, "", text, now); err != nil {
+					return err
+				}
+				for i := len(j.Issues) - 1; i >= 1; i-- {
+					if j.Issues[i].Kind == "solo_expert" && j.Issues[i].Status == "todo" {
+						j.Issues[i].Question += fmt.Sprintf("\n\n【IM 补充线索】(%s):\n%s", u.Username, text)
+						appendedQueued = true
+						break
+					}
+				}
+				return nil
+			}); err != nil {
+				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "补充线索失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+			}
+			s.refreshJobChatOrigin(job.ID, req)
+			newBind := s.saveChatJobReplyBinding(req, job)
+			msg := fmt.Sprintf("[%s] 已记录补充线索，当前 Solo 轮次完成后可继续追问。", job.ID)
+			if appendedQueued {
+				msg = fmt.Sprintf("[%s] 已将补充线索附加到排队中的 Solo 轮次。", job.ID)
+			}
+			return model.ChatInboundResponse{OK: true, Action: "task_steered", ReplyText: prefix + msg, JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+		}
+	}
+
+	if err := s.agentPostTaskComment(u, job.ID, "", text); err != nil {
+		return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追加说明失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
+	}
+	newBind := s.saveChatJobReplyBinding(req, job)
+	return model.ChatInboundResponse{OK: true, Action: "comment_posted", ReplyText: prefix + fmt.Sprintf("[%s] 已将你的补充说明记录到任务中。", job.ID), JobID: job.ID, BindingID: firstNonEmpty(newBind, binding.ID), WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
+}
+
+func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, req model.ChatInboundRequest, op, rawArg string) model.ChatInboundResponse {
+	arg := strings.TrimSpace(rawArg)
+	jobID := ""
+	rest := arg
+	if fields := strings.Fields(arg); len(fields) > 0 && strings.HasPrefix(fields[0], "task-") {
+		jobID = fields[0]
+		rest = strings.TrimSpace(arg[len(fields[0]):])
+	}
+	if op == "steer" {
+		if r2, ok := stripPrefixAny(rest, "--preempt "); ok {
+			rest = "抢占：" + r2
+		}
+	}
+	if op == "retry" && rest == "" {
+		rest = "重试"
+	}
+	if jobID == "" && s.store != nil {
+		jobs, _ := s.store.ListDiagnoses()
+		sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
+		// Prefer blocked jobs in this group for reply/retry.
+		if op == "reply" || op == "retry" {
+			for _, j := range jobs {
+				if j.Owner == u.Username && j.ExternalChannel == req.Channel && j.ExternalGroupID == req.GroupID && len(j.Issues) > 0 && j.Issues[0].Status == "blocked" {
+					jobID = j.ID
+					break
+				}
+			}
+		}
+		if jobID == "" {
+			for _, j := range jobs {
+				if j.Owner == u.Username && j.ExternalChannel == req.Channel && j.ExternalGroupID == req.GroupID && len(j.Issues) > 0 && j.Issues[0].Status != "cancelled" {
+					jobID = j.ID
+					break
+				}
+			}
+		}
+		if jobID == "" {
+			for _, j := range jobs {
+				if j.Owner == u.Username && len(j.Issues) > 0 && j.Issues[0].Status != "cancelled" {
+					jobID = j.ID
+					break
+				}
+			}
+		}
+	}
+	if jobID == "" {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "not_found",
+			ReplyText:      "没有找到可交互的诊断任务，请显式指定任务 ID，例如：/reply task-xxx <内容>。",
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	if rest == "" {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "help",
+			ReplyText:      fmt.Sprintf("用法：/%s [task-xxx] <答复、追问或新线索>", op),
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	binding := &model.ChatBindingRecord{
+		Channel:  req.Channel,
+		GroupID:  req.GroupID,
+		ThreadID: req.ThreadID,
+		JobID:    jobID,
+		Owner:    u.Username,
+	}
+	return s.handleBoundJobReply(ctx, u, req, binding, rest, false)
+}

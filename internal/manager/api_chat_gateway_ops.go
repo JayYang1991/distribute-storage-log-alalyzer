@@ -281,6 +281,55 @@ func (s *Server) formatChatMCPToolResult(toolName string, res interface{}) (repl
 			reply += "\n详情：" + link
 		}
 		return reply, link
+	case "answer_blocking_question":
+		id, _ := m["job_id"].(string)
+		webURL := ""
+		if id != "" {
+			webURL = s.chatWebURL("job", id)
+		}
+		reply := fmt.Sprintf("✅ 已提交阻塞问题答复并恢复任务 %s 继续执行。", firstNonEmpty(id, "（当前任务）"))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return reply, webURL
+	case "send_solo_turn":
+		id, _ := m["job_id"].(string)
+		if id == "" {
+			if jm, ok := m["job"].(map[string]interface{}); ok {
+				id, _ = jm["id"].(string)
+			}
+		}
+		webURL := ""
+		if id != "" {
+			webURL = s.chatWebURL("job", id)
+		}
+		reply := fmt.Sprintf("💬 已向 Solo 任务 %s 发送追问，完成后我会在此回传最新结果。", firstNonEmpty(id, "（当前任务）"))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return reply, webURL
+	case "rerun_task":
+		id, _ := m["job_id"].(string)
+		webURL := ""
+		if id != "" {
+			webURL = s.chatWebURL("job", id)
+		}
+		reply := fmt.Sprintf("🔄 已重新拉起任务 %s 继续执行，完成后我会在此回传结果。", firstNonEmpty(id, "（当前任务）"))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return reply, webURL
+	case "post_task_comment":
+		id, _ := m["job_id"].(string)
+		webURL := ""
+		if id != "" {
+			webURL = s.chatWebURL("job", id)
+		}
+		reply := fmt.Sprintf("📝 已将补充线索记录到任务 %s 中。", firstNonEmpty(id, "（当前任务）"))
+		if webURL != "" {
+			reply += "\n详情：" + webURL
+		}
+		return reply, webURL
 	case "upload_task_artifact":
 		fn, _ := m["filename"].(string)
 		desc, _ := m["description"].(string)

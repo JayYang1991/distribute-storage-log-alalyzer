@@ -947,17 +947,26 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 	text := stripLeadingMentions(req.Text)
 	startTime := time.Now()
 
-	// Path A: reply to an earlier bot message bound to a pending draft or diagnosis job.
-	if req.ReplyToMessageID != "" {
-		if binding, bErr := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); bErr == nil && binding != nil {
-			resp = s.handleBoundChatReply(r.Context(), u, req, binding, text)
-			s.auditIMInboundResponse(req, u, "draft_reply", resp, time.Since(startTime).Milliseconds())
-			if r.Context().Err() == nil {
-				_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
-			}
-			writeAgentJSON(w, http.StatusOK, resp)
-			return
+	// Path A: resolve bound draft or job reply (exact quote -> quoted task ID -> thread -> single blocked auto-match).
+	if binding, autoMatched, disambiguate := s.resolveChatJobBinding(u, req, text); disambiguate != nil {
+		s.auditIMInboundResponse(req, u, "task_disambiguate", *disambiguate, time.Since(startTime).Milliseconds())
+		if r.Context().Err() == nil {
+			_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, disambiguate)
 		}
+		writeAgentJSON(w, http.StatusOK, *disambiguate)
+		return
+	} else if binding != nil {
+		resp = s.handleBoundChatReplyWithMatch(r.Context(), u, req, binding, text, autoMatched)
+		routeTag := "draft_reply"
+		if autoMatched {
+			routeTag = "auto_bound_reply"
+		}
+		s.auditIMInboundResponse(req, u, routeTag, resp, time.Since(startTime).Milliseconds())
+		if r.Context().Err() == nil {
+			_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
+		}
+		writeAgentJSON(w, http.StatusOK, resp)
+		return
 	}
 
 	// Path B: new group command or natural-language prompt.
@@ -1143,6 +1152,10 @@ func (s *Server) createDraftWithBinding(u *model.User, req model.ChatInboundRequ
 }
 
 func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req model.ChatInboundRequest, binding *model.ChatBindingRecord, text string) model.ChatInboundResponse {
+	return s.handleBoundChatReplyWithMatch(ctx, u, req, binding, text, false)
+}
+
+func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.User, req model.ChatInboundRequest, binding *model.ChatBindingRecord, text string, autoMatched bool) model.ChatInboundResponse {
 	// 1. Reply to a pending draft (confirmation or clarification).
 	if binding.DraftID != "" {
 		draft, err := s.store.GetChatDraft(binding.DraftID)
@@ -1385,53 +1398,7 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 
 	// 2. Reply to a diagnosis job message.
 	if binding.JobID != "" {
-		job, err := s.store.GetDiagnosis(binding.JobID)
-		if err != nil || job == nil {
-			return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("关联任务 %s 不存在。", binding.JobID), MentionUserIDs: []string{req.SenderID}}
-		}
-		if !s.canViewDiagnosis(u, job) {
-			return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("你没有任务 %s 的访问权限。", job.ID), MentionUserIDs: []string{req.SenderID}}
-		}
-		rootStatus := ""
-		if len(job.Issues) > 0 {
-			rootStatus = job.Issues[0].Status
-		}
-		if isCancelWord(text) {
-			if !canManageSquadTask(u, job) {
-				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员操作取消。", job.Owner, job.Owner), MentionUserIDs: []string{req.SenderID}}
-			}
-			if err := s.store.UpdateDiagnosis(job.ID, diagnosis.Cancel); err != nil {
-				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "取消任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-			}
-			if updated, e := s.store.GetDiagnosis(job.ID); e == nil {
-				s.syncAutopilotRunForJob(updated)
-				s.dispatchJobCallbackAsync(updated, "cancelled")
-				s.publishChatJobEvent(updated, "cancelled", nil)
-			}
-			return model.ChatInboundResponse{OK: true, Action: "task_cancelled", ReplyText: fmt.Sprintf("[%s] 任务已取消。", job.ID), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-		}
-		if rootStatus == "blocked" {
-			if !canManageSquadTask(u, job) {
-				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该任务由 @%s 发起，请由 @%s 或管理员回复确认。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-			}
-			if err := s.agentAnswerBlockingQuestion(u, job.ID, text, nil, true); err != nil {
-				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "恢复任务失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-			}
-			return model.ChatInboundResponse{OK: true, Action: "task_resumed", ReplyText: fmt.Sprintf("[%s] 已收到你的答复，任务已恢复执行。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
-		}
-		if job.IsSolo() && (rootStatus == "done" || rootStatus == "failed") {
-			if !canManageSquadTask(u, job) {
-				return model.ChatInboundResponse{OK: true, Action: "forbidden", ReplyText: fmt.Sprintf("该 Solo 任务由 @%s 发起，请由 @%s 或管理员继续追问（你也可以直接 @我 发起新任务）。", job.Owner, job.Owner), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-			}
-			if _, err := s.agentSendSoloTurn(u, job.ID, text, false); err != nil {
-				return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追问发送失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-			}
-			return model.ChatInboundResponse{OK: true, Action: "solo_turn_sent", ReplyText: fmt.Sprintf("[%s] 已提交新一轮追问，结果出来后我会回传。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
-		}
-		if err := s.agentPostTaskComment(u, job.ID, "", text); err != nil {
-			return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "追加说明失败：" + err.Error(), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
-		}
-		return model.ChatInboundResponse{OK: true, Action: "comment_posted", ReplyText: fmt.Sprintf("[%s] 已将你的补充说明记录到任务中。", job.ID), JobID: job.ID, BindingID: binding.ID, WebURL: s.chatWebURL("job", job.ID), MentionUserIDs: []string{req.SenderID}}
+		return s.handleBoundJobReply(ctx, u, req, binding, text, autoMatched)
 	}
 
 	// 3. Reply to an uploaded archive or precheck alert message.
@@ -1490,6 +1457,28 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleExplicitCommandTask(u, req, "squad", strings.TrimSpace(text[len("/squad "):]), attachedArchiveID)
 	case strings.HasPrefix(low, "/solo "):
 		return s.handleExplicitCommandTask(u, req, "solo", strings.TrimSpace(text[len("/solo "):]), attachedArchiveID)
+	case low == "/reply" || strings.HasPrefix(low, "/reply "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "reply", strings.TrimSpace(text[len("/reply"):]))
+	case low == "/answer" || strings.HasPrefix(low, "/answer "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "reply", strings.TrimSpace(text[len("/answer"):]))
+	case low == "/followup" || strings.HasPrefix(low, "/followup "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "reply", strings.TrimSpace(text[len("/followup"):]))
+	case text == "/回复" || strings.HasPrefix(text, "/回复 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "reply", strings.TrimSpace(strings.TrimPrefix(text, "/回复")))
+	case text == "/追问" || strings.HasPrefix(text, "/追问 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "reply", strings.TrimSpace(strings.TrimPrefix(text, "/追问")))
+	case low == "/steer" || strings.HasPrefix(low, "/steer "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "steer", strings.TrimSpace(text[len("/steer"):]))
+	case low == "/clue" || strings.HasPrefix(low, "/clue "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "steer", strings.TrimSpace(text[len("/clue"):]))
+	case text == "/纠偏" || strings.HasPrefix(text, "/纠偏 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "steer", strings.TrimSpace(strings.TrimPrefix(text, "/纠偏")))
+	case text == "/补充" || strings.HasPrefix(text, "/补充 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "steer", strings.TrimSpace(strings.TrimPrefix(text, "/补充")))
+	case low == "/retry" || strings.HasPrefix(low, "/retry "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "retry", strings.TrimSpace(text[len("/retry"):]))
+	case text == "/重试" || strings.HasPrefix(text, "/重试 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "retry", strings.TrimSpace(strings.TrimPrefix(text, "/重试")))
 	case low == "/summary" || strings.HasPrefix(low, "/summary "):
 		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
 	case low == "/runtimes" || text == "运行端列表" || text == "执行器列表":
@@ -2540,30 +2529,51 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 				lines = append(lines, "根因组件："+truncateChatText(rc, 300))
 			}
 		}
+		if job.IsSolo() {
+			lines = append(lines, "直接引用本消息可继续追问，或回复“重置会话：<新问题>”。")
+		} else {
+			lines = append(lines, "直接引用本消息可继续追问、补充新线索，或 @成员ID 定向排查。")
+		}
 	case "blocked":
 		lines = append(lines, fmt.Sprintf("[%s] 需要 @%s 确认：%s", job.ID, job.Owner, title))
-		var qs []model.DiagnosisBlockingQuestion
-		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
-			qs = job.Issues[0].Result.BlockingQuestions
-			if len(qs) == 0 && strings.TrimSpace(job.Issues[0].Result.Summary) != "" {
-				lines = append(lines, truncateChatText(job.Issues[0].Result.Summary, 400))
+		var root *model.DiagnosisIssue
+		if len(job.Issues) > 0 {
+			root = &job.Issues[0]
+		}
+		var reasonResult *model.DiagnosisFinding
+		if root != nil && root.Result != nil && (strings.TrimSpace(root.Result.BlockingReason) != "" || strings.TrimSpace(root.Result.BlockingResource) != "") {
+			reasonResult = root.Result
+		} else if completedIssue != nil && completedIssue.Result != nil && (strings.TrimSpace(completedIssue.Result.BlockingReason) != "" || strings.TrimSpace(completedIssue.Result.BlockingResource) != "") {
+			reasonResult = completedIssue.Result
+		}
+		if reasonResult != nil {
+			if br := strings.TrimSpace(reasonResult.BlockingReason); br != "" {
+				lines = append(lines, "阻塞原因："+truncateChatText(br, 300))
+			}
+			if bres := strings.TrimSpace(reasonResult.BlockingResource); bres != "" {
+				lines = append(lines, "阻塞资源："+truncateChatText(bres, 200))
 			}
 		}
+		qs := collectJobBlockingQuestions(job)
 		if len(qs) == 0 && completedIssue != nil && completedIssue.Result != nil {
 			qs = completedIssue.Result.BlockingQuestions
 		}
-		for i, q := range qs {
-			if i >= 5 {
-				break
+		if len(qs) == 0 {
+			if root != nil && root.Result != nil && strings.TrimSpace(root.Result.Summary) != "" {
+				lines = append(lines, truncateChatText(root.Result.Summary, 400))
+			} else if root != nil && strings.TrimSpace(root.Error) != "" {
+				lines = append(lines, "阻塞详情："+truncateChatText(root.Error, 400))
 			}
-			lines = append(lines, fmt.Sprintf("%d. %s", i+1, q.Prompt))
+		} else {
+			lines = append(lines, formatBlockingQuestionsLines(qs)...)
 		}
-		lines = append(lines, "请直接引用本消息回复答案以恢复任务。")
+		lines = append(lines, "直接引用本消息回复选项编号（如 1、1,2）或具体线索即可恢复；也支持回复“重试”或“取消”。")
 	case "failed":
 		lines = append(lines, fmt.Sprintf("[%s] 诊断失败：%s", job.ID, title))
 		if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
 			lines = append(lines, "原因："+truncateChatText(job.Issues[0].Error, 400))
 		}
+		lines = append(lines, "直接引用本消息回复“重试”或补充新线索即可重新执行。")
 	case "cancelled":
 		lines = append(lines, fmt.Sprintf("[%s] 任务已取消：%s", job.ID, title))
 	default:
@@ -2719,8 +2729,8 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
-		"引用我的回复消息即可直接确认、回答阻塞问题或继续追问。"
+		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
+		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }
 
 func truncateChatText(s string, max int) string {

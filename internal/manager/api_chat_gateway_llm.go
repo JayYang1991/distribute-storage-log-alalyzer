@@ -42,6 +42,9 @@ var chatGatewayCoreTools = []string{
 	"create_squad_task",
 	"create_solo_task",
 	"cancel_task",
+	"answer_blocking_question",
+	"send_solo_turn",
+	"rerun_task",
 	"get_system_health",
 	"search_logkb",
 }

@@ -347,6 +347,7 @@ func (s *Server) maintainActiveDiagnosesLocked(jobs []model.DiagnosisJob, runtim
 			continue
 		}
 		curJob := jobs[idx]
+		prevRootStatus := curJob.Issues[0].Status
 		unavailable := func(agent model.DiagnosisAgent) string {
 			if _, ownerErr := s.diagnosisOwner(&curJob); ownerErr != nil {
 				return "任务权限或关联归档校验未通过：" + ownerErr.Error()
@@ -369,6 +370,9 @@ func (s *Server) maintainActiveDiagnosesLocked(jobs []model.DiagnosisJob, runtim
 				return e
 			}
 			jobs[idx] = *fresh
+			if len(fresh.Issues) > 0 && fresh.Issues[0].Status != prevRootStatus {
+				s.onDiagnosisJobStateUpdated(prevRootStatus, fresh, nil)
+			}
 		}
 	}
 	return nil

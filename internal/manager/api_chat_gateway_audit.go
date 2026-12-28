@@ -53,9 +53,9 @@ func classifyIMInboundAction(action string) (category, status string, shouldAudi
 		return "confirm", "cancelled", true
 	case "task_created", "create_squad_task", "create_solo_task":
 		return "diagnosis", "success", true
-	case "task_resumed":
+	case "task_resumed", "solo_turn_sent", "squad_followup_sent", "task_steered", "task_retried", "stage_injected", "directive_added", "comment_posted":
 		return "diagnosis", "success", true
-	case "task_cancelled":
+	case "task_cancelled", "solo_turn_cancelled":
 		return "control", "cancelled", true
 	case "pipeline_started":
 		return "pipeline", "pending", true
