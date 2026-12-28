@@ -448,7 +448,7 @@ func TestChatGatewayIMMCPToolsAndBridgeRPC(t *testing.T) {
 		t.Fatalf("unauthorized user must not produce BridgeActions: %+v", denyResp)
 	}
 
-	// 3. create_squad_task inside IM ephemeral MCP session records sess.JobID.
+	// 3. create_squad_task inside IM ephemeral MCP session records sess.JobID, BindingID, external IM fields, and emits done summary.
 	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
 		tok := req.ExtraEnv["DLA_MCP_TOKEN"]
 		res, isErr := callTool(tok, "create_squad_task", map[string]interface{}{
@@ -471,8 +471,124 @@ func TestChatGatewayIMMCPToolsAndBridgeRPC(t *testing.T) {
 	}
 	var taskResp model.ChatInboundResponse
 	_ = json.Unmarshal(wTask.Body.Bytes(), &taskResp)
-	if taskResp.Action != "task_created" || taskResp.JobID == "" || !strings.Contains(taskResp.WebURL, taskResp.JobID) {
-		t.Fatalf("expected task_created with JobID and WebURL, got %+v", taskResp)
+	if taskResp.Action != "task_created" || taskResp.JobID == "" || taskResp.BindingID == "" || !strings.Contains(taskResp.WebURL, taskResp.JobID) {
+		t.Fatalf("expected task_created with JobID, BindingID, and WebURL, got %+v", taskResp)
+	}
+	squadJob, err := st.GetDiagnosis(taskResp.JobID)
+	if err != nil || squadJob == nil {
+		t.Fatalf("get squad job failed: %v", err)
+	}
+	if squadJob.ExternalChannel != "im" || squadJob.ExternalGroupID != "grp-rpc" || squadJob.ExternalMessageID != "rpc-task-1" || squadJob.TriggerSource != "chat_gateway" {
+		t.Fatalf("unexpected squad job IM metadata: channel=%q group=%q msg=%q src=%q",
+			squadJob.ExternalChannel, squadJob.ExternalGroupID, squadJob.ExternalMessageID, squadJob.TriggerSource)
+	}
+	if bindRec, bErr := st.BindChatBotMessage(taskResp.BindingID, "im", "grp-rpc", "bot-squad-rpc-1"); bErr != nil || bindRec == nil || bindRec.JobID != squadJob.ID {
+		t.Fatalf("expected chat binding %q -> %q, got %+v err=%v", taskResp.BindingID, squadJob.ID, bindRec, bErr)
+	}
+	if gotRec, bErr := st.GetChatBindingByBotMessage("im", "grp-rpc", "bot-squad-rpc-1"); bErr != nil || gotRec == nil || gotRec.JobID != squadJob.ID {
+		t.Fatalf("expected bot message lookup -> %q, got %+v err=%v", squadJob.ID, gotRec, bErr)
+	}
+	_ = st.UpdateDiagnosis(squadJob.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "done"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary:            "定位到 nvme0 队列超时导致 IO 卡顿",
+			RootCauseComponent: "nvme0",
+		}
+		return nil
+	})
+	updatedSquad, _ := st.GetDiagnosis(squadJob.ID)
+	srv.onDiagnosisJobStateUpdated("in_progress", updatedSquad, nil)
+	evs, _ := st.ListChatOutboundEventsAfter(0, "im", 50)
+	var squadDone *model.ChatOutboundEvent
+	for i := range evs {
+		if evs[i].JobID == squadJob.ID && evs[i].Status == "done" {
+			squadDone = &evs[i]
+			break
+		}
+	}
+	if squadDone == nil || !strings.Contains(squadDone.Text, "定位到 nvme0 队列超时") || !strings.Contains(squadDone.Text, squadJob.ID) {
+		t.Fatalf("expected squad done outbound summary event, got %+v (all=%+v)", squadDone, evs)
+	}
+
+	// 4. create_solo_task inside IM ephemeral MCP session persists IM metadata and emits completion summary.
+	srv.chatExecutorCompleter = func(_ context.Context, _ model.AIConfig, req model.ExecutionModelRequest) (string, error) {
+		tok := req.ExtraEnv["DLA_MCP_TOKEN"]
+		res, isErr := callTool(tok, "create_solo_task", map[string]interface{}{
+			"agent_id":    "worker",
+			"archive_id":  "arc-a",
+			"title":       "Solo 排查 osd 抖动",
+			"description": "检查 osd 心跳超时原因",
+		})
+		if isErr {
+			t.Fatalf("create_solo_task failed: %+v", res)
+		}
+		return "已派送给 worker 专家处理。", nil
+	}
+	wSolo := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-rpc", ThreadID: "thr-solo-1", MessageID: "rpc-solo-1", SenderID: "alice",
+		Text: "@bot 让 worker 专家排查 arc-a", Mentioned: true,
+	})
+	if wSolo.Code != http.StatusOK {
+		t.Fatalf("solo inbound failed: %d %s", wSolo.Code, wSolo.Body.String())
+	}
+	var soloResp model.ChatInboundResponse
+	_ = json.Unmarshal(wSolo.Body.Bytes(), &soloResp)
+	if soloResp.Action != "task_created" || soloResp.JobID == "" || soloResp.BindingID == "" || !strings.Contains(soloResp.WebURL, soloResp.JobID) {
+		t.Fatalf("expected solo task_created with JobID, BindingID, and WebURL, got %+v", soloResp)
+	}
+	soloJob, err := st.GetDiagnosis(soloResp.JobID)
+	if err != nil || soloJob == nil || !soloJob.IsSolo() {
+		t.Fatalf("expected solo job, got %+v err=%v", soloJob, err)
+	}
+	if soloJob.ExternalChannel != "im" || soloJob.ExternalGroupID != "grp-rpc" || soloJob.ExternalThreadID != "thr-solo-1" || soloJob.ExternalMessageID != "rpc-solo-1" || soloJob.TriggerSource != "chat_gateway" {
+		t.Fatalf("unexpected solo job IM metadata: channel=%q group=%q thread=%q msg=%q src=%q",
+			soloJob.ExternalChannel, soloJob.ExternalGroupID, soloJob.ExternalThreadID, soloJob.ExternalMessageID, soloJob.TriggerSource)
+	}
+	_ = st.UpdateDiagnosis(soloJob.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "done"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary:            "OSD 心跳超时由网络丢包引发",
+			RootCauseComponent: "osd.12",
+		}
+		return nil
+	})
+	updatedSolo, _ := st.GetDiagnosis(soloJob.ID)
+	srv.onDiagnosisJobStateUpdated("in_progress", updatedSolo, nil)
+	evs, _ = st.ListChatOutboundEventsAfter(0, "im", 50)
+	var soloDone *model.ChatOutboundEvent
+	for i := range evs {
+		if evs[i].JobID == soloJob.ID && evs[i].Status == "done" {
+			soloDone = &evs[i]
+			break
+		}
+	}
+	if soloDone == nil || soloDone.ReplyToMessageID != "rpc-solo-1" || soloDone.ThreadID != "thr-solo-1" ||
+		!strings.Contains(soloDone.Text, "OSD 心跳超时由网络丢包引发") || !strings.Contains(soloDone.Text, "osd.12") {
+		t.Fatalf("expected solo done outbound summary event, got %+v", soloDone)
+	}
+
+	// 5. Direct non-IM MCP create_solo_task keeps empty ExternalChannel/ExternalGroupID and TriggerSource="mcp".
+	aliceUser, _ := st.GetUserByUsername("alice")
+	rawDirectRes, err := srv.executeMCPTool(context.Background(), aliceUser, "create_solo_task", map[string]interface{}{
+		"agent_id":    "worker",
+		"title":       "Direct MCP Solo",
+		"description": "non-IM invocation",
+	})
+	if err != nil {
+		t.Fatalf("direct executeMCPTool create_solo_task failed: %v", err)
+	}
+	var directJob struct {
+		ID string `json:"id"`
+	}
+	rawBytes, _ := json.Marshal(rawDirectRes)
+	_ = json.Unmarshal(rawBytes, &directJob)
+	nonIMJob, err := st.GetDiagnosis(directJob.ID)
+	if err != nil || nonIMJob == nil {
+		t.Fatalf("get non-IM solo job failed: %v", err)
+	}
+	if nonIMJob.ExternalChannel != "" || nonIMJob.ExternalGroupID != "" || nonIMJob.TriggerSource != "mcp" {
+		t.Fatalf("non-IM MCP task must not gain IM metadata: channel=%q group=%q src=%q",
+			nonIMJob.ExternalChannel, nonIMJob.ExternalGroupID, nonIMJob.TriggerSource)
 	}
 }
 

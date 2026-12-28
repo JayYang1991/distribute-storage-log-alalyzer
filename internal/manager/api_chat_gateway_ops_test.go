@@ -392,3 +392,72 @@ func TestChatGatewayL0OperationalShortcutsAndSimulate(t *testing.T) {
 		}
 	}
 }
+
+func TestChatGatewayBuiltinMCPToolSoloTaskCompletionNotification(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-ops-solo-secret"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:      true,
+		Secret:       gwSecret,
+		PublicWebURL: "https://analyzer.test",
+		RoutingMode:  "builtin",
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+	srv.chatIntentCompleter = func(_ context.Context, _ string, _, _ string) (string, error) {
+		return `{"action":"mcp_tool","tool_name":"create_solo_task","tool_args":{"agent_id":"worker","archive_id":"arc-a","title":"Solo 巡检异常","description":"排查 arc-a 报错"}}`, nil
+	}
+
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-ops-solo", ThreadID: "thr-ops-1", MessageID: "msg-ops-solo-1", SenderID: "alice",
+		Text: "@bot 帮我调工具派给 worker 专家排查 arc-a", Mentioned: true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("inbound failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp model.ChatInboundResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Action != "task_created" || resp.JobID == "" || resp.BindingID == "" || !strings.Contains(resp.WebURL, resp.JobID) {
+		t.Fatalf("expected task_created with JobID, BindingID, and WebURL, got %+v", resp)
+	}
+	if strings.Contains(resp.ReplyText, "{") || !strings.Contains(resp.ReplyText, "Solo 专家任务") {
+		t.Fatalf("expected readable Chinese task reply, got %q", resp.ReplyText)
+	}
+	job, err := st.GetDiagnosis(resp.JobID)
+	if err != nil || job == nil || !job.IsSolo() {
+		t.Fatalf("expected solo job, got %+v err=%v", job, err)
+	}
+	if job.ExternalChannel != "im" || job.ExternalGroupID != "grp-ops-solo" || job.ExternalThreadID != "thr-ops-1" || job.ExternalMessageID != "msg-ops-solo-1" || job.TriggerSource != "chat_gateway" {
+		t.Fatalf("unexpected solo job IM metadata: channel=%q group=%q thread=%q msg=%q src=%q",
+			job.ExternalChannel, job.ExternalGroupID, job.ExternalThreadID, job.ExternalMessageID, job.TriggerSource)
+	}
+
+	_ = st.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "done"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary: "已完成巡检，发现心跳偶发抖动",
+		}
+		return nil
+	})
+	updated, _ := st.GetDiagnosis(job.ID)
+	srv.onDiagnosisJobStateUpdated("in_progress", updated, nil)
+
+	evs, err := st.ListChatOutboundEventsAfter(0, "im", 20)
+	if err != nil {
+		t.Fatalf("list outbound failed: %v", err)
+	}
+	var doneEv *model.ChatOutboundEvent
+	for i := range evs {
+		if evs[i].JobID == job.ID && evs[i].Status == "done" {
+			doneEv = &evs[i]
+			break
+		}
+	}
+	if doneEv == nil || doneEv.ReplyToMessageID != "msg-ops-solo-1" || !strings.Contains(doneEv.Text, "发现心跳偶发抖动") {
+		t.Fatalf("expected solo done outbound event, got %+v", doneEv)
+	}
+}

@@ -928,6 +928,65 @@ func mcpArgPriority(args map[string]interface{}) int {
 	return 0
 }
 
+func applyChatSessionToTaskReq(ctx context.Context, req *agentCreateTaskRequest) *chatEphemeralMCPSession {
+	if req == nil {
+		return nil
+	}
+	sess := chatMCPSessionFromContext(ctx)
+	if sess == nil {
+		return nil
+	}
+	if ch := strings.TrimSpace(sess.InboundReq.Channel); ch != "" {
+		req.ExternalChannel = ch
+	}
+	if gid := strings.TrimSpace(sess.InboundReq.GroupID); gid != "" {
+		req.ExternalGroupID = gid
+	}
+	if tid := strings.TrimSpace(sess.InboundReq.ThreadID); tid != "" {
+		req.ExternalThreadID = tid
+	}
+	if mid := strings.TrimSpace(sess.InboundReq.MessageID); mid != "" {
+		req.ExternalMessageID = mid
+	}
+	if req.ExternalChannel != "" || req.ExternalGroupID != "" {
+		req.TriggerSource = "chat_gateway"
+	}
+	return sess
+}
+
+func (s *Server) bindChatJobToMCPSession(sess *chatEphemeralMCPSession, u *model.User, job *model.DiagnosisJob) {
+	if sess == nil || job == nil {
+		return
+	}
+	bindingID := ""
+	ch := strings.TrimSpace(sess.InboundReq.Channel)
+	gid := strings.TrimSpace(sess.InboundReq.GroupID)
+	if s.store != nil && ch != "" && gid != "" {
+		owner := job.Owner
+		if owner == "" && u != nil {
+			owner = u.Username
+		}
+		bindingID = diagnosis.ID("cbind-")
+		if err := s.store.SaveChatBinding(&model.ChatBindingRecord{
+			ID:        bindingID,
+			Channel:   ch,
+			GroupID:   gid,
+			ThreadID:  strings.TrimSpace(sess.InboundReq.ThreadID),
+			JobID:     job.ID,
+			Owner:     owner,
+			CreatedAt: time.Now().UTC(),
+		}); err != nil {
+			bindingID = ""
+		}
+	}
+	sess.mu.Lock()
+	sess.JobID = job.ID
+	if bindingID != "" {
+		sess.BindingID = bindingID
+	}
+	sess.mu.Unlock()
+}
+
 func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string, args map[string]interface{}) (res interface{}, err error) {
 	if sess := chatMCPSessionFromContext(ctx); sess != nil {
 		start := time.Now()
@@ -998,7 +1057,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}
 		return s.getDiagnosisRunMessages(u, jobID, mcpArgString(args, "issue_id"), mcpArgString(args, "run_id"), mcpArgInt(args, "limit", 50))
 	case "create_squad_task":
-		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
+		taskReq := agentCreateTaskRequest{
 			Kind:                 "squad",
 			SquadID:              mcpArgString(args, "squad_id"),
 			ArchiveID:            mcpArgString(args, "archive_id"),
@@ -1014,18 +1073,16 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			CallbackURL:          mcpArgString(args, "callback_url"),
 			CallbackSecret:       mcpArgString(args, "callback_secret"),
 			TriggerSource:        "mcp",
-		})
+		}
+		sess := applyChatSessionToTaskReq(ctx, &taskReq)
+		job, _, err := s.agentCreateTask(u, taskReq)
 		if err != nil {
 			return nil, err
 		}
-		if sess := chatMCPSessionFromContext(ctx); sess != nil && job != nil {
-			sess.mu.Lock()
-			sess.JobID = job.ID
-			sess.mu.Unlock()
-		}
+		s.bindChatJobToMCPSession(sess, u, job)
 		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "create_solo_task":
-		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
+		taskReq := agentCreateTaskRequest{
 			Kind:                 "solo",
 			AgentID:              mcpArgString(args, "agent_id"),
 			ArchiveID:            mcpArgString(args, "archive_id"),
@@ -1040,15 +1097,13 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			CallbackURL:          mcpArgString(args, "callback_url"),
 			CallbackSecret:       mcpArgString(args, "callback_secret"),
 			TriggerSource:        "mcp",
-		})
+		}
+		sess := applyChatSessionToTaskReq(ctx, &taskReq)
+		job, _, err := s.agentCreateTask(u, taskReq)
 		if err != nil {
 			return nil, err
 		}
-		if sess := chatMCPSessionFromContext(ctx); sess != nil && job != nil {
-			sess.mu.Lock()
-			sess.JobID = job.ID
-			sess.mu.Unlock()
-		}
+		s.bindChatJobToMCPSession(sess, u, job)
 		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "send_solo_turn":
 		return s.agentSendSoloTurn(u, mcpArgString(args, "job_id"), mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))

@@ -257,6 +257,30 @@ func (s *Server) formatChatMCPToolResult(toolName string, res interface{}) (repl
 		id, _ := m["rule_id"].(string)
 		en, _ := m["enabled"].(bool)
 		return fmt.Sprintf("✅ 已将规则 %s 设置为 enabled=%v。", id, en), ""
+	case "create_solo_task", "create_squad_task":
+		id, _ := m["id"].(string)
+		title, _ := m["symptom"].(string)
+		owner, _ := m["owner"].(string)
+		link, _ := m["web_url"].(string)
+		if link == "" && id != "" {
+			link = s.chatWebURL("job", id)
+		}
+		label := "小队诊断任务"
+		if strings.EqualFold(strings.TrimSpace(toolName), "create_solo_task") {
+			label = "Solo 专家任务"
+		}
+		reply := fmt.Sprintf("[%s] %s · 已受理并入队", id, label)
+		if owner != "" {
+			reply += fmt.Sprintf("（发起人：@%s）", owner)
+		}
+		if strings.TrimSpace(title) != "" {
+			reply += "\n标题：" + truncateChatText(strings.TrimSpace(title), 80)
+		}
+		reply += "\n状态：排队中，完成后我会在此回传摘要。\n可直接引用本消息发送补充说明或“取消”。"
+		if link != "" {
+			reply += "\n详情：" + link
+		}
+		return reply, link
 	case "manage_alarm":
 		if cnt, ok := m["cleared_count"].(float64); ok {
 			return fmt.Sprintf("✅ 已清理 %.0f 条已恢复告警。", cnt), ""
@@ -281,6 +305,8 @@ func (s *Server) executeChatMCPToolAction(ctx context.Context, u *model.User, re
 	gwCfg := s.effectiveChatGatewayConfig()
 	policySess := &chatEphemeralMCPSession{
 		User:            u,
+		InboundReq:      req,
+		FilePool:        collectChatFilePool(req),
 		AllowedMCPTools: gwCfg.AllowedMCPTools,
 	}
 	if !isMCPToolAllowedForIMSession(u, policySess, toolName) {
@@ -304,7 +330,13 @@ func (s *Server) executeChatMCPToolAction(ctx context.Context, u *model.User, re
 		}, reply)
 	}
 
-	res, err := s.executeMCPTool(ctx, u, toolName, toolArgs)
+	toolCtx := ctx
+	activeSess := chatMCPSessionFromContext(ctx)
+	if activeSess == nil {
+		activeSess = policySess
+		toolCtx = withChatMCPSession(ctx, activeSess)
+	}
+	res, err := s.executeMCPTool(toolCtx, u, toolName, toolArgs)
 	if err != nil {
 		action := "error"
 		errText := err.Error()
@@ -320,10 +352,24 @@ func (s *Server) executeChatMCPToolAction(ctx context.Context, u *model.User, re
 	}
 
 	reply, webURL := s.formatChatMCPToolResult(toolName, res)
+	actionName := "mcp_tool"
+	jobID := ""
+	bindingID := ""
+	if lowerTool := strings.ToLower(toolName); lowerTool == "create_solo_task" || lowerTool == "create_squad_task" {
+		_, _, jobID, bindingID = activeSess.snapshotSideEffects()
+		if jobID != "" {
+			actionName = "task_created"
+			if webURL == "" {
+				webURL = s.chatWebURL("job", jobID)
+			}
+		}
+	}
 	return model.ChatInboundResponse{
 		OK:             true,
-		Action:         "mcp_tool",
+		Action:         actionName,
 		ReplyText:      reply,
+		JobID:          jobID,
+		BindingID:      bindingID,
 		WebURL:         webURL,
 		MentionUserIDs: []string{req.SenderID},
 	}

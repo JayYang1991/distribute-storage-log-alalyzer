@@ -683,3 +683,96 @@ func TestChatGatewayLLMGatewayNativeToolsAutoFallbackToReAct(t *testing.T) {
 		t.Fatalf("unexpected fallback response: %+v", resp)
 	}
 }
+
+func TestChatGatewayLLMGatewaySoloTaskCompletionNotification(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-llm-solo-notify"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:             true,
+		Secret:              gwSecret,
+		PublicWebURL:        "https://analyzer.test",
+		RoutingMode:         "llm_gateway_mcp",
+		GatewayToolProtocol: "native_tools",
+		GatewayMaxSteps:     4,
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "alice", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+
+	step := 0
+	srv.chatGatewayToolCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, _ []ai.ChatMessage, _ []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error) {
+		step++
+		if step == 1 {
+			return &ai.ChatToolTurnResponse{
+				ToolCalls: []ai.ChatToolCall{{
+					ID:   "call-solo-1",
+					Type: "function",
+					Function: ai.ChatToolCallFunction{
+						Name:      "create_solo_task",
+						Arguments: `{"agent_id":"worker","archive_id":"arc-a","title":"Solo 检查磁盘延迟","description":"检查 arc-a 中的磁盘高延迟原因"}`,
+					},
+				}},
+			}, model.AIConfig{}, nil
+		}
+		return &ai.ChatToolTurnResponse{
+			Content: "已将任务派送给 worker 专家，完成后将自动回传结果。",
+		}, model.AIConfig{}, nil
+	}
+
+	w := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-llm-solo", ThreadID: "thr-llm-1", MessageID: "msg-llm-solo-1", SenderID: "alice",
+		Text: "@bot 派给 worker 专家分析 arc-a", Mentioned: true,
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("inbound failed: %d %s", w.Code, w.Body.String())
+	}
+	var resp model.ChatInboundResponse
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Action != "task_created" || resp.JobID == "" || resp.BindingID == "" || !strings.Contains(resp.WebURL, resp.JobID) {
+		t.Fatalf("expected task_created with JobID, BindingID, and WebURL, got %+v", resp)
+	}
+	job, err := st.GetDiagnosis(resp.JobID)
+	if err != nil || job == nil || !job.IsSolo() {
+		t.Fatalf("expected persisted solo job, got %+v err=%v", job, err)
+	}
+	if job.ExternalChannel != "im" || job.ExternalGroupID != "grp-llm-solo" || job.ExternalThreadID != "thr-llm-1" || job.ExternalMessageID != "msg-llm-solo-1" || job.TriggerSource != "chat_gateway" {
+		t.Fatalf("unexpected solo job IM metadata: channel=%q group=%q thread=%q msg=%q src=%q",
+			job.ExternalChannel, job.ExternalGroupID, job.ExternalThreadID, job.ExternalMessageID, job.TriggerSource)
+	}
+	if bindRec, bErr := st.BindChatBotMessage(resp.BindingID, "im", "grp-llm-solo", "bot-llm-solo-1"); bErr != nil || bindRec == nil || bindRec.JobID != job.ID {
+		t.Fatalf("expected chat binding %q -> %q, got %+v err=%v", resp.BindingID, job.ID, bindRec, bErr)
+	}
+	if gotRec, bErr := st.GetChatBindingByBotMessage("im", "grp-llm-solo", "bot-llm-solo-1"); bErr != nil || gotRec == nil || gotRec.JobID != job.ID {
+		t.Fatalf("expected bot message lookup -> %q, got %+v err=%v", job.ID, gotRec, bErr)
+	}
+
+	_ = st.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+		j.Issues[0].Status = "done"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary:            "检测到磁盘队列深度打满导致写入延迟",
+			RootCauseComponent: "nvme1n1",
+		}
+		return nil
+	})
+	updated, _ := st.GetDiagnosis(job.ID)
+	srv.onDiagnosisJobStateUpdated("in_progress", updated, nil)
+
+	evs, err := st.ListChatOutboundEventsAfter(0, "im", 20)
+	if err != nil {
+		t.Fatalf("list outbound failed: %v", err)
+	}
+	var doneEv *model.ChatOutboundEvent
+	for i := range evs {
+		if evs[i].JobID == job.ID && evs[i].Status == "done" {
+			doneEv = &evs[i]
+			break
+		}
+	}
+	if doneEv == nil || doneEv.ReplyToMessageID != "msg-llm-solo-1" || doneEv.ThreadID != "thr-llm-1" ||
+		!strings.Contains(doneEv.Text, "检测到磁盘队列深度打满") || !strings.Contains(doneEv.Text, "nvme1n1") || !strings.Contains(doneEv.WebURL, job.ID) {
+		t.Fatalf("expected solo completion outbound event with summary and web_url, got %+v", doneEv)
+	}
+}
