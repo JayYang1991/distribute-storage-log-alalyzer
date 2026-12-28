@@ -610,13 +610,31 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if u.Role == "guest" || !u.HasPermission(model.PermArchiveView) {
 			return nil, true, errors.New("无权创建分享链接（需要 archive:view 权限且非访客）")
 		}
-		arcID := mcpArgString(args, "archive_id")
-		if arcID == "" {
-			return nil, true, errors.New("archive_id is required")
+		arcID := strings.TrimSpace(mcpArgString(args, "archive_id"))
+		filePath := strings.TrimSpace(mcpArgString(args, "file_path"))
+		jobID := strings.TrimSpace(mcpArgString(args, "job_id"))
+		if arcID == "" && jobID == "" {
+			return nil, true, errors.New("archive_id or job_id is required")
 		}
-		arc, err := s.store.GetArchive(arcID)
-		if err != nil || arc == nil {
-			return nil, true, errors.New("归档日志不存在")
+		var arcName string
+		if jobID != "" {
+			job, err := s.store.GetDiagnosis(jobID)
+			if err != nil || job == nil {
+				return nil, true, errors.New("诊断任务不存在")
+			}
+			if !s.canViewDiagnosis(u, job) {
+				return nil, true, errors.New("无任务访问权限")
+			}
+			if arcID == "" {
+				arcID = strings.TrimSpace(job.ArchiveID)
+			}
+		}
+		if arcID != "" {
+			arc, err := s.store.GetArchive(arcID)
+			if err != nil || arc == nil {
+				return nil, true, errors.New("归档日志不存在")
+			}
+			arcName = arc.Filename
 		}
 		tokenBytes := make([]byte, 16)
 		_, _ = rand.Read(tokenBytes)
@@ -624,8 +642,8 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		share := &model.ShareLink{
 			ID:        shareID,
 			ArchiveID: arcID,
-			FilePath:  mcpArgString(args, "file_path"),
-			JobID:     mcpArgString(args, "job_id"),
+			FilePath:  filePath,
+			JobID:     jobID,
 			CreatedBy: u.Username,
 			CreatedAt: time.Now(),
 		}
@@ -635,15 +653,37 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		base := s.effectiveChatGatewayConfig().PublicWebURL
 		shareURL := ""
 		if base != "" {
-			shareURL = fmt.Sprintf("%s/?archive_id=%s&share=%s", base, url.QueryEscape(arcID), url.QueryEscape(shareID))
+			var parts []string
+			if arcID != "" {
+				parts = append(parts, "archive_id="+url.QueryEscape(arcID))
+			}
+			if filePath != "" {
+				parts = append(parts, "file="+url.QueryEscape(filePath))
+			}
+			if jobID != "" {
+				parts = append(parts, "job_id="+url.QueryEscape(jobID))
+			}
+			parts = append(parts, "share="+url.QueryEscape(shareID))
+			shareURL = base + "/?" + strings.Join(parts, "&")
 		}
-		return map[string]interface{}{
+		resp := map[string]interface{}{
 			"ok":           true,
 			"share_id":     shareID,
 			"share_url":    shareURL,
-			"archive_id":   arc.ID,
-			"archive_name": arc.Filename,
-		}, true, nil
+			"web_url":      shareURL,
+			"archive_id":   arcID,
+			"archive_name": arcName,
+		}
+		if filePath != "" {
+			resp["file_path"] = filePath
+		}
+		if jobID != "" {
+			resp["job_id"] = jobID
+			if shareURL != "" {
+				resp["report_url"] = shareURL
+			}
+		}
+		return resp, true, nil
 
 	// ===== Runtimes, Executors & IM Gateway Binding =====
 	case "list_runtimes":

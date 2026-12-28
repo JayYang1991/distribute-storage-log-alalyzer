@@ -211,3 +211,111 @@ func TestChatWebURLJobAndMCPGettersReturnShareLinks(t *testing.T) {
 		t.Fatalf("expected compact get_task web_url/report_url=%q, got web_url=%v report_url=%v", jobURL1, compactMap["web_url"], compactMap["report_url"])
 	}
 }
+
+func TestShareLinkCoverageAcrossArchiveAndCreateShareTools(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	_ = st.SaveChatGatewayConfig(&model.ChatGatewayConfig{
+		Enabled:      true,
+		Secret:       "share-gw-secret",
+		PublicWebURL: "https://dla.example.com",
+	})
+	admin := &model.User{Username: "admin", Role: "admin", Status: "active"}
+
+	_ = st.SaveArchive(&model.LogArchive{
+		ID:          "arc-cov-1",
+		Filename:    "cluster-logs.tar.gz",
+		Status:      "ready",
+		ExtractPath: t.TempDir(),
+		HasReport:   true,
+	})
+	_ = st.CreateDiagnosis(&model.DiagnosisJob{
+		ID:      "task-cov-noarc",
+		Kind:    "squad",
+		Owner:   "admin",
+		Symptom: "no archive squad task",
+		Issues:  []model.DiagnosisIssue{{ID: "iss-1", Kind: "root", Title: "root", Status: "done"}},
+	})
+
+	// 1. list_archives items include web_url and share_url.
+	listRes, err := srv.agentListArchives(admin, "", "", "", 10, 0)
+	if err != nil {
+		t.Fatalf("agentListArchives failed: %v", err)
+	}
+	items, _ := listRes["items"].([]map[string]interface{})
+	if len(items) == 0 {
+		t.Fatalf("expected archive items, got %+v", listRes)
+	}
+	var arcURL string
+	for _, it := range items {
+		if it["id"] == "arc-cov-1" {
+			arcURL, _ = it["web_url"].(string)
+			if arcURL == "" || it["share_url"] != arcURL || !strings.Contains(arcURL, "archive_id=arc-cov-1") || !strings.Contains(arcURL, "share=sh_") {
+				t.Fatalf("unexpected list_archives item URLs: %+v", it)
+			}
+		}
+	}
+	if arcURL == "" {
+		t.Fatalf("arc-cov-1 not found in list_archives: %+v", items)
+	}
+
+	// 2. get_archive includes web_url, share_url, and report_url when has_report is true.
+	getRes, err := srv.agentGetArchive(admin, "arc-cov-1")
+	if err != nil {
+		t.Fatalf("agentGetArchive failed: %v", err)
+	}
+	if getRes["web_url"] != arcURL || getRes["share_url"] != arcURL || getRes["report_url"] != arcURL {
+		t.Fatalf("expected get_archive web_url/share_url/report_url=%q, got %+v", arcURL, getRes)
+	}
+
+	// 3. list_archive_files includes web_url and share_url.
+	filesRes, err := srv.agentListArchiveFiles(context.Background(), admin, "arc-cov-1", "", 10)
+	if err != nil {
+		t.Fatalf("agentListArchiveFiles failed: %v", err)
+	}
+	if filesRes["web_url"] != arcURL || filesRes["share_url"] != arcURL {
+		t.Fatalf("expected list_archive_files web_url/share_url=%q, got %+v", arcURL, filesRes)
+	}
+
+	// 4. create_share_link includes file= query param and web_url/share_url.
+	fileShareRes, err := srv.executeMCPTool(context.Background(), admin, "create_share_link", map[string]interface{}{
+		"archive_id": "arc-cov-1",
+		"file_path":  "var/log/osd.log",
+	})
+	if err != nil {
+		t.Fatalf("create_share_link (file) failed: %v", err)
+	}
+	fileMap, _ := fileShareRes.(map[string]interface{})
+	fileURL, _ := fileMap["share_url"].(string)
+	parsedFile, err := url.Parse(fileURL)
+	if err != nil {
+		t.Fatalf("invalid file share URL %q: %v", fileURL, err)
+	}
+	fq := parsedFile.Query()
+	if fq.Get("archive_id") != "arc-cov-1" || fq.Get("file") != "var/log/osd.log" || !strings.HasPrefix(fq.Get("share"), "sh_") {
+		t.Fatalf("expected file share query params, got %q", fileURL)
+	}
+	if fileMap["web_url"] != fileURL {
+		t.Fatalf("expected web_url=%q, got %v", fileURL, fileMap["web_url"])
+	}
+
+	// 5. create_share_link supports job-only share links without archive_id.
+	jobShareRes, err := srv.executeMCPTool(context.Background(), admin, "create_share_link", map[string]interface{}{
+		"job_id": "task-cov-noarc",
+	})
+	if err != nil {
+		t.Fatalf("create_share_link (job-only) failed: %v", err)
+	}
+	jobMap, _ := jobShareRes.(map[string]interface{})
+	jobURL, _ := jobMap["share_url"].(string)
+	parsedJob, err := url.Parse(jobURL)
+	if err != nil {
+		t.Fatalf("invalid job share URL %q: %v", jobURL, err)
+	}
+	jq := parsedJob.Query()
+	if jq.Get("job_id") != "task-cov-noarc" || jq.Get("archive_id") != "" || !strings.HasPrefix(jq.Get("share"), "sh_") {
+		t.Fatalf("expected job-only share query params, got %q", jobURL)
+	}
+	if jobMap["web_url"] != jobURL || jobMap["report_url"] != jobURL {
+		t.Fatalf("expected web_url/report_url=%q, got web_url=%v report_url=%v", jobURL, jobMap["web_url"], jobMap["report_url"])
+	}
+}

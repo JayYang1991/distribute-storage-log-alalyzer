@@ -1023,7 +1023,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			sess.JobID = job.ID
 			sess.mu.Unlock()
 		}
-		return job, nil
+		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "create_solo_task":
 		job, _, err := s.agentCreateTask(u, agentCreateTaskRequest{
 			Kind:                 "solo",
@@ -1049,7 +1049,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			sess.JobID = job.ID
 			sess.mu.Unlock()
 		}
-		return job, nil
+		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "send_solo_turn":
 		return s.agentSendSoloTurn(u, mcpArgString(args, "job_id"), mcpArgString(args, "message"), mcpArgBool(args, "reset_session"))
 	case "post_task_comment":

@@ -419,7 +419,7 @@ func (s *Server) agentListArchives(u *model.User, tag, keyword, status string, l
 	}
 	items := make([]map[string]interface{}, 0, end-offset)
 	for _, a := range filtered[offset:end] {
-		items = append(items, map[string]interface{}{
+		item := map[string]interface{}{
 			"id":               a.ID,
 			"filename":         a.Filename,
 			"status":           a.Status,
@@ -432,7 +432,12 @@ func (s *Server) agentListArchives(u *model.User, tag, keyword, status string, l
 			"created_at":       a.UploadTime,
 			"file_count":       a.FileCount,
 			"has_report":       a.HasReport,
-		})
+		}
+		if webURL := s.ensureArchiveShareURL(a.ID, u.Username); webURL != "" {
+			item["web_url"] = webURL
+			item["share_url"] = webURL
+		}
+		items = append(items, item)
 	}
 	return map[string]interface{}{"total": total, "limit": limit, "offset": offset, "items": items}, nil
 }
@@ -470,6 +475,10 @@ func (s *Server) agentGetArchive(u *model.User, archiveID string) (map[string]in
 	}
 	if webURL := s.ensureArchiveShareURL(archive.ID, u.Username); webURL != "" {
 		resp["web_url"] = webURL
+		resp["share_url"] = webURL
+		if archive.HasReport {
+			resp["report_url"] = webURL
+		}
 	}
 	if report, rErr := s.store.GetReport(archiveID); rErr == nil && report != nil {
 		critical, high, medium, low := 0, 0, 0, 0
@@ -561,12 +570,17 @@ func (s *Server) agentListArchiveFiles(ctx context.Context, u *model.User, archi
 			truncated = true
 		}
 	}
-	return map[string]interface{}{
+	resp := map[string]interface{}{
 		"archive_id":    archiveID,
 		"total_matched": totalMatched,
 		"truncated":     truncated,
 		"files":         matched,
-	}, nil
+	}
+	if webURL := s.ensureArchiveShareURL(archiveID, u.Username); webURL != "" {
+		resp["web_url"] = webURL
+		resp["share_url"] = webURL
+	}
+	return resp, nil
 }
 
 func (s *Server) agentGetArchiveReport(u *model.User, archiveID, severity string, limit int) (map[string]interface{}, error) {
