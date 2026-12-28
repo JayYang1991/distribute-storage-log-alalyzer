@@ -577,6 +577,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 		diagnosisError(w, err)
 		return
 	}
+	s.matJobIndex.Store(matID, j.ID)
 
 	diagnosisJSON(w, http.StatusOK, manifest)
 }
@@ -833,6 +834,7 @@ func (s *Server) handleCreateMaterializationBundle(w http.ResponseWriter, r *htt
 			job.Materializations[matID] = matRecord
 			return nil
 		})
+		s.matJobIndex.Store(matID, j.ID)
 	}
 
 	bundleManifest := model.MaterializationBundleManifest{
@@ -865,6 +867,17 @@ func (s *Server) findJobForMaterialization(r *http.Request, matID string) (*mode
 	if jobID := r.Header.Get("X-Job-ID"); jobID != "" {
 		return s.store.GetDiagnosis(jobID)
 	}
+	if v, ok := s.matJobIndex.Load(matID); ok {
+		if jobID, ok := v.(string); ok && jobID != "" {
+			j, err := s.store.GetDiagnosis(jobID)
+			if err == nil && j != nil && j.Materializations != nil {
+				if _, exists := j.Materializations[matID]; exists {
+					return j, nil
+				}
+			}
+			s.matJobIndex.Delete(matID)
+		}
+	}
 	jobs, err := s.store.ListDiagnoses()
 	if err != nil {
 		return nil, err
@@ -872,6 +885,7 @@ func (s *Server) findJobForMaterialization(r *http.Request, matID string) (*mode
 	for i := len(jobs) - 1; i >= 0; i-- {
 		if jobs[i].Materializations != nil {
 			if _, ok := jobs[i].Materializations[matID]; ok {
+				s.matJobIndex.Store(matID, jobs[i].ID)
 				return &jobs[i], nil
 			}
 		}
@@ -883,6 +897,19 @@ func (s *Server) findJobForArtifact(r *http.Request, artID string) (*model.Diagn
 	if jobID := r.Header.Get("X-Job-ID"); jobID != "" {
 		return s.store.GetDiagnosis(jobID)
 	}
+	if v, ok := s.artifactJobIndex.Load(artID); ok {
+		if jobID, ok := v.(string); ok && jobID != "" {
+			j, err := s.store.GetDiagnosis(jobID)
+			if err == nil && j != nil {
+				for _, a := range j.Artifacts {
+					if a.ID == artID {
+						return j, nil
+					}
+				}
+			}
+			s.artifactJobIndex.Delete(artID)
+		}
+	}
 	jobs, err := s.store.ListDiagnoses()
 	if err != nil {
 		return nil, err
@@ -890,6 +917,7 @@ func (s *Server) findJobForArtifact(r *http.Request, artID string) (*model.Diagn
 	for i := len(jobs) - 1; i >= 0; i-- {
 		for _, a := range jobs[i].Artifacts {
 			if a.ID == artID {
+				s.artifactJobIndex.Store(artID, jobs[i].ID)
 				return &jobs[i], nil
 			}
 		}
@@ -1269,6 +1297,10 @@ func (s *Server) registerLocalEvidenceCore(ctx context.Context, j *model.Diagnos
 		cleanEx := normalizeEvidenceExcerpt(req.Excerpt)
 		if len(cleanEx) >= 8 {
 			trySnapInFile := func(targetPath string, isSlice bool) bool {
+				info, sErr := os.Stat(targetPath)
+				if sErr != nil || info.Size() > 16<<20 {
+					return false
+				}
 				contentBytes, rErr := os.ReadFile(targetPath)
 				if rErr != nil {
 					return false
@@ -1396,6 +1428,7 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			diagnosisError(w, err)
 			return
 		}
+		s.artifactJobIndex.Store(artID, j.ID)
 
 		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
 			"artifact_id": artID,
@@ -1420,10 +1453,10 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 		actualHash := hex.EncodeToString(h[:])
 
 		s.diagnosisMu.Lock()
-		defer s.diagnosisMu.Unlock()
 
 		j, err := s.findJobForArtifact(r, artID)
 		if err != nil {
+			s.diagnosisMu.Unlock()
 			http.NotFound(w, r)
 			return
 		}
@@ -1436,39 +1469,64 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			}
 		}
 		if targetArt == nil {
+			s.diagnosisMu.Unlock()
 			http.NotFound(w, r)
 			return
 		}
 
 		_, err = s.validateActiveRun(j, targetArt.RunID, rt)
 		if err != nil {
+			s.diagnosisMu.Unlock()
 			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 
 		if targetArt.Status == "finalized" {
+			s.diagnosisMu.Unlock()
 			http.Error(w, "cannot upload to finalized artifact", http.StatusBadRequest)
 			return
 		}
 
 		if targetArt.ExpectedSizeBytes > 0 && int64(len(data)) > targetArt.ExpectedSizeBytes {
-			http.Error(w, fmt.Sprintf("size exceeds reserved quota: expected max %d bytes, got %d bytes", targetArt.ExpectedSizeBytes, len(data)), http.StatusBadRequest)
+			expected := targetArt.ExpectedSizeBytes
+			s.diagnosisMu.Unlock()
+			http.Error(w, fmt.Sprintf("size exceeds reserved quota: expected max %d bytes, got %d bytes", expected, len(data)), http.StatusBadRequest)
 			return
 		}
 		if targetArt.ExpectedSHA256 != "" && actualHash != targetArt.ExpectedSHA256 {
-			http.Error(w, fmt.Sprintf("sha256 mismatch: expected %s, got %s", targetArt.ExpectedSHA256, actualHash), http.StatusBadRequest)
+			expected := targetArt.ExpectedSHA256
+			s.diagnosisMu.Unlock()
+			http.Error(w, fmt.Sprintf("sha256 mismatch: expected %s, got %s", expected, actualHash), http.StatusBadRequest)
 			return
 		}
 
+		jobID := j.ID
+		runID := targetArt.RunID
 		diskPath := s.artifactDataPath(artID)
-		if writeErr := os.WriteFile(diskPath, data, 0600); writeErr != nil {
+		s.diagnosisMu.Unlock()
+
+		tmpPath := diskPath + ".tmp"
+		if writeErr := os.WriteFile(tmpPath, data, 0600); writeErr != nil {
+			_ = os.Remove(tmpPath)
 			diagnosisError(w, fmt.Errorf("persisting artifact data: %w", writeErr))
 			return
 		}
+		if renameErr := os.Rename(tmpPath, diskPath); renameErr != nil {
+			_ = os.Remove(tmpPath)
+			diagnosisError(w, fmt.Errorf("finalizing artifact data: %w", renameErr))
+			return
+		}
 
-		err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
+		s.diagnosisMu.Lock()
+		err = s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
 			for idx := range job.Artifacts {
 				if job.Artifacts[idx].ID == artID {
+					if job.Artifacts[idx].Status == "finalized" {
+						return errors.New("cannot upload to finalized artifact")
+					}
+					if job.Artifacts[idx].RunID != runID {
+						return errors.New("artifact run mismatch")
+					}
 					job.Artifacts[idx].SizeBytes = int64(len(data))
 					job.Artifacts[idx].SHA256 = actualHash
 					job.Artifacts[idx].Status = "uploaded"
@@ -1478,6 +1536,7 @@ func (s *Server) handleDiagnosisArtifacts(w http.ResponseWriter, r *http.Request
 			}
 			return errors.New("artifact not found")
 		})
+		s.diagnosisMu.Unlock()
 		if err != nil {
 			http.NotFound(w, r)
 			return

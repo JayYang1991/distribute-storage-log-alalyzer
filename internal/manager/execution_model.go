@@ -172,6 +172,15 @@ func (s *Server) validateExecutionProfiles(cfg *model.AIConfig) error {
 	return nil
 }
 
+func (s *Server) modelProxyMaxQueue() int {
+	if s.store != nil {
+		if cfg, err := s.store.GetDiagnosisConfig(); err == nil {
+			return cfg.GetModelProxyMaxQueue()
+		}
+	}
+	return (model.DiagnosisConfig{}).GetModelProxyMaxQueue()
+}
+
 func (s *Server) completeExecutionModel(ctx context.Context, cfg model.AIConfig, request model.ExecutionModelRequest) (string, ai.TokenUsage, error) {
 	return s.streamExecutionModel(ctx, cfg, request, nil)
 }
@@ -235,9 +244,10 @@ func (s *Server) streamExecutionModel(ctx context.Context, cfg model.AIConfig, r
 	if s.modelProxyRequests == nil {
 		s.modelProxyRequests = make(map[string]*modelProxyRequest)
 	}
-	if len(s.modelProxyRequests) >= 128 {
+	maxQueue := s.modelProxyMaxQueue()
+	if len(s.modelProxyRequests) >= maxQueue {
 		s.modelProxyMu.Unlock()
-		return "", ai.TokenUsage{}, errors.New("模型代理请求队列已满")
+		return "", ai.TokenUsage{}, fmt.Errorf("模型代理请求队列已满（当前上限 %d）", maxQueue)
 	}
 	s.modelProxyRequests[id] = pending
 	s.modelProxyMu.Unlock()
@@ -371,7 +381,7 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 	if !hasCandidate {
 		return nil, nil
 	}
-	jobs, err := s.store.ListDiagnoses()
+	jobs, err := s.store.ListActiveDiagnoses()
 	if err != nil {
 		return nil, err
 	}

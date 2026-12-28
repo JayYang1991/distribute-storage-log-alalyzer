@@ -50,6 +50,8 @@ type Server struct {
 	serverCtx                context.Context
 	serverCancel             context.CancelFunc
 	diagnosisMu              sync.Mutex
+	matJobIndex              sync.Map          // matID -> jobID
+	artifactJobIndex         sync.Map          // artifactID -> jobID
 	runtimeDiagnosisNext     map[string]bool   // guarded by diagnosisMu
 	fairServeSeq             uint64            // guarded by diagnosisMu
 	fairServeCursor          map[string]uint64 // guarded by diagnosisMu

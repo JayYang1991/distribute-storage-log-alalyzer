@@ -15,9 +15,31 @@ import (
 
 var ErrDiagnosisNotFound = errors.New("diagnosis not found")
 var ErrDiagnosisConflict = errors.New("diagnosis state conflict")
+var ErrDiagnosisCapacityExceeded = errors.New("diagnosis capacity exceeded")
 var diagnosisBucket = []byte("diagnosis_jobs_v1")
 var diagnosisActiveIndexBucket = []byte("diagnosis_active_idx_v1")
 var diagnosisSettingsBucket = []byte("diagnosis_settings_v1")
+
+// DiagnosisCapacityError describes a layered admission rejection (HTTP 429).
+type DiagnosisCapacityError struct {
+	Reason        string
+	RetryAfterSec int
+	Running       int
+	Queued        int
+	OwnerActive   int
+	Limit         int
+}
+
+func (e *DiagnosisCapacityError) Error() string {
+	if e == nil || e.Reason == "" {
+		return ErrDiagnosisCapacityExceeded.Error()
+	}
+	return e.Reason
+}
+
+func (e *DiagnosisCapacityError) Unwrap() error {
+	return ErrDiagnosisCapacityExceeded
+}
 
 type activeDiagnosisIndexEntry struct {
 	ID          string    `json:"id"`
@@ -35,7 +57,7 @@ func isDiagnosisSchedulable(job *model.DiagnosisJob) bool {
 		return false
 	}
 	st := job.Issues[0].Status
-	if st == "in_progress" || st == "todo" {
+	if st == "in_progress" || st == "todo" || st == "queued" {
 		return true
 	}
 	for _, r := range job.Runs {
@@ -44,6 +66,51 @@ func isDiagnosisSchedulable(job *model.DiagnosisJob) bool {
 		}
 	}
 	return false
+}
+
+func ensureActiveDiagnosisIndex(tx *bolt.Tx) (*bolt.Bucket, error) {
+	if existing := tx.Bucket(diagnosisActiveIndexBucket); existing != nil {
+		return existing, nil
+	}
+	idx, err := tx.CreateBucketIfNotExists(diagnosisActiveIndexBucket)
+	if err != nil {
+		return nil, err
+	}
+	b := tx.Bucket(diagnosisBucket)
+	if b == nil {
+		return idx, nil
+	}
+	err = b.ForEach(func(_, v []byte) error {
+		var job model.DiagnosisJob
+		if err := json.Unmarshal(v, &job); err != nil {
+			return err
+		}
+		if !isDiagnosisSchedulable(&job) {
+			return nil
+		}
+		status := ""
+		if len(job.Issues) > 0 {
+			status = job.Issues[0].Status
+		}
+		data, err := json.Marshal(activeDiagnosisIndexEntry{
+			ID:          job.ID,
+			Owner:       job.Owner,
+			Kind:        job.Kind,
+			Priority:    job.Priority,
+			Status:      status,
+			AutopilotID: job.AutopilotID,
+			CreatedAt:   job.CreatedAt,
+			UpdatedAt:   job.UpdatedAt,
+		})
+		if err != nil {
+			return err
+		}
+		return idx.Put([]byte(job.ID), data)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return idx, nil
 }
 
 func syncActiveDiagnosisIndex(tx *bolt.Tx, job *model.DiagnosisJob) error {
@@ -78,8 +145,18 @@ func syncActiveDiagnosisIndex(tx *bolt.Tx, job *model.DiagnosisJob) error {
 	return idx.Put([]byte(job.ID), data)
 }
 
-// CreateDiagnosisOnce atomically indexes a caller-owned idempotency key. A
-// matching retry returns the original job; changing its payload is a conflict.
+func priorityHeadroom(limit int) int {
+	extra := limit / 5
+	if extra < 1 {
+		extra = 1
+	}
+	return limit + extra
+}
+
+// CreateDiagnosisOnce atomically indexes a caller-owned idempotency key and enforces
+// layered admission control (running cap -> bounded queue -> HTTP 429) using only
+// diagnosis_active_idx_v1. A matching retry returns the original job; changing its
+// payload is a conflict.
 func (s *Store) CreateDiagnosisOnce(job *model.DiagnosisJob, key, fingerprint string) (*model.DiagnosisJob, bool, error) {
 	var result *model.DiagnosisJob
 	reused := false
@@ -115,22 +192,70 @@ func (s *Store) CreateDiagnosisOnce(job *model.DiagnosisJob, key, fingerprint st
 				return nil
 			}
 		}
-		active := 0
-		e = b.ForEach(func(_, v []byte) error {
-			var old model.DiagnosisJob
-			if e := json.Unmarshal(v, &old); e != nil {
-				return e
+		activeIdx, e := ensureActiveDiagnosisIndex(tx)
+		if e != nil {
+			return e
+		}
+		ownerActive := 0
+		globalRunning := 0
+		globalQueued := 0
+		e = activeIdx.ForEach(func(_, v []byte) error {
+			var entry activeDiagnosisIndexEntry
+			if err := json.Unmarshal(v, &entry); err != nil {
+				return err
 			}
-			if old.Owner == job.Owner && len(old.Issues) > 0 && old.Issues[0].Status == "in_progress" {
-				active++
+			switch entry.Status {
+			case "in_progress", "todo":
+				globalRunning++
+				if entry.Owner == job.Owner {
+					ownerActive++
+				}
+			case "queued":
+				globalQueued++
+				if entry.Owner == job.Owner {
+					ownerActive++
+				}
 			}
 			return nil
 		})
 		if e != nil {
 			return e
 		}
-		if active >= 16 {
-			return fmt.Errorf("owner already has 16 active diagnoses")
+		ownerLimit := job.Config.GetOwnerMaxActiveJobs()
+		maxRunning := job.Config.GetGlobalMaxRunningJobs()
+		maxQueued := job.Config.GetGlobalMaxQueuedJobs()
+		if job.Priority >= 80 {
+			ownerLimit = priorityHeadroom(ownerLimit)
+			maxRunning = priorityHeadroom(maxRunning)
+			maxQueued = priorityHeadroom(maxQueued)
+		}
+		if ownerActive >= ownerLimit {
+			return &DiagnosisCapacityError{
+				Reason:        fmt.Sprintf("owner already has %d active diagnoses (limit %d)", ownerActive, ownerLimit),
+				RetryAfterSec: 15,
+				Running:       globalRunning,
+				Queued:        globalQueued,
+				OwnerActive:   ownerActive,
+				Limit:         ownerLimit,
+			}
+		}
+		if globalRunning >= maxRunning {
+			if globalQueued >= maxQueued {
+				return &DiagnosisCapacityError{
+					Reason:        fmt.Sprintf("diagnosis queue is full (%d running, %d queued, limit %d)", globalRunning, globalQueued, maxQueued),
+					RetryAfterSec: 30,
+					Running:       globalRunning,
+					Queued:        globalQueued,
+					OwnerActive:   ownerActive,
+					Limit:         maxQueued,
+				}
+			}
+			if len(job.Issues) > 0 && job.Issues[0].Status == "in_progress" {
+				job.Issues[0].Status = "queued"
+				job.Issues[0].Phase = "queued"
+			}
+		} else if job.StartedAt.IsZero() {
+			job.StartedAt = time.Now().UTC()
 		}
 		if e = putDiagnosis(b, job); e != nil {
 			return e
@@ -146,6 +271,31 @@ func (s *Store) CreateDiagnosisOnce(job *model.DiagnosisJob, key, fingerprint st
 		return nil
 	})
 	return result, reused, err
+}
+
+// CountActiveDiagnosesByStatus counts currently running (in_progress/todo) and
+// queued jobs from diagnosis_active_idx_v1 without deserializing full job payloads.
+func (s *Store) CountActiveDiagnosesByStatus() (running int, queued int, err error) {
+	err = s.view(func(tx *bolt.Tx) error {
+		idx := tx.Bucket(diagnosisActiveIndexBucket)
+		if idx == nil {
+			return nil
+		}
+		return idx.ForEach(func(_, v []byte) error {
+			var entry activeDiagnosisIndexEntry
+			if e := json.Unmarshal(v, &entry); e != nil {
+				return e
+			}
+			switch entry.Status {
+			case "in_progress", "todo":
+				running++
+			case "queued":
+				queued++
+			}
+			return nil
+		})
+	})
+	return running, queued, err
 }
 
 func (s *Store) CreateDiagnosis(job *model.DiagnosisJob) error {
@@ -220,44 +370,8 @@ func (s *Store) ListActiveDiagnoses() ([]model.DiagnosisJob, error) {
 	})
 	if needBackfill {
 		if err := s.update(func(tx *bolt.Tx) error {
-			if tx.Bucket(diagnosisActiveIndexBucket) != nil {
-				return nil
-			}
-			idx, err := tx.CreateBucketIfNotExists(diagnosisActiveIndexBucket)
-			if err != nil {
-				return err
-			}
-			b := tx.Bucket(diagnosisBucket)
-			if b == nil {
-				return nil
-			}
-			return b.ForEach(func(_, v []byte) error {
-				var job model.DiagnosisJob
-				if err := json.Unmarshal(v, &job); err != nil {
-					return err
-				}
-				if !isDiagnosisSchedulable(&job) {
-					return nil
-				}
-				status := ""
-				if len(job.Issues) > 0 {
-					status = job.Issues[0].Status
-				}
-				data, err := json.Marshal(activeDiagnosisIndexEntry{
-					ID:          job.ID,
-					Owner:       job.Owner,
-					Kind:        job.Kind,
-					Priority:    job.Priority,
-					Status:      status,
-					AutopilotID: job.AutopilotID,
-					CreatedAt:   job.CreatedAt,
-					UpdatedAt:   job.UpdatedAt,
-				})
-				if err != nil {
-					return err
-				}
-				return idx.Put([]byte(job.ID), data)
-			})
+			_, err := ensureActiveDiagnosisIndex(tx)
+			return err
 		}); err != nil {
 			return nil, err
 		}

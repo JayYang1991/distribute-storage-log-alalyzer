@@ -50,11 +50,11 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 				return fmt.Errorf("小队 %s 的时钟偏差容忍度必须在 0..300 秒之间", s.ID)
 			}
 		}
-		if s.MaxConcurrentMembers < 0 || s.MaxConcurrentMembers > 32 {
-			return fmt.Errorf("小队 %s max_concurrent_members 必须在 0..32 之间", s.ID)
+		if s.MaxConcurrentMembers < 0 || s.MaxConcurrentMembers > 128 {
+			return fmt.Errorf("小队 %s max_concurrent_members 必须在 0..128 之间", s.ID)
 		}
-		if s.MaxConcurrentJobs < 0 || s.MaxConcurrentJobs > 32 {
-			return fmt.Errorf("小队 %s max_concurrent_jobs 必须在 0..32 之间", s.ID)
+		if s.MaxConcurrentJobs < 0 || s.MaxConcurrentJobs > 128 {
+			return fmt.Errorf("小队 %s max_concurrent_jobs 必须在 0..128 之间", s.ID)
 		}
 		if _, err := NormalizeVisibility(s.Visibility); err != nil {
 			return fmt.Errorf("小队 %s: %w", s.ID, err)
@@ -1453,11 +1453,16 @@ func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, un
 	}
 	if j.CreatedAt.IsZero() {
 		j.CreatedAt = now
-	} else if now.Sub(j.CreatedAt) >= j.Config.GetJobTimeout() {
+	}
+	anchor := j.StartedAt
+	if anchor.IsZero() {
+		anchor = j.CreatedAt
+	}
+	if now.Sub(anchor) >= j.Config.GetJobTimeout() {
 		_ = Cancel(j)
 		j.Issues[0].Status = "failed"
 		timeout := j.Config.GetJobTimeout()
-		elapsed := now.Sub(j.CreatedAt).Round(time.Second)
+		elapsed := now.Sub(anchor).Round(time.Second)
 		j.Issues[0].Error = fmt.Sprintf("小队任务超过总时限 (%v，实际已耗时 %v)", timeout, elapsed)
 		Event(j, j.Issues[0].ID, "squad.timeout", j.Issues[0].Error)
 		return true
@@ -1486,11 +1491,34 @@ func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, un
 				i.QueuedAt = now
 				changed = true
 			} else if isAgentBusyInJob(j, i, now) || IsAgentGloballyBusy(Agent(j, i.AgentID), globalAgentUsage) || IsSquadThrottled(j, i, now, nil) {
-				if now.Sub(i.QueuedAt) > 30*time.Second {
+				if i.ThrottleStartedAt.IsZero() {
+					i.ThrottleStartedAt = i.QueuedAt
+					if i.ThrottleStartedAt.IsZero() {
+						i.ThrottleStartedAt = now
+					}
+					changed = true
+				}
+				throttleTimeout := j.Config.GetThrottleWaitTimeout()
+				if now.Sub(i.ThrottleStartedAt) >= throttleTimeout {
+					msg := fmt.Sprintf("并发限流排队超时（已等待 %v，上限 %v）", now.Sub(i.ThrottleStartedAt).Round(time.Second), throttleTimeout)
+					ReportProblem(j, i, "queue_timeout", "warning", msg, now)
+					if i.Kind == "squad_member" && advanceRoute(j, i, now) {
+						i.ThrottleStartedAt = time.Time{}
+						changed = true
+						continue
+					}
+					i.Status = "blocked"
+					i.Error = msg
+					changed = true
+				} else if now.Sub(i.QueuedAt) > 30*time.Second {
 					i.QueuedAt = now
 					changed = true
 				}
 			} else {
+				if !i.ThrottleStartedAt.IsZero() {
+					i.ThrottleStartedAt = time.Time{}
+					changed = true
+				}
 				reason := unavailable(Agent(j, i.AgentID))
 				timeout := QueueTimeout(j.Config)
 				if reason != "" && timeout > 30*time.Second {

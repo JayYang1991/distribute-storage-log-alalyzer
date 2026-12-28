@@ -31,6 +31,12 @@ type DiagnosisConfig struct {
 	MaxPrefetchTotalMB         int                    `json:"max_prefetch_total_mb,omitempty"`
 	DataAccessMode             string                 `json:"data_access_mode,omitempty"` // "", "auto", "remote_only", "prefetch"
 	MaxConcurrentAutopilotRuns int                    `json:"max_concurrent_autopilot_runs,omitempty"`
+	GlobalMaxRunningJobs       int                    `json:"global_max_running_jobs,omitempty"`
+	GlobalMaxQueuedJobs        int                    `json:"global_max_queued_jobs,omitempty"`
+	OwnerMaxActiveJobs         int                    `json:"owner_max_active_jobs,omitempty"`
+	BuiltinMaxConcurrency      int                    `json:"builtin_max_concurrency,omitempty"`
+	ModelProxyMaxQueue         int                    `json:"model_proxy_max_queue,omitempty"`
+	ThrottleWaitTimeoutSec     int                    `json:"throttle_wait_timeout_sec,omitempty"`
 }
 
 // ReActEnginePolicy controls the agent's iterative reasoning, tool execution, and self-healing loop.
@@ -266,6 +272,66 @@ func (c DiagnosisConfig) GetMaxConcurrentAutopilotRuns() int {
 	return c.MaxConcurrentAutopilotRuns
 }
 
+func (c DiagnosisConfig) GetGlobalMaxRunningJobs() int {
+	if c.GlobalMaxRunningJobs <= 0 {
+		return 50
+	}
+	if c.GlobalMaxRunningJobs > 500 {
+		return 500
+	}
+	return c.GlobalMaxRunningJobs
+}
+
+func (c DiagnosisConfig) GetGlobalMaxQueuedJobs() int {
+	if c.GlobalMaxQueuedJobs <= 0 {
+		return 150
+	}
+	if c.GlobalMaxQueuedJobs > 2000 {
+		return 2000
+	}
+	return c.GlobalMaxQueuedJobs
+}
+
+func (c DiagnosisConfig) GetOwnerMaxActiveJobs() int {
+	if c.OwnerMaxActiveJobs <= 0 {
+		return 64
+	}
+	if c.OwnerMaxActiveJobs > 500 {
+		return 500
+	}
+	return c.OwnerMaxActiveJobs
+}
+
+func (c DiagnosisConfig) GetBuiltinMaxConcurrency() int {
+	if c.BuiltinMaxConcurrency <= 0 {
+		return 16
+	}
+	if c.BuiltinMaxConcurrency > 128 {
+		return 128
+	}
+	return c.BuiltinMaxConcurrency
+}
+
+func (c DiagnosisConfig) GetModelProxyMaxQueue() int {
+	if c.ModelProxyMaxQueue <= 0 {
+		return 512
+	}
+	if c.ModelProxyMaxQueue < 32 {
+		return 32
+	}
+	if c.ModelProxyMaxQueue > 4096 {
+		return 4096
+	}
+	return c.ModelProxyMaxQueue
+}
+
+func (c DiagnosisConfig) GetThrottleWaitTimeout() time.Duration {
+	if c.ThrottleWaitTimeoutSec <= 0 {
+		return 1800 * time.Second
+	}
+	return time.Duration(c.ThrottleWaitTimeoutSec) * time.Second
+}
+
 // AgentMCPServer defines a managed MCP server injected into an agent's task workspace.
 type AgentMCPServer struct {
 	Name      string            `json:"name"`
@@ -362,6 +428,7 @@ type DiagnosisJob struct {
 	WindowStart                string                            `json:"window_start,omitempty"`
 	WindowEnd                  string                            `json:"window_end,omitempty"`
 	CreatedAt                  time.Time                         `json:"created_at"`
+	StartedAt                  time.Time                         `json:"started_at,omitempty"`
 	UpdatedAt                  time.Time                         `json:"updated_at"`
 	DurationMs                 int64                             `json:"duration_ms,omitempty"`
 	Issues                     []DiagnosisIssue                  `json:"issues"`
@@ -554,6 +621,7 @@ type DiagnosisIssue struct {
 	Result               *DiagnosisFinding      `json:"result,omitempty"`
 	StartedAt            time.Time              `json:"started_at,omitempty"`
 	QueuedAt             time.Time              `json:"queued_at,omitempty"`
+	ThrottleStartedAt    time.Time              `json:"throttle_started_at,omitempty"`
 	LastSessionID        string                 `json:"last_session_id,omitempty"`
 	LastRuntimeID        string                 `json:"last_runtime_id,omitempty"`
 	RoutingTried         []string               `json:"routing_tried,omitempty"`

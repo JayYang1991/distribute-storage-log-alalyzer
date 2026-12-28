@@ -20,7 +20,6 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 )
 
@@ -168,37 +167,39 @@ func (s *Server) recordLogAnalysis(jobID, runID, runtime string, record *model.L
 	})
 }
 
-var analysisDatasetMu sync.Mutex
+var analysisDatasetKeyedMu keyedMutex
 
 func (s *Server) saveAnalysisDataset(ctx context.Context, key string, input io.Reader, result logdata.ScanResult) error {
-	analysisDatasetMu.Lock()
-	defer analysisDatasetMu.Unlock()
 	path, e := logdata.ResultPath(s.logAnalysisDir(), key)
 	if e != nil {
 		return e
 	}
+	unlock := analysisDatasetKeyedMu.Lock(path)
+	defer unlock()
 	if e = logdata.Reserve(s.logAnalysisDir(), result.ResultBytes); e != nil {
 		return e
 	}
-	out, e := os.OpenFile(path+".upload", os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	tmpPath := path + ".upload"
+	out, e := os.OpenFile(tmpPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
 	if e != nil {
 		return e
 	}
-	n, e := io.Copy(logdata.BudgetWriter(out, s.logAnalysisDir(), result.ResultBytes+1), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, result.ResultBytes+1)})
+	h := sha256.New()
+	bw := logdata.BudgetWriter(out, s.logAnalysisDir(), result.ResultBytes+1)
+	n, e := io.Copy(io.MultiWriter(bw, h), logdata.ContextReader{Ctx: ctx, Reader: io.LimitReader(input, result.ResultBytes+1)})
 	ce := out.Close()
 	if e == nil {
 		e = ce
 	}
 	if e != nil || n != result.ResultBytes {
-		_ = os.Remove(path + ".upload")
+		_ = os.Remove(tmpPath)
 		return fmt.Errorf("incomplete analysis dataset: %d/%d: %v", n, result.ResultBytes, e)
 	}
-	// Hash-verified publication uses the same streaming helper as input data.
-	if !verifyLogDataset(path+".upload", result.ResultSHA256) {
-		_ = os.Remove(path + ".upload")
+	if hex.EncodeToString(h.Sum(nil)) != result.ResultSHA256 {
+		_ = os.Remove(tmpPath)
 		return errors.New("analysis dataset hash mismatch")
 	}
-	return os.Rename(path+".upload", path)
+	return os.Rename(tmpPath, path)
 }
 
 func verifyLogDataset(path, expected string) bool {

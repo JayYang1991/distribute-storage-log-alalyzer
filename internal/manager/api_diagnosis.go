@@ -57,6 +57,15 @@ func diagnosisError(w http.ResponseWriter, err error) {
 	if errors.Is(err, ErrStandbyNode) {
 		status = http.StatusServiceUnavailable
 	}
+	var capErr *store.DiagnosisCapacityError
+	if errors.As(err, &capErr) || errors.Is(err, store.ErrDiagnosisCapacityExceeded) {
+		retryAfter := 15
+		if capErr != nil && capErr.RetryAfterSec > 0 {
+			retryAfter = capErr.RetryAfterSec
+		}
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfter))
+		status = http.StatusTooManyRequests
+	}
 	http.Error(w, err.Error(), status)
 }
 

@@ -85,8 +85,17 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	if err != nil {
 		return nil, err
 	}
-	jobs = OrderJobsFairly(jobs, s.fairServeCursor)
 	now := time.Now().UTC()
+	globalAutopilotCap := 0
+	maxRunning := (model.DiagnosisConfig{}).GetGlobalMaxRunningJobs()
+	if cfg, cErr := s.store.GetDiagnosisConfig(); cErr == nil {
+		globalAutopilotCap = cfg.GetMaxConcurrentAutopilotRuns()
+		maxRunning = cfg.GetGlobalMaxRunningJobs()
+	}
+	if s.promoteQueuedDiagnosesLocked(jobs, maxRunning, now) {
+		s.notifyTaskAvailable()
+	}
+	jobs = OrderJobsForClaim(jobs, s.fairServeCursor)
 	globalAgentUsage := diagnosis.CountActiveAgentRuns(jobs, now)
 	needsMaintenance := s.lastMaintainedAt.IsZero() || now.Sub(s.lastMaintainedAt) >= 2*time.Second
 	if !needsMaintenance {
@@ -134,10 +143,6 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 			}
 		}
 	}
-	globalAutopilotCap := 0
-	if cfg, cErr := s.store.GetDiagnosisConfig(); cErr == nil {
-		globalAutopilotCap = cfg.GetMaxConcurrentAutopilotRuns()
-	}
 	var callingRT *model.DiagnosisRuntime
 	for _, rt := range runtimes {
 		if rt.ID == runtime {
@@ -167,6 +172,9 @@ func (s *Server) claimDiagnosisLocked(runtime string) (*diagnosis.Task, error) {
 	}
 	for idx := range jobs {
 		j := &jobs[idx]
+		if len(j.Issues) > 0 && j.Issues[0].Status == "queued" {
+			continue
+		}
 		if j.AutopilotID != "" {
 			apCap := globalAutopilotCap
 			if apCap <= 0 || j.Config.MaxConcurrentAutopilotRuns > 0 {
@@ -349,13 +357,81 @@ func (s *Server) maintainActiveDiagnosesLocked(jobs []model.DiagnosisJob, runtim
 	return nil
 }
 
+func (s *Server) promoteQueuedDiagnosesLocked(jobs []model.DiagnosisJob, maxRunning int, now time.Time) bool {
+	if maxRunning <= 0 {
+		maxRunning = (model.DiagnosisConfig{}).GetGlobalMaxRunningJobs()
+	}
+	running := 0
+	var queuedIdxs []int
+	for i := range jobs {
+		if len(jobs[i].Issues) == 0 {
+			continue
+		}
+		switch jobs[i].Issues[0].Status {
+		case "in_progress", "todo":
+			running++
+		case "queued":
+			queuedIdxs = append(queuedIdxs, i)
+		}
+	}
+	if len(queuedIdxs) == 0 || running >= maxRunning {
+		return false
+	}
+	queuedJobs := make([]model.DiagnosisJob, 0, len(queuedIdxs))
+	idxByID := make(map[string]int, len(queuedIdxs))
+	for _, i := range queuedIdxs {
+		queuedJobs = append(queuedJobs, jobs[i])
+		idxByID[jobs[i].ID] = i
+	}
+	orderedQueued := OrderJobsFairly(queuedJobs, s.fairServeCursor)
+	promoted := false
+	for _, cand := range orderedQueued {
+		if running >= maxRunning {
+			break
+		}
+		var updatedJob *model.DiagnosisJob
+		err := s.store.UpdateDiagnosis(cand.ID, func(job *model.DiagnosisJob) error {
+			if len(job.Issues) == 0 || job.Issues[0].Status != "queued" {
+				return diagnosis.ErrConflict
+			}
+			job.Issues[0].Status = "in_progress"
+			if job.Issues[0].Phase == "queued" {
+				job.Issues[0].Phase = ""
+			}
+			if job.StartedAt.IsZero() {
+				job.StartedAt = now
+			}
+			diagnosis.Event(job, job.Issues[0].ID, "job.promoted", "全局并发槽位已释放，任务从等待队列晋升为执行中")
+			cp := *job
+			updatedJob = &cp
+			return nil
+		})
+		if err != nil {
+			continue
+		}
+		if updatedJob != nil {
+			if idx, ok := idxByID[cand.ID]; ok {
+				jobs[idx] = *updatedJob
+			}
+		}
+		running++
+		promoted = true
+	}
+	return promoted
+}
+
 func (s *Server) startDiagnosisScheduler(ctx context.Context) {
 	ticker := time.NewTicker(2 * time.Second)
 	defer ticker.Stop()
 	for {
 		notifyCh := s.waitTaskNotify()
 		if active, _ := s.isSchedulerActive(); active {
-			for _, runtime := range []string{"builtin/0", "builtin/1", "builtin/2", "builtin/3"} {
+			maxBuiltin := (model.DiagnosisConfig{}).GetBuiltinMaxConcurrency()
+			if cfg, cErr := s.store.GetDiagnosisConfig(); cErr == nil {
+				maxBuiltin = cfg.GetBuiltinMaxConcurrency()
+			}
+			for slot := 0; slot < maxBuiltin; slot++ {
+				runtime := fmt.Sprintf("builtin/%d", slot)
 				task, err := s.claimDiagnosis(runtime)
 				if err != nil {
 					if errors.Is(err, ErrStandbyNode) {

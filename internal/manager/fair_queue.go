@@ -82,3 +82,44 @@ func OrderJobsFairly(jobs []model.DiagnosisJob, lastServed map[string]uint64) []
 	}
 	return ordered
 }
+
+// isJobInFlight reports whether a job has already started executing (has runs or
+// has expanded beyond its initial root + leader pair).
+func isJobInFlight(j model.DiagnosisJob) bool {
+	return len(j.Runs) > 0 || len(j.Issues) > 2
+}
+
+// OrderJobsForClaim orders jobs by descending Priority, and within each priority
+// tier puts already in-flight jobs before fresh jobs so active squads finish before
+// new squads consume remaining slots (work-conserving scheduling). Each partition
+// retains fair-queue interleaving via OrderJobsFairly.
+func OrderJobsForClaim(jobs []model.DiagnosisJob, lastServed map[string]uint64) []model.DiagnosisJob {
+	if len(jobs) <= 1 {
+		return jobs
+	}
+	tiers := make(map[int][]model.DiagnosisJob)
+	var priorities []int
+	for _, j := range jobs {
+		if _, ok := tiers[j.Priority]; !ok {
+			priorities = append(priorities, j.Priority)
+		}
+		tiers[j.Priority] = append(tiers[j.Priority], j)
+	}
+	sort.Sort(sort.Reverse(sort.IntSlice(priorities)))
+
+	ordered := make([]model.DiagnosisJob, 0, len(jobs))
+	for _, prio := range priorities {
+		tierJobs := tiers[prio]
+		var inFlight, fresh []model.DiagnosisJob
+		for _, j := range tierJobs {
+			if isJobInFlight(j) {
+				inFlight = append(inFlight, j)
+			} else {
+				fresh = append(fresh, j)
+			}
+		}
+		ordered = append(ordered, OrderJobsFairly(inFlight, lastServed)...)
+		ordered = append(ordered, OrderJobsFairly(fresh, lastServed)...)
+	}
+	return ordered
+}
