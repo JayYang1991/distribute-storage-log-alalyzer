@@ -448,6 +448,9 @@ func (s *Server) agentGetArchive(u *model.User, archiveID string) (map[string]in
 		"created_at":        archive.UploadTime,
 		"finish_time":       archive.FinishTime,
 	}
+	if webURL := s.ensureArchiveShareURL(archive.ID, u.Username); webURL != "" {
+		resp["web_url"] = webURL
+	}
 	if report, rErr := s.store.GetReport(archiveID); rErr == nil && report != nil {
 		critical, high, medium, low := 0, 0, 0, 0
 		for sev, cnt := range report.SeveritySummary {
@@ -579,7 +582,7 @@ func (s *Server) agentGetArchiveReport(u *model.User, archiveID, severity string
 			truncated = true
 		}
 	}
-	return map[string]interface{}{
+	resp := map[string]interface{}{
 		"archive_id":       report.ArchiveID,
 		"archive_name":     report.ArchiveName,
 		"category":         report.Category,
@@ -594,7 +597,12 @@ func (s *Server) agentGetArchiveReport(u *model.User, archiveID, severity string
 		"truncated":        truncated,
 		"findings":         findings,
 		"analyzed_at":      report.AnalyzedAt,
-	}, nil
+	}
+	if webURL := s.ensureArchiveShareURL(archiveID, u.Username); webURL != "" {
+		resp["web_url"] = webURL
+		resp["report_url"] = webURL
+	}
+	return resp, nil
 }
 
 type agentSearchLogsRequest struct {
@@ -1364,6 +1372,10 @@ func (s *Server) agentGetTaskResult(u *model.User, jobID string, maxReportChars 
 		"evidence_count":       len(job.Evidence),
 		"evidence":             evidence,
 		"stages":               stages,
+	}
+	if webURL := s.ensureJobShareURL(job.ID, job.ArchiveID, u.Username); webURL != "" {
+		resp["web_url"] = webURL
+		resp["report_url"] = webURL
 	}
 	if acceptance != nil {
 		resp["acceptance"] = acceptance

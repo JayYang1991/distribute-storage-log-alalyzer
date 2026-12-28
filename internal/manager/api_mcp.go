@@ -964,7 +964,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		if mcpArgBool(args, "compact") {
 			st, phase := jobRootStatusPhase(job)
 			waiting, bqCount := jobWaitingHumanInfo(job)
-			return map[string]interface{}{
+			resp := map[string]interface{}{
 				"id":                       job.ID,
 				"kind":                     job.Kind,
 				"title":                    job.Symptom,
@@ -973,7 +973,11 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 				"owner":                    job.Owner,
 				"waiting_human":            waiting,
 				"blocking_questions_count": bqCount,
-			}, nil
+			}
+			if webURL := s.ensureJobShareURL(job.ID, job.ArchiveID, u.Username); webURL != "" {
+				resp["web_url"] = webURL
+			}
+			return resp, nil
 		}
 		return sanitizeJobSecrets(job), nil
 	case "get_task_result":

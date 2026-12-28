@@ -641,6 +641,52 @@ func (s *Server) ensureArchiveShareURL(archiveID, createdBy string) string {
 	return fmt.Sprintf("%s/?archive_id=%s", base, url.QueryEscape(archiveID))
 }
 
+func (s *Server) ensureJobShareURL(jobID, archiveID, createdBy string) string {
+	base := s.effectiveChatGatewayConfig().PublicWebURL
+	jobID = strings.TrimSpace(jobID)
+	archiveID = strings.TrimSpace(archiveID)
+	if base == "" || jobID == "" {
+		return ""
+	}
+	if s.store != nil {
+		if archiveID == "" {
+			if job, err := s.store.GetDiagnosis(jobID); err == nil && job != nil {
+				archiveID = strings.TrimSpace(job.ArchiveID)
+			}
+		}
+		if existing := s.store.FindJobShareLink(jobID); existing != nil && existing.ID != "" {
+			if existing.ArchiveID != "" {
+				return fmt.Sprintf("%s/?archive_id=%s&job_id=%s&share=%s", base, url.QueryEscape(existing.ArchiveID), url.QueryEscape(jobID), url.QueryEscape(existing.ID))
+			}
+			return fmt.Sprintf("%s/?job_id=%s&share=%s", base, url.QueryEscape(jobID), url.QueryEscape(existing.ID))
+		}
+		tokenBytes := make([]byte, 16)
+		if _, err := rand.Read(tokenBytes); err == nil {
+			shareID := "sh_" + hex.EncodeToString(tokenBytes)
+			if createdBy == "" {
+				createdBy = "im-bot"
+			}
+			share := &model.ShareLink{
+				ID:        shareID,
+				ArchiveID: archiveID,
+				JobID:     jobID,
+				CreatedBy: createdBy,
+				CreatedAt: time.Now(),
+			}
+			if err := s.store.SaveShareLink(share); err == nil {
+				if archiveID != "" {
+					return fmt.Sprintf("%s/?archive_id=%s&job_id=%s&share=%s", base, url.QueryEscape(archiveID), url.QueryEscape(jobID), url.QueryEscape(shareID))
+				}
+				return fmt.Sprintf("%s/?job_id=%s&share=%s", base, url.QueryEscape(jobID), url.QueryEscape(shareID))
+			}
+		}
+	}
+	if archiveID != "" {
+		return fmt.Sprintf("%s/?archive_id=%s&job_id=%s", base, url.QueryEscape(archiveID), url.QueryEscape(jobID))
+	}
+	return fmt.Sprintf("%s/?job_id=%s", base, url.QueryEscape(jobID))
+}
+
 func (s *Server) chatWebURL(kind, id string) string {
 	base := s.effectiveChatGatewayConfig().PublicWebURL
 	if base == "" || id == "" {
@@ -648,7 +694,7 @@ func (s *Server) chatWebURL(kind, id string) string {
 	}
 	switch kind {
 	case "job":
-		return base + "/#diagnosis/" + id
+		return s.ensureJobShareURL(id, "", "im-bot")
 	case "archive":
 		return s.ensureArchiveShareURL(id, "im-bot")
 	default:

@@ -1297,7 +1297,7 @@ const app = {
             const nameEl = document.getElementById("share-banner-archive-name");
             if (nameEl) {
               const shareRemark = String(shareData.archive?.remark || "").trim();
-              const shareFilename = shareData.archive?.filename || shareData.archive_id;
+              const shareFilename = shareData.archive?.filename || shareData.archive_id || (jobParam || shareData.job_id || "分享链接");
               nameEl.innerText = shareRemark || shareFilename;
               nameEl.title = shareRemark ? `备注: ${shareRemark} | 包名: ${shareFilename}` : shareFilename;
             }
@@ -1358,17 +1358,20 @@ const app = {
       }
     }
 
-    const legacyArchiveMatch = String(window.location.hash || "").match(/^#archives\/([^/?#]+)/);
+    const legacyHash = String(window.location.hash || "");
+    const legacyArchiveMatch = legacyHash.match(/^#archives\/([^/?#]+)/);
+    const legacyDiagnosisMatch = legacyHash.match(/^#diagnosis\/([^/?#]+)/);
     const effectiveArchiveParam = archiveParam || (legacyArchiveMatch ? decodeURIComponent(legacyArchiveMatch[1]) : "");
+    const effectiveJobParam = jobParam || (legacyDiagnosisMatch ? decodeURIComponent(legacyDiagnosisMatch[1]) : "");
 
     if (this.token) {
       this.fetchMe();
-      if (jobParam) {
+      if (effectiveJobParam) {
         if (typeof this.viewDiagnosis === "function") {
           await this.viewDiagnosis(effectiveArchiveParam, false);
         }
         if (typeof this.openJobInWorkbench === "function") {
-          await this.openJobInWorkbench(jobParam);
+          await this.openJobInWorkbench(effectiveJobParam);
         }
       } else if (effectiveArchiveParam) {
         this.viewFiles(effectiveArchiveParam, fileParam || "");

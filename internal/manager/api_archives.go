@@ -555,10 +555,13 @@ func (s *Server) handleShareItem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	archive, err := s.store.GetArchive(share.ArchiveID)
-	if err != nil {
-		http.Error(w, "关联的归档日志已不存在或已删除", http.StatusNotFound)
-		return
+	var archive *model.LogArchive
+	if strings.TrimSpace(share.ArchiveID) != "" || strings.TrimSpace(share.JobID) == "" {
+		archive, err = s.store.GetArchive(share.ArchiveID)
+		if err != nil {
+			http.Error(w, "关联的归档日志已不存在或已删除", http.StatusNotFound)
+			return
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json")
