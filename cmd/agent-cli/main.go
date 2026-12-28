@@ -87,6 +87,8 @@ Commands:
                                           Run stdio JSON-RPC 2.0 MCP bridge forwarding to Manager /api/mcp
   chat-bridge [--bridge-config FILE] [--adapter-mode stdio|ws-json|console] [--adapter-cmd CMD] [--adapter-arg ARG ...] [--manager-url URL] [--gateway-secret SECRET] [--channel NAME] [--state-file FILE]
                                           Bridge an internal IM adapter to Manager /api/chat/v1/* gateway
+  proc list|start|stop|restart|reload [NAME] [--config FILE] [--json]
+                                          Inspect or control local managed_processes sidecars (hot-reload supported)
   version
 
 Runtime credential: DIAGNOSIS_RUNTIME_TOKEN (or runtime_token_env in config).
@@ -135,6 +137,9 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	if command == "chat-bridge" {
 		return runChatBridgeCommand(ctx, args[1:], rawOut)
+	}
+	if command == "proc" || command == "procs" {
+		return runProcCommand(args[1:], rawOut)
 	}
 	rest := args[1:]
 	action := ""
