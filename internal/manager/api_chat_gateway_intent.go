@@ -437,7 +437,23 @@ func (s *Server) runUploadFollowUp(u *model.User, req model.ChatInboundRequest, 
 			}
 		}
 	}
-	desc := firstNonEmpty(fu.Description, incidentSummary, "请分析刚刚上传的日志归档")
+	rawDesc := firstNonEmpty(fu.Description, incidentSummary)
+	if !hasMeaningfulChatSymptom(rawDesc) {
+		kind := "squad"
+		if !strings.EqualFold(fu.Kind, "squad") || strings.TrimSpace(fu.SquadID) == "" {
+			if strings.TrimSpace(fu.AgentID) != "" {
+				kind = "solo"
+			}
+		}
+		if kind == "squad" && strings.TrimSpace(fu.SquadID) != "" || kind == "solo" && strings.TrimSpace(fu.AgentID) != "" {
+			resp := s.promptCollectChatSymptom(u, req, kind, fu.SquadID, fu.AgentID, archiveID, fu.WorkflowType, "", fu.Title, incidentSummary)
+			if note != "" {
+				resp.ReplyText = note + "\n\n" + resp.ReplyText
+			}
+			return resp
+		}
+	}
+	desc := firstNonEmpty(rawDesc, "请分析刚刚上传的日志归档")
 	if incidentSummary != "" && fu.Description != "" && !strings.Contains(fu.Description, incidentSummary) {
 		desc = fu.Description + "\n\n【群聊故障背景】\n" + incidentSummary
 	}

@@ -1112,6 +1112,54 @@ func (s *Server) handleBoundChatReply(ctx context.Context, u *model.User, req mo
 			_ = s.store.DeleteChatDraft(draft.ID)
 			return model.ChatInboundResponse{OK: true, Action: "draft_cancelled", ReplyText: "已取消本次待发起的任务。", MentionUserIDs: []string{req.SenderID}}
 		}
+		if draft.Kind == "collect_symptom" {
+			pipeID := ""
+			if draft.ToolArgs != nil {
+				if v, ok := draft.ToolArgs["pipeline_id"].(string); ok {
+					pipeID = strings.TrimSpace(v)
+				}
+			}
+			if isCancelWord(text) {
+				_ = s.store.DeleteChatDraft(draft.ID)
+				if pipeID != "" {
+					_, _ = s.cancelChatPipeline(u, pipeID)
+					return model.ChatInboundResponse{OK: true, Action: "pipeline_cancelled", PipelineID: pipeID, ReplyText: fmt.Sprintf("🚫 流水线 [%s] 已取消。", pipeID), MentionUserIDs: []string{req.SenderID}}
+				}
+				return model.ChatInboundResponse{OK: true, Action: "draft_cancelled", DraftID: draft.ID, ReplyText: "已取消本次分析请求。", MentionUserIDs: []string{req.SenderID}}
+			}
+			symptom := resolveSymptomDraftChoice(draft, text)
+			if strings.TrimSpace(symptom) == "" {
+				return model.ChatInboundResponse{OK: true, Action: "symptom_required", DraftID: draft.ID, PipelineID: pipeID, ReplyText: "请补充 1 句话故障现象/时间窗/节点，或回复「全局体检」/「跳过」。", MentionUserIDs: []string{req.SenderID}}
+			}
+			_ = s.store.DeleteChatDraft(draft.ID)
+			if pipeID != "" {
+				p, pErr := s.store.GetChatPipeline(pipeID)
+				if pErr != nil || p == nil {
+					return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: fmt.Sprintf("关联流水线 %s 不存在。", pipeID), MentionUserIDs: []string{req.SenderID}}
+				}
+				p.Description = symptom
+				p.Title = firstNonEmpty(p.Title, truncateChatText(symptom, 60))
+				p.DraftID = ""
+				p.Status = "running"
+				if p.CurrentStepIndex < len(p.Steps) {
+					p.Steps[p.CurrentStepIndex].Status = "pending"
+				}
+				_ = s.store.SaveChatPipeline(p)
+				s.advanceChatPipeline(p, nil)
+				p, _ = s.store.GetChatPipeline(pipeID)
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "pipeline_started",
+					PipelineID:     pipeID,
+					JobID:          p.JobID,
+					ReplyText:      fmt.Sprintf("✅ 已收到排查目标，流水线 [%s] 继续执行。\n%s", pipeID, formatChatPipelineStatus(p)),
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			kind := firstNonEmpty(draft.Action, "squad")
+			title := firstNonEmpty(draft.Title, truncateChatText(symptom, 60))
+			return s.createAndBindChatTask(u, req, kind, draft.SquadID, draft.AgentID, draft.ArchiveID, title, symptom, draft.WorkflowType)
+		}
 		if draft.Kind == "confirm_squad" {
 			if isConfirmText(text) {
 				_ = s.store.DeleteChatDraft(draft.ID)

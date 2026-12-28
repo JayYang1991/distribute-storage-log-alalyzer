@@ -388,11 +388,6 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 			if len(p.ArchiveIDs) > 0 {
 				arcID = p.ArchiveIDs[0]
 			}
-			desc := firstNonEmpty(p.Description, p.IncidentSummary, "请分析上传的日志归档并输出根因结论")
-			if p.IncidentSummary != "" && !strings.Contains(desc, p.IncidentSummary) {
-				desc += "\n\n【群聊故障背景】\n" + p.IncidentSummary
-			}
-			title := firstNonEmpty(p.Title, truncateChatText(desc, 60))
 			inReq := model.ChatInboundRequest{
 				Channel:   p.Channel,
 				GroupID:   p.GroupID,
@@ -400,6 +395,30 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 				MessageID: firstNonEmpty(p.ReplyToMessageID, p.ID),
 				SenderID:  u.Username,
 			}
+			rawDesc := firstNonEmpty(p.Description, p.IncidentSummary)
+			if !hasMeaningfulChatSymptom(rawDesc) {
+				kind := "solo"
+				sqID := ""
+				agID := firstNonEmpty(step.AgentID, p.AgentID)
+				if step.Type == "run_squad" {
+					kind = "squad"
+					sqID = firstNonEmpty(step.SquadID, p.SquadID)
+					agID = ""
+				}
+				promptResp := s.promptCollectChatSymptom(u, inReq, kind, sqID, agID, arcID, firstNonEmpty(step.WorkflowType, p.WorkflowType), p.ID, p.Title, p.IncidentSummary)
+				p.DraftID = promptResp.DraftID
+				step.Status = "waiting_confirm"
+				step.StartedAt = now
+				p.Status = "waiting_confirm"
+				s.savePipelineAndReturn(p)
+				s.emitChatPipelineEvent(p, "pipeline_confirm_required", "流水线等待补充故障现象", promptResp.ReplyText, "")
+				return
+			}
+			desc := firstNonEmpty(rawDesc, "请分析上传的日志归档并输出根因结论")
+			if p.IncidentSummary != "" && !strings.Contains(desc, p.IncidentSummary) {
+				desc += "\n\n【群聊故障背景】\n" + p.IncidentSummary
+			}
+			title := firstNonEmpty(p.Title, truncateChatText(desc, 60))
 			if step.Type == "run_squad" && cfg.RequireConfirmForSquad {
 				sqID := firstNonEmpty(step.SquadID, p.SquadID)
 				summary := fmt.Sprintf("⏳ 流水线 [%s] 准备发起小队诊断任务（需确认后执行）：\n- 小队：%s\n- 归档：%s\n- 问题：%s\n请引用本消息回复“确认”开始，或回复“取消”。", p.ID, sqID, arcID, title)
@@ -1026,6 +1045,21 @@ func (s *Server) mcpSubmitChatPipeline(ctx context.Context, u *model.User, args 
 	}
 	if sess != nil && actionID == "" && len(archiveIDs) == 0 {
 		return nil, errors.New("未找到可关联的归档 ID 或上传动作（cact-...）：请先调用 im_trigger_upload 触发日志包上传，或传入已有 archive_ids。")
+	}
+
+	allowBlankSymptom := mcpArgBool(args, "allow_blank_symptom")
+	normPresetCheck := strings.ToLower(strings.TrimSpace(preset))
+	if (normPresetCheck == "upload_and_squad" || normPresetCheck == "auto_squad" || normPresetCheck == "squad" ||
+		normPresetCheck == "upload_and_solo" || normPresetCheck == "auto_solo" || normPresetCheck == "solo") &&
+		!allowBlankSymptom && !hasMeaningfulChatSymptom(firstNonEmpty(desc, incidentSummary)) {
+		return nil, errors.New("缺少明确的故障现象描述：请先调用 im_get_context 和 get_archive_report 提取故障线索；若仍无明确现象，请向用户追问（现象/时间窗/节点）或提示其回复「全局体检」；仅在用户明确选择无目标全量巡检时才允许传入 allow_blank_symptom=true。")
+	}
+	if allowBlankSymptom && !hasMeaningfulChatSymptom(firstNonEmpty(desc, incidentSummary)) {
+		arcHint := ""
+		if len(archiveIDs) > 0 {
+			arcHint = archiveIDs[0]
+		}
+		desc = buildExploratoryTriagePrompt(arcHint)
 	}
 
 	var customSteps []model.ChatPipelineStep

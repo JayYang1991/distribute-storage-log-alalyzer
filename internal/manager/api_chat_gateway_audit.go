@@ -47,7 +47,7 @@ func classifyIMInboundAction(action string) (category, status string, shouldAudi
 		return "upload", "success", true
 	case "upload_failed", "file_too_large", "quota_exceeded":
 		return "upload", "failed", true
-	case "confirm_upload", "confirm_squad", "confirm_action", "draft_created":
+	case "confirm_upload", "confirm_squad", "confirm_action", "draft_created", "symptom_required":
 		return "confirm", "pending", true
 	case "draft_cancelled":
 		return "confirm", "cancelled", true
