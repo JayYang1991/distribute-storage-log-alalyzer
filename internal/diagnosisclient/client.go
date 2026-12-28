@@ -133,6 +133,8 @@ type Client struct {
 	cleanRequested          atomic.Bool
 	isCleaning              atomic.Bool
 	storageRefreshRequested atomic.Bool
+	lastStorageRefreshNano  atomic.Int64
+	lastReapSessionsNano    atomic.Int64
 	configUpdateRequested   atomic.Bool
 	isUpdatingConfig        atomic.Bool
 	isSyncingSkill          atomic.Bool
@@ -235,6 +237,24 @@ func (c *Client) RequestStorageRefresh() {
 		return
 	}
 	c.storageRefreshRequested.Store(true)
+}
+
+const reapSessionsMinInterval = 30 * time.Second
+
+func (c *Client) shouldReapSessions(now time.Time) bool {
+	if c == nil {
+		return false
+	}
+	nowNano := now.UnixNano()
+	for {
+		last := c.lastReapSessionsNano.Load()
+		if last != 0 && time.Duration(nowNano-last) < reapSessionsMinInterval {
+			return false
+		}
+		if c.lastReapSessionsNano.CompareAndSwap(last, nowNano) {
+			return true
+		}
+	}
 }
 
 func (c *Client) trackTaskEnd(runID string) {
@@ -511,8 +531,20 @@ func (c *Client) prepare() error {
 	c.ensureWarmPool()
 	if c.HTTP == nil {
 		tr := http.DefaultTransport.(*http.Transport).Clone()
-		tr.MaxIdleConns = 100
-		tr.MaxIdleConnsPerHost = 10
+		maxSlots := c.MaxConcurrency
+		if maxSlots <= 0 {
+			maxSlots = 4
+		}
+		idlePerHost := maxSlots * 4
+		if idlePerHost < 32 {
+			idlePerHost = 32
+		}
+		maxIdle := idlePerHost * 2
+		if maxIdle < 100 {
+			maxIdle = 100
+		}
+		tr.MaxIdleConns = maxIdle
+		tr.MaxIdleConnsPerHost = idlePerHost
 		c.HTTP = &http.Client{
 			Transport:     tr,
 			Timeout:       45 * time.Second,
@@ -726,8 +758,15 @@ func (c *Client) Run(ctx context.Context) error {
 	cleaner := NewTaskCleaner(c)
 
 	for ctx.Err() == nil {
-		if c.cleanRequested.Swap(false) || c.storageRefreshRequested.Swap(false) || c.configUpdateRequested.Swap(false) {
+		if c.cleanRequested.Swap(false) || c.configUpdateRequested.Swap(false) {
 			lastRegistration = time.Time{}
+		} else if c.storageRefreshRequested.Swap(false) {
+			nowNano := time.Now().UnixNano()
+			last := c.lastStorageRefreshNano.Load()
+			if last == 0 || time.Duration(nowNano-last) >= 30*time.Second {
+				c.lastStorageRefreshNano.Store(nowNano)
+				lastRegistration = time.Time{}
+			}
 		}
 		if c.executorTestRequested.Swap(false) {
 			c.triggerExecutorTestPoll(ctx)
@@ -972,7 +1011,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		runCancel()
 	}()
 	parent = runParent
-	defer c.reapSessions(parent)
+	defer func() {
+		_ = FlushJobCacheRefs(c.WorkDir)
+		if c.shouldReapSessions(time.Now()) {
+			c.reapSessions(parent)
+		}
+	}()
 	budget := 2 * time.Hour
 	if !t.Run.Deadline.IsZero() {
 		if !t.Run.StartedAt.IsZero() {

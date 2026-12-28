@@ -404,6 +404,15 @@ func cosineSimFloat32(a, b []float32) float64 {
 	return dot / (math.Sqrt(normA) * math.Sqrt(normB))
 }
 
+var teiHTTPClient = &http.Client{
+	Timeout: 3 * time.Second,
+	Transport: &http.Transport{
+		MaxIdleConns:        128,
+		MaxIdleConnsPerHost: 64,
+		IdleConnTimeout:     90 * time.Second,
+	},
+}
+
 func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query string) []float32 {
 	if s.store == nil || dim <= 0 || strings.TrimSpace(query) == "" {
 		return nil
@@ -430,7 +439,7 @@ func (s *Server) embedQueryWithRunningTEI(ctx context.Context, dim int, query st
 			continue
 		}
 		req.Header.Set("Content-Type", "application/json")
-		resp, err := (&http.Client{Timeout: 3 * time.Second}).Do(req)
+		resp, err := teiHTTPClient.Do(req)
 		if err != nil {
 			continue
 		}

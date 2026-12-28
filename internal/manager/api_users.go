@@ -226,6 +226,7 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 		user.UpdatedAt = time.Now()
 
 		_ = s.store.SaveUser(user)
+		s.invalidateUserAuthCache(targetUsername)
 
 		s.RecordAuditLog(r, currentUser, "用户管理", "修改用户", targetUsername,
 			fmt.Sprintf("修改用户 %s 资料", targetUsername),
@@ -240,6 +241,7 @@ func (s *Server) handleUserItem(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		s.invalidateUserAuthCache(targetUsername)
 		// 销毁该被删除用户在内存中的所有活跃登录 Token
 		s.sessions.Range(func(key, val interface{}) bool {
 			if info, ok := val.(SessionInfo); ok && info.Username == targetUsername {

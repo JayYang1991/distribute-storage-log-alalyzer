@@ -75,11 +75,21 @@ func (s *Server) authenticateAPIToken(tokenStr string) (*model.User, error) {
 		return nil, fmt.Errorf("API Token 已过期")
 	}
 
-	// 异步更新最后使用时间
+	// 节流异步更新最后使用时间（每 token 至少间隔 30s 写一次 bbolt）
 	if s.store != nil {
-		go func(tokID string) {
-			_ = s.store.UpdateAPITokenLastUsed(tokID, time.Now())
-		}(tok.ID)
+		now := time.Now()
+		shouldWrite := true
+		if prev, ok := s.apiTokenLastUsedAt.Load(tok.ID); ok {
+			if last, ok := prev.(time.Time); ok && now.Sub(last) < 30*time.Second {
+				shouldWrite = false
+			}
+		}
+		if shouldWrite {
+			s.apiTokenLastUsedAt.Store(tok.ID, now)
+			go func(tokID string, ts time.Time) {
+				_ = s.store.UpdateAPITokenLastUsed(tokID, ts)
+			}(tok.ID, now)
+		}
 	}
 
 	// 返回独立的身份主体（不与任何用户绑定，记录其自己的名字与 token 角色）
@@ -97,6 +107,49 @@ func (s *Server) authenticateAPIToken(tokenStr string) (*model.User, error) {
 		TokenName:        tok.Name,
 		TokenPermissions: tok.Permissions,
 	}, nil
+}
+
+const authCacheTTL = 2 * time.Second
+
+type userAuthCacheEntry struct {
+	user      model.User
+	epoch     uint64
+	expiresAt time.Time
+}
+
+func (s *Server) invalidateUserAuthCache(username string) {
+	if username == "" {
+		s.userAuthCache.Range(func(k, _ interface{}) bool {
+			s.userAuthCache.Delete(k)
+			return true
+		})
+		return
+	}
+	s.userAuthCache.Delete(username)
+}
+
+func (s *Server) lookupUserCached(username string) (*model.User, error) {
+	now := time.Now()
+	epoch := s.store.UserCacheEpoch()
+	if v, ok := s.userAuthCache.Load(username); ok {
+		if entry, ok := v.(userAuthCacheEntry); ok && entry.epoch == epoch && now.Before(entry.expiresAt) {
+			cp := entry.user
+			return &cp, nil
+		}
+	}
+	user, err := s.store.GetUserByUsername(username)
+	if err != nil {
+		s.userAuthCache.Delete(username)
+		return nil, err
+	}
+	if user != nil {
+		s.userAuthCache.Store(username, userAuthCacheEntry{
+			user:      *user,
+			epoch:     epoch,
+			expiresAt: now.Add(authCacheTTL),
+		})
+	}
+	return user, nil
 }
 
 func (s *Server) authenticate(r *http.Request) (*model.User, error) {
@@ -141,7 +194,7 @@ func (s *Server) authenticate(r *http.Request) (*model.User, error) {
 		} else if u, isStr := val.(string); isStr {
 			username = u
 		}
-		user, err := s.store.GetUserByUsername(username)
+		user, err := s.lookupUserCached(username)
 		if err != nil {
 			return nil, fmt.Errorf("用户不存在")
 		}

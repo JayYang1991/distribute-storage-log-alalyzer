@@ -855,6 +855,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 					diagnosisError(w, err)
 					return
 				}
+				s.invalidateRuntimeAuthCache()
 				s.notifyTaskAvailable()
 				rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
 				rt = sanitizeRuntimeForAdmin(rt)
@@ -894,6 +895,7 @@ func (s *Server) handleDiagnosisAdmin(w http.ResponseWriter, r *http.Request, pa
 			diagnosisError(w, err)
 			return
 		}
+		s.invalidateRuntimeAuthCache()
 		diagnosisJSON(w, 200, map[string]interface{}{"status": "deleted", "id": runtimeID})
 		return
 	}
@@ -1460,6 +1462,19 @@ func (s *Server) handleConfigUpdateReport(w http.ResponseWriter, r *http.Request
 	diagnosisJSON(w, 200, map[string]interface{}{"status": "ok"})
 }
 
+type runtimeAuthCacheEntry struct {
+	rt        model.DiagnosisRuntime
+	epoch     uint64
+	expiresAt time.Time
+}
+
+func (s *Server) invalidateRuntimeAuthCache() {
+	s.runtimeAuthCache.Range(func(k, _ interface{}) bool {
+		s.runtimeAuthCache.Delete(k)
+		return true
+	})
+}
+
 func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisRuntime, error) {
 	if r.URL.RawQuery != "" {
 		return model.DiagnosisRuntime{}, errors.New("runtime query parameters prohibited")
@@ -1467,14 +1482,36 @@ func (s *Server) authenticateDiagnosisRuntime(r *http.Request) (model.DiagnosisR
 	token := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
 	h := sha256.Sum256([]byte(token))
 	hash := hex.EncodeToString(h[:])
+	now := time.Now()
+	epoch := s.store.RuntimeCacheEpoch()
+	if v, ok := s.runtimeAuthCache.Load(hash); ok {
+		if entry, ok := v.(runtimeAuthCacheEntry); ok && entry.epoch == epoch && now.Before(entry.expiresAt) {
+			if subtle.ConstantTimeCompare([]byte(hash), []byte(entry.rt.TokenHash)) == 1 {
+				return entry.rt, nil
+			}
+		}
+	}
 	runtimes, err := s.store.ListDiagnosisRuntimes()
 	if err != nil {
 		return model.DiagnosisRuntime{}, err
 	}
+	exp := now.Add(authCacheTTL)
+	var matched *model.DiagnosisRuntime
 	for _, rt := range runtimes {
-		if subtle.ConstantTimeCompare([]byte(hash), []byte(rt.TokenHash)) == 1 {
-			return rt, nil
+		if rt.TokenHash != "" {
+			s.runtimeAuthCache.Store(rt.TokenHash, runtimeAuthCacheEntry{
+				rt:        rt,
+				epoch:     epoch,
+				expiresAt: exp,
+			})
 		}
+		if matched == nil && subtle.ConstantTimeCompare([]byte(hash), []byte(rt.TokenHash)) == 1 {
+			cp := rt
+			matched = &cp
+		}
+	}
+	if matched != nil {
+		return *matched, nil
 	}
 	return model.DiagnosisRuntime{}, errors.New("invalid runtime credential")
 }
@@ -1711,6 +1748,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 			diagnosisError(w, err)
 			return
 		}
+		s.invalidateRuntimeAuthCache()
 		s.diagnosisMu.Unlock()
 		existing.Online = true
 		diagnosisJSON(w, 200, map[string]interface{}{

@@ -59,6 +59,9 @@ func (s *Server) runFullLogTool(ctx context.Context, j *model.DiagnosisJob, issu
 		}
 		request.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		if s.httpClient != nil && s.httpClient.Transport != nil {
+			client.Transport = s.httpClient.Transport
+		}
 		response, e := client.Do(request)
 		if e != nil {
 			return nil, e

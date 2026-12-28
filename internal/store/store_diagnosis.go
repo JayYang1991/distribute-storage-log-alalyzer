@@ -600,22 +600,30 @@ type storedDiagnosisRuntime struct {
 }
 
 func (s *Store) SaveDiagnosisRuntime(rt model.DiagnosisRuntime) error {
-	return s.diagnosisSetting("runtime:"+rt.ID, &storedDiagnosisRuntime{
+	err := s.diagnosisSetting("runtime:"+rt.ID, &storedDiagnosisRuntime{
 		Runtime:             rt,
 		Hash:                rt.TokenHash,
 		ApprovedToken:       rt.ApprovedToken,
 		RegistrationKeyHash: rt.RegistrationKeyHash,
 	}, true)
+	if err == nil {
+		s.runtimeCacheEpoch.Add(1)
+	}
+	return err
 }
 
 func (s *Store) DeleteDiagnosisRuntime(id string) error {
-	return s.update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(diagnosisSettingsBucket)
 		if b == nil {
 			return nil
 		}
 		return b.Delete([]byte("runtime:" + id))
 	})
+	if err == nil {
+		s.runtimeCacheEpoch.Add(1)
+	}
+	return err
 }
 
 // GetSchedulerEpoch returns the persisted monotonic HA scheduler fencing epoch.

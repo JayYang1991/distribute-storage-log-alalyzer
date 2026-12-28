@@ -11,7 +11,19 @@ import (
 	"time"
 )
 
-var jobCacheMu sync.Mutex
+const jobCacheFlushInterval = 2 * time.Second
+
+type jobCacheState struct {
+	meta      jobCacheMetadata
+	loaded    bool
+	dirty     bool
+	lastFlush time.Time
+}
+
+var (
+	jobCacheMu     sync.Mutex
+	jobCacheStates = make(map[string]*jobCacheState)
+)
 
 type jobCacheMetadata struct {
 	Jobs      map[string][]string `json:"jobs"`
@@ -26,11 +38,15 @@ func isJobTerminalCleanupEnabled() bool {
 	return true
 }
 
-func jobCacheRefsPath(baseDir string) string {
+func normalizedCacheBaseDir(baseDir string) string {
 	if baseDir == "" {
 		baseDir = "client-state"
 	}
-	return filepath.Join(baseDir, "log-cache-v2", "job_cache_refs.json")
+	return filepath.Clean(baseDir)
+}
+
+func jobCacheRefsPath(baseDir string) string {
+	return filepath.Join(normalizedCacheBaseDir(baseDir), "log-cache-v2", "job_cache_refs.json")
 }
 
 func loadJobCacheMeta(baseDir string) (jobCacheMetadata, error) {
@@ -52,6 +68,24 @@ func loadJobCacheMeta(baseDir string) (jobCacheMetadata, error) {
 	return meta, nil
 }
 
+func getJobCacheStateLocked(baseDir string) *jobCacheState {
+	key := normalizedCacheBaseDir(baseDir)
+	st, ok := jobCacheStates[key]
+	if !ok {
+		st = &jobCacheState{}
+		jobCacheStates[key] = st
+	}
+	if !st.loaded {
+		meta, err := loadJobCacheMeta(key)
+		if err != nil {
+			meta = jobCacheMetadata{Jobs: make(map[string][]string)}
+		}
+		st.meta = meta
+		st.loaded = true
+	}
+	return st
+}
+
 func saveJobCacheMeta(baseDir string, meta jobCacheMetadata) error {
 	p := jobCacheRefsPath(baseDir)
 	if err := os.MkdirAll(filepath.Dir(p), 0700); err != nil {
@@ -69,7 +103,37 @@ func saveJobCacheMeta(baseDir string, meta jobCacheMetadata) error {
 	return os.Rename(tmp, p)
 }
 
+func flushJobCacheStateLocked(baseDir string, st *jobCacheState, force bool) error {
+	if !st.dirty {
+		return nil
+	}
+	now := time.Now()
+	if !force && !st.lastFlush.IsZero() && now.Sub(st.lastFlush) < jobCacheFlushInterval {
+		return nil
+	}
+	if err := saveJobCacheMeta(baseDir, st.meta); err != nil {
+		return err
+	}
+	st.dirty = false
+	st.lastFlush = now
+	return nil
+}
+
+// FlushJobCacheRefs immediately persists any pending in-memory job_cache_refs changes to disk.
+func FlushJobCacheRefs(baseDir string) error {
+	jobCacheMu.Lock()
+	defer jobCacheMu.Unlock()
+	key := normalizedCacheBaseDir(baseDir)
+	st, ok := jobCacheStates[key]
+	if !ok || !st.loaded {
+		return nil
+	}
+	return flushJobCacheStateLocked(key, st, true)
+}
+
 // RecordJobCache registers a cached log file as being referenced by a specific job.
+// Writes to disk are coalesced across rapid multi-file downloads; callers can force
+// persistence via FlushJobCacheRefs.
 func RecordJobCache(baseDir, jobID, cachePath string) error {
 	if jobID == "" || cachePath == "" {
 		return nil
@@ -77,20 +141,19 @@ func RecordJobCache(baseDir, jobID, cachePath string) error {
 	jobCacheMu.Lock()
 	defer jobCacheMu.Unlock()
 
-	meta, err := loadJobCacheMeta(baseDir)
-	if err != nil {
-		meta = jobCacheMetadata{Jobs: make(map[string][]string)}
-	}
+	key := normalizedCacheBaseDir(baseDir)
+	st := getJobCacheStateLocked(key)
 
 	baseName := filepath.Base(cachePath)
-	existing := meta.Jobs[jobID]
+	existing := st.meta.Jobs[jobID]
 	for _, f := range existing {
 		if f == baseName {
-			return nil
+			return flushJobCacheStateLocked(key, st, false)
 		}
 	}
-	meta.Jobs[jobID] = append(existing, baseName)
-	return saveJobCacheMeta(baseDir, meta)
+	st.meta.Jobs[jobID] = append(existing, baseName)
+	st.dirty = true
+	return flushJobCacheStateLocked(key, st, false)
 }
 
 // PurgeJobCache removes all cache files belonging to jobID, provided no other tracked job or active job references them.
@@ -108,27 +171,29 @@ func PurgeJobCache(baseDir, jobID string, activeJobIDs []string) (int64, error) 
 		}
 	}
 
-	meta, err := loadJobCacheMeta(baseDir)
-	if err != nil || len(meta.Jobs) == 0 {
+	key := normalizedCacheBaseDir(baseDir)
+	st := getJobCacheStateLocked(key)
+	if len(st.meta.Jobs) == 0 {
 		return 0, nil
 	}
 
-	jobFiles, exists := meta.Jobs[jobID]
+	jobFiles, exists := st.meta.Jobs[jobID]
 	if !exists {
 		return 0, nil
 	}
-	delete(meta.Jobs, jobID)
+	delete(st.meta.Jobs, jobID)
+	st.dirty = true
 
 	// Collect remaining references held by other jobs
 	otherRefs := make(map[string]bool)
-	for _, files := range meta.Jobs {
+	for _, files := range st.meta.Jobs {
 		for _, f := range files {
 			otherRefs[f] = true
 		}
 	}
 
 	var freedBytes int64
-	cacheDir := filepath.Join(baseDir, "log-cache-v2")
+	cacheDir := filepath.Join(key, "log-cache-v2")
 	for _, f := range jobFiles {
 		if otherRefs[f] {
 			continue
@@ -141,7 +206,7 @@ func PurgeJobCache(baseDir, jobID string, activeJobIDs []string) (int64, error) 
 		_ = os.Remove(target + ".part")
 	}
 
-	_ = saveJobCacheMeta(baseDir, meta)
+	_ = flushJobCacheStateLocked(key, st, true)
 	return freedBytes, nil
 }
 
@@ -150,12 +215,12 @@ func TrackedJobIDs(baseDir string) []string {
 	jobCacheMu.Lock()
 	defer jobCacheMu.Unlock()
 
-	meta, err := loadJobCacheMeta(baseDir)
-	if err != nil || len(meta.Jobs) == 0 {
+	st := getJobCacheStateLocked(baseDir)
+	if len(st.meta.Jobs) == 0 {
 		return nil
 	}
-	res := make([]string, 0, len(meta.Jobs))
-	for id := range meta.Jobs {
+	res := make([]string, 0, len(st.meta.Jobs))
+	for id := range st.meta.Jobs {
 		res = append(res, id)
 	}
 	return res

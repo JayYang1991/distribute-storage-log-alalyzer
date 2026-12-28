@@ -52,6 +52,9 @@ type Server struct {
 	diagnosisMu              sync.Mutex
 	matJobIndex              sync.Map          // matID -> jobID
 	artifactJobIndex         sync.Map          // artifactID -> jobID
+	runtimeAuthCache         sync.Map          // tokenHash -> runtimeAuthCacheEntry
+	userAuthCache            sync.Map          // username -> userAuthCacheEntry
+	apiTokenLastUsedAt       sync.Map          // tokenID -> time.Time
 	runtimeDiagnosisNext     map[string]bool   // guarded by diagnosisMu
 	fairServeSeq             uint64            // guarded by diagnosisMu
 	fairServeCursor          map[string]uint64 // guarded by diagnosisMu
@@ -209,14 +212,14 @@ func (s *Server) canUserAccessArchive(user *model.User, archiveID string) bool {
 
 func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Server {
 	transport := &http.Transport{
-		MaxIdleConns:        200,
-		MaxIdleConnsPerHost: 50,
+		MaxIdleConns:        256,
+		MaxIdleConnsPerHost: 128,
 		IdleConnTimeout:     90 * time.Second,
 	}
 
 	controlTransport := &http.Transport{
-		MaxIdleConns:        100,
-		MaxIdleConnsPerHost: 20,
+		MaxIdleConns:        200,
+		MaxIdleConnsPerHost: 100,
 		IdleConnTimeout:     60 * time.Second,
 	}
 
@@ -386,9 +389,9 @@ func (s *Server) Start(ctx context.Context) error {
 	return nil
 }
 
-// Handler 返回完整装配好的 HTTP 路由处理器（包含 CORS 与 HA 状态守卫，供生产运行与测试挂载使用）
+// Handler 返回完整装配好的 HTTP 路由处理器（包含 CORS、HA 状态守卫与 gzip 压缩，供生产运行与测试挂载使用）
 func (s *Server) Handler() http.Handler {
-	return s.corsMiddleware(s.haStateGuardMiddleware(s.buildMux()))
+	return s.corsMiddleware(s.haStateGuardMiddleware(s.gzipMiddleware(s.buildMux())))
 }
 
 // buildMux 构建系统全量 HTTP 路由分发器

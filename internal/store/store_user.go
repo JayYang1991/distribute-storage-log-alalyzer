@@ -186,10 +186,14 @@ func (s *Store) SaveUser(u *model.User) error {
 	if err != nil {
 		return err
 	}
-	return s.update(func(tx *bolt.Tx) error {
+	err = s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketUsers)
 		return b.Put([]byte(u.Username), data)
 	})
+	if err == nil {
+		s.userCacheEpoch.Add(1)
+	}
+	return err
 }
 
 func (s *Store) GetUserByUsername(username string) (*model.User, error) {
@@ -233,7 +237,7 @@ func (s *Store) DeleteUser(username string) error {
 	if username == "admin" {
 		return errors.New("cannot delete default admin")
 	}
-	return s.update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		bUsers := tx.Bucket(bucketUsers)
 		bArchives := tx.Bucket(bucketArchives)
 		bReports := tx.Bucket(bucketReports)
@@ -307,4 +311,8 @@ func (s *Store) DeleteUser(username string) error {
 		}
 		return nil
 	})
+	if err == nil {
+		s.userCacheEpoch.Add(1)
+	}
+	return err
 }

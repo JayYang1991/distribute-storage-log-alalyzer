@@ -754,6 +754,7 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if err := s.store.SaveDiagnosisRuntime(rt); err != nil {
 			return nil, true, err
 		}
+		s.invalidateRuntimeAuthCache()
 		s.notifyTaskAvailable()
 		rt.Online = !rt.LastSeen.IsZero() && time.Now().UTC().Sub(rt.LastSeen) <= 90*time.Second
 		s.RecordAuditLog(nil, u, "diagnosis", "update_runtime", rt.ID, rt.Name,
@@ -785,6 +786,7 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if err := s.store.DeleteDiagnosisRuntime(rtID); err != nil {
 			return nil, true, err
 		}
+		s.invalidateRuntimeAuthCache()
 		s.RecordAuditLog(nil, u, "diagnosis", "delete_runtime", rtID, rtID, "MCP 删除运行环境", "success", "", 0)
 		return map[string]interface{}{"ok": true, "status": "deleted", "runtime_id": rtID}, true, nil
 

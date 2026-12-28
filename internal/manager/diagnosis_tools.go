@@ -268,6 +268,9 @@ func (s *Server) scanDiagnosisFile(ctx context.Context, a *model.LogArchive, i m
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Cluster-Token", s.cfg.ClusterToken)
 		client := &http.Client{Timeout: 60 * time.Second}
+		if s.httpClient != nil && s.httpClient.Transport != nil {
+			client.Transport = s.httpClient.Transport
+		}
 		resp, e := client.Do(req)
 		if e != nil {
 			return nil, e

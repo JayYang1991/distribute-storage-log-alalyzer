@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"dist-log-analyzer/internal/config"
@@ -55,6 +56,22 @@ type Store struct {
 	dataDir             string
 	mu                  sync.RWMutex
 	singleFileRunLimits SingleFileRunStoreLimits
+	userCacheEpoch      atomic.Uint64
+	runtimeCacheEpoch   atomic.Uint64
+}
+
+func (s *Store) UserCacheEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.userCacheEpoch.Load()
+}
+
+func (s *Store) RuntimeCacheEpoch() uint64 {
+	if s == nil {
+		return 0
+	}
+	return s.runtimeCacheEpoch.Load()
 }
 
 func NewStore(cfg *config.Config) (*Store, error) {
@@ -354,6 +371,8 @@ func (s *Store) ReloadFromSnapshot(r io.Reader) (int64, error) {
 		return 0, fmt.Errorf("重新加载数据库失败: %w", err)
 	}
 	s.db = newDB
+	s.userCacheEpoch.Add(1)
+	s.runtimeCacheEpoch.Add(1)
 
 	return written, nil
 }

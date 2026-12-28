@@ -15,8 +15,9 @@ import (
 
 // HASyncEngine 负责主备节点间数据库快照与元数据的在线同步
 type HASyncEngine struct {
-	ha    *HAManager
-	store *store.Store
+	ha         *HAManager
+	store      *store.Store
+	httpClient *http.Client
 
 	syncMu sync.Mutex // 保证同一时刻仅有一个同步任务在执行
 
@@ -30,8 +31,16 @@ type HASyncEngine struct {
 
 func NewHASyncEngine(ha *HAManager, st *store.Store) *HASyncEngine {
 	return &HASyncEngine{
-		ha:         ha,
-		store:      st,
+		ha:    ha,
+		store: st,
+		httpClient: &http.Client{
+			Timeout: 30 * time.Second,
+			Transport: &http.Transport{
+				MaxIdleConns:        16,
+				MaxIdleConnsPerHost: 8,
+				IdleConnTimeout:     90 * time.Second,
+			},
+		},
 		syncStatus: "none",
 	}
 }
@@ -116,7 +125,11 @@ func (e *HASyncEngine) syncOnce() {
 		req.Header.Set("X-Last-TxID", strconv.Itoa(curTxID))
 	}
 
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := e.httpClient
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+		e.httpClient = client
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		e.setStatus("error", err)

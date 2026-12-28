@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math/rand"
 	"net"
 	"net/http"
 	"strconv"
@@ -90,8 +91,8 @@ func sharedHTTPTransport(responseHeaderTimeout time.Duration) *http.Transport {
 			KeepAlive: 30 * time.Second,
 		}).DialContext,
 		ForceAttemptHTTP2:     true,
-		MaxIdleConns:          100,
-		MaxIdleConnsPerHost:   32,
+		MaxIdleConns:          256,
+		MaxIdleConnsPerHost:   128,
 		IdleConnTimeout:       120 * time.Second,
 		TLSHandshakeTimeout:   15 * time.Second,
 		ExpectContinueTimeout: 1 * time.Second,
@@ -557,8 +558,8 @@ func (c *Client) streamSingleRound(
 		resp, err = c.httpClient.Do(req)
 		if err != nil {
 			if attempt < maxHttpRetries && !errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
-				base := time.Duration(1<<attempt*150) * time.Millisecond
-				jitter := time.Duration(time.Now().UnixNano()%50) * time.Millisecond
+				base := time.Duration(1<<attempt) * 500 * time.Millisecond
+				jitter := time.Duration(rand.Int63n(int64(base / 2)))
 				backoff := base + jitter
 				if deadline, ok := ctx.Deadline(); ok {
 					remain := time.Until(deadline)
@@ -594,8 +595,8 @@ func (c *Client) streamSingleRound(
 					}
 				}
 				if backoff <= 0 {
-					base := time.Duration(1<<attempt*150) * time.Millisecond
-					jitter := time.Duration(time.Now().UnixNano()%50) * time.Millisecond
+					base := time.Duration(1<<attempt) * 500 * time.Millisecond
+					jitter := time.Duration(rand.Int63n(int64(base / 2)))
 					backoff = base + jitter
 				}
 				// 严格受剩余 context deadline 约束
@@ -605,10 +606,12 @@ func (c *Client) streamSingleRound(
 						backoff = remain - 200*time.Millisecond
 					}
 					if backoff <= 0 {
+						_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 						_ = resp.Body.Close()
 						return singleRoundResult{}, formatLLMNetworkError(ctx.Err(), c.getTimeoutSec(), 0)
 					}
 				}
+				_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 				_ = resp.Body.Close()
 				select {
 				case <-ctx.Done():
