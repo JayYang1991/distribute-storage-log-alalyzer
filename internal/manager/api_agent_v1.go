@@ -426,7 +426,7 @@ func (s *Server) handleAgentV1Tasks(w http.ResponseWriter, r *http.Request, u *m
 		if parseQueryBool(r, "compact") {
 			st, phase := jobRootStatusPhase(job)
 			waiting, bqCount := jobWaitingHumanInfo(job)
-			writeAgentJSON(w, http.StatusOK, map[string]interface{}{
+			resp := map[string]interface{}{
 				"id":                       job.ID,
 				"kind":                     job.Kind,
 				"title":                    job.Symptom,
@@ -435,10 +435,15 @@ func (s *Server) handleAgentV1Tasks(w http.ResponseWriter, r *http.Request, u *m
 				"owner":                    job.Owner,
 				"waiting_human":            waiting,
 				"blocking_questions_count": bqCount,
-			})
+			}
+			if webURL := s.ensureJobShareURL(job.ID, job.ArchiveID, u.Username); webURL != "" {
+				resp["web_url"] = webURL
+				resp["report_url"] = webURL
+			}
+			writeAgentJSON(w, http.StatusOK, resp)
 			return
 		}
-		writeAgentJSON(w, http.StatusOK, sanitizeJobSecrets(job))
+		writeAgentJSON(w, http.StatusOK, s.agentJobWithShareURLs(job, u.Username))
 		return
 	}
 

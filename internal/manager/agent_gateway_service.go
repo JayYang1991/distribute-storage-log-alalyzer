@@ -39,6 +39,26 @@ func newAgentError(status int, code, msg string) *agentAPIError {
 	return &agentAPIError{Status: status, Code: code, Message: msg}
 }
 
+func (s *Server) agentJobWithShareURLs(job *model.DiagnosisJob, createdBy string) interface{} {
+	sanitized := sanitizeJobSecrets(job)
+	if sanitized == nil {
+		return nil
+	}
+	webURL := s.ensureJobShareURL(sanitized.ID, sanitized.ArchiveID, createdBy)
+	if webURL == "" {
+		return sanitized
+	}
+	return struct {
+		*model.DiagnosisJob
+		WebURL    string `json:"web_url,omitempty"`
+		ReportURL string `json:"report_url,omitempty"`
+	}{
+		DiagnosisJob: sanitized,
+		WebURL:       webURL,
+		ReportURL:    webURL,
+	}
+}
+
 func sanitizeJobSecrets(job *model.DiagnosisJob) *model.DiagnosisJob {
 	if job == nil {
 		return nil

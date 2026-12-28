@@ -2,6 +2,7 @@ package manager
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -185,5 +186,28 @@ func TestChatWebURLJobAndMCPGettersReturnShareLinks(t *testing.T) {
 	srv.handleShareItem(w, req)
 	if w.Code != http.StatusOK {
 		t.Fatalf("expected 200 OK for job-only share link, got %d %s", w.Code, w.Body.String())
+	}
+
+	// Verify MCP get_task returns web_url and report_url in both compact and full modes.
+	fullTask, err := srv.executeMCPTool(context.Background(), admin, "get_task", map[string]interface{}{"job_id": "task-share-1"})
+	if err != nil {
+		t.Fatalf("mcp get_task (full) failed: %v", err)
+	}
+	rawFull, _ := json.Marshal(fullTask)
+	var fullMap map[string]interface{}
+	_ = json.Unmarshal(rawFull, &fullMap)
+	if fullMap["web_url"] != jobURL1 || fullMap["report_url"] != jobURL1 {
+		t.Fatalf("expected full get_task web_url/report_url=%q, got web_url=%v report_url=%v", jobURL1, fullMap["web_url"], fullMap["report_url"])
+	}
+
+	compactTask, err := srv.executeMCPTool(context.Background(), admin, "get_task", map[string]interface{}{"job_id": "task-share-1", "compact": true})
+	if err != nil {
+		t.Fatalf("mcp get_task (compact) failed: %v", err)
+	}
+	rawCompact, _ := json.Marshal(compactTask)
+	var compactMap map[string]interface{}
+	_ = json.Unmarshal(rawCompact, &compactMap)
+	if compactMap["web_url"] != jobURL1 || compactMap["report_url"] != jobURL1 {
+		t.Fatalf("expected compact get_task web_url/report_url=%q, got web_url=%v report_url=%v", jobURL1, compactMap["web_url"], compactMap["report_url"])
 	}
 }

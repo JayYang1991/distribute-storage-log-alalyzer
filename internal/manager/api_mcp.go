@@ -53,7 +53,7 @@ func mcpToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "get_task",
-			Description: "Fetch a task by job ID (optional compact=true omits full events/messages/config).",
+			Description: "Fetch a task by job ID including direct-open share links web_url and report_url (optional compact=true omits full events/messages/config).",
 			InputSchema: map[string]interface{}{
 				"type":       "object",
 				"required":   []string{"job_id"},
@@ -62,7 +62,7 @@ func mcpToolDefinitions() []mcpToolDef {
 		},
 		{
 			Name:        "get_task_result",
-			Description: "Fetch structured, bounded deliverable (summary, verdict, root cause, final report, acceptance checks, evidence, stages, blocking questions) for a task.",
+			Description: "Fetch structured, bounded deliverable (summary, verdict, root cause, final report, acceptance checks, evidence, stages, blocking questions, plus direct-open share links web_url and report_url) for a task.",
 			InputSchema: map[string]interface{}{
 				"type":     "object",
 				"required": []string{"job_id"},
@@ -976,10 +976,11 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			}
 			if webURL := s.ensureJobShareURL(job.ID, job.ArchiveID, u.Username); webURL != "" {
 				resp["web_url"] = webURL
+				resp["report_url"] = webURL
 			}
 			return resp, nil
 		}
-		return sanitizeJobSecrets(job), nil
+		return s.agentJobWithShareURLs(job, u.Username), nil
 	case "get_task_result":
 		return s.agentGetTaskResult(u, mcpArgString(args, "job_id"), mcpArgInt(args, "max_report_chars", 16000))
 	case "wait_for_task":
