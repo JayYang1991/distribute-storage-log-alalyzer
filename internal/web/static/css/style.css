@@ -7877,6 +7877,16 @@ th.sortable-th.sorted-desc .sort-indicator {
   color: #9333ea;
 }
 
+.squad-status-pill.is-queued {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+  border: 1px dashed rgba(245, 158, 11, 0.45);
+}
+
+[data-theme="dark"] .squad-status-pill.is-queued {
+  color: #fbbf24;
+}
+
 .squad-status-pill.is-cancelled {
   background: rgba(107, 114, 128, 0.15);
   color: #6b7280;
@@ -12202,4 +12212,246 @@ th.sortable-th.sorted-desc .sort-indicator {
   font-size: 12px;
   color: var(--text-muted);
   background: var(--bg-subtle, rgba(148, 163, 184, 0.08));
+}
+
+/* 端到端五段耗时拆解 (Timing Breakdown) */
+.ma-tb-seg-queue {
+  background: #f59e0b;
+}
+.ma-tb-seg-prep {
+  background: #06b6d4;
+}
+.ma-tb-seg-inference {
+  background: #6366f1;
+}
+.ma-tb-seg-tool {
+  background: #10b981;
+}
+.ma-tb-seg-retry {
+  background: #ef4444;
+}
+
+.ma-timing-mount {
+  margin: 8px 0 12px;
+}
+
+.ma-timing-mini {
+  margin-top: 4px;
+  width: 100%;
+  max-width: 122px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ma-timing-mini-bar {
+  height: 4px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  background: var(--mc-bar-track);
+}
+
+.ma-timing-mini-label {
+  font-size: 10px;
+  line-height: 1.25;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ma-timing-card {
+  margin: 10px 0 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ma-timing-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--text-main);
+}
+
+.ma-timing-card-title {
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.ma-timing-card-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ma-timing-dominant-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 600;
+  border: 1px solid var(--border-color);
+}
+
+.ma-timing-dominant-badge.is-warn {
+  background: rgba(245, 158, 11, 0.14);
+  color: #d97706;
+  border-color: rgba(245, 158, 11, 0.42);
+}
+
+[data-theme="dark"] .ma-timing-dominant-badge.is-warn {
+  color: #fbbf24;
+}
+
+.ma-timing-dominant-badge.is-info {
+  background: rgba(99, 102, 241, 0.12);
+  color: #4f46e5;
+  border-color: rgba(99, 102, 241, 0.35);
+}
+
+[data-theme="dark"] .ma-timing-dominant-badge.is-info {
+  color: #a5b4fc;
+}
+
+.ma-timing-bar {
+  height: 8px;
+  width: 100%;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  gap: 1px;
+  background: var(--mc-bar-track);
+}
+
+.ma-timing-seg {
+  height: 100%;
+  min-width: 3px;
+  transition: width 0.25s ease;
+}
+
+.ma-timing-legend {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(115px, 1fr));
+  gap: 6px;
+}
+
+.ma-timing-chip {
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ma-timing-chip.is-dominant {
+  border-color: rgba(99, 102, 241, 0.5);
+  box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.12);
+}
+
+.ma-timing-chip-head {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ma-timing-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.ma-timing-chip-val {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-main);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ma-timing-chip-sub {
+  font-size: 10px;
+  color: var(--text-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ma-run-timing-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 10px;
+  margin-bottom: 8px;
+  border: 1px solid var(--border-color);
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  font-size: 11px;
+  color: var(--text-muted);
+}
+
+.ma-run-timing-bar {
+  width: 68px;
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  display: flex;
+  flex-shrink: 0;
+  background: var(--mc-bar-track);
+}
+
+.ma-run-timing-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-card);
+  color: var(--text-main);
+  font-size: 10.5px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+
+.ma-run-timing-pill.is-retry {
+  border-color: rgba(239, 68, 68, 0.45);
+  color: #dc2626;
+  background: rgba(239, 68, 68, 0.08);
+}
+
+[data-theme="dark"] .ma-run-timing-pill.is-retry {
+  color: #fca5a5;
+}
+
+.ma-run-timing-pill.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  color: #d97706;
+  background: rgba(245, 158, 11, 0.08);
+}
+
+[data-theme="dark"] .ma-run-timing-pill.is-warn {
+  color: #fbbf24;
 }

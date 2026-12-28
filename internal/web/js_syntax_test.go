@@ -1169,3 +1169,17 @@ func TestJavaScript_SandboxImagesUI(t *testing.T) {
 	}
 	t.Logf("✔ 离线沙箱镜像 UI 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_TimingBreakdownAndConcurrencyUI 看护端到端五段耗时可视化、排队态、429 提示、2 MiB 日志留存及并发治理配置 UI
+func TestJavaScript_TimingBreakdownAndConcurrencyUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_timing_breakdown_and_concurrency_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 五段耗时与并发治理 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 五段耗时与并发治理 UI 回归测试通过:\n%s", string(output))
+}

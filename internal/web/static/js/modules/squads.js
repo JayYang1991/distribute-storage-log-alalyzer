@@ -925,6 +925,15 @@
           auditMeta.append(box);
         });
       }
+
+      const timingSection = el("ma-drawer-timing-section");
+      const timingMount = el("ma-drawer-timing-breakdown");
+      if (timingMount && typeof this.renderTimingBreakdownCard === "function") {
+        const hasTiming = this.renderTimingBreakdownCard(timingMount, job?.timing_breakdown);
+        if (timingSection) timingSection.hidden = !hasTiming;
+      } else if (timingSection) {
+        timingSection.hidden = true;
+      }
     },
 
     async resumeSquadFromWorkbench() {
@@ -1720,7 +1729,8 @@
       const listKey = (jobs || []).map(j => {
         const sp = j.stage_progress || {};
         const acc = j.acceptance_summary || {};
-        return [j.id, j.status, j.updated_at || "", sp.done || 0, sp.total || 0, j.active_stage_title || "", acc.passed || 0, acc.failed || 0, acc.total || 0].join(":");
+        const tb = j.timing_breakdown || {};
+        return [j.id, j.status, j.updated_at || "", sp.done || 0, sp.total || 0, j.active_stage_title || "", acc.passed || 0, acc.failed || 0, acc.total || 0, tb.dominant_phase || "", tb.queue_wait_ms || 0, tb.inference_ms || 0, tb.tool_ms || 0, tb.retry_overhead_ms || 0].join(":");
       }).join("|");
       return [searchVal, statusVal, squadVal, mineVal ? "1" : "0", this.squadTasksPage || 0, this.squadTasksPageSize || 25, this.squadTaskID || "", listKey].join("::");
     },
@@ -1958,9 +1968,9 @@
           statusSpan.className = "squad-status-pill is-todo";
           statusSpan.textContent = "⏳ 待执行";
         } else if (job.status === "queued") {
-          statusSpan.className = "squad-status-pill is-todo";
+          statusSpan.className = "squad-status-pill is-queued";
           statusSpan.title = "系统达到并发上限，任务正在公平等待队列中";
-          statusSpan.textContent = "⏳ 排队中";
+          statusSpan.textContent = "📥 排队中";
         } else if (job.status === "failed") {
           statusSpan.className = "squad-status-pill is-failed";
           statusSpan.textContent = "🔴 执行失败";
@@ -2199,7 +2209,17 @@
             ? `任务开始: ${cTime}\n目前运行耗时: ${dur.rawText}`
             : `任务开始: ${cTime}\n完成时间: ${uTime}\n最终执行耗时: ${dur.rawText} (${dur.ms}ms)`;
         }
+        if (job.timing_breakdown && typeof this.buildTimingTooltipText === "function") {
+          const tbTip = this.buildTimingTooltipText(job.timing_breakdown);
+          if (tbTip) {
+            durSpan.title = durSpan.title ? `${durSpan.title}\n\n${tbTip}` : tbTip;
+          }
+        }
         tdDuration.append(durSpan);
+        if (job.timing_breakdown && typeof this.buildTimingMiniBar === "function") {
+          const mini = this.buildTimingMiniBar(job.timing_breakdown);
+          if (mini) tdDuration.append(mini);
+        }
         tr.append(tdDuration);
 
         // 7. Created time (相对时间 + 精确时间悬浮提示)
@@ -2356,6 +2376,10 @@
           ? `任务开始: ${new Date(job.created_at).toLocaleString()} | 当前耗时: ${dur.rawText}`
           : `任务开始: ${new Date(job.created_at).toLocaleString()} | 完成耗时: ${dur.rawText} (${dur.ms}ms)`;
       }
+      const detailTimingEl = el("ma-squad-task-timing");
+      if (detailTimingEl && typeof this.renderTimingBreakdownCard === "function") {
+        this.renderTimingBreakdownCard(detailTimingEl, job.timing_breakdown);
+      }
       const taskResultEl = el("ma-squad-task-result");
       const contentEl = el("ma-squad-task-result-content");
       const maskEl = el("ma-squad-task-result-mask");
@@ -2488,6 +2512,10 @@
         }
         (job.runs || []).filter(run => run.issue_id === issue.id).forEach(run => {
           const logs = document.createElement("details"); logs.append(text("summary", `执行记录 · ${run.status} · ${run.cleanup_status || "等待回收"}`));
+          if (typeof this.buildRunTimingStrip === "function") {
+            const strip = this.buildRunTimingStrip(run);
+            if (strip) logs.append(strip);
+          }
           const output = text("pre", run.output || "暂无控制台输出"); output.style.cssText = "white-space:pre-wrap;max-height:320px;overflow:auto"; logs.append(output); card.append(logs);
         });
         stages.append(card);

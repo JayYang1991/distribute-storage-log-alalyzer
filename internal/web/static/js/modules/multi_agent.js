@@ -729,10 +729,23 @@
       const response = await this.api("/api/diagnosis/" + path + (onDesignEvent || onDesignProgress ? "?stream=1" : ""), method, body, requestOptions);
       if (!response.ok) {
         const detail = await response.text();
-        const error = new Error(response.status === 409 && path === "config"
-          ? "配置已被其他窗口或管理员更新，未覆盖远端修改。当前草稿已保留；请先复制未保存内容，刷新页面读取最新配置后重新应用。"
-          : detail);
+        let msg = detail;
+        let retryAfterSec = 0;
+        if (response.status === 409 && path === "config") {
+          msg = "配置已被其他窗口或管理员更新，未覆盖远端修改。当前草稿已保留；请先复制未保存内容，刷新页面读取最新配置后重新应用。";
+        } else if (response.status === 429) {
+          const retryRaw = response.headers?.get?.("Retry-After");
+          const parsed = retryRaw ? parseInt(retryRaw, 10) : 0;
+          retryAfterSec = Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+          const cleanDetail = String(detail || "").trim();
+          const suffix = cleanDetail ? `（${cleanDetail}）` : "";
+          msg = retryAfterSec > 0
+            ? `系统当前并发任务已达容量上限，请约 ${retryAfterSec} 秒后重试${suffix}`
+            : `系统当前并发任务已达容量上限，请稍后重试${suffix}`;
+        }
+        const error = new Error(msg);
         error.status = response.status;
+        if (retryAfterSec > 0) error.retryAfterSec = retryAfterSec;
         throw error;
       }
       if (!onDesignEvent && !onDesignProgress) return response.json();
@@ -3745,6 +3758,317 @@
         p6.innerHTML = `<span>⚠️ 异常/缺口:</span> <strong>${gaps.length + (job.problems || []).length}</strong>`;
         metricsContainer.append(p6);
       }
+
+      // 7. Dominant Timing Phase Pill
+      const tb = job.timing_breakdown;
+      if (tb && typeof this.extractTimingSegments === "function") {
+        const extracted = this.extractTimingSegments(tb);
+        if (extracted.totalMs > 0 && tb.dominant_phase) {
+          const domSeg = extracted.segments.find(s => s.key === tb.dominant_phase);
+          if (domSeg && domSeg.ms > 0) {
+            const p7 = document.createElement("div");
+            const isBottleneck = tb.dominant_phase === "retry" || tb.dominant_phase === "queue";
+            p7.className = "ma-metric-pill " + (isBottleneck ? "warning" : "info");
+            p7.innerHTML = `<span>⏱️ 主耗时:</span> <strong>${domSeg.label} ${this.formatCompactDurationMs(domSeg.ms)} (${domSeg.pct}%)</strong>`;
+            const tip = this.buildTimingTooltipText(tb);
+            if (tip) p7.title = tip;
+            if (isSquad && typeof this.openSquadContextDrawer === "function") {
+              p7.style.cursor = "pointer";
+              p7.onclick = () => this.openSquadContextDrawer("directives");
+            }
+            metricsContainer.append(p7);
+          }
+        }
+      }
+    },
+
+    formatCompactDurationMs(ms) {
+      const val = Number(ms || 0);
+      if (!Number.isFinite(val) || val <= 0) return "0ms";
+      if (val < 1000) return `${Math.round(val)}ms`;
+      if (val < 60000) return `${(val / 1000).toFixed(val < 10000 ? 1 : 0)}秒`;
+      const secTotal = Math.floor(val / 1000);
+      if (val < 3600000) {
+        const m = Math.floor(secTotal / 60);
+        const s = secTotal % 60;
+        return s > 0 ? `${m}分${s}秒` : `${m}分钟`;
+      }
+      const h = Math.floor(secTotal / 3600);
+      const m = Math.floor((secTotal % 3600) / 60);
+      return m > 0 ? `${h}小时${m}分` : `${h}小时`;
+    },
+
+    getTimingPhaseMeta(phase) {
+      const map = {
+        queue: { key: "queue", label: "排队", icon: "⏳", segClass: "ma-tb-seg-queue" },
+        prep: { key: "prep", label: "准备", icon: "⚙️", segClass: "ma-tb-seg-prep" },
+        inference: { key: "inference", label: "推理", icon: "🧠", segClass: "ma-tb-seg-inference" },
+        tool: { key: "tool", label: "工具", icon: "🛠️", segClass: "ma-tb-seg-tool" },
+        retry: { key: "retry", label: "重试", icon: "🔁", segClass: "ma-tb-seg-retry" }
+      };
+      return map[phase] || { key: String(phase || ""), label: String(phase || "未知"), icon: "⏱️", segClass: "ma-tb-seg-inference" };
+    },
+
+    extractTimingSegments(tb) {
+      if (!tb) return { totalMs: 0, segments: [] };
+      const q = Math.max(0, Number(tb.queue_wait_ms || 0));
+      const p = Math.max(0, Number(tb.prep_ms || 0));
+      const inf = Math.max(0, Number(tb.inference_ms || 0));
+      const tool = Math.max(0, Number(tb.tool_ms || 0));
+      const ret = Math.max(0, Number(tb.retry_overhead_ms || 0));
+      const totalMs = q + p + inf + tool + ret;
+      const pctOf = ms => (totalMs > 0 && ms > 0 ? Math.max(1, Math.round((ms / totalMs) * 100)) : 0);
+
+      const adm = Math.max(0, Number(tb.admission_queue_ms || 0));
+      const stg = Math.max(0, Number(tb.stage_queue_wait_ms || 0));
+      const qSub = (adm > 0 || stg > 0) ? `准入 ${this.formatCompactDurationMs(adm)} / 阶段 ${this.formatCompactDurationMs(stg)}` : "";
+      const infCalls = Math.max(0, Number(tb.inference_calls || 0));
+      const toolCalls = Math.max(0, Number(tb.tool_calls || 0));
+      const failedRuns = Math.max(0, Number(tb.failed_run_count || 0));
+
+      const raw = [
+        { phase: "queue", ms: q, sub: qSub },
+        { phase: "prep", ms: p, sub: p > 0 ? "技能/MCP/环境/会话" : "" },
+        { phase: "inference", ms: inf, sub: infCalls > 0 ? `${infCalls} 次调用` : "" },
+        { phase: "tool", ms: tool, sub: toolCalls > 0 ? `${toolCalls} 次调用` : "" },
+        { phase: "retry", ms: ret, sub: failedRuns > 0 ? `${failedRuns} 次失败` : "" }
+      ];
+      return {
+        totalMs,
+        segments: raw.map(item => {
+          const meta = this.getTimingPhaseMeta(item.phase);
+          return {
+            key: meta.key,
+            label: meta.label,
+            icon: meta.icon,
+            segClass: meta.segClass,
+            ms: item.ms,
+            pct: pctOf(item.ms),
+            sub: item.sub
+          };
+        })
+      };
+    },
+
+    buildTimingTooltipText(tb) {
+      const { totalMs, segments } = this.extractTimingSegments(tb);
+      if (totalMs <= 0) return "";
+      const lines = [`端到端五段耗时拆解（合计 ${this.formatCompactDurationMs(totalMs)}）`];
+      segments.forEach(seg => {
+        const subText = seg.sub ? ` · ${seg.sub}` : "";
+        lines.push(`${seg.icon} ${seg.label}: ${this.formatCompactDurationMs(seg.ms)} (${seg.pct}%)${subText}`);
+      });
+      if (tb.run_count > 0) {
+        lines.push(`运行轮次: ${tb.run_count} 次${tb.failed_run_count > 0 ? `（失败 ${tb.failed_run_count} 次）` : ""}`);
+      }
+      if (tb.dominant_phase) {
+        const dom = this.getTimingPhaseMeta(tb.dominant_phase);
+        lines.push(`主导耗时阶段: ${dom.icon} ${dom.label}`);
+      }
+      return lines.join("\n");
+    },
+
+    buildTimingMiniBar(tb) {
+      const { totalMs, segments } = this.extractTimingSegments(tb);
+      if (totalMs <= 0) return null;
+      const wrap = document.createElement("div");
+      wrap.className = "ma-timing-mini";
+      const tip = this.buildTimingTooltipText(tb);
+      if (tip) wrap.title = tip;
+
+      const bar = document.createElement("div");
+      bar.className = "ma-timing-mini-bar";
+      segments.forEach(seg => {
+        if (seg.ms <= 0) return;
+        const part = document.createElement("span");
+        part.className = `ma-timing-seg ${seg.segClass}`;
+        part.style.width = `${((seg.ms / totalMs) * 100).toFixed(2)}%`;
+        bar.append(part);
+      });
+      wrap.append(bar);
+
+      const domKey = tb.dominant_phase || segments.reduce((best, cur) => (cur.ms > (best?.ms || 0) ? cur : best), null)?.key;
+      const domSeg = segments.find(s => s.key === domKey);
+      if (domSeg && domSeg.ms > 0) {
+        const lbl = document.createElement("span");
+        lbl.className = "ma-timing-mini-label";
+        lbl.textContent = `${domSeg.icon} ${domSeg.label} ${domSeg.pct}%`;
+        wrap.append(lbl);
+      }
+      return wrap;
+    },
+
+    renderTimingBreakdownCard(container, tb, options = {}) {
+      if (!container) return false;
+      const { totalMs, segments } = this.extractTimingSegments(tb);
+      if (totalMs <= 0) {
+        if (typeof container.replaceChildren === "function") container.replaceChildren();
+        container.hidden = true;
+        return false;
+      }
+      container.hidden = false;
+      const card = document.createElement("div");
+      card.className = "ma-timing-card";
+      const tip = this.buildTimingTooltipText(tb);
+      if (tip) card.title = tip;
+
+      const header = document.createElement("div");
+      header.className = "ma-timing-card-header";
+      const titleEl = document.createElement("span");
+      titleEl.className = "ma-timing-card-title";
+      titleEl.textContent = options.title || `⏱️ 端到端耗时拆解 · 累计 ${this.formatCompactDurationMs(totalMs)}`;
+      header.append(titleEl);
+
+      const meta = document.createElement("div");
+      meta.className = "ma-timing-card-meta";
+      if (tb.dominant_phase) {
+        const domMeta = this.getTimingPhaseMeta(tb.dominant_phase);
+        const domSeg = segments.find(s => s.key === tb.dominant_phase);
+        const badge = document.createElement("span");
+        const isWarn = tb.dominant_phase === "queue" || tb.dominant_phase === "retry";
+        badge.className = `ma-timing-dominant-badge ${isWarn ? "is-warn" : "is-info"}`;
+        badge.textContent = `${domMeta.icon} 主耗时: ${domMeta.label}${domSeg ? ` ${domSeg.pct}%` : ""}`;
+        meta.append(badge);
+      }
+      const statParts = [];
+      if (tb.run_count > 0) statParts.push(`${tb.run_count} 轮`);
+      if (tb.failed_run_count > 0) statParts.push(`${tb.failed_run_count} 失败`);
+      if (tb.inference_calls > 0) statParts.push(`${tb.inference_calls} 次推理`);
+      if (tb.tool_calls > 0) statParts.push(`${tb.tool_calls} 次工具`);
+      if (statParts.length > 0) {
+        const statSpan = document.createElement("span");
+        statSpan.textContent = statParts.join(" · ");
+        meta.append(statSpan);
+      }
+      header.append(meta);
+
+      const bar = document.createElement("div");
+      bar.className = "ma-timing-bar";
+      segments.forEach(seg => {
+        if (seg.ms <= 0) return;
+        const part = document.createElement("div");
+        part.className = `ma-timing-seg ${seg.segClass}`;
+        part.style.width = `${((seg.ms / totalMs) * 100).toFixed(2)}%`;
+        part.title = `${seg.icon} ${seg.label}: ${this.formatCompactDurationMs(seg.ms)} (${seg.pct}%)`;
+        bar.append(part);
+      });
+
+      const legend = document.createElement("div");
+      legend.className = "ma-timing-legend";
+      segments.forEach(seg => {
+        const chip = document.createElement("div");
+        chip.className = `ma-timing-chip${tb.dominant_phase === seg.key ? " is-dominant" : ""}`;
+
+        const head = document.createElement("div");
+        head.className = "ma-timing-chip-head";
+        const dot = document.createElement("span");
+        dot.className = `ma-timing-dot ${seg.segClass}`;
+        const label = document.createElement("span");
+        label.textContent = `${seg.icon} ${seg.label}`;
+        head.append(dot, label);
+
+        const val = document.createElement("div");
+        val.className = "ma-timing-chip-val";
+        val.textContent = seg.ms > 0 ? `${this.formatCompactDurationMs(seg.ms)} (${seg.pct}%)` : "0ms";
+
+        chip.append(head, val);
+        if (seg.sub) {
+          const sub = document.createElement("div");
+          sub.className = "ma-timing-chip-sub";
+          sub.textContent = seg.sub;
+          chip.append(sub);
+        }
+        legend.append(chip);
+      });
+
+      card.append(header, bar, legend);
+      if (typeof container.replaceChildren === "function") {
+        container.replaceChildren(card);
+      } else {
+        container.append(card);
+      }
+      return true;
+    },
+
+    buildRunTimingStrip(run) {
+      if (!run) return null;
+      const t = run.timing || null;
+      const queueMs = Math.max(0, Number(run.queue_wait_ms || 0), Number(t?.queue_wait_ms || 0));
+      const prepMs = Math.max(0, Number(t?.prep_ms || 0));
+      const infMs = Math.max(0, Number(t?.inference_ms || 0));
+      const ttftMs = Math.max(0, Number(t?.first_chunk_ms || 0));
+      const infCalls = Math.max(0, Number(t?.inference_calls || 0));
+      const toolMs = Math.max(0, Number(t?.tool_ms || 0));
+      const toolCalls = Math.max(0, Number(t?.tool_calls || 0));
+      const retryMs = Math.max(0, Number(t?.retry_overhead_ms || 0));
+      const outputLen = typeof run.output === "string" ? run.output.length : 0;
+
+      const phaseTotal = queueMs + prepMs + infMs + toolMs + retryMs;
+      const hasAny = phaseTotal > 0 || ttftMs > 0 || infCalls > 0 || toolCalls > 0 || outputLen > 0;
+      if (!hasAny) return null;
+
+      const strip = document.createElement("div");
+      strip.className = "ma-run-timing-strip";
+
+      if (phaseTotal > 0) {
+        const bar = document.createElement("div");
+        bar.className = "ma-run-timing-bar";
+        [
+          { cls: "ma-tb-seg-queue", ms: queueMs, label: "排队" },
+          { cls: "ma-tb-seg-prep", ms: prepMs, label: "准备" },
+          { cls: "ma-tb-seg-inference", ms: infMs, label: "推理" },
+          { cls: "ma-tb-seg-tool", ms: toolMs, label: "工具" },
+          { cls: "ma-tb-seg-retry", ms: retryMs, label: "重试" }
+        ].forEach(seg => {
+          if (seg.ms <= 0) return;
+          const part = document.createElement("span");
+          part.className = `ma-timing-seg ${seg.cls}`;
+          part.style.width = `${((seg.ms / phaseTotal) * 100).toFixed(2)}%`;
+          part.title = `${seg.label}: ${this.formatCompactDurationMs(seg.ms)}`;
+          bar.append(part);
+        });
+        strip.append(bar);
+      }
+
+      const addPill = (textVal, extraClass = "", titleVal = "") => {
+        const pill = document.createElement("span");
+        pill.className = extraClass ? `ma-run-timing-pill ${extraClass}` : "ma-run-timing-pill";
+        pill.textContent = textVal;
+        if (titleVal) pill.title = titleVal;
+        strip.append(pill);
+      };
+
+      if (queueMs > 0) {
+        addPill(`⏳ 排队 ${this.formatCompactDurationMs(queueMs)}`);
+      }
+      if (prepMs > 0) {
+        const prepParts = [];
+        if (t?.skill_ms > 0) prepParts.push(`Skill ${this.formatCompactDurationMs(t.skill_ms)}`);
+        if (t?.mcp_ms > 0) prepParts.push(`MCP ${this.formatCompactDurationMs(t.mcp_ms)}`);
+        if (t?.env_check_ms > 0) prepParts.push(`环境 ${this.formatCompactDurationMs(t.env_check_ms)}`);
+        if (t?.materialize_ms > 0) prepParts.push(`物化 ${this.formatCompactDurationMs(t.materialize_ms)}`);
+        if (t?.session_ms > 0) prepParts.push(`会话 ${this.formatCompactDurationMs(t.session_ms)}`);
+        addPill(`⚙️ 准备 ${this.formatCompactDurationMs(prepMs)}`, "", prepParts.length ? `准备明细: ${prepParts.join(" · ")}` : "");
+      }
+      if (infMs > 0 || infCalls > 0) {
+        addPill(`🧠 推理 ${this.formatCompactDurationMs(infMs)}${infCalls > 0 ? ` (×${infCalls})` : ""}`);
+      }
+      if (ttftMs > 0) {
+        addPill(`⚡ TTFT ${this.formatCompactDurationMs(ttftMs)}`, "", "首字返回延迟 (Time to First Token)");
+      }
+      if (toolMs > 0 || toolCalls > 0) {
+        addPill(`🛠️ 工具 ${this.formatCompactDurationMs(toolMs)}${toolCalls > 0 ? ` (×${toolCalls})` : ""}`);
+      }
+      if (retryMs > 0) {
+        addPill(`🔁 重试 ${this.formatCompactDurationMs(retryMs)}`, "is-retry", "重试等待与会话重置开销");
+      }
+      if (outputLen > 0) {
+        const kb = (outputLen / 1024).toFixed(1);
+        const nearCap = outputLen >= 1740 * 1024;
+        addPill(`📜 日志 ${kb} KB / 2 MB`, nearCap ? "is-warn" : "", nearCap ? "运行日志接近 2 MiB 外置留存上限，超出部分将保留最新内容" : "外置运行日志留存上限 2 MiB");
+      }
+
+      return strip;
     },
 
     renderMultiAgentLogData(job) {
@@ -5808,7 +6132,12 @@
           const cleanLabel = activeRun.cleanup_status === "cleaned" ? "🧹 宿主机任务目录已安全回收 (无残留)" : (activeRun.cleanup_status === "cleaning" ? "⏳ 正在回收临时任务目录..." : (activeRun.cleanup_status === "cleanup_failed" ? "⚠️ 目录回收告警: " + (activeRun.cleanup_error || "") : ""));
           auditFooter.innerHTML = `<span>Token 消耗: <strong>${activeRun.usage?.total_tokens || "未提供"}</strong></span> <span style="color: ${activeRun.cleanup_status === 'cleaned' ? '#059669' : '#d97706'};">${cleanLabel}</span>`;
 
-          termContainer.append(termBar, pre, scrollHint, auditFooter);
+          const runTimingStrip = typeof this.buildRunTimingStrip === "function" ? this.buildRunTimingStrip(activeRun) : null;
+          if (runTimingStrip) {
+            termContainer.append(termBar, runTimingStrip, pre, scrollHint, auditFooter);
+          } else {
+            termContainer.append(termBar, pre, scrollHint, auditFooter);
+          }
           detail.append(termContainer);
 
           requestAnimationFrame(() => {
@@ -6053,13 +6382,15 @@
             `;
 
             card.append(head, details);
+            const auditTimingStrip = typeof this.buildRunTimingStrip === "function" ? this.buildRunTimingStrip(run) : null;
+            if (auditTimingStrip) card.append(auditTimingStrip);
 
             if (run.output) {
               const logDetails = document.createElement("details");
               logDetails.style.cssText = "margin-top: 10px; background: rgba(0,0,0,0.03); border: 1px solid var(--border-color); border-radius: 4px; padding: 6px 10px;";
               const summary = document.createElement("summary");
               summary.style.cssText = "cursor: pointer; font-size: 12px; font-weight: 600; color: var(--text-primary);";
-              summary.textContent = `📜 查看第 ${idx + 1} 轮执行控制台日志 (${(run.output.length / 1024).toFixed(1)} KB)`;
+              summary.textContent = `📜 查看第 ${idx + 1} 轮执行控制台日志 (${(run.output.length / 1024).toFixed(1)} KB / 2 MB)`;
               const pre = document.createElement("pre");
               pre.style.cssText = "margin-top: 8px; max-height: 260px; overflow-y: auto; font-size: 11.5px; background: var(--bg-tertiary); padding: 8px; border-radius: 4px; white-space: pre-wrap; font-family: var(--font-mono, monospace);";
               pre.textContent = run.output;
@@ -6221,6 +6552,15 @@
       if (queueEl && queueEl.value) cfg.queue_timeout_sec = Number(queueEl.value);
       const apQuotaEl = el("ma-max-concurrent-autopilot-runs");
       if (apQuotaEl && apQuotaEl.value) cfg.max_concurrent_autopilot_runs = Number(apQuotaEl.value);
+      if (el("ma-global-max-running-jobs")) cfg.global_max_running_jobs = Number(el("ma-global-max-running-jobs").value || 50);
+      if (el("ma-global-max-queued-jobs")) {
+        const rawQ = String(el("ma-global-max-queued-jobs").value ?? "").trim();
+        cfg.global_max_queued_jobs = rawQ === "" ? 150 : Math.max(0, Number(rawQ) || 0);
+      }
+      if (el("ma-owner-max-active-jobs")) cfg.owner_max_active_jobs = Number(el("ma-owner-max-active-jobs").value || 64);
+      if (el("ma-builtin-max-concurrency")) cfg.builtin_max_concurrency = Number(el("ma-builtin-max-concurrency").value || 16);
+      if (el("ma-model-proxy-max-queue")) cfg.model_proxy_max_queue = Number(el("ma-model-proxy-max-queue").value || 512);
+      if (el("ma-throttle-wait-timeout-sec")) cfg.throttle_wait_timeout_sec = Number(el("ma-throttle-wait-timeout-sec").value || 1800);
       if (el("ma-budget-calls")) cfg.inference_budget = {
         max_calls: Number(el("ma-budget-calls").value || 512),
         max_input_tokens: Number(el("ma-budget-input").value || 16000000),
@@ -6503,6 +6843,12 @@
       const cfg = this.multiAgentConfig;
       el("ma-queue-timeout").value = cfg.queue_timeout_sec || 600;
       if (el("ma-max-concurrent-autopilot-runs")) el("ma-max-concurrent-autopilot-runs").value = cfg.max_concurrent_autopilot_runs || 4;
+      if (el("ma-global-max-running-jobs")) el("ma-global-max-running-jobs").value = cfg.global_max_running_jobs || 50;
+      if (el("ma-global-max-queued-jobs")) el("ma-global-max-queued-jobs").value = (typeof cfg.global_max_queued_jobs === "number") ? cfg.global_max_queued_jobs : 150;
+      if (el("ma-owner-max-active-jobs")) el("ma-owner-max-active-jobs").value = cfg.owner_max_active_jobs || 64;
+      if (el("ma-builtin-max-concurrency")) el("ma-builtin-max-concurrency").value = cfg.builtin_max_concurrency || 16;
+      if (el("ma-model-proxy-max-queue")) el("ma-model-proxy-max-queue").value = cfg.model_proxy_max_queue || 512;
+      if (el("ma-throttle-wait-timeout-sec")) el("ma-throttle-wait-timeout-sec").value = cfg.throttle_wait_timeout_sec || 1800;
       const budget = cfg.inference_budget || {};
       if (el("ma-budget-calls")) {
         el("ma-budget-calls").value = budget.max_calls || 512;
