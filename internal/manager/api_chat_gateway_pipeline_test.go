@@ -330,4 +330,22 @@ func TestChatPipelineConfigRoundTripAndDefaultPolicy(t *testing.T) {
 	if pW.Code != http.StatusOK {
 		t.Fatalf("GET /api/chat/pipelines failed: %d %s", pW.Code, pW.Body.String())
 	}
+
+	// Verify omitting pipeline_diagnose_timeout_sec defaults to 43200s (12h).
+	defBody := `{"enabled": true, "secret": "pipe-secret-123", "routing_mode": "builtin"}`
+	defReq := httptest.NewRequest(http.MethodPut, "/api/chat/config", strings.NewReader(defBody))
+	defReq.Header.Set("Authorization", "Bearer "+tok)
+	defReq.Header.Set("Content-Type", "application/json")
+	defW := httptest.NewRecorder()
+	srv.handleChatGatewayConfig(defW, defReq)
+	if defW.Code != http.StatusOK {
+		t.Fatalf("PUT default config failed: %d %s", defW.Code, defW.Body.String())
+	}
+	var defResp map[string]interface{}
+	if err := json.Unmarshal(defW.Body.Bytes(), &defResp); err != nil {
+		t.Fatalf("decode default response failed: %v", err)
+	}
+	if int(defResp["pipeline_diagnose_timeout_sec"].(float64)) != 43200 {
+		t.Fatalf("expected default pipeline_diagnose_timeout_sec=43200, got %+v", defResp["pipeline_diagnose_timeout_sec"])
+	}
 }

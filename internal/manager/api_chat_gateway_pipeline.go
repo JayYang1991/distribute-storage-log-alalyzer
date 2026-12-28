@@ -23,7 +23,7 @@ import (
 const (
 	defaultPipelineUploadTimeoutSec   = 900
 	defaultPipelineReportTimeoutSec   = 600
-	defaultPipelineDiagnoseTimeoutSec = 7200
+	defaultPipelineDiagnoseTimeoutSec = 43200 // 12h, aligned with DiagnosisConfig job_timeout_hours default
 	maxPipelineWebhookBodyBytes       = 4096
 )
 

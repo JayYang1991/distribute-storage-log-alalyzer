@@ -350,4 +350,4 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
   - MCP 工具：`submit_chat_pipeline`、`get_chat_pipeline`、`list_chat_pipelines`、`cancel_chat_pipeline`（已加入 `llm_gateway_mcp` 默认核心工具集）。
   - HTTP API：`GET /api/chat/pipelines`、`GET /api/chat/pipelines/{id}`、`POST /api/chat/pipelines/{id}/cancel`。
   - 群聊交互：引用流水线回执回复“**状态**”可查询步骤进度，回复“**取消**”可中止流水线并级联取消关联诊断任务。
-- **网关配置项**（Web UI 与 `PUT /api/chat/config`）：`default_upload_pipeline`（`none | auto_report | auto_solo | auto_squad`）、`default_pipeline_squad_id`、`default_pipeline_agent_id`、`pipeline_upload_timeout_sec`（默认 `900s`）、`pipeline_report_timeout_sec`（默认 `600s`）、`pipeline_diagnose_timeout_sec`（默认 `7200s`）、`pipeline_webhook_allowed_hosts`。
+- **网关配置项**（Web UI 与 `PUT /api/chat/config`）：`default_upload_pipeline`（`none | auto_report | auto_solo | auto_squad`）、`default_pipeline_squad_id`、`default_pipeline_agent_id`、`pipeline_upload_timeout_sec`（默认 `900s`）、`pipeline_report_timeout_sec`（默认 `600s`）、`pipeline_diagnose_timeout_sec`（默认 `43200s`）、`pipeline_webhook_allowed_hosts`。

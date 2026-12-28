@@ -1767,6 +1767,22 @@
       }
       const corePreview = el("mc-chat-gw-core-prompt-preview");
       if (corePreview) corePreview.textContent = cfg.immutable_core_prompt_preview || "";
+      const defaultUploadPipe = el("mc-chat-gw-default-upload-pipeline");
+      if (defaultUploadPipe) defaultUploadPipe.value = cfg.default_upload_pipeline || "none";
+      const pipeSquad = el("mc-chat-gw-pipeline-squad-id");
+      if (pipeSquad) pipeSquad.value = cfg.default_pipeline_squad_id || "";
+      const pipeAgent = el("mc-chat-gw-pipeline-agent-id");
+      if (pipeAgent) pipeAgent.value = cfg.default_pipeline_agent_id || "";
+      const pipeUpTo = el("mc-chat-gw-pipeline-upload-timeout");
+      if (pipeUpTo) pipeUpTo.value = String(cfg.pipeline_upload_timeout_sec || 900);
+      const pipeRepTo = el("mc-chat-gw-pipeline-report-timeout");
+      if (pipeRepTo) pipeRepTo.value = String(cfg.pipeline_report_timeout_sec || 600);
+      const pipeDiagTo = el("mc-chat-gw-pipeline-diagnose-timeout");
+      if (pipeDiagTo) pipeDiagTo.value = String(cfg.pipeline_diagnose_timeout_sec || 43200);
+      const pipeWhHosts = el("mc-chat-gw-pipeline-webhook-hosts");
+      if (pipeWhHosts) {
+        pipeWhHosts.value = Array.isArray(cfg.pipeline_webhook_allowed_hosts) ? cfg.pipeline_webhook_allowed_hosts.join(", ") : "";
+      }
       this.onChatGatewayRoutingModeChange();
 
       this.renderChatGatewaySnippets();
@@ -1889,7 +1905,7 @@
       const defaultPipelineAgentID = (el("mc-chat-gw-pipeline-agent-id")?.value || "").trim();
       const pipelineUploadTimeoutSec = Number(el("mc-chat-gw-pipeline-upload-timeout")?.value || 900);
       const pipelineReportTimeoutSec = Number(el("mc-chat-gw-pipeline-report-timeout")?.value || 600);
-      const pipelineDiagnoseTimeoutSec = Number(el("mc-chat-gw-pipeline-diagnose-timeout")?.value || 7200);
+      const pipelineDiagnoseTimeoutSec = Number(el("mc-chat-gw-pipeline-diagnose-timeout")?.value || 43200);
       const rawWebhookHosts = (el("mc-chat-gw-pipeline-webhook-hosts")?.value || "");
       const pipelineWebhookAllowedHosts = rawWebhookHosts.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
 
@@ -1921,7 +1937,7 @@
         default_pipeline_agent_id: defaultPipelineAgentID,
         pipeline_upload_timeout_sec: Number.isFinite(pipelineUploadTimeoutSec) && pipelineUploadTimeoutSec > 0 ? Math.floor(pipelineUploadTimeoutSec) : 900,
         pipeline_report_timeout_sec: Number.isFinite(pipelineReportTimeoutSec) && pipelineReportTimeoutSec > 0 ? Math.floor(pipelineReportTimeoutSec) : 600,
-        pipeline_diagnose_timeout_sec: Number.isFinite(pipelineDiagnoseTimeoutSec) && pipelineDiagnoseTimeoutSec > 0 ? Math.floor(pipelineDiagnoseTimeoutSec) : 7200,
+        pipeline_diagnose_timeout_sec: Number.isFinite(pipelineDiagnoseTimeoutSec) && pipelineDiagnoseTimeoutSec > 0 ? Math.floor(pipelineDiagnoseTimeoutSec) : 43200,
         pipeline_webhook_allowed_hosts: pipelineWebhookAllowedHosts
       };
       if (secret) payload.secret = secret;
