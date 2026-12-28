@@ -25,6 +25,32 @@ type Config struct {
 	MaxDownloadConcurrency int                        `json:"max_download_concurrency,omitempty"`
 	RemoteConfigPolicy     string                     `json:"remote_config_policy,omitempty"`
 	Executors              []diagnosisclient.Executor `json:"executors"`
+	ManagedProcesses       []ManagedProcessConfig     `json:"managed_processes,omitempty"`
+}
+
+// ManagedProcessConfig declares a local sidecar process (such as an IM adapter
+// or exporter) supervised by agent-cli daemon. Strictly local-only: never synced
+// from Manager remote configuration updates.
+type ManagedProcessConfig struct {
+	Name          string            `json:"name"`
+	Enabled       *bool             `json:"enabled,omitempty"`
+	Command       string            `json:"command"`
+	Args          []string          `json:"args,omitempty"`
+	WorkDir       string            `json:"work_dir,omitempty"`
+	Env           map[string]string `json:"env,omitempty"`
+	EnvFrom       []string          `json:"env_from,omitempty"`
+	RestartPolicy string            `json:"restart_policy,omitempty"` // always | on_failure | never
+	MaxRestarts   int               `json:"max_restarts,omitempty"`   // 0 = unlimited
+	StopGraceSec  int               `json:"stop_grace_sec,omitempty"` // default 10
+	LogFile       string            `json:"log_file,omitempty"`       // default {state_dir}/logs/{name}.log
+}
+
+// IsEnabled returns true unless explicitly set to false.
+func (c ManagedProcessConfig) IsEnabled() bool {
+	if c.Enabled == nil {
+		return true
+	}
+	return *c.Enabled
 }
 
 func DefaultConfigPath() string {

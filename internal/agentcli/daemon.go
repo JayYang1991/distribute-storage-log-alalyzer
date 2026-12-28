@@ -43,11 +43,12 @@ type Status struct {
 	LastError   string                       `json:"last_error,omitempty"`
 	ActiveTasks []diagnosisclient.ActiveTask `json:"active_tasks,omitempty"`
 
-	ForwardingActive bool          `json:"forwarding_active,omitempty"`
-	ForwardListen    string        `json:"forward_listen,omitempty"`
-	ForwardPort      int           `json:"forward_port,omitempty"`
-	ForwardedClients int           `json:"forwarded_clients,omitempty"`
-	ForwardRoutes    []ClientRoute `json:"forward_routes,omitempty"`
+	ForwardingActive bool                   `json:"forwarding_active,omitempty"`
+	ForwardListen    string                 `json:"forward_listen,omitempty"`
+	ForwardPort      int                    `json:"forward_port,omitempty"`
+	ForwardedClients int                    `json:"forwarded_clients,omitempty"`
+	ForwardRoutes    []ClientRoute          `json:"forward_routes,omitempty"`
+	ManagedProcesses []ManagedProcessStatus `json:"managed_processes,omitempty"`
 }
 
 func stateDirectory(path string) (string, error) {
@@ -108,6 +109,62 @@ func QueryTasks(path string) ([]diagnosisclient.ActiveTask, Status, error) {
 		st.ActiveTasks = []diagnosisclient.ActiveTask{}
 	}
 	return st.ActiveTasks, st, nil
+}
+
+// QueryProcs queries the running daemon for supervised sidecar process statuses.
+func QueryProcs(path string) ([]ManagedProcessStatus, error) {
+	st, err := Control(path, "status")
+	if err != nil {
+		return nil, err
+	}
+	if st.ManagedProcesses == nil {
+		return []ManagedProcessStatus{}, nil
+	}
+	return st.ManagedProcesses, nil
+}
+
+// ControlProc sends a start/stop/restart/reload command for managed sidecars to the local daemon.
+func ControlProc(path, op, name string) ([]ManagedProcessStatus, error) {
+	dir, err := stateDirectory(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "daemon.json"))
+	if err != nil {
+		return nil, fmt.Errorf("daemon is not running")
+	}
+	var address daemonAddress
+	if json.Unmarshal(data, &address) != nil {
+		return nil, fmt.Errorf("invalid daemon state")
+	}
+	host, _, err := net.SplitHostPort(address.Address)
+	if err != nil || host != "127.0.0.1" {
+		return nil, fmt.Errorf("invalid local daemon address")
+	}
+	endpoint := "http://" + address.Address + "/procs/" + op
+	if name != "" {
+		endpoint += "?name=" + strings.TrimSpace(name)
+	}
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewReader(nil))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+address.Token)
+	httpClient := &http.Client{Timeout: 30 * time.Second, CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("daemon control request failed: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return nil, fmt.Errorf("daemon rejected %s: %s", op, strings.TrimSpace(string(body)))
+	}
+	var out []ManagedProcessStatus
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 256000)).Decode(&out); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // QueryRoutes queries the running daemon for current client forwarding routes and overall status.
@@ -311,6 +368,23 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 		status.ForwardPort = actualPort
 		mu.Unlock()
 	}
+	var supervisor *ProcessSupervisor
+	if !supervised {
+		absCfgPath, _ := filepath.Abs(path)
+		selfExe, _ := os.Executable()
+		sup, supErr := NewProcessSupervisor(cfg.ManagedProcesses, SupervisorVars{
+			SelfExe:    selfExe,
+			ManagerURL: cfg.ManagerURL,
+			ConfigDir:  filepath.Dir(absCfgPath),
+			StateDir:   cfg.StatePath(path),
+		}, client.Logger)
+		if supErr != nil {
+			return fmt.Errorf("invalid managed_processes config: %w", supErr)
+		}
+		supervisor = sup
+		supervisor.Start(ctx)
+		defer supervisor.Stop()
+	}
 	if supervised {
 		status.SupervisorPID = os.Getppid()
 		trialID := os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID")
@@ -436,12 +510,49 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 			_ = json.NewEncoder(w).Encode(res)
 			return
 		}
-		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" && r.URL.Path != "/routes" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
+		if strings.HasPrefix(r.URL.Path, "/procs/") && r.Method == http.MethodPost {
+			if supervisor == nil {
+				http.Error(w, "managed processes are disabled during supervised upgrade trials", http.StatusConflict)
+				return
+			}
+			op := strings.TrimPrefix(r.URL.Path, "/procs/")
+			name := strings.TrimSpace(r.URL.Query().Get("name"))
+			var opErr error
+			switch op {
+			case "start":
+				opErr = supervisor.StartOne(name)
+			case "stop":
+				opErr = supervisor.StopOne(name)
+			case "restart":
+				opErr = supervisor.RestartOne(name)
+			case "reload":
+				reloadedCfg, loadErr := LoadConfig(path)
+				if loadErr != nil {
+					opErr = loadErr
+				} else {
+					opErr = supervisor.Reload(reloadedCfg.ManagedProcesses)
+				}
+			default:
+				http.Error(w, "unknown proc action", http.StatusNotFound)
+				return
+			}
+			if opErr != nil {
+				http.Error(w, opErr.Error(), http.StatusBadRequest)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(supervisor.Statuses())
+			return
+		}
+		if (r.URL.Path != "/status" && r.URL.Path != "/tasks" && r.URL.Path != "/task" && r.URL.Path != "/routes" && r.URL.Path != "/procs" || r.Method != "GET") && (r.URL.Path != "/stop" || r.Method != "POST") {
 			w.WriteHeader(404)
 			return
 		}
 		mu.Lock()
 		status.ActiveTasks = client.GetActiveTasks()
+		if supervisor != nil {
+			status.ManagedProcesses = supervisor.Statuses()
+		}
 		if relaySrv != nil && relaySrv.Router != nil {
 			status.ForwardingActive = true
 			if h, pStr, err := net.SplitHostPort(relaySrv.Addr()); err == nil {
@@ -456,6 +567,14 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 		snapshot := status
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/procs" {
+			procs := snapshot.ManagedProcesses
+			if procs == nil {
+				procs = []ManagedProcessStatus{}
+			}
+			_ = json.NewEncoder(w).Encode(procs)
+			return
+		}
 		if r.URL.Path == "/routes" {
 			routes := snapshot.ForwardRoutes
 			if routes == nil {
