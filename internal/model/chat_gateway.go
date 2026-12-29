@@ -39,6 +39,53 @@ type ChatGatewayConfig struct {
 	PipelineReportTimeoutSec    int      `json:"pipeline_report_timeout_sec,omitempty"`
 	PipelineDiagnoseTimeoutSec  int      `json:"pipeline_diagnose_timeout_sec,omitempty"`
 	PipelineWebhookAllowedHosts []string `json:"pipeline_webhook_allowed_hosts,omitempty"`
+	// Group single-archive append & direct chat tag policy.
+	GroupArchiveMode       string   `json:"group_archive_mode,omitempty"` // single_append (default) | allowlist_append | legacy_per_message
+	GroupAppendGroups      []string `json:"group_append_groups,omitempty"`
+	DirectRequireTag       *bool    `json:"direct_require_tag,omitempty"` // defaults to true
+	GroupArchiveMaxSizeGB  int      `json:"group_archive_max_size_gb,omitempty"`
+	GroupArchiveMaxAppends int      `json:"group_archive_max_appends,omitempty"`
+}
+
+// EffectiveGroupArchiveMode returns the normalized group archive mode, defaulting to "single_append".
+func (c ChatGatewayConfig) EffectiveGroupArchiveMode() string {
+	switch strings.ToLower(strings.TrimSpace(c.GroupArchiveMode)) {
+	case "allowlist_append":
+		return "allowlist_append"
+	case "legacy_per_message":
+		return "legacy_per_message"
+	default:
+		return "single_append"
+	}
+}
+
+// ShouldAppendGroupArchive reports whether attachments from groupID should append into a single group archive.
+func (c ChatGatewayConfig) ShouldAppendGroupArchive(groupID string) bool {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return false
+	}
+	switch c.EffectiveGroupArchiveMode() {
+	case "legacy_per_message":
+		return false
+	case "allowlist_append":
+		for _, g := range c.GroupAppendGroups {
+			if strings.TrimSpace(g) == gid {
+				return true
+			}
+		}
+		return false
+	default:
+		return true
+	}
+}
+
+// IsDirectRequireTag returns true unless direct-chat explicit tag requirement is explicitly disabled.
+func (c ChatGatewayConfig) IsDirectRequireTag() bool {
+	if c.DirectRequireTag == nil {
+		return true
+	}
+	return *c.DirectRequireTag
 }
 
 // ShouldFallbackToBuiltin returns true unless fallback to builtin routing is explicitly disabled.
@@ -153,6 +200,9 @@ type ChatBridgeAction struct {
 	Type            string                    `json:"type"` // upload_files
 	ActionID        string                    `json:"action_id"`
 	SenderID        string                    `json:"sender_id"`
+	Mode            string                    `json:"mode,omitempty"` // create | append
+	TargetArchiveID string                    `json:"target_archive_id,omitempty"`
+	ArchiveName     string                    `json:"archive_name,omitempty"`
 	FileRefs        []ChatFileRef             `json:"file_refs"`
 	MergeArchives   bool                      `json:"merge_archives,omitempty"`
 	Tags            []string                  `json:"tags,omitempty"`
@@ -176,6 +226,9 @@ type ChatUploadCompleteRequest struct {
 	ActionID         string                    `json:"action_id"`
 	Channel          string                    `json:"channel,omitempty"`
 	GroupID          string                    `json:"group_id"`
+	GroupName        string                    `json:"group_name,omitempty"`
+	ChatType         string                    `json:"chat_type,omitempty"`
+	Mode             string                    `json:"mode,omitempty"` // create | append
 	ThreadID         string                    `json:"thread_id,omitempty"`
 	ReplyToMessageID string                    `json:"reply_to_message_id,omitempty"`
 	SenderID         string                    `json:"sender_id"`
@@ -184,6 +237,20 @@ type ChatUploadCompleteRequest struct {
 	Error            string                    `json:"error,omitempty"`
 	IncidentSummary  string                    `json:"incident_summary,omitempty"`
 	FollowUp         *ChatBridgeUploadFollowUp `json:"follow_up,omitempty"`
+}
+
+// ChatGroupArchiveRecord maps a (channel, group_id) pair to its active single-append archive.
+type ChatGroupArchiveRecord struct {
+	Channel         string    `json:"channel"`
+	GroupID         string    `json:"group_id"`
+	GroupName       string    `json:"group_name,omitempty"`
+	ArchiveID       string    `json:"archive_id"`
+	ArchiveTag      string    `json:"archive_tag,omitempty"`
+	ArchiveFilename string    `json:"archive_filename,omitempty"`
+	Owner           string    `json:"owner,omitempty"`
+	AppendCount     int       `json:"append_count,omitempty"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 // ChatFileUploadRecord tracks IM file deduplication and precheck alert state in bbolt.
@@ -205,6 +272,8 @@ type ChatFileUploadRecord struct {
 type ChatInboundRequest struct {
 	Channel          string                `json:"channel,omitempty"`
 	GroupID          string                `json:"group_id"`
+	GroupName        string                `json:"group_name,omitempty"`
+	ChatType         string                `json:"chat_type,omitempty"` // group | direct
 	ThreadID         string                `json:"thread_id,omitempty"`
 	MessageID        string                `json:"message_id"`
 	ReplyToMessageID string                `json:"reply_to_message_id,omitempty"`
@@ -218,6 +287,26 @@ type ChatInboundRequest struct {
 	CandidateFiles   []ChatFileRef         `json:"candidate_files,omitempty"`
 	RecentMessages   []ChatContextMessage  `json:"recent_messages,omitempty"`
 	Images           []ChatImageAttachment `json:"images,omitempty"`
+}
+
+// IsDirectChat reports whether the inbound chat message originated from a 1:1 direct message.
+func (r ChatInboundRequest) IsDirectChat() bool {
+	return IsDirectChatTarget(r.ChatType, r.GroupID)
+}
+
+// IsDirectChatTarget reports whether a (chatType, groupID) pair represents a direct message conversation.
+func IsDirectChatTarget(chatType, groupID string) bool {
+	switch strings.ToLower(strings.TrimSpace(chatType)) {
+	case "direct", "private", "dm", "p2p", "single":
+		return true
+	case "group", "channel", "room":
+		return false
+	}
+	gid := strings.ToLower(strings.TrimSpace(groupID))
+	return strings.HasPrefix(gid, "dm:") ||
+		strings.HasPrefix(gid, "direct:") ||
+		strings.HasPrefix(gid, "p2p:") ||
+		strings.HasPrefix(gid, "private:")
 }
 
 // ChatInboundResponse is returned synchronously to chat-bridge for immediate group reply.
@@ -282,9 +371,11 @@ type ChatPendingDraft struct {
 	ID              string                    `json:"id"`
 	Channel         string                    `json:"channel"`
 	GroupID         string                    `json:"group_id"`
+	GroupName       string                    `json:"group_name,omitempty"`
+	ChatType        string                    `json:"chat_type,omitempty"`
 	ThreadID        string                    `json:"thread_id,omitempty"`
 	Owner           string                    `json:"owner"`
-	Kind            string                    `json:"kind"` // confirm_squad | clarify | confirm_upload | confirm_action
+	Kind            string                    `json:"kind"` // confirm_squad | clarify | confirm_upload | confirm_action | require_upload_tag
 	Action          string                    `json:"action,omitempty"`
 	Title           string                    `json:"title,omitempty"`
 	Description     string                    `json:"description,omitempty"`
@@ -296,6 +387,7 @@ type ChatPendingDraft struct {
 	Options         []ChatClarifyOption       `json:"options,omitempty"`
 	FileRefs        []ChatFileRef             `json:"file_refs,omitempty"`
 	MergeArchives   bool                      `json:"merge_archives,omitempty"`
+	Remark          string                    `json:"remark,omitempty"`
 	IncidentSummary string                    `json:"incident_summary,omitempty"`
 	SoftwareVersion string                    `json:"software_version,omitempty"`
 	FollowUp        *ChatBridgeUploadFollowUp `json:"follow_up,omitempty"`

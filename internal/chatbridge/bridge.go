@@ -48,6 +48,10 @@ type cachedFileSource struct {
 type uploadOptions struct {
 	Channel         string
 	GroupID         string
+	GroupName       string
+	ChatType        string
+	TargetArchiveID string
+	ArchiveName     string
 	ThreadID        string
 	ReplyToMsgID    string
 	SenderID        string
@@ -55,6 +59,20 @@ type uploadOptions struct {
 	Remark          string
 	SoftwareVersion string
 	Files           []uploadFileSpec
+}
+
+func isDirectInbound(msg InboundMessage) bool {
+	switch strings.ToLower(strings.TrimSpace(msg.ChatType)) {
+	case "direct", "private", "dm", "p2p", "single":
+		return true
+	case "group", "channel", "room":
+		return false
+	}
+	gid := strings.ToLower(strings.TrimSpace(msg.GroupID))
+	return strings.HasPrefix(gid, "dm:") ||
+		strings.HasPrefix(gid, "direct:") ||
+		strings.HasPrefix(gid, "p2p:") ||
+		strings.HasPrefix(gid, "private:")
 }
 
 // Bridge connects an IM Adapter to Manager /api/chat/v1/* endpoints with durable SSE cursor persistence.
@@ -392,8 +410,9 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 	if b.contextCache != nil {
 		b.contextCache.Record(msg)
 	}
-	// Noise suppression: context-only or non-mentioned non-reply messages stay local in ring buffer.
-	if msg.IsContextOnly || (!msg.Mentioned && strings.TrimSpace(msg.ReplyToMessageID) == "") {
+	// Noise suppression: context-only or non-mentioned non-reply group messages stay local in ring buffer.
+	// Direct (1:1) messages always pass through without requiring @mention.
+	if msg.IsContextOnly || (!isDirectInbound(msg) && !msg.Mentioned && strings.TrimSpace(msg.ReplyToMessageID) == "") {
 		return
 	}
 
@@ -426,6 +445,8 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 			uploadedID, _, err := b.uploadFilesStreaming(ctx, uploadOptions{
 				Channel:      msg.Channel,
 				GroupID:      msg.GroupID,
+				GroupName:    msg.GroupName,
+				ChatType:     msg.ChatType,
 				ThreadID:     msg.ThreadID,
 				ReplyToMsgID: msg.MessageID,
 				SenderID:     msg.SenderID,
@@ -459,6 +480,8 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 	reqBody := map[string]interface{}{
 		"channel":             msg.Channel,
 		"group_id":            msg.GroupID,
+		"group_name":          msg.GroupName,
+		"chat_type":           msg.ChatType,
 		"thread_id":           msg.ThreadID,
 		"message_id":          msg.MessageID,
 		"reply_to_message_id": msg.ReplyToMessageID,
@@ -771,10 +794,19 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 		senderID = msg.SenderID
 	}
 
-	if act.MergeArchives && len(specs) > 1 {
+	isAppend := strings.EqualFold(strings.TrimSpace(act.Mode), "append") && strings.TrimSpace(act.TargetArchiveID) != ""
+	reportMode := strings.TrimSpace(act.Mode)
+	if isAppend {
+		reportMode = "append"
+	}
+	if isAppend {
 		arcID, hashes, uerr := b.uploadFilesStreaming(uploadCtx, uploadOptions{
 			Channel:         msg.Channel,
 			GroupID:         msg.GroupID,
+			GroupName:       msg.GroupName,
+			ChatType:        msg.ChatType,
+			TargetArchiveID: strings.TrimSpace(act.TargetArchiveID),
+			ArchiveName:     strings.TrimSpace(act.ArchiveName),
 			ThreadID:        msg.ThreadID,
 			ReplyToMsgID:    msg.MessageID,
 			SenderID:        senderID,
@@ -788,6 +820,55 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 				"action_id":           act.ActionID,
 				"channel":             msg.Channel,
 				"group_id":            msg.GroupID,
+				"group_name":          msg.GroupName,
+				"chat_type":           msg.ChatType,
+				"mode":                reportMode,
+				"thread_id":           msg.ThreadID,
+				"reply_to_message_id": msg.MessageID,
+				"sender_id":           senderID,
+				"error":               fmt.Sprintf("追加上传失败：%v", uerr),
+				"incident_summary":    act.IncidentSummary,
+				"follow_up":           act.FollowUp,
+			})
+			return
+		}
+		archiveIDs = append(archiveIDs, arcID)
+		for i, sp := range specs {
+			sha := ""
+			if i < len(hashes) {
+				sha = hashes[i]
+			}
+			uploadedFiles = append(uploadedFiles, map[string]string{
+				"ref_id":      sp.RefID,
+				"im_file_key": sp.IMFileKey,
+				"name":        sp.Name,
+				"sha256":      sha,
+				"archive_id":  arcID,
+			})
+		}
+	} else if act.MergeArchives && len(specs) > 1 {
+		arcID, hashes, uerr := b.uploadFilesStreaming(uploadCtx, uploadOptions{
+			Channel:         msg.Channel,
+			GroupID:         msg.GroupID,
+			GroupName:       msg.GroupName,
+			ChatType:        msg.ChatType,
+			ArchiveName:     strings.TrimSpace(act.ArchiveName),
+			ThreadID:        msg.ThreadID,
+			ReplyToMsgID:    msg.MessageID,
+			SenderID:        senderID,
+			Tags:            act.Tags,
+			Remark:          act.Remark,
+			SoftwareVersion: act.SoftwareVersion,
+			Files:           specs,
+		})
+		if uerr != nil {
+			b.reportUploadComplete(ctx, map[string]interface{}{
+				"action_id":           act.ActionID,
+				"channel":             msg.Channel,
+				"group_id":            msg.GroupID,
+				"group_name":          msg.GroupName,
+				"chat_type":           msg.ChatType,
+				"mode":                reportMode,
 				"thread_id":           msg.ThreadID,
 				"reply_to_message_id": msg.MessageID,
 				"sender_id":           senderID,
@@ -819,9 +900,16 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 			} else if len(act.Tags) == 1 && len(specs) > 1 {
 				tags = []string{fmt.Sprintf("%s-%d", act.Tags[0], i+1)}
 			}
+			arcName := ""
+			if len(specs) == 1 {
+				arcName = strings.TrimSpace(act.ArchiveName)
+			}
 			arcID, hashes, uerr := b.uploadFilesStreaming(uploadCtx, uploadOptions{
 				Channel:         msg.Channel,
 				GroupID:         msg.GroupID,
+				GroupName:       msg.GroupName,
+				ChatType:        msg.ChatType,
+				ArchiveName:     arcName,
 				ThreadID:        msg.ThreadID,
 				ReplyToMsgID:    msg.MessageID,
 				SenderID:        senderID,
@@ -835,6 +923,9 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 					"action_id":           act.ActionID,
 					"channel":             msg.Channel,
 					"group_id":            msg.GroupID,
+					"group_name":          msg.GroupName,
+					"chat_type":           msg.ChatType,
+					"mode":                reportMode,
 					"thread_id":           msg.ThreadID,
 					"reply_to_message_id": msg.MessageID,
 					"sender_id":           senderID,
@@ -863,6 +954,9 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 		"action_id":           act.ActionID,
 		"channel":             msg.Channel,
 		"group_id":            msg.GroupID,
+		"group_name":          msg.GroupName,
+		"chat_type":           msg.ChatType,
+		"mode":                reportMode,
 		"thread_id":           msg.ThreadID,
 		"reply_to_message_id": msg.MessageID,
 		"sender_id":           senderID,
@@ -948,6 +1042,15 @@ func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (
 		if strings.TrimSpace(opts.SoftwareVersion) != "" {
 			_ = mw.WriteField("software_version", strings.TrimSpace(opts.SoftwareVersion))
 		}
+		if strings.TrimSpace(opts.ArchiveName) != "" {
+			_ = mw.WriteField("archive_name", strings.TrimSpace(opts.ArchiveName))
+		}
+		if strings.TrimSpace(opts.GroupName) != "" {
+			_ = mw.WriteField("group_name", strings.TrimSpace(opts.GroupName))
+		}
+		if strings.TrimSpace(opts.ChatType) != "" {
+			_ = mw.WriteField("chat_type", strings.TrimSpace(opts.ChatType))
+		}
 		for i, sp := range opts.Files {
 			var (
 				rc         io.ReadCloser
@@ -1006,7 +1109,11 @@ func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (
 		writeErrCh <- nil
 	}()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, b.ManagerURL+"/api/chat/v1/archives/upload", pr)
+	uploadURL := b.ManagerURL + "/api/chat/v1/archives/upload"
+	if targetID := strings.TrimSpace(opts.TargetArchiveID); targetID != "" {
+		uploadURL = b.ManagerURL + "/api/chat/v1/archives/" + url.PathEscape(targetID) + "/append"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, pr)
 	if err != nil {
 		_ = pr.CloseWithError(err)
 		<-writeErrCh
@@ -1020,6 +1127,12 @@ func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (
 	}
 	if strings.TrimSpace(opts.GroupID) != "" {
 		req.Header.Set("X-Chat-Group-ID", opts.GroupID)
+	}
+	if strings.TrimSpace(opts.GroupName) != "" {
+		req.Header.Set("X-Chat-Group-Name", url.QueryEscape(strings.TrimSpace(opts.GroupName)))
+	}
+	if strings.TrimSpace(opts.ChatType) != "" {
+		req.Header.Set("X-Chat-Type", strings.TrimSpace(opts.ChatType))
 	}
 	if strings.TrimSpace(opts.ThreadID) != "" {
 		req.Header.Set("X-Chat-Thread-ID", opts.ThreadID)

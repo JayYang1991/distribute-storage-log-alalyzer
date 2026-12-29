@@ -354,14 +354,129 @@ func (s *Server) planChatFileUpload(
 		}
 	}
 
-	tags := s.buildUploadTags(req, pending, merge, tagBase)
+	// Direct chat mandatory tag flow: never auto-generate tags when DirectRequireTag is enabled.
+	if req.IsDirectChat() && cfg.IsDirectRequireTag() {
+		rawTag := strings.TrimSpace(tagBase)
+		if rawTag == "" {
+			rawTag = extractExplicitUploadTag(req.Text)
+		}
+		if rawTag == "" {
+			return s.promptDirectChatUploadTag(u, req, pending, merge, remark, softwareVersion, incidentSummary, followUp, prefixNote, "")
+		}
+		cleanTag, invalidMsg := validateUserUploadTag(rawTag)
+		if invalidMsg != "" {
+			return s.promptDirectChatUploadTag(u, req, pending, merge, remark, softwareVersion, incidentSummary, followUp, prefixNote, "⚠️ "+invalidMsg)
+		}
+		if dupTag, matchedArc := s.findDuplicateTag([]string{cleanTag}, ""); dupTag != "" && matchedArc != nil {
+			dupPrompt := fmt.Sprintf("⚠️ 标签 `%s` 已存在于归档 `%s`（%s）。\n请回复一个新的标签名以创建独立归档，或直接回复 **追加** 将本次文件追加合并到该归档中（也可回复“取消”）。",
+				dupTag, matchedArc.ID, firstNonEmpty(matchedArc.Filename, matchedArc.ID))
+			dupResp := s.promptDirectChatUploadTag(u, req, pending, merge, remark, softwareVersion, incidentSummary, followUp, prefixNote, dupPrompt)
+			if dupResp.DraftID != "" {
+				if d, dErr := s.store.GetChatDraft(dupResp.DraftID); dErr == nil && d != nil {
+					d.ArchiveID = matchedArc.ID
+					_ = s.store.SaveChatDraft(d)
+				}
+			}
+			return dupResp
+		}
+		actionID := diagnosis.ID("cact-")
+		act := model.ChatBridgeAction{
+			Type:            "upload_files",
+			ActionID:        actionID,
+			SenderID:        u.Username,
+			Mode:            "create",
+			FileRefs:        pending,
+			MergeArchives:   (merge || len(pending) > 1),
+			Tags:            []string{cleanTag},
+			Remark:          strings.TrimSpace(remark),
+			SoftwareVersion: strings.TrimSpace(softwareVersion),
+			IncidentSummary: strings.TrimSpace(incidentSummary),
+			FollowUp:        followUp,
+		}
+		var names []string
+		for _, r := range pending {
+			label := r.Name
+			if r.Size > 0 {
+				label += fmt.Sprintf(" (%s)", formatChatBytes(r.Size))
+			}
+			names = append(names, label)
+		}
+		lines := []string{}
+		if prefixNote != "" {
+			lines = append(lines, prefixNote, "")
+		}
+		lines = append(lines, fmt.Sprintf("📥 已使用标签 `%s` 准备上传 %d 个文件：%s", cleanTag, len(pending), strings.Join(names, "、")))
+		if len(existingIDs) > 0 {
+			lines = append(lines, fmt.Sprintf("ℹ️ 另有 %d 个文件已归档（%s），将自动跳过重复上传。", len(existingIDs), strings.Join(existingIDs, "、")))
+		}
+		if followUp != nil {
+			lines = append(lines, "正在通过桥接层拉取并上传，完成后将自动衔接诊断流程并在此通知。")
+		} else {
+			lines = append(lines, "正在通过桥接层按需拉取并流式上传，完成后我会在此回传归档链接。")
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "upload_pending",
+			ReplyText:      strings.Join(lines, "\n"),
+			BridgeActions:  []model.ChatBridgeAction{act},
+			ArchiveIDs:     existingIDs,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+
+	// Group chat single-archive append mode (default enabled for all groups).
+	var (
+		actionMode      string
+		targetArchiveID string
+		archiveName     string
+		tags            []string
+		mergeArchives   = merge && len(pending) > 1
+		modeNote        string
+	)
+	if !req.IsDirectChat() && cfg.ShouldAppendGroupArchive(req.GroupID) {
+		_, activeArc := s.resolveActiveGroupArchive(req.Channel, req.GroupID, cfg)
+		if activeArc != nil {
+			actionMode = "append"
+			targetArchiveID = activeArc.ID
+			archiveName = activeArc.Filename
+			mergeArchives = len(pending) > 1
+			modeNote = fmt.Sprintf("（将追加到本群归档 `%s`）", firstNonEmpty(activeArc.Filename, activeArc.ID))
+		} else {
+			actionMode = "create"
+			baseName := formatGroupArchiveBaseName(req.GroupName, req.GroupID)
+			mergeArchives = len(pending) > 1
+			archiveName = formatGroupArchiveFilename(baseName, pending[0].Name, mergeArchives)
+			baseTag := s.ensureUniqueUnicodeTag(baseName)
+			if strings.TrimSpace(tagBase) != "" {
+				// Keep semantic tagBase first (preserving existing contract) and append group name tag.
+				primary := s.ensureUniqueChatTag(tagBase)
+				if strings.EqualFold(primary, baseTag) {
+					tags = []string{primary}
+				} else {
+					tags = []string{primary, baseTag}
+				}
+			} else {
+				tags = []string{baseTag}
+			}
+			modeNote = fmt.Sprintf("（将创建本群归档 `%s`，后续附件自动追加）", archiveName)
+		}
+	} else {
+		tags = s.buildUploadTags(req, pending, merge, tagBase)
+		if mergeArchives {
+			modeNote = "（将合并为单个归档）"
+		}
+	}
+
 	actionID := diagnosis.ID("cact-")
 	act := model.ChatBridgeAction{
 		Type:            "upload_files",
 		ActionID:        actionID,
 		SenderID:        u.Username,
+		Mode:            actionMode,
+		TargetArchiveID: targetArchiveID,
+		ArchiveName:     archiveName,
 		FileRefs:        pending,
-		MergeArchives:   merge && len(pending) > 1,
+		MergeArchives:   mergeArchives,
 		Tags:            tags,
 		Remark:          strings.TrimSpace(remark),
 		SoftwareVersion: strings.TrimSpace(softwareVersion),
@@ -381,16 +496,14 @@ func (s *Server) planChatFileUpload(
 	if prefixNote != "" {
 		lines = append(lines, prefixNote, "")
 	}
-	modeNote := ""
-	if act.MergeArchives {
-		modeNote = "（将合并为单个归档）"
-	}
 	lines = append(lines, fmt.Sprintf("📥 已识别到 %d 个待上传日志包%s：%s", len(pending), modeNote, strings.Join(names, "、")))
 	if len(existingIDs) > 0 {
 		lines = append(lines, fmt.Sprintf("ℹ️ 另有 %d 个文件已归档（%s），将自动跳过重复上传。", len(existingIDs), strings.Join(existingIDs, "、")))
 	}
 	if followUp != nil {
 		lines = append(lines, "正在通过桥接层拉取并上传，完成后将自动衔接诊断流程并在此通知。")
+	} else if actionMode == "append" {
+		lines = append(lines, fmt.Sprintf("正在通过桥接层串行追加到归档 `%s`（ID: %s），完成后我会在此回传最新链接。", firstNonEmpty(archiveName, targetArchiveID), targetArchiveID))
 	} else {
 		lines = append(lines, "正在通过桥接层按需拉取并流式上传，完成后我会在此回传归档链接。")
 	}
@@ -760,21 +873,36 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 
 	firstArcID := archiveIDs[0]
 	webURL := s.chatWebURL("archive", firstArcID)
+	isAppendMode := strings.EqualFold(strings.TrimSpace(req.Mode), "append")
+	var firstArc *model.LogArchive
 
 	// Check if a report already finished synchronously before callback arrived.
 	if s.store != nil {
 		for _, aid := range archiveIDs {
-			if arc, aErr := s.store.GetArchive(aid); aErr == nil && arc != nil && arc.HasReport {
-				if rep, rErr := s.store.GetReport(aid); rErr == nil && rep != nil {
-					s.maybePublishChatArchivePrecheckAlert(arc, rep)
+			if arc, aErr := s.store.GetArchive(aid); aErr == nil && arc != nil {
+				if firstArc == nil {
+					firstArc = arc
+				}
+				if arc.HasReport {
+					if rep, rErr := s.store.GetReport(aid); rErr == nil && rep != nil {
+						s.maybePublishChatArchivePrecheckAlert(arc, rep)
+					}
 				}
 			}
+		}
+		if firstArc != nil && !model.IsDirectChatTarget(req.ChatType, req.GroupID) && s.effectiveChatGatewayConfig().ShouldAppendGroupArchive(req.GroupID) {
+			// handleChatArchiveAppend already increments AppendCount on HTTP append; keep appended=false here to avoid double-counting.
+			s.recordGroupArchiveBinding(req.Channel, req.GroupID, req.GroupName, firstArc, false)
 		}
 	}
 
 	// Advance any chat pipeline waiting on this upload action_id.
 	if req.ActionID != "" {
 		s.onChatPipelineUploadComplete(req.ActionID, archiveIDs, "")
+	}
+	auditSummary := fmt.Sprintf("上传完成，归档 ID：%s", strings.Join(archiveIDs, "、"))
+	if isAppendMode {
+		auditSummary = fmt.Sprintf("追加合并完成（%d 个文件），归档 ID：%s", len(req.UploadedFiles), firstArcID)
 	}
 	s.recordIMActionAudit(model.IMActionAuditLog{
 		Channel:     firstNonEmpty(req.Channel, "im"),
@@ -789,7 +917,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 		Action:      "upload_complete",
 		TargetID:    firstArcID,
 		ArchiveID:   firstArcID,
-		Summary:     fmt.Sprintf("上传完成，归档 ID：%s", strings.Join(archiveIDs, "、")),
+		Summary:     auditSummary,
 		Status:      "success",
 	})
 
@@ -884,9 +1012,30 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 		Owner:           u.Username,
 		CreatedAt:       time.Now().UTC(),
 	})
-	text := fmt.Sprintf("✅ 日志包上传成功（归档 ID：%s）。\n可直接引用本消息回复“分析”拉起排查，或发送“查看报告 %s”。", strings.Join(archiveIDs, "、"), firstArcID)
+	var text string
+	if isAppendMode {
+		arcLabel := firstArcID
+		revNote := ""
+		if firstArc != nil {
+			arcLabel = firstNonEmpty(firstArc.Filename, firstArc.ID)
+			if firstArc.Revision > 0 {
+				revNote = fmt.Sprintf("，当前版本 v%d", firstArc.Revision)
+			}
+		}
+		fileCnt := len(req.UploadedFiles)
+		if fileCnt == 0 {
+			fileCnt = len(archiveIDs)
+		}
+		text = fmt.Sprintf("✅ 已将 %d 个新文件追加合并到本群归档 `%s`（ID: %s%s）。\n可直接引用本消息回复“分析”，或回复正在进行的诊断任务补充新线索（如需开启新归档包请发送 `/archive rotate`）。", fileCnt, arcLabel, firstArcID, revNote)
+	} else {
+		text = fmt.Sprintf("✅ 日志包上传成功（归档 ID：%s）。\n可直接引用本消息回复“分析”拉起排查，或发送“查看报告 %s”。", strings.Join(archiveIDs, "、"), firstArcID)
+	}
 	if webURL != "" {
 		text += "\n详情：" + webURL
+	}
+	title := "日志包上传成功"
+	if isAppendMode {
+		title = "群归档追加成功"
 	}
 	ev := &model.ChatOutboundEvent{
 		EventID:          diagnosis.ID("cev-"),
@@ -897,7 +1046,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 		MentionUserIDs:   []string{u.Username},
 		BindingID:        bindingID,
 		Status:           "upload_done",
-		Title:            "日志包上传成功",
+		Title:            title,
 		Text:             text,
 		WebURL:           webURL,
 		CreatedAt:        time.Now().UTC(),

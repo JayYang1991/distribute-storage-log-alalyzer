@@ -447,6 +447,7 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf("保存归档状态失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+	s.notifyArchiveReady(archive.ID)
 	if archive.Status == "ready" || archive.Status == "failed" || archive.Status == "error" {
 		s.onChatPipelineArchiveReady(archive)
 	}
@@ -610,6 +611,9 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 	}
 
 	targetNodeID := r.FormValue("target_node_id")
+	if overrideName := strings.TrimSpace(r.FormValue("archive_name")); overrideName != "" {
+		uploadFilename = model.NormalizeFilename(overrideName)
+	}
 	tagsStr := r.FormValue("tags")
 	remark := r.FormValue("remark")
 	softwareVersion := strings.TrimSpace(r.FormValue("software_version"))

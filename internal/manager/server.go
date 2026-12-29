@@ -99,6 +99,9 @@ type Server struct {
 	clientReleaseCache       map[string]cachedClientRelease
 	logHubMu                 sync.Mutex
 	logHub                   *loghub.Hub
+	archiveAppendMu          sync.Mutex
+	archiveAppendWaiters     map[string]chan struct{}
+	archiveSerialLocks       map[string]*sync.Mutex
 }
 
 // ListenAddr returns the actual bound TCP address after Start binds the listener.
@@ -440,6 +443,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/chat/v1/outbound/stream", s.handleChatOutboundStream)
 	mux.HandleFunc("/api/chat/v1/ack", s.handleChatAck)
 	mux.HandleFunc("/api/chat/v1/archives/upload", s.handleChatArchiveUpload)
+	mux.HandleFunc("/api/chat/v1/archives/", s.handleChatArchiveSubroute)
 	mux.HandleFunc("/api/chat/v1/uploads/complete", s.handleChatUploadComplete)
 	mux.HandleFunc("/api/chat/v1/rpc/reply", s.handleChatBridgeRPCReply)
 

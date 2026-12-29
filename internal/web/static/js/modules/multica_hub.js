@@ -1696,6 +1696,24 @@
       if (allowedInput) {
         allowedInput.value = Array.isArray(cfg.allowed_groups) ? cfg.allowed_groups.join(", ") : "";
       }
+      const groupArcModeSelect = el("mc-chat-gw-group-archive-mode");
+      if (groupArcModeSelect) {
+        const gm = String(cfg.group_archive_mode || "single_append").trim();
+        groupArcModeSelect.value = (gm === "allowlist_append" || gm === "legacy_per_message") ? gm : "single_append";
+      }
+      const groupAppendGroupsInput = el("mc-chat-gw-group-append-groups");
+      if (groupAppendGroupsInput) {
+        groupAppendGroupsInput.value = Array.isArray(cfg.group_append_groups) ? cfg.group_append_groups.join(", ") : "";
+      }
+      const directRequireTagCb = el("mc-chat-gw-direct-require-tag");
+      if (directRequireTagCb) directRequireTagCb.checked = cfg.direct_require_tag !== false;
+      const groupMaxSizeInput = el("mc-chat-gw-group-max-size-gb");
+      if (groupMaxSizeInput) groupMaxSizeInput.value = String(cfg.group_archive_max_size_gb || 0);
+      const groupMaxAppendsInput = el("mc-chat-gw-group-max-appends");
+      if (groupMaxAppendsInput) groupMaxAppendsInput.value = String(cfg.group_archive_max_appends || 0);
+      if (typeof this.onChatGatewayGroupArchiveModeChange === "function") {
+        this.onChatGatewayGroupArchiveModeChange();
+      }
       const normalizeMode = (m) => (m === "executor_mcp" || m === "llm_gateway_mcp") ? m : "builtin";
       const modeSelect = el("mc-chat-gw-routing-mode");
       if (modeSelect) modeSelect.value = normalizeMode(cfg.routing_mode);
@@ -1816,6 +1834,23 @@
         if (hintEl && inp) {
           hintEl.textContent = this.formatChatDurationHint(inp.value);
         }
+      }
+    },
+
+    onChatGatewayGroupArchiveModeChange() {
+      const mode = (el("mc-chat-gw-group-archive-mode")?.value || "single_append").trim();
+      const wrap = el("mc-chat-gw-group-append-groups-wrap");
+      const badge = el("mc-chat-gw-group-archive-badge");
+      if (wrap) wrap.style.display = mode === "allowlist_append" ? "block" : "none";
+      if (badge) {
+        const map = {
+          single_append: ["群单包追加（全部群默认）", "var(--success, #10b981)"],
+          allowlist_append: ["群单包追加（仅白名单）", "var(--primary, #3b82f6)"],
+          legacy_per_message: ["每次消息独立建包", "var(--text-muted)"]
+        };
+        const [label, color] = map[mode] || map.single_append;
+        badge.textContent = label;
+        badge.style.color = color;
       }
     },
 
@@ -1994,6 +2029,15 @@
       const autoPushPrecheckAlerts = el("mc-chat-gw-precheck-alerts") ? Boolean(el("mc-chat-gw-precheck-alerts").checked) : true;
       const rawAllowedGroups = (el("mc-chat-gw-allowed-groups")?.value || "");
       const allowedGroups = rawAllowedGroups.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+      const rawGroupArchiveMode = (el("mc-chat-gw-group-archive-mode")?.value || "single_append").trim();
+      const groupArchiveMode = (rawGroupArchiveMode === "allowlist_append" || rawGroupArchiveMode === "legacy_per_message") ? rawGroupArchiveMode : "single_append";
+      const rawGroupAppendGroups = (el("mc-chat-gw-group-append-groups")?.value || "");
+      const groupAppendGroups = rawGroupAppendGroups.split(/[,，\s]+/).map(s => s.trim()).filter(Boolean);
+      const directRequireTag = el("mc-chat-gw-direct-require-tag") ? Boolean(el("mc-chat-gw-direct-require-tag").checked) : true;
+      const rawGroupMaxSizeGB = Number(el("mc-chat-gw-group-max-size-gb")?.value || 0);
+      const groupArchiveMaxSizeGB = Number.isFinite(rawGroupMaxSizeGB) && rawGroupMaxSizeGB > 0 ? Math.min(1024, Math.floor(rawGroupMaxSizeGB)) : 0;
+      const rawGroupMaxAppends = Number(el("mc-chat-gw-group-max-appends")?.value || 0);
+      const groupArchiveMaxAppends = Number.isFinite(rawGroupMaxAppends) && rawGroupMaxAppends > 0 ? Math.min(1000, Math.floor(rawGroupMaxAppends)) : 0;
 
       const rawMode = (el("mc-chat-gw-routing-mode")?.value || "builtin");
       const routingMode = (rawMode === "executor_mcp" || rawMode === "llm_gateway_mcp") ? rawMode : "builtin";
@@ -2049,6 +2093,11 @@
         max_upload_size_mb: Number.isFinite(maxUploadSizeMB) && maxUploadSizeMB > 0 ? Math.floor(maxUploadSizeMB) : 2048,
         auto_push_precheck_alerts: autoPushPrecheckAlerts,
         allowed_groups: allowedGroups,
+        group_archive_mode: groupArchiveMode,
+        group_append_groups: groupAppendGroups,
+        direct_require_tag: directRequireTag,
+        group_archive_max_size_gb: groupArchiveMaxSizeGB,
+        group_archive_max_appends: groupArchiveMaxAppends,
         routing_mode: routingMode,
         gateway_model_id: gatewayModelID,
         gateway_model_group: gatewayModelGroup,

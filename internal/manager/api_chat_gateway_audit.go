@@ -41,7 +41,7 @@ func classifyIMInboundAction(action string) (category, status string, shouldAudi
 		"pipeline_status", "task_status", "summarize_incident", "missing_attachment",
 		"unsupported_file", "not_found", "clarify", "executor_done":
 		return "", "", false
-	case "upload_pending":
+	case "upload_pending", "require_upload_tag":
 		return "upload", "pending", true
 	case "upload_ack":
 		return "upload", "success", true
@@ -57,6 +57,8 @@ func classifyIMInboundAction(action string) (category, status string, shouldAudi
 		return "diagnosis", "success", true
 	case "task_cancelled", "solo_turn_cancelled":
 		return "control", "cancelled", true
+	case "archive_rotated":
+		return "control", "success", true
 	case "pipeline_started":
 		return "pipeline", "pending", true
 	case "pipeline_cancelled":

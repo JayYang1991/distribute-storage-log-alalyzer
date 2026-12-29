@@ -227,10 +227,22 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		"pipeline_report_timeout_sec":    cfg.PipelineReportTimeoutSec,
 		"pipeline_diagnose_timeout_sec":  cfg.PipelineDiagnoseTimeoutSec,
 		"pipeline_webhook_allowed_hosts": cfg.PipelineWebhookAllowedHosts,
+		"group_archive_mode":             cfg.EffectiveGroupArchiveMode(),
+		"group_append_groups":            appendGroupsSlice(cfg.GroupAppendGroups),
+		"direct_require_tag":             cfg.IsDirectRequireTag(),
+		"group_archive_max_size_gb":      cfg.GroupArchiveMaxSizeGB,
+		"group_archive_max_appends":      cfg.GroupArchiveMaxAppends,
 		"immutable_core_prompt_preview":  immutableIMCoreSystemPrompt(),
 		"env_secret_override":            meta.EnvSecretOverride,
 		"env_public_web_url_override":    meta.EnvPublicWebOverride,
 	}
+}
+
+func appendGroupsSlice(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	return in
 }
 
 func (s *Server) buildChatGatewayConfigResponse(meta chatGatewayConfigMeta) map[string]interface{} {
@@ -325,6 +337,11 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			PipelineReportTimeoutSec    int      `json:"pipeline_report_timeout_sec"`
 			PipelineDiagnoseTimeoutSec  int      `json:"pipeline_diagnose_timeout_sec"`
 			PipelineWebhookAllowedHosts []string `json:"pipeline_webhook_allowed_hosts"`
+			GroupArchiveMode            string   `json:"group_archive_mode"`
+			GroupAppendGroups           []string `json:"group_append_groups"`
+			DirectRequireTag            *bool    `json:"direct_require_tag"`
+			GroupArchiveMaxSizeGB       int      `json:"group_archive_max_size_gb"`
+			GroupArchiveMaxAppends      int      `json:"group_archive_max_appends"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "请求参数解析失败: "+err.Error(), http.StatusBadRequest)
@@ -495,6 +512,48 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			}
 		}
 
+		groupArchiveMode := strings.ToLower(strings.TrimSpace(req.GroupArchiveMode))
+		if groupArchiveMode == "" {
+			if prevMeta.Stored != nil {
+				groupArchiveMode = prevMeta.Config.EffectiveGroupArchiveMode()
+			} else {
+				groupArchiveMode = "single_append"
+			}
+		}
+		if groupArchiveMode != "single_append" && groupArchiveMode != "allowlist_append" && groupArchiveMode != "legacy_per_message" {
+			http.Error(w, "group_archive_mode 仅支持 single_append、allowlist_append 或 legacy_per_message", http.StatusBadRequest)
+			return
+		}
+		var cleanAppendGroups []string
+		seenAppendGrp := make(map[string]struct{})
+		for _, g := range req.GroupAppendGroups {
+			gt := strings.TrimSpace(g)
+			if gt == "" {
+				continue
+			}
+			if _, ok := seenAppendGrp[gt]; !ok {
+				seenAppendGrp[gt] = struct{}{}
+				cleanAppendGroups = append(cleanAppendGroups, gt)
+			}
+		}
+		directRequireTag := req.DirectRequireTag
+		if directRequireTag == nil {
+			v := prevMeta.Config.IsDirectRequireTag()
+			directRequireTag = &v
+		}
+		maxGroupSizeGB := req.GroupArchiveMaxSizeGB
+		if maxGroupSizeGB < 0 {
+			maxGroupSizeGB = 0
+		} else if maxGroupSizeGB > 1024 {
+			maxGroupSizeGB = 1024
+		}
+		maxGroupAppends := req.GroupArchiveMaxAppends
+		if maxGroupAppends < 0 {
+			maxGroupAppends = 0
+		} else if maxGroupAppends > 1000 {
+			maxGroupAppends = 1000
+		}
+
 		toSave := &model.ChatGatewayConfig{
 			Enabled:                     req.Enabled,
 			Secret:                      nextSecret,
@@ -526,6 +585,11 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			PipelineReportTimeoutSec:    clampInt(req.PipelineReportTimeoutSec, defaultPipelineReportTimeoutSec, 60, 7200),
 			PipelineDiagnoseTimeoutSec:  clampInt(req.PipelineDiagnoseTimeoutSec, defaultPipelineDiagnoseTimeoutSec, 60, 86400),
 			PipelineWebhookAllowedHosts: cleanWebhookHosts,
+			GroupArchiveMode:            groupArchiveMode,
+			GroupAppendGroups:           cleanAppendGroups,
+			DirectRequireTag:            directRequireTag,
+			GroupArchiveMaxSizeGB:       maxGroupSizeGB,
+			GroupArchiveMaxAppends:      maxGroupAppends,
 		}
 		if err := s.store.SaveChatGatewayConfig(toSave); err != nil {
 			http.Error(w, "保存配置失败: "+err.Error(), http.StatusInternalServerError)
@@ -694,8 +758,16 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 		writeAgentError(w, err)
 		return
 	}
+	ch := firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Chat-Channel")), "internal")
+	groupID := strings.TrimSpace(r.Header.Get("X-Chat-Group-ID"))
+	groupName := decodeChatGroupName(r)
+	chatType := decodeChatType(r)
+	isDirect := model.IsDirectChatTarget(chatType, groupID)
+	cfg := s.effectiveChatGatewayConfig()
+	autoGenerateTag := !(isDirect && cfg.IsDirectRequireTag())
+
 	capW := newChatUploadResponseCapture()
-	s.handleUploadArchiveForUser(capW, r, u, true, true)
+	s.handleUploadArchiveForUser(capW, r, u, autoGenerateTag, true)
 	for k, vals := range capW.header {
 		for _, v := range vals {
 			w.Header().Add(k, v)
@@ -707,8 +779,9 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 	if capW.status >= 200 && capW.status < 300 && s.store != nil {
 		var arc model.LogArchive
 		if json.Unmarshal(capW.buf.Bytes(), &arc) == nil && arc.ID != "" {
-			ch := firstNonEmpty(strings.TrimSpace(r.Header.Get("X-Chat-Channel")), "internal")
-			groupID := strings.TrimSpace(r.Header.Get("X-Chat-Group-ID"))
+			if groupName == "" {
+				groupName = decodeChatGroupName(r)
+			}
 			threadID := strings.TrimSpace(r.Header.Get("X-Chat-Thread-ID"))
 			replyTo := strings.TrimSpace(r.Header.Get("X-Chat-Reply-To"))
 			fileKey := strings.TrimSpace(r.Header.Get("X-Chat-File-Key"))
@@ -725,6 +798,9 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 				ArchiveID:        arc.ID,
 				CreatedAt:        time.Now().UTC(),
 			})
+			if !isDirect && groupID != "" && cfg.ShouldAppendGroupArchive(groupID) {
+				s.recordGroupArchiveBinding(ch, groupID, groupName, &arc, false)
+			}
 			if arc.HasReport {
 				if rep, rErr := s.store.GetReport(arc.ID); rErr == nil && rep != nil {
 					s.maybePublishChatArchivePrecheckAlert(&arc, rep)
@@ -898,13 +974,13 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Noise gate: only process explicit @mentions or replies to bot messages.
-	if !req.Mentioned && req.ReplyToMessageID == "" {
+	// Noise gate: group chats require explicit @mention or reply to bot; direct (1:1) chats always pass through.
+	if !req.IsDirectChat() && !req.Mentioned && req.ReplyToMessageID == "" {
 		writeAgentJSON(w, http.StatusOK, model.ChatInboundResponse{OK: true, Ignored: true, Action: "ignored"})
 		return
 	}
 
-	if !s.effectiveChatGatewayConfig().IsGroupAllowed(req.GroupID) {
+	if !req.IsDirectChat() && !s.effectiveChatGatewayConfig().IsGroupAllowed(req.GroupID) {
 		writeAgentJSON(w, http.StatusOK, model.ChatInboundResponse{OK: true, Ignored: true, Action: "ignored"})
 		return
 	}
@@ -1328,6 +1404,77 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 			merge := draft.MergeArchives || mergeHint
 			return s.planChatFileUpload(u, reqCopy, chosen, merge, "", draft.IncidentSummary, draft.SoftwareVersion, draft.IncidentSummary, draft.FollowUp, "")
 		}
+		if draft.Kind == "require_upload_tag" {
+			trimmed := strings.TrimSpace(text)
+			lowChoice := strings.ToLower(trimmed)
+			if draft.ArchiveID != "" && (trimmed == "追加" || lowChoice == "append" || trimmed == "追加合并") {
+				_ = s.store.DeleteChatDraft(draft.ID)
+				arc, _ := s.store.GetArchive(draft.ArchiveID)
+				arcName := draft.ArchiveID
+				if arc != nil {
+					arcName = firstNonEmpty(arc.Filename, arc.ID)
+				}
+				actionID := diagnosis.ID("cact-")
+				act := model.ChatBridgeAction{
+					Type:            "upload_files",
+					ActionID:        actionID,
+					SenderID:        u.Username,
+					Mode:            "append",
+					TargetArchiveID: draft.ArchiveID,
+					ArchiveName:     arcName,
+					FileRefs:        draft.FileRefs,
+					Remark:          draft.Remark,
+					SoftwareVersion: draft.SoftwareVersion,
+					IncidentSummary: draft.IncidentSummary,
+					FollowUp:        draft.FollowUp,
+				}
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "upload_pending",
+					ReplyText:      fmt.Sprintf("📥 正在将 %d 个文件追加合并到现有归档 `%s`（ID: %s），完成后我会在此回传最新链接。", len(draft.FileRefs), arcName, draft.ArchiveID),
+					BridgeActions:  []model.ChatBridgeAction{act},
+					ArchiveIDs:     []string{draft.ArchiveID},
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			rawTag := extractExplicitUploadTag(trimmed)
+			if rawTag == "" {
+				rawTag = trimmed
+			}
+			cleanTag, invalidMsg := validateUserUploadTag(rawTag)
+			if invalidMsg != "" {
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "require_upload_tag",
+					ReplyText:      "⚠️ " + invalidMsg,
+					DraftID:        draft.ID,
+					BindingID:      binding.ID,
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			if dupTag, matchedArc := s.findDuplicateTag([]string{cleanTag}, ""); dupTag != "" && matchedArc != nil {
+				draft.ArchiveID = matchedArc.ID
+				_ = s.store.SaveChatDraft(draft)
+				return model.ChatInboundResponse{
+					OK:             true,
+					Action:         "require_upload_tag",
+					ReplyText:      fmt.Sprintf("⚠️ 标签 `%s` 已存在于归档 `%s`（%s）。\n请回复一个新的标签名以创建独立归档，或直接回复 **追加** 将本次文件追加合并到该归档中（也可回复“取消”）。", dupTag, matchedArc.ID, firstNonEmpty(matchedArc.Filename, matchedArc.ID)),
+					DraftID:        draft.ID,
+					BindingID:      binding.ID,
+					MentionUserIDs: []string{req.SenderID},
+				}
+			}
+			_ = s.store.DeleteChatDraft(draft.ID)
+			reqCopy := req
+			reqCopy.MessageID = draft.MessageID + ":tagged_upload"
+			if reqCopy.ChatType == "" {
+				reqCopy.ChatType = firstNonEmpty(draft.ChatType, "direct")
+			}
+			if reqCopy.GroupName == "" {
+				reqCopy.GroupName = draft.GroupName
+			}
+			return s.planChatFileUpload(u, reqCopy, draft.FileRefs, draft.MergeArchives, cleanTag, draft.Remark, draft.SoftwareVersion, draft.IncidentSummary, draft.FollowUp, "")
+		}
 		if draft.Kind == "confirm_action" {
 			if isConfirmText(text) {
 				_ = s.store.DeleteChatDraft(draft.ID)
@@ -1442,6 +1589,8 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	if text == "" {
 		if attachedArchiveID != "" {
 			text = "请分析刚刚上传的日志归档"
+		} else if len(req.FileRefs) > 0 {
+			text = "上传"
 		} else {
 			return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 		}
@@ -1460,6 +1609,8 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	low := strings.ToLower(text)
 	// Fast deterministic shortcuts (zero LLM cost).
 	switch {
+	case low == "/archive rotate" || low == "/archive new" || low == "/archive reset" || text == "/新归档" || text == "/重置归档" || text == "开启新归档":
+		return s.handleChatArchiveRotate(u, req)
 	case low == "/help" || low == "help" || text == "帮助":
 		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 	case low == "/health" || text == "系统状态" || text == "健康检查":
@@ -2744,7 +2895,8 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
+		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
+		"群聊附件默认持续追加到同一归档包（以 群名_群ID 命名）；私聊无需 @我 且不会自动生成标签（可随消息附带 `标签:xxx`、`tag:xxx` 或 `#xxx`）。\n" +
 		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }
 

@@ -14,11 +14,12 @@ import (
 )
 
 var (
-	chatBindingsBucket     = []byte("chat_bindings_v1")
-	chatDraftsBucket       = []byte("chat_drafts_v1")
-	chatInboundDedupBucket = []byte("chat_inbound_dedup_v1")
-	chatOutboundBucket     = []byte("chat_outbound_v1")
-	chatFileUploadsBucket  = []byte("chat_file_uploads_v1")
+	chatBindingsBucket      = []byte("chat_bindings_v1")
+	chatDraftsBucket        = []byte("chat_drafts_v1")
+	chatInboundDedupBucket  = []byte("chat_inbound_dedup_v1")
+	chatOutboundBucket      = []byte("chat_outbound_v1")
+	chatFileUploadsBucket   = []byte("chat_file_uploads_v1")
+	chatGroupArchivesBucket = []byte("chat_group_archives_v1")
 )
 
 const (
@@ -583,4 +584,95 @@ func (s *Store) MarkChatFilePrecheckNotified(archiveID string) (bool, error) {
 		return nil
 	})
 	return updated, err
+}
+
+func chatGroupArchiveKey(channel, groupID string) []byte {
+	return []byte(strings.ToLower(strings.TrimSpace(channel)) + "\x00" + strings.TrimSpace(groupID))
+}
+
+// SaveChatGroupArchive persists the active single-append archive binding for a (channel, group_id) pair.
+func (s *Store) SaveChatGroupArchive(rec *model.ChatGroupArchiveRecord) error {
+	if rec == nil || strings.TrimSpace(rec.GroupID) == "" || strings.TrimSpace(rec.ArchiveID) == "" {
+		return errors.New("chat group archive record requires group_id and archive_id")
+	}
+	copyRec := *rec
+	copyRec.Channel = strings.TrimSpace(copyRec.Channel)
+	copyRec.GroupID = strings.TrimSpace(copyRec.GroupID)
+	copyRec.GroupName = strings.TrimSpace(copyRec.GroupName)
+	copyRec.ArchiveID = strings.TrimSpace(copyRec.ArchiveID)
+	now := time.Now().UTC()
+	if copyRec.CreatedAt.IsZero() {
+		copyRec.CreatedAt = now
+	}
+	copyRec.UpdatedAt = now
+	raw, err := json.Marshal(&copyRec)
+	if err != nil {
+		return err
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(chatGroupArchivesBucket)
+		if err != nil {
+			return err
+		}
+		return b.Put(chatGroupArchiveKey(copyRec.Channel, copyRec.GroupID), raw)
+	})
+}
+
+// GetChatGroupArchive looks up the active single-append archive binding for (channel, groupID).
+func (s *Store) GetChatGroupArchive(channel, groupID string) (*model.ChatGroupArchiveRecord, error) {
+	if strings.TrimSpace(groupID) == "" {
+		return nil, nil
+	}
+	var out *model.ChatGroupArchiveRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatGroupArchivesBucket)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get(chatGroupArchiveKey(channel, groupID))
+		if len(raw) == 0 {
+			return nil
+		}
+		var rec model.ChatGroupArchiveRecord
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		out = &rec
+		return nil
+	})
+	return out, err
+}
+
+// DeleteChatGroupArchive removes the active single-append archive binding for (channel, groupID).
+func (s *Store) DeleteChatGroupArchive(channel, groupID string) error {
+	if strings.TrimSpace(groupID) == "" {
+		return nil
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatGroupArchivesBucket)
+		if b == nil {
+			return nil
+		}
+		return b.Delete(chatGroupArchiveKey(channel, groupID))
+	})
+}
+
+// ListChatGroupArchives returns all persisted group single-append archive bindings.
+func (s *Store) ListChatGroupArchives() ([]*model.ChatGroupArchiveRecord, error) {
+	var out []*model.ChatGroupArchiveRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatGroupArchivesBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var rec model.ChatGroupArchiveRecord
+			if err := json.Unmarshal(v, &rec); err != nil {
+				return err
+			}
+			out = append(out, &rec)
+			return nil
+		})
+	})
+	return out, err
 }

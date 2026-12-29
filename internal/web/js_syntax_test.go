@@ -1253,3 +1253,17 @@ func TestJavaScript_ShareWorkbench(t *testing.T) {
 	}
 	t.Logf("✔ 独立工作台分享链接回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_ChatGatewayGroupArchiveUI 看护群单包追加模式与私聊标签策略配置 UI
+func TestJavaScript_ChatGatewayGroupArchiveUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_chat_gateway_group_archive_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 群单包追加与私聊标签策略 UI 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 群单包追加与私聊标签策略 UI 回归测试通过:\n%s", string(output))
+}

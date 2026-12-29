@@ -89,6 +89,9 @@ type BridgeAction struct {
 	Type            string                `json:"type"` // upload_files
 	ActionID        string                `json:"action_id"`
 	SenderID        string                `json:"sender_id"`
+	Mode            string                `json:"mode,omitempty"` // create | append
+	TargetArchiveID string                `json:"target_archive_id,omitempty"`
+	ArchiveName     string                `json:"archive_name,omitempty"`
 	FileRefs        []FileRef             `json:"file_refs"`
 	MergeArchives   bool                  `json:"merge_archives,omitempty"`
 	Tags            []string              `json:"tags,omitempty"`
@@ -124,6 +127,8 @@ type FetchFileResult struct {
 type InboundMessage struct {
 	Channel          string              `json:"channel,omitempty"`
 	GroupID          string              `json:"group_id"`
+	GroupName        string              `json:"group_name,omitempty"`
+	ChatType         string              `json:"chat_type,omitempty"` // group | direct
 	ThreadID         string              `json:"thread_id,omitempty"`
 	MessageID        string              `json:"message_id"`
 	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
@@ -189,6 +194,8 @@ type WSJSONConfig struct {
 	EventTypePath           string            `json:"event_type_path,omitempty"`
 	EventTypeValue          string            `json:"event_type_value,omitempty"`
 	GroupIDPath             string            `json:"group_id_path"`
+	GroupNamePath           string            `json:"group_name_path,omitempty"`
+	ChatTypePath            string            `json:"chat_type_path,omitempty"`
 	ThreadIDPath            string            `json:"thread_id_path,omitempty"`
 	MessageIDPath           string            `json:"message_id_path"`
 	ReplyToPath             string            `json:"reply_to_path,omitempty"`

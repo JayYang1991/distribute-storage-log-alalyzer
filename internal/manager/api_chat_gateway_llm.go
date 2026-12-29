@@ -1228,11 +1228,14 @@ func (s *Server) routeViaLLMGateway(
 				}
 			}
 			replyText = truncateChatText(replyText, maxChatLLMFinalReplyRunes)
+			draftID := sess.getDraftID()
 			actionName := "llm_gateway_mcp"
 			if len(actions) > 0 {
 				actionName = "upload_pending"
 			} else if jobID != "" {
 				actionName = "task_created"
+			} else if draftID != "" {
+				actionName = "require_upload_tag"
 			}
 			webURL := ""
 			if jobID != "" {
@@ -1245,6 +1248,7 @@ func (s *Server) routeViaLLMGateway(
 				Action:         actionName,
 				ReplyText:      replyText,
 				JobID:          jobID,
+				DraftID:        draftID,
 				BindingID:      bindingID,
 				WebURL:         webURL,
 				BridgeActions:  actions,

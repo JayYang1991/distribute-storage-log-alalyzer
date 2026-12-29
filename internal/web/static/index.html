@@ -2749,6 +2749,42 @@
                       <input type="text" id="mc-chat-gw-allowed-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
                     </div>
 
+                    <div style="padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 10px;">
+                      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
+                        <div style="font-size: 12.5px; font-weight: 600;">📦 群归档追加与私聊标签策略</div>
+                        <span id="mc-chat-gw-group-archive-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-muted);">群单包追加（全部群默认）</span>
+                      </div>
+                      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: end;">
+                        <div class="form-group" style="margin: 0;">
+                          <label class="form-label" for="mc-chat-gw-group-archive-mode">群附件归档模式（<code>group_archive_mode</code>）</label>
+                          <select id="mc-chat-gw-group-archive-mode" class="form-control form-control-sm" onchange="app.onChatGatewayGroupArchiveModeChange()">
+                            <option value="single_append">全部群默认单包追加（推荐，以 群名_群ID 命名）</option>
+                            <option value="allowlist_append">仅白名单群单包追加（allowlist_append）</option>
+                            <option value="legacy_per_message">每次消息独立建包（legacy_per_message）</option>
+                          </select>
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label class="form-label" for="mc-chat-gw-group-max-size-gb">单群包自动轮换大小阈值（GB，0 不限）</label>
+                          <input type="number" id="mc-chat-gw-group-max-size-gb" class="form-control form-control-sm" min="0" max="1024" value="0">
+                        </div>
+                        <div class="form-group" style="margin: 0;">
+                          <label class="form-label" for="mc-chat-gw-group-max-appends">单群包最大追加次数（0 不限）</label>
+                          <input type="number" id="mc-chat-gw-group-max-appends" class="form-control form-control-sm" min="0" max="1000" value="0">
+                        </div>
+                        <label for="mc-chat-gw-direct-require-tag" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; padding: 0 10px; height: 31px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
+                          <input type="checkbox" id="mc-chat-gw-direct-require-tag" checked style="margin: 0;">
+                          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">私聊上传禁止自动生成标签，提示用户输入</span>
+                        </label>
+                      </div>
+                      <div class="form-group" id="mc-chat-gw-group-append-groups-wrap" style="margin: 0; display: none;">
+                        <label class="form-label" for="mc-chat-gw-group-append-groups">启用单包追加的群 ID 白名单（逗号分隔）</label>
+                        <input type="text" id="mc-chat-gw-group-append-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
+                      </div>
+                      <div style="font-size: 11.5px; color: var(--text-muted);">
+                        默认所有群聊附件自动追加到同一归档包（以 <code>群名_群ID</code> 命名，群改名仍延续原包，支持 <code>/archive rotate</code> 或 <code>/新归档</code> 手动轮换）；私聊无需 <code>@机器人</code> 且不自动造标签。
+                      </div>
+                    </div>
+
                     <div style="border-top: 1px dashed var(--border-color); padding-top: 12px; display: flex; flex-direction: column; gap: 10px;">
                       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
                         <div class="form-group" style="margin: 0; min-width: 260px; flex: 1;">

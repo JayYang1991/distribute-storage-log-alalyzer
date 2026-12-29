@@ -435,6 +435,16 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 	if resp.Action == "forbidden" || resp.Action == "unsupported_file" || resp.Action == "file_too_large" || resp.Action == "quota_exceeded" || resp.Action == "missing_attachment" {
 		return nil, errors.New(resp.ReplyText)
 	}
+	if resp.Action == "require_upload_tag" {
+		sess.setDraft(resp.DraftID, resp.BindingID)
+		return map[string]interface{}{
+			"status":     "require_upload_tag",
+			"draft_id":   resp.DraftID,
+			"binding_id": resp.BindingID,
+			"reply_hint": resp.ReplyText,
+			"message":    "私聊上传不会自动生成标签，请直接向用户转述 reply_hint，引导用户回复归档标签（不要自行编造标签重试）。",
+		}, nil
+	}
 	if resp.Action == "upload_ack" {
 		sess.addArchiveIDs(resp.ArchiveIDs)
 		out := map[string]interface{}{

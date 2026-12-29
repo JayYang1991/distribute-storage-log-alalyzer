@@ -148,6 +148,8 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 			Error            string              `json:"error"`
 			Channel          string              `json:"channel"`
 			GroupID          string              `json:"group_id"`
+			GroupName        string              `json:"group_name"`
+			ChatType         string              `json:"chat_type"`
 			ThreadID         string              `json:"thread_id"`
 			MessageID        string              `json:"message_id"`
 			ReplyToMessageID string              `json:"reply_to_message_id"`
@@ -187,6 +189,8 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 				go onInbound(InboundMessage{
 					Channel:          env.Channel,
 					GroupID:          env.GroupID,
+					GroupName:        env.GroupName,
+					ChatType:         env.ChatType,
 					ThreadID:         env.ThreadID,
 					MessageID:        env.MessageID,
 					ReplyToMessageID: env.ReplyToMessageID,

@@ -57,6 +57,7 @@ type chatEphemeralMCPSession struct {
 	BridgeActions []model.ChatBridgeAction
 	ArchiveIDs    []string
 	JobID         string
+	DraftID       string
 	BindingID     string
 	ToolsInvoked  []string
 }
@@ -83,6 +84,29 @@ func (sess *chatEphemeralMCPSession) recordToolCall(name string) {
 	sess.mu.Lock()
 	sess.ToolsInvoked = append(sess.ToolsInvoked, name)
 	sess.mu.Unlock()
+}
+
+func (sess *chatEphemeralMCPSession) setDraft(draftID, bindingID string) {
+	if sess == nil {
+		return
+	}
+	sess.mu.Lock()
+	if strings.TrimSpace(draftID) != "" {
+		sess.DraftID = strings.TrimSpace(draftID)
+	}
+	if strings.TrimSpace(bindingID) != "" {
+		sess.BindingID = strings.TrimSpace(bindingID)
+	}
+	sess.mu.Unlock()
+}
+
+func (sess *chatEphemeralMCPSession) getDraftID() string {
+	if sess == nil {
+		return ""
+	}
+	sess.mu.Lock()
+	defer sess.mu.Unlock()
+	return sess.DraftID
 }
 
 func (sess *chatEphemeralMCPSession) addBridgeActions(actions []model.ChatBridgeAction) {
@@ -691,11 +715,14 @@ func (s *Server) routeViaBoundExecutor(
 					replyText = "执行器已完成处理，但未返回文本摘要。"
 				}
 			}
+			draftID := sess.getDraftID()
 			actionName := "executor_mcp"
 			if len(actions) > 0 {
 				actionName = "upload_pending"
 			} else if jobID != "" {
 				actionName = "task_created"
+			} else if draftID != "" {
+				actionName = "require_upload_tag"
 			}
 			webURL := ""
 			if jobID != "" {
@@ -708,6 +735,7 @@ func (s *Server) routeViaBoundExecutor(
 				Action:         actionName,
 				ReplyText:      replyText,
 				JobID:          jobID,
+				DraftID:        draftID,
 				BindingID:      bindingID,
 				WebURL:         webURL,
 				BridgeActions:  actions,

@@ -143,6 +143,8 @@ func (a *WSJSONAdapter) runOnce(ctx context.Context, onInbound func(InboundMessa
 		}
 		msg := InboundMessage{
 			GroupID:          jsonPathString(doc, a.cfg.GroupIDPath),
+			GroupName:        jsonPathString(doc, a.cfg.GroupNamePath),
+			ChatType:         jsonPathString(doc, a.cfg.ChatTypePath),
 			ThreadID:         jsonPathString(doc, a.cfg.ThreadIDPath),
 			MessageID:        jsonPathString(doc, a.cfg.MessageIDPath),
 			ReplyToMessageID: replyTo,
