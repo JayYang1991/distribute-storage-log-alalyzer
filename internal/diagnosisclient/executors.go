@@ -1284,12 +1284,14 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 	}
 
 	type streamResultEnvelope struct {
-		Type    string          `json:"type"`
-		Result  json.RawMessage `json:"result"`
-		IsError bool            `json:"is_error"`
-		Errors  json.RawMessage `json:"errors"`
-		Error   json.RawMessage `json:"error"`
-		Message struct {
+		Type     string          `json:"type"`
+		Subtype  string          `json:"subtype"`
+		Result   json.RawMessage `json:"result"`
+		IsError  bool            `json:"is_error"`
+		NumTurns int             `json:"num_turns"`
+		Errors   json.RawMessage `json:"errors"`
+		Error    json.RawMessage `json:"error"`
+		Message  struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -1298,15 +1300,17 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 	}
 
 	var (
-		found             bool
-		lastResult        string
-		lastIsError       bool
+		tracker           streamResultTracker
 		lastAssistantText string
 	)
 
 	checkCandidate := func(raw string) {
 		var evt streamResultEnvelope
 		if json.Unmarshal([]byte(raw), &evt) != nil {
+			return
+		}
+		if evt.Type == "system" {
+			tracker.observeSystemEvent(evt.Subtype)
 			return
 		}
 		if evt.Type == "assistant" {
@@ -1325,29 +1329,22 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 			return
 		}
 		if evt.IsError {
-			found = true
-			lastIsError = true
-			lastResult = extractStreamErrorText(evt.Result, evt.Errors, evt.Error)
+			errText := extractStreamErrorText(evt.Result, evt.Errors, evt.Error)
+			tracker.observeResult(errText, true, errText, evt.NumTurns)
 			return
 		}
 		if len(evt.Result) == 0 {
-			found = true
-			lastIsError = false
-			lastResult = ""
+			tracker.observeResult("", false, "", evt.NumTurns)
 			return
 		}
 		var resultStr string
 		if json.Unmarshal(evt.Result, &resultStr) == nil {
-			found = true
-			lastIsError = false
-			lastResult = resultStr
+			tracker.observeResult(resultStr, false, "", evt.NumTurns)
 			return
 		}
 		rawResult := strings.TrimSpace(string(evt.Result))
 		if rawResult != "" && rawResult != "null" {
-			found = true
-			lastIsError = false
-			lastResult = rawResult
+			tracker.observeResult(rawResult, false, "", evt.NumTurns)
 		}
 	}
 
@@ -1358,22 +1355,22 @@ func unwrapCommandStreamResult(out string) (string, bool, error) {
 		}
 		checkCandidate(line)
 	}
-	if !found && strings.HasPrefix(trimmed, "{") {
+	if !tracker.hasResult && strings.HasPrefix(trimmed, "{") {
 		checkCandidate(trimmed)
 	}
-	if !found {
+	if !tracker.hasResult {
 		return "", false, nil
 	}
-	if lastIsError {
-		if lastResult == "" {
+	if tracker.isError {
+		if tracker.result == "" {
 			return "", true, fmt.Errorf("command stream returned error result")
 		}
-		return "", true, fmt.Errorf("command stream returned error result: %s", truncateUTF8(lastResult, 500))
+		return "", true, fmt.Errorf("command stream returned error result: %s", truncateUTF8(tracker.result, 500))
 	}
-	if strings.TrimSpace(lastResult) == "" && strings.TrimSpace(lastAssistantText) != "" {
+	if strings.TrimSpace(tracker.result) == "" && strings.TrimSpace(lastAssistantText) != "" {
 		return lastAssistantText, true, nil
 	}
-	return lastResult, true, nil
+	return tracker.result, true, nil
 }
 
 // extractStreamErrorText extracts a human-readable error message from a stream

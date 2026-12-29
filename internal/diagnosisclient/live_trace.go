@@ -101,19 +101,16 @@ func parseClaudeOutput(raw []byte) (string, error) {
 	}
 
 	type claudeResultPayload struct {
-		Type    string          `json:"type"`
-		Result  string          `json:"result"`
-		IsError bool            `json:"is_error"`
-		Errors  json.RawMessage `json:"errors"`
-		Error   json.RawMessage `json:"error"`
+		Type     string          `json:"type"`
+		Subtype  string          `json:"subtype"`
+		Result   string          `json:"result"`
+		IsError  bool            `json:"is_error"`
+		NumTurns int             `json:"num_turns"`
+		Errors   json.RawMessage `json:"errors"`
+		Error    json.RawMessage `json:"error"`
 	}
 
-	var (
-		foundResult bool
-		lastResult  string
-		lastIsError bool
-		lastErrMsg  string
-	)
+	var tracker streamResultTracker
 
 	for _, rawLine := range bytes.Split(trimmed, []byte{'\n'}) {
 		line := bytes.TrimSpace(rawLine)
@@ -124,49 +121,47 @@ func parseClaudeOutput(raw []byte) (string, error) {
 		if json.Unmarshal(line, &evt) != nil {
 			continue
 		}
-		if evt.Type == "result" || (evt.Type == "" && (evt.Result != "" || evt.IsError)) {
-			foundResult = true
-			lastResult = evt.Result
-			lastIsError = evt.IsError
+		if evt.Type == "system" {
+			tracker.observeSystemEvent(evt.Subtype)
+		} else if evt.Type == "result" || (evt.Type == "" && (evt.Result != "" || evt.IsError)) {
+			errMsg := ""
 			if evt.IsError {
-				lastErrMsg = extractStreamErrorText(nil, evt.Errors, evt.Error)
+				errMsg = extractStreamErrorText(nil, evt.Errors, evt.Error)
 				if strings.TrimSpace(evt.Result) != "" {
-					lastErrMsg = strings.TrimSpace(evt.Result)
+					errMsg = strings.TrimSpace(evt.Result)
 				}
-			} else {
-				lastErrMsg = ""
 			}
+			tracker.observeResult(evt.Result, evt.IsError, errMsg, evt.NumTurns)
 		}
 	}
 
-	if !foundResult {
+	if !tracker.hasResult {
 		var single claudeResultPayload
 		if json.Unmarshal(trimmed, &single) == nil && (single.Type == "result" || single.Result != "" || single.IsError) {
-			foundResult = true
-			lastResult = single.Result
-			lastIsError = single.IsError
+			errMsg := ""
 			if single.IsError {
-				lastErrMsg = extractStreamErrorText(nil, single.Errors, single.Error)
+				errMsg = extractStreamErrorText(nil, single.Errors, single.Error)
 				if strings.TrimSpace(single.Result) != "" {
-					lastErrMsg = strings.TrimSpace(single.Result)
+					errMsg = strings.TrimSpace(single.Result)
 				}
 			}
+			tracker.observeResult(single.Result, single.IsError, errMsg, single.NumTurns)
 		}
 	}
 
-	if !foundResult {
+	if !tracker.hasResult {
 		return "", fmt.Errorf("claude produced no final result")
 	}
-	if lastIsError {
-		if lastErrMsg != "" {
-			return "", fmt.Errorf("claude returned error result: %s", truncateUTF8(lastErrMsg, 500))
+	if tracker.isError {
+		if tracker.errMsg != "" {
+			return "", fmt.Errorf("claude returned error result: %s", truncateUTF8(tracker.errMsg, 500))
 		}
 		return "", fmt.Errorf("claude produced no final result")
 	}
-	if lastResult == "" {
+	if tracker.result == "" {
 		return "", fmt.Errorf("claude produced no final result")
 	}
-	return lastResult, nil
+	return tracker.result, nil
 }
 
 func formatExecutorEventLine(kind, line string) (summary string, action string, ok bool) {

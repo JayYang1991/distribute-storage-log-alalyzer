@@ -38,6 +38,20 @@ func TestParseClaudeOutputLegacyAndStreamJSON(t *testing.T) {
 	if _, err := parseClaudeOutput(errArrayPayload); err == nil || !strings.Contains(err.Error(), "No conversation found with session ID: 2c2e8ee6-44b2-bd84-60fe-761e93cc7918") {
 		t.Fatalf("expected error containing session not found message from errors array, got %v", err)
 	}
+
+	primaryReport := "# 完整报告\n" + strings.Repeat("证据分析。", 500)
+	multiResultNDJSON := []byte(strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111"}`,
+		fmt.Sprintf(`{"type":"result","subtype":"success","num_turns":106,"is_error":false,"result":%q}`, primaryReport),
+		`{"type":"system","subtype":"task_notification","task_id":"bg-1","status":"completed"}`,
+		`{"type":"result","subtype":"success","num_turns":1,"is_error":false,"result":"后台任务 1 已完成，结论不变。"}`,
+		`{"type":"system","subtype":"task_notification","task_id":"bg-2","status":"completed"}`,
+		`{"type":"result","subtype":"success","num_turns":1,"is_error":false,"result":"后台任务 2 确认，结论不变。"}`,
+	}, "\n"))
+	got, err = parseClaudeOutput(multiResultNDJSON)
+	if err != nil || got != primaryReport {
+		t.Fatalf("expected primary report preserved across task_notification results, got len=%d err=%v", len(got), err)
+	}
 }
 
 func TestExecutorEventTapFormattingAndRawPreservation(t *testing.T) {

@@ -29,6 +29,57 @@ type commandExecResult struct {
 	Streamed      bool
 }
 
+// streamResultTracker selects the primary task result from a stream that may
+// emit follow-up result events triggered by background task notifications.
+type streamResultTracker struct {
+	hasResult         bool
+	result            string
+	isError           bool
+	errMsg            string
+	numTurns          int
+	pendingTaskNotify bool
+}
+
+func (t *streamResultTracker) observeSystemEvent(subtype string) {
+	if strings.EqualFold(strings.TrimSpace(subtype), "task_notification") {
+		t.pendingTaskNotify = true
+	}
+}
+
+func (t *streamResultTracker) observeResult(text string, isError bool, errMsg string, numTurns int) {
+	isNotificationTurn := t.pendingTaskNotify
+	t.pendingTaskNotify = false
+
+	if !t.hasResult {
+		t.hasResult = true
+		t.result = text
+		t.isError = isError
+		t.errMsg = errMsg
+		t.numTurns = numTurns
+		return
+	}
+
+	hasPrimarySuccess := !t.isError && strings.TrimSpace(t.result) != ""
+	if hasPrimarySuccess {
+		// Background task_notification continuation turns must not overwrite an
+		// already-completed primary report.
+		if isNotificationTurn {
+			return
+		}
+		// Fallback when a CLI omits the system/task_notification marker: do not
+		// let a shorter, lower-turn follow-up overwrite a substantive main result.
+		if !isError && t.numTurns > 0 && numTurns > 0 && numTurns < t.numTurns &&
+			len(strings.TrimSpace(text)) < len(strings.TrimSpace(t.result)) {
+			return
+		}
+	}
+
+	t.result = text
+	t.isError = isError
+	t.errMsg = errMsg
+	t.numTurns = numTurns
+}
+
 type streamingOutputDecoder struct {
 	mu           sync.Mutex
 	eff          Executor
@@ -43,10 +94,7 @@ type streamingOutputDecoder struct {
 	lineTrunc bool
 
 	// Parsed final state (bounded memory regardless of total stdout volume).
-	hasResult         bool
-	lastResult        string
-	lastIsError       bool
-	lastErrMsg        string
+	results           streamResultTracker
 	lastAssistantText string
 	codexAnswer       string
 	agyFound          bool
@@ -487,8 +535,10 @@ func (d *streamingOutputDecoder) recordUsage(in, out, cache int, cost float64, h
 func (d *streamingOutputDecoder) consumeClaudeLine(line string, obj interface{}, jsonOK bool) {
 	var evt struct {
 		Type         string          `json:"type"`
+		Subtype      string          `json:"subtype"`
 		Result       string          `json:"result"`
 		IsError      bool            `json:"is_error"`
+		NumTurns     int             `json:"num_turns"`
 		Errors       json.RawMessage `json:"errors"`
 		Error        json.RawMessage `json:"error"`
 		TotalCostUSD *float64        `json:"total_cost_usd"`
@@ -544,19 +594,20 @@ func (d *streamingOutputDecoder) consumeClaudeLine(line string, obj interface{},
 		}
 	}
 
-	if evt.Type == "result" || (evt.Type == "" && (evt.Result != "" || evt.IsError)) {
+	if evt.Type == "system" {
 		d.mu.Lock()
-		d.hasResult = true
-		d.lastResult = evt.Result
-		d.lastIsError = evt.IsError
+		d.results.observeSystemEvent(evt.Subtype)
+		d.mu.Unlock()
+	} else if evt.Type == "result" || (evt.Type == "" && (evt.Result != "" || evt.IsError)) {
+		errMsg := ""
 		if evt.IsError {
-			d.lastErrMsg = extractStreamErrorText(nil, evt.Errors, evt.Error)
+			errMsg = extractStreamErrorText(nil, evt.Errors, evt.Error)
 			if strings.TrimSpace(evt.Result) != "" {
-				d.lastErrMsg = strings.TrimSpace(evt.Result)
+				errMsg = strings.TrimSpace(evt.Result)
 			}
-		} else {
-			d.lastErrMsg = ""
 		}
+		d.mu.Lock()
+		d.results.observeResult(evt.Result, evt.IsError, errMsg, evt.NumTurns)
 		d.mu.Unlock()
 	}
 	_ = obj
@@ -696,12 +747,14 @@ func (d *streamingOutputDecoder) consumeAGYLine(line string) {
 
 func (d *streamingOutputDecoder) consumeAutoLine(line string) {
 	var evt struct {
-		Type    string          `json:"type"`
-		Result  json.RawMessage `json:"result"`
-		IsError bool            `json:"is_error"`
-		Errors  json.RawMessage `json:"errors"`
-		Error   json.RawMessage `json:"error"`
-		Message struct {
+		Type     string          `json:"type"`
+		Subtype  string          `json:"subtype"`
+		Result   json.RawMessage `json:"result"`
+		IsError  bool            `json:"is_error"`
+		NumTurns int             `json:"num_turns"`
+		Errors   json.RawMessage `json:"errors"`
+		Error    json.RawMessage `json:"error"`
+		Message  struct {
 			Content []struct {
 				Type string `json:"type"`
 				Text string `json:"text"`
@@ -709,6 +762,12 @@ func (d *streamingOutputDecoder) consumeAutoLine(line string) {
 		} `json:"message"`
 	}
 	if json.Unmarshal([]byte(line), &evt) != nil {
+		return
+	}
+	if evt.Type == "system" {
+		d.mu.Lock()
+		d.results.observeSystemEvent(evt.Subtype)
+		d.mu.Unlock()
 		return
 	}
 	if evt.Type == "assistant" {
@@ -731,29 +790,22 @@ func (d *streamingOutputDecoder) consumeAutoLine(line string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if evt.IsError {
-		d.hasResult = true
-		d.lastIsError = true
-		d.lastResult = extractStreamErrorText(evt.Result, evt.Errors, evt.Error)
+		errText := extractStreamErrorText(evt.Result, evt.Errors, evt.Error)
+		d.results.observeResult(errText, true, errText, evt.NumTurns)
 		return
 	}
 	if len(evt.Result) == 0 {
-		d.hasResult = true
-		d.lastIsError = false
-		d.lastResult = ""
+		d.results.observeResult("", false, "", evt.NumTurns)
 		return
 	}
 	var resultStr string
 	if json.Unmarshal(evt.Result, &resultStr) == nil {
-		d.hasResult = true
-		d.lastIsError = false
-		d.lastResult = resultStr
+		d.results.observeResult(resultStr, false, "", evt.NumTurns)
 		return
 	}
 	rawResult := strings.TrimSpace(string(evt.Result))
 	if rawResult != "" && rawResult != "null" {
-		d.hasResult = true
-		d.lastIsError = false
-		d.lastResult = rawResult
+		d.results.observeResult(rawResult, false, "", evt.NumTurns)
 	}
 }
 
@@ -772,10 +824,10 @@ func (d *streamingOutputDecoder) Finalize(ctx context.Context, fallbackBytes []b
 	hasCustomField := strings.TrimSpace(d.eff.ResultField) != ""
 	customFound := d.customResultFound
 	customVal := d.customResult
-	hasResult := d.hasResult
-	lastResult := d.lastResult
-	lastIsError := d.lastIsError
-	lastErrMsg := d.lastErrMsg
+	hasResult := d.results.hasResult
+	lastResult := d.results.result
+	lastIsError := d.results.isError
+	lastErrMsg := d.results.errMsg
 	codexAnswer := d.codexAnswer
 	ocInvalid := d.ocInvalidJSON
 	ocError := d.ocError

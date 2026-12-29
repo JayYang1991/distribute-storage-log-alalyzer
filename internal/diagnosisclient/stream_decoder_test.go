@@ -370,3 +370,111 @@ printf '%s\n' '{"type":"result","is_error":false,"result":"{\"result\":{\"summar
 		t.Fatalf("expected reported usage 111/22/133 in complete payload, got %d/%d/%d", gotPromptTokens.Load(), gotCompTokens.Load(), gotTotal.Load())
 	}
 }
+
+func TestStreamingDecoderPreservesPrimaryResultAfterTaskNotifications(t *testing.T) {
+	primaryReport := "# 抓包丢包原因诊断报告\n\n结论: probable\n" + strings.Repeat("证据 E1-E8 详细分析内容。", 220)
+	ack1 := "第一个后台任务已完成，未改变报告结论。"
+	ack2 := "该后台任务是对公开资料中 rx_discards_phy 语义的提取，相关内容已纳入报告的“替代解释与缺口”部分（作为二手资料仅作术语参考，未作为现场根因证据）。结论不变。"
+
+	primaryJSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 106,
+		"result":    primaryReport,
+	})
+	notifyJSON := `{"type":"system","subtype":"task_notification","task_id":"bg-1","status":"completed"}`
+	initJSON := `{"type":"system","subtype":"init","session_id":"11111111-1111-4111-8111-111111111111"}`
+	ack1JSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 1,
+		"result":    ack1,
+	})
+	ack2JSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 1,
+		"result":    ack2,
+	})
+	errAckJSON := `{"type":"result","subtype":"error","is_error":true,"num_turns":1,"result":"notification turn failed"}`
+
+	cases := []struct {
+		name         string
+		outputFormat string
+		lines        []string
+		wantText     string
+	}{
+		{
+			name:         "auto_solo_with_two_task_notifications",
+			outputFormat: "auto",
+			lines:        []string{initJSON, string(primaryJSON), notifyJSON, initJSON, string(ack1JSON), notifyJSON, string(ack2JSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "claude_stream_with_two_task_notifications",
+			outputFormat: "claude_stream",
+			lines:        []string{initJSON, string(primaryJSON), notifyJSON, string(ack1JSON), notifyJSON, string(ack2JSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "auto_without_notification_marker_lower_turns_shorter",
+			outputFormat: "auto",
+			lines:        []string{string(primaryJSON), string(ack1JSON), string(ack2JSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "claude_stream_without_notification_marker_lower_turns_shorter",
+			outputFormat: "claude_stream",
+			lines:        []string{string(primaryJSON), string(ack1JSON), string(ack2JSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "task_notification_before_first_result_still_accepts_primary",
+			outputFormat: "auto",
+			lines:        []string{notifyJSON, string(primaryJSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "error_after_task_notification_does_not_override_primary",
+			outputFormat: "auto",
+			lines:        []string{string(primaryJSON), notifyJSON, errAckJSON},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "success_replaces_prior_error_result",
+			outputFormat: "auto",
+			lines:        []string{errAckJSON, string(primaryJSON)},
+			wantText:     primaryReport,
+		},
+		{
+			name:         "legitimate_later_result_same_turns_wins",
+			outputFormat: "claude_stream",
+			lines: []string{
+				`{"type":"result","subtype":"success","is_error":false,"num_turns":3,"result":"draft answer"}`,
+				`{"type":"result","subtype":"success","is_error":false,"num_turns":3,"result":"revised final answer"}`,
+			},
+			wantText: "revised final answer",
+		},
+	}
+
+	soloCtx := WithTaskMeta(context.Background(), TaskMeta{Kind: "solo"})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := newStreamingOutputDecoder(Executor{Kind: "command", OutputFormat: tc.outputFormat}, nil, nil, nil, nil)
+			stream := strings.Join(tc.lines, "\n") + "\n"
+			if _, err := dec.Write([]byte(stream)); err != nil {
+				t.Fatalf("Write failed: %v", err)
+			}
+			res, err := dec.Finalize(soloCtx, []byte(stream))
+			if err != nil {
+				t.Fatalf("Finalize failed: %v", err)
+			}
+			if res.Text != tc.wantText {
+				t.Fatalf("got len=%d (%q), want len=%d (%q)", len(res.Text), truncateUTF8(res.Text, 80), len(tc.wantText), truncateUTF8(tc.wantText, 80))
+			}
+		})
+	}
+}

@@ -569,6 +569,60 @@ func TestCommandStreamJSONResultUnwrap(t *testing.T) {
 	}
 }
 
+func TestCommandStreamResultPreservesPrimaryAfterTaskNotifications(t *testing.T) {
+	primaryReport := "# 抓包丢包原因诊断报告\n\n结论: probable\n" + strings.Repeat("证据 E1-E8 详细分析内容。", 220)
+	primaryJSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 106,
+		"result":    primaryReport,
+	})
+	ack1JSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 1,
+		"result":    "后台任务 1 已完成，结论不变。",
+	})
+	ack2JSON, _ := json.Marshal(map[string]interface{}{
+		"type":      "result",
+		"subtype":   "success",
+		"is_error":  false,
+		"num_turns": 1,
+		"result":    "该后台任务是对公开资料中 rx_discards_phy 语义的提取，相关内容已纳入报告的“替代解释与缺口”部分（作为二手资料仅作术语参考，未作为现场根因证据）。结论不变。",
+	})
+
+	withNotify := strings.Join([]string{
+		`{"type":"system","subtype":"init","session_id":"s-bg"}`,
+		string(primaryJSON),
+		`{"type":"system","subtype":"task_notification","task_id":"bg-1","status":"completed"}`,
+		string(ack1JSON),
+		`{"type":"system","subtype":"task_notification","task_id":"bg-2","status":"completed"}`,
+		string(ack2JSON),
+	}, "\n")
+	got, found, err := unwrapCommandStreamResult(withNotify)
+	if err != nil || !found {
+		t.Fatalf("unexpected error: found=%v err=%v", found, err)
+	}
+	if got != primaryReport {
+		t.Fatalf("expected primary report preserved with task_notification, got len=%d (%q)", len(got), truncateUTF8(got, 80))
+	}
+
+	withoutNotify := strings.Join([]string{
+		string(primaryJSON),
+		string(ack1JSON),
+		string(ack2JSON),
+	}, "\n")
+	got, found, err = unwrapCommandStreamResult(withoutNotify)
+	if err != nil || !found {
+		t.Fatalf("unexpected error: found=%v err=%v", found, err)
+	}
+	if got != primaryReport {
+		t.Fatalf("expected primary report preserved without task_notification marker, got len=%d (%q)", len(got), truncateUTF8(got, 80))
+	}
+}
+
 func TestIssueUUIDStandardRFC4122(t *testing.T) {
 	uuidRegex := regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 	for _, id := range []string{
