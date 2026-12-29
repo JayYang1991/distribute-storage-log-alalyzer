@@ -1027,6 +1027,23 @@ func (c *soloTextOrJSONCodec) Decode(raw string) (*react.ParsedStep, error) {
 	}, nil
 }
 
+func (c *soloTextOrJSONCodec) FormatInvalidCorrection(err error, kind string) string {
+	var msg string
+	if c.allowTools {
+		msg = "To call a platform tool, emit a single valid JSON object {\"tool\":{\"name\":\"...\", ...}} using exact parameter names from task.tools (do not emit XML </parameter> tags). To finish, deliver a plain-text Markdown final report (or valid {\"result\":{...}} JSON)."
+	} else {
+		msg = "Tool calls are disabled for this solo task (do not emit {\"tool\":...} or XML </parameter> tags). Deliver your final answer directly as plain-text Markdown (or valid {\"result\":{...}} JSON)."
+	}
+	if err != nil {
+		msg += " Decoder error: " + err.Error()
+	}
+	return msg
+}
+
+func (c *soloTextOrJSONCodec) FormatBudgetLimitWarning() string {
+	return "⚠️【步数预算耗尽 / HARD STEP LIMIT REACHED】本轮执行片段已达最大步数限制。严禁继续发起工具调用（不要输出 {\"tool\":...} 或 </parameter> 标签）！请立即基于已有排查结论和证据直接输出最终 Markdown 报告（或合法 {\"result\": {...}}）。"
+}
+
 type squadJSONCodec struct {
 	react.JSONEnvelopeCodec
 	task        Task

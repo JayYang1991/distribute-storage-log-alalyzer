@@ -161,9 +161,15 @@ func RepairTruncatedJSONDetailed(raw string) ([]byte, bool) {
 
 		sanitized := SanitizeJSONTrailingCommas(testStr)
 		if err := json.Unmarshal([]byte(sanitized), &probe); err == nil && len(probe) > 0 {
+			if probe["tool"] != nil || probe["tools"] != nil {
+				return nil, false
+			}
 			return []byte(sanitized), true
 		}
 		if err := json.Unmarshal([]byte(testStr), &probe); err == nil && len(probe) > 0 {
+			if probe["tool"] != nil || probe["tools"] != nil {
+				return nil, false
+			}
 			return []byte(testStr), true
 		}
 
@@ -447,15 +453,23 @@ func (c *JSONEnvelopeCodec) Decode(raw string) (*ParsedStep, error) {
 
 	if env.Tool != nil {
 		tc, err := parseToolCall(*env.Tool)
-		if err == nil && tc.Name != "" {
-			calls = append(calls, tc)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tool call: %w", err)
 		}
+		if strings.TrimSpace(tc.Name) == "" {
+			return nil, errors.New("invalid tool call: missing tool.name")
+		}
+		calls = append(calls, tc)
 	}
-	for _, tRaw := range env.Tools {
+	for idx, tRaw := range env.Tools {
 		tc, err := parseToolCall(tRaw)
-		if err == nil && tc.Name != "" {
-			calls = append(calls, tc)
+		if err != nil {
+			return nil, fmt.Errorf("invalid tools[%d] entry: %w", idx, err)
 		}
+		if strings.TrimSpace(tc.Name) == "" {
+			return nil, fmt.Errorf("invalid tools[%d] entry: missing tool.name", idx)
+		}
+		calls = append(calls, tc)
 	}
 
 	// Exclusive check: must have either tool(s) or result, not both and not neither

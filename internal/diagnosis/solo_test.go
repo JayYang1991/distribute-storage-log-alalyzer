@@ -511,10 +511,22 @@ func TestSoloMalformedToolEnvelopeNotPersistedAsReport(t *testing.T) {
 		t.Fatalf("expected decode error for invalid get_archive_version envelope, got step=%+v err=%v", step, err)
 	}
 
-	// Truncated/broken JSON tool envelope must also be rejected, never persisted as a final report.
-	brokenEnvelope := `{"tool":{"include_files":true</parameter>`
-	if step, err := codec.Decode(brokenEnvelope); err == nil || step != nil {
-		t.Fatalf("expected decode error for truncated tool envelope, got step=%+v err=%v", step, err)
+	// Truncated/broken JSON tool envelope must also be rejected (not silently repaired into a narrower valid call).
+	for _, brokenEnvelope := range []string{
+		`{"tool":{"name":"get_archive_version","include_files":true</parameter>`,
+		`{"tool":{"include_files":true</parameter>`,
+	} {
+		if step, err := codec.Decode(brokenEnvelope); err == nil || step != nil {
+			t.Fatalf("expected decode error for truncated tool envelope %q, got step=%+v err=%v", brokenEnvelope, step, err)
+		}
+	}
+
+	// Verify solo-specific correction & budget warnings mention Markdown output and forbid </parameter>.
+	if corr := codec.FormatInvalidCorrection(nil, "tool"); !strings.Contains(corr, "</parameter>") || !strings.Contains(corr, "Markdown") {
+		t.Fatalf("expected solo FormatInvalidCorrection to forbid </parameter> and mention Markdown, got %q", corr)
+	}
+	if warn := codec.FormatBudgetLimitWarning(); !strings.Contains(warn, "</parameter>") || !strings.Contains(warn, "Markdown") {
+		t.Fatalf("expected solo FormatBudgetLimitWarning to forbid </parameter> and mention Markdown, got %q", warn)
 	}
 
 	// Verify Execute feeds the decode error back and lets the model recover with a clean final report.
@@ -570,5 +582,11 @@ func TestSoloRemoteExposesDiscoveryTools(t *testing.T) {
 	verTool := FindTool(task.Tools, "get_archive_version")
 	if verTool == nil || !strings.Contains(verTool.Description, "list_directory") || !strings.Contains(verTool.Description, "不接受任何参数") {
 		t.Errorf("expected get_archive_version description to clarify no-params and point to list_directory, got %+v", verTool)
+	}
+	// Every zero-parameter tool in ToolCatalog must explicitly note it accepts no parameters.
+	for _, def := range ToolCatalog() {
+		if len(def.Parameters) == 0 && !strings.Contains(def.Description, "不接受任何参数") {
+			t.Errorf("zero-parameter tool %q should explicitly document 不接受任何参数, got %q", def.Name, def.Description)
+		}
 	}
 }
