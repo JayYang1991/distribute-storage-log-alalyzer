@@ -169,18 +169,22 @@
         btnSys.classList.toggle("active", this.logsSubTab === "system");
         btnSys.classList.toggle("btn-primary", this.logsSubTab === "system");
         btnSys.classList.toggle("btn-secondary", this.logsSubTab !== "system");
+        if (typeof btnSys.setAttribute === "function") btnSys.setAttribute("aria-selected", this.logsSubTab === "system" ? "true" : "false");
       }
       if (btnExec) {
         btnExec.classList.toggle("active", this.logsSubTab === "executors");
         btnExec.classList.toggle("btn-primary", this.logsSubTab === "executors");
         btnExec.classList.toggle("btn-secondary", this.logsSubTab !== "executors");
+        if (typeof btnExec.setAttribute === "function") btnExec.setAttribute("aria-selected", this.logsSubTab === "executors" ? "true" : "false");
       }
       if (paneSys) paneSys.style.display = this.logsSubTab === "system" ? "flex" : "none";
       if (paneExec) paneExec.style.display = this.logsSubTab === "executors" ? "flex" : "none";
 
       if (this.logsSubTab === "system") {
         this.stopExecutorLogStream();
-        if (!this.logsPaused) {
+        if (this.logsPaused) {
+          this.setSystemLogStreamBadge("paused", "已暂停");
+        } else {
           this.startSystemLogStream(true);
         }
       } else {
@@ -196,7 +200,9 @@
           } else {
             this.selectExecutorRuntime("builtin");
           }
-        } else if (!this.logsExecPaused) {
+        } else if (this.logsExecPaused) {
+          this.setSystemLogStreamBadge("paused", "执行器已暂停");
+        } else {
           this.startExecutorLogStream();
         }
       }
@@ -525,7 +531,17 @@
     },
 
     async clearSystemLogBuffer() {
-      if (!confirm("确定清空服务端内存中的系统日志缓冲区？该操作会写入操作审计记录。")) return;
+      const ok = typeof this.confirmModal === "function"
+        ? await this.confirmModal({
+          title: "清空服务端系统日志缓冲",
+          message: "确定清空服务端内存中的系统日志缓冲区吗？",
+          desc: "清空后所有在线用户将无法再查看已清除的历史系统日志，且该操作会写入操作审计记录。",
+          type: "danger",
+          confirmText: "确认清空",
+          cancelText: "取消",
+        })
+        : (typeof confirm === "function" ? confirm("确定清空服务端内存中的系统日志缓冲区？该操作会写入操作审计记录。") : true);
+      if (!ok) return;
       try {
         const resp = await fetch("/api/logs/clear", { method: "POST", headers: buildAuthHeaders() });
         if (!resp.ok) {
@@ -712,6 +728,22 @@
         stEl.className = "syslogs-run-status " + (st === "running" || st === "streaming" ? "is-running" : (st === "failed" || st === "error" ? "is-failed" : (st === "succeeded" ? "is-ok" : "is-muted")));
         stEl.textContent = st === "streaming" ? "实时流中" : (st === "running" ? "运行中" : (st === "succeeded" ? "已完成" : (st === "failed" ? "失败" : st)));
       }
+      if (this.logsSubTab === "executors") {
+        if (this.logsExecPaused) {
+          this.setSystemLogStreamBadge("paused", "执行器已暂停");
+        } else {
+          const st = this.logsExecStatus || "idle";
+          if (st === "streaming" || st === "running") {
+            this.setSystemLogStreamBadge("live", "执行器实时中");
+          } else if (st === "succeeded") {
+            this.setSystemLogStreamBadge("live", "执行已完成");
+          } else if (st === "failed" || st === "error") {
+            this.setSystemLogStreamBadge("error", "执行流异常");
+          } else {
+            this.setSystemLogStreamBadge("connecting", "执行器连接中");
+          }
+        }
+      }
     },
 
     stopExecutorLogStream() {
@@ -825,7 +857,13 @@
         return true;
       });
       if (filtered.length === 0) {
-        el.innerHTML = '<div class="syslogs-empty">' + (this.logsExecError ? "执行错误: " + esc(this.logsExecError) : "等待执行器输出日志流...") + "</div>";
+        if (this.logsExecLines.length > 0) {
+          el.innerHTML =
+            '<div class="syslogs-empty">当前过滤条件下无匹配日志（共已接收 ' + this.logsExecLines.length + ' 行）' +
+            ' <button type="button" class="btn btn-secondary btn-xs" style="margin-left:8px;" onclick="app.resetExecutorLogFilters()">重置过滤</button></div>';
+        } else {
+          el.innerHTML = '<div class="syslogs-empty">' + (this.logsExecError ? "执行错误: " + esc(this.logsExecError) : "等待执行器输出日志流...") + "</div>";
+        }
         return;
       }
       el.innerHTML = filtered.map(function (ln) {
@@ -834,6 +872,18 @@
       if (this.logsExecAutoScroll) {
         el.scrollTop = el.scrollHeight;
       }
+    },
+
+    resetExecutorLogFilters() {
+      this.logsExecFilter = "";
+      this.logsExecShowOnlyErrors = false;
+      const inp = document.getElementById("syslogs-exec-filter-input");
+      if (inp) inp.value = "";
+      const errBtn = document.getElementById("btn-logs-exec-err-only");
+      if (errBtn && errBtn.classList && typeof errBtn.classList.toggle === "function") {
+        errBtn.classList.toggle("active", false);
+      }
+      this.renderExecutorLogStream();
     },
 
     onExecutorLogFilterInput(val) {
@@ -852,21 +902,48 @@
       this.logsExecPaused = !this.logsExecPaused;
       const btn = document.getElementById("btn-logs-exec-pause");
       if (btn) btn.textContent = this.logsExecPaused ? "▶ 恢复流" : "⏸ 暂停流";
-      if (this.logsExecPaused) this.stopExecutorLogStream();
-      else this.startExecutorLogStream();
+      if (this.logsExecPaused) {
+        this.stopExecutorLogStream();
+        if (this.logsSubTab === "executors") this.setSystemLogStreamBadge("paused", "执行器已暂停");
+      } else {
+        this.startExecutorLogStream();
+        this.updateExecutorHeader();
+      }
     },
 
     onExecutorLogScroll(el) {
       if (!el) return;
-      this.logsExecAutoScroll = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+      this.logsExecAutoScroll = nearBottom;
+      const btn = document.getElementById("syslogs-exec-jump-bottom-btn");
+      if (btn) btn.style.display = nearBottom ? "none" : "inline-flex";
     },
 
-    copyExecutorLogText() {
+    jumpExecutorLogsToBottom() {
+      const el = document.getElementById("syslogs-exec-terminal");
+      if (!el) return;
+      this.logsExecAutoScroll = true;
+      el.scrollTop = el.scrollHeight;
+      const btn = document.getElementById("syslogs-exec-jump-bottom-btn");
+      if (btn) btn.style.display = "none";
+    },
+
+    async copyExecutorLogText() {
       const txt = this.logsExecLines.map(function (l) { return l.text; }).join("\n");
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(txt).then(() => {
+      if (!txt) {
+        if (typeof this.showToast === "function") this.showToast("当前暂无可复制的执行器日志", "warning");
+        return;
+      }
+      if (typeof this.copyToClipboard === "function") {
+        const ok = await this.copyToClipboard(txt);
+        if (ok && typeof this.showToast === "function") this.showToast("已复制执行器日志", "success");
+        return;
+      }
+      if (typeof navigator !== "undefined" && navigator.clipboard && navigator.clipboard.writeText) {
+        try {
+          await navigator.clipboard.writeText(txt);
           if (typeof this.showToast === "function") this.showToast("已复制执行器日志", "success");
-        });
+        } catch (_e) {}
       }
     },
 

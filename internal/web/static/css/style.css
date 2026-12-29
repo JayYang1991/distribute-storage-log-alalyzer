@@ -13131,3 +13131,196 @@ th.sortable-th.sorted-desc .sort-indicator {
   gap: 8px;
   margin-top: 8px;
 }
+
+/* 抽屉与工作台跨入口跳转高亮提示 */
+@keyframes maSectionHighlightPulse {
+  0% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0.55); border-color: rgba(56, 189, 248, 0.8); }
+  50% { box-shadow: 0 0 0 4px rgba(56, 189, 248, 0.25); border-color: rgba(56, 189, 248, 0.9); }
+  100% { box-shadow: 0 0 0 0 rgba(56, 189, 248, 0); }
+}
+
+.ma-drawer-section-highlight {
+  animation: maSectionHighlightPulse 1.5s ease-out;
+  border-radius: var(--radius-sm, 6px);
+}
+
+/* 小队配置折叠摘要徽章、模式解释提示、子分组、开关 pill 与可点击标签选择器 */
+.ma-squad-section-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 1px 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  color: var(--text-muted);
+  background: var(--bg-surface);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.ma-squad-section-badge.is-configured {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: var(--accent-color, #0284c7);
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ma-squad-section-badge.is-configured {
+  color: #7dd3fc;
+}
+
+.ma-squad-mode-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  padding: 7px 10px;
+  border-radius: 6px;
+  border: 1px solid rgba(56, 189, 248, 0.28);
+  background: rgba(56, 189, 248, 0.08);
+  color: var(--text-main);
+}
+
+.ma-squad-mode-hint.is-warn {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: rgba(245, 158, 11, 0.1);
+  color: var(--warning-color, #b45309);
+}
+
+[data-theme="dark"] .ma-squad-mode-hint.is-warn {
+  color: #fcd34d;
+}
+
+.ma-squad-config-subhead {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+  padding-top: 4px;
+  border-top: 1px dashed var(--border-color);
+  letter-spacing: 0.02em;
+}
+
+.ma-squad-config-subhead:first-of-type {
+  border-top: none;
+  padding-top: 0;
+}
+
+.ma-squad-config-toggle-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ma-squad-config-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated, var(--bg-surface));
+  font-size: 11.5px;
+  color: var(--text-main);
+  cursor: pointer;
+  user-select: none;
+  margin: 0;
+}
+
+.ma-squad-config-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+}
+
+.ma-squad-chip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.ma-squad-pick-chip {
+  border: 1px solid var(--border-color);
+  background: var(--bg-elevated, var(--bg-surface));
+  color: var(--text-muted);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 10.5px;
+  cursor: pointer;
+  line-height: 1.5;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.ma-squad-pick-chip:hover {
+  border-color: var(--accent-color, #38bdf8);
+  color: var(--text-main);
+}
+
+.ma-squad-pick-chip.is-selected {
+  border-color: rgba(14, 165, 233, 0.55);
+  background: rgba(14, 165, 233, 0.15);
+  color: #0284c7;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ma-squad-pick-chip.is-selected {
+  color: #7dd3fc;
+}
+
+.ma-squad-pick-chip.is-excluded {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.14);
+  color: #dc2626;
+  font-weight: 600;
+}
+
+[data-theme="dark"] .ma-squad-pick-chip.is-excluded {
+  color: #fca5a5;
+}
+
+/* 系统日志中心：本页页签与跨菜单外链分组、工具栏安全分隔线与危险按钮 */
+.syslogs-subtabs-group {
+  display: inline-flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding: 3px;
+  border-radius: 9px;
+  border: 1px solid var(--border-color);
+  background: var(--bg-subtle, var(--bg-surface));
+}
+
+.syslogs-external-links {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-left: 10px;
+  border-left: 1px solid var(--border-color);
+}
+
+.syslogs-external-label {
+  font-size: 11px;
+  color: var(--text-muted, var(--text-secondary));
+  white-space: nowrap;
+}
+
+.syslogs-toolbar-divider {
+  width: 1px;
+  height: 20px;
+  background: var(--border-color);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.syslogs-btn-danger {
+  border-color: rgba(239, 68, 68, 0.45) !important;
+  color: #dc2626 !important;
+}
+
+.syslogs-btn-danger:hover {
+  background: rgba(239, 68, 68, 0.1) !important;
+  border-color: rgba(239, 68, 68, 0.7) !important;
+}
+
+[data-theme="dark"] .syslogs-btn-danger {
+  color: #fca5a5 !important;
+}

@@ -3712,6 +3712,9 @@
       const allCleaned = (job.runs || []).length > 0 && (job.runs || []).every(r => r.cleanup_status === "cleaned");
 
       const isSquad = job.kind === "squad";
+      const isSolo = typeof this.isSoloJob === "function"
+        ? this.isSoloJob(job)
+        : Boolean(job && (job.kind === "solo" || job.execution_mode === "direct"));
 
       // 1. Overall Status (小队模式已在顶栏展示，避免在态势条重复占用空间)
       if (!isSquad) {
@@ -3774,7 +3777,7 @@
             if (tip) p7.title = tip;
             if (isSquad && typeof this.openSquadContextDrawer === "function") {
               p7.style.cursor = "pointer";
-              p7.onclick = () => this.openSquadContextDrawer("directives");
+              p7.onclick = () => this.openSquadContextDrawer("directives", "ma-drawer-timing-section");
             }
             metricsContainer.append(p7);
           }
@@ -3790,7 +3793,19 @@
         p8.title = finalizedArtifacts.map(a => `${a.filename}${a.description ? " — " + a.description : ""}`).join("\n");
         if (isSquad && typeof this.openSquadContextDrawer === "function") {
           p8.style.cursor = "pointer";
-          p8.onclick = () => this.openSquadContextDrawer("directives");
+          p8.onclick = () => this.openSquadContextDrawer("directives", "ma-drawer-artifacts-section");
+        } else if (isSolo) {
+          p8.style.cursor = "pointer";
+          p8.onclick = () => {
+            const target = el("ma-wb-solo-artifacts");
+            if (target && !target.hidden) {
+              if (typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+              if (target.classList?.add) {
+                target.classList.add("ma-drawer-section-highlight");
+                setTimeout(() => target.classList?.remove?.("ma-drawer-section-highlight"), 1600);
+              }
+            }
+          };
         }
         metricsContainer.append(p8);
       }
@@ -4309,6 +4324,8 @@
       if (!job || !job.issues || !job.issues.length) {
         panel.style.display = "none";
         body.replaceChildren();
+        const repArt = el("ma-wb-report-artifacts");
+        if (repArt && typeof this.renderTaskArtifactsCard === "function") this.renderTaskArtifactsCard(repArt, null);
         return;
       }
 
@@ -4333,6 +4350,8 @@
       if (isSolo) {
         panel.style.display = "none";
         body.replaceChildren();
+        const repArt = el("ma-wb-report-artifacts");
+        if (repArt && typeof this.renderTaskArtifactsCard === "function") this.renderTaskArtifactsCard(repArt, null);
         const completedBanner = el("ma-squad-completed-banner");
         if (completedBanner) completedBanner.hidden = true;
         return;
@@ -4361,6 +4380,8 @@
       }
 
       if (!finalIssue || !finalIssue.result || !isCompleted) {
+        const repArt = el("ma-wb-report-artifacts");
+        if (repArt && typeof this.renderTaskArtifactsCard === "function") this.renderTaskArtifactsCard(repArt, null);
         const completedBanner = el("ma-squad-completed-banner");
         if (completedBanner) completedBanner.hidden = true;
         if (this.multiAgentWorkbenchView === "report") {
@@ -4399,6 +4420,10 @@
       const res = finalIssue.result;
       panel.style.display = "block";
       body.replaceChildren();
+      const repArt = el("ma-wb-report-artifacts");
+      if (repArt && typeof this.renderTaskArtifactsCard === "function") {
+        this.renderTaskArtifactsCard(repArt, job);
+      }
 
       // 1. 顶部裁定 Badge 样式与文案（同时同步至工作台单行完成横幅）
       let verdictLabel = "⚪ 已完成交付";

@@ -777,7 +777,7 @@
       this.syncUnifiedSquadComposerState();
     },
 
-    openSquadContextDrawer(tab = "acceptance") {
+    openSquadContextDrawer(tab = "acceptance", focusSectionId = "") {
       const backdrop = el("ma-squad-context-drawer-backdrop");
       this.squadContextDrawerOpen = true;
       if (backdrop) backdrop.hidden = false;
@@ -786,6 +786,20 @@
         this.toggleSquadAcceptanceCard(true);
       }
       this.renderSquadContextDrawerMeta(this.multiAgentJob);
+      if (focusSectionId) {
+        const target = el(focusSectionId);
+        if (target && !target.hidden) {
+          if (typeof target.scrollIntoView === "function") {
+            target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+          }
+          if (target.classList?.add) {
+            target.classList.add("ma-drawer-section-highlight");
+            setTimeout(() => {
+              target.classList?.remove?.("ma-drawer-section-highlight");
+            }, 1600);
+          }
+        }
+      }
     },
 
     switchSquadContextDrawerTab(tab = "acceptance") {
@@ -1199,6 +1213,7 @@
       if (el("ma-squad-task-target-components")) el("ma-squad-task-target-components").value = "";
       this.inferredSquadTimeWindow = null;
       this.onSquadTaskInput();
+      if (typeof this.updateSquadTaskOverridesBadge === "function") this.updateSquadTaskOverridesBadge();
       this.openModal("modal-create-squad-task");
       setTimeout(() => {
         const titleInput = el("ma-squad-task-title");
@@ -1249,6 +1264,30 @@
       this.closeModal("modal-create-solo-task");
     },
 
+    updateSquadTaskOverridesBadge() {
+      const badge = el("ma-squad-task-overrides-badge");
+      if (!badge) return;
+      let count = 0;
+      if (el("ma-squad-task-dispatch-mode")?.value) count += 1;
+      if (el("ma-squad-task-stage-preset")?.value) count += 1;
+      if (String(el("ma-squad-task-target-components")?.value || "").trim()) count += 1;
+      const reqBox = el("ma-squad-task-require-agents");
+      if (reqBox && typeof reqBox.querySelectorAll === "function") {
+        reqBox.querySelectorAll("input").forEach(cb => { if (cb.checked) count += 1; });
+      }
+      const exBox = el("ma-squad-task-exclude-agents");
+      if (exBox && typeof exBox.querySelectorAll === "function") {
+        exBox.querySelectorAll("input").forEach(cb => { if (cb.checked) count += 1; });
+      }
+      if (count > 0) {
+        badge.textContent = `已设置 ${count} 项覆盖`;
+        badge.classList?.add?.("is-configured");
+      } else {
+        badge.textContent = "跟随小队默认";
+        badge.classList?.remove?.("is-configured");
+      }
+    },
+
     onSquadTaskSquadChange() {
       const squadID = el("ma-squad-task-squad")?.value || "";
       const squad = (this.multiAgentConfig?.squads || []).find(s => s.id === squadID);
@@ -1267,16 +1306,17 @@
       const presetSel = el("ma-squad-task-stage-preset");
       if (presetSel) {
         presetSel.replaceChildren();
-        const optDefault = text("option", "默认 / 由规则决定");
-        optDefault.value = "";
-        const optNone = text("option", "不使用蓝图");
-        optNone.value = "none";
-        presetSel.append(optDefault, optNone);
         const groups = new Set();
         (Array.isArray(squad?.stage_blueprints) ? squad.stage_blueprints : []).forEach(bp => {
           const g = String(bp?.group || "").trim();
           if (g) groups.add(g);
         });
+        const hasAnyBlueprint = Array.isArray(squad?.stage_blueprints) && squad.stage_blueprints.length > 0;
+        const optDefault = text("option", hasAnyBlueprint ? "默认 / 由规则决定" : "默认 / 由规则决定（当前小队未配置蓝图）");
+        optDefault.value = "";
+        const optNone = text("option", "不使用蓝图");
+        optNone.value = "none";
+        presetSel.append(optDefault, optNone);
         groups.forEach(g => {
           const opt = text("option", `蓝图分组：${g}`);
           opt.value = g;
@@ -1289,21 +1329,32 @@
         const found = agents.find(a => a.id === id);
         return found?.name || id;
       };
-      const renderMemberPickers = (containerId, prefix) => {
+      const renderMemberPickers = (containerId, prefix, oppositePrefix) => {
         const box = el(containerId);
         if (!box) return;
         box.replaceChildren();
         (Array.isArray(squad?.member_ids) ? squad.member_ids : []).forEach(mid => {
           const lbl = document.createElement("label");
           lbl.className = "ma-checkbox-card";
+          lbl.id = `${prefix}-card-${mid}`;
           lbl.style.margin = "0";
           const cb = document.createElement("input");
           cb.type = "checkbox";
           cb.id = `${prefix}-${mid}`;
           cb.value = mid;
           cb.onchange = () => {
-            if (cb.checked) lbl.classList.add("checked");
-            else lbl.classList.remove("checked");
+            if (cb.checked) {
+              lbl.classList.add("checked");
+              const oppCb = el(`${oppositePrefix}-${mid}`);
+              const oppLbl = el(`${oppositePrefix}-card-${mid}`);
+              if (oppCb && oppCb.checked) {
+                oppCb.checked = false;
+                if (oppLbl?.classList?.remove) oppLbl.classList.remove("checked");
+              }
+            } else {
+              lbl.classList.remove("checked");
+            }
+            this.updateSquadTaskOverridesBadge();
           };
           const sp = text("span", agentLabel(mid));
           sp.className = "ma-cb-label";
@@ -1311,8 +1362,9 @@
           box.append(lbl);
         });
       };
-      renderMemberPickers("ma-squad-task-require-agents", "ma-cb-req-agent");
-      renderMemberPickers("ma-squad-task-exclude-agents", "ma-cb-ex-agent");
+      renderMemberPickers("ma-squad-task-require-agents", "ma-cb-req-agent", "ma-cb-ex-agent");
+      renderMemberPickers("ma-squad-task-exclude-agents", "ma-cb-ex-agent", "ma-cb-req-agent");
+      this.updateSquadTaskOverridesBadge();
     },
 
     async cloneSquadTask(job) {
@@ -1541,6 +1593,8 @@
       this.renderSquadDefaultCriteriaEditor();
       this.renderSquadRoutingRulesEditor();
       this.renderSquadBlueprintsEditor();
+      this.updateSquadDispatchModeHint();
+      this.updateSquadConfigSectionBadges();
       if (typeof this.renderSquadSkillCheckboxes === "function") {
         this.renderSquadSkillCheckboxes(squad?.skill_ids || []);
       }
@@ -1550,14 +1604,97 @@
       }, 50);
     },
 
+    onSquadDispatchPolicyChange() {
+      this.updateSquadDispatchModeHint();
+      this.updateSquadConfigSectionBadges();
+    },
+
+    updateSquadDispatchModeHint() {
+      const box = el("ma-squad-dispatch-mode-hint");
+      if (!box) return;
+      const mode = el("ma-squad-dispatch-mode")?.value || "leader_free";
+      const strategy = el("ma-squad-routing-strategy")?.value || "llm";
+      const bpCount = Array.isArray(this.squadDraftBlueprints) ? this.squadDraftBlueprints.length : 0;
+      const ruleCount = Array.isArray(this.squadDraftRoutingRules)
+        ? this.squadDraftRoutingRules.filter(r => r && r.enabled !== false).length
+        : 0;
+      const modeDesc = {
+        leader_free: "由队长根据目标与规则自主拆解并分派成员。",
+        blueprint_seed: "任务启动时先铺设预设蓝图阶段，后续允许队长按发现动态增补。",
+        blueprint_strict: "严格按预设蓝图 DAG 顺序执行，队长仅负责复核与结案。"
+      }[mode] || "";
+      const stratDesc = {
+        llm: "路由交由 LLM 结合成员职责综合决策。",
+        rules_first: "优先强制应用命中的条件路由规则，其余部分由 LLM 补全。",
+        rules_only: "严格限定在命中的条件路由规则范围内分派。"
+      }[strategy] || "";
+      let warn = "";
+      if ((mode === "blueprint_seed" || mode === "blueprint_strict") && bpCount === 0) {
+        warn = " ⚠️ 当前未配置任何「预设阶段流水线蓝图」，请先在下方添加阶段或切回 leader_free。";
+      } else if ((strategy === "rules_first" || strategy === "rules_only") && ruleCount === 0) {
+        warn = " ⚠️ 当前无启用的「条件路由规则」，策略将难以命中约束。";
+      }
+      box.textContent = `${modeDesc} ${stratDesc}${warn}`;
+      if (box.classList?.toggle) {
+        box.classList.toggle("is-warn", Boolean(warn));
+      }
+    },
+
+    updateSquadConfigSectionBadges() {
+      const setBadge = (id, label, configured) => {
+        const node = el(id);
+        if (!node) return;
+        node.textContent = label;
+        if (node.classList?.toggle) node.classList.toggle("is-configured", Boolean(configured));
+      };
+      const picker = el("ma-squad-member-picker");
+      const leaderId = el("ma-squad-leader")?.value || "";
+      const memberIds = picker ? Array.from(picker.selectedOptions || []).map(o => o.value) : [];
+      if (leaderId && !memberIds.includes(leaderId)) memberIds.push(leaderId);
+      const profCount = Array.isArray(this.squadDraftProfiles) ? this.squadDraftProfiles.filter(p => p && p.agent_id).length : 0;
+      setBadge("ma-squad-member-profiles-badge", profCount > 0 ? `已自定义 ${profCount}/${Math.max(memberIds.length, profCount)} 人` : "未自定义", profCount > 0);
+
+      const mode = el("ma-squad-dispatch-mode")?.value || "leader_free";
+      const strategy = el("ma-squad-routing-strategy")?.value || "llm";
+      const critCount = Array.isArray(this.squadDraftDefaultCriteria) ? this.squadDraftDefaultCriteria.length : 0;
+      const modeLblMap = { leader_free: "自由编排", blueprint_seed: "蓝图起跑", blueprint_strict: "严格蓝图" };
+      const dpParts = [];
+      if (mode !== "leader_free") dpParts.push(modeLblMap[mode] || mode);
+      if (strategy !== "llm") dpParts.push(strategy === "rules_first" ? "规则优先" : "仅按规则");
+      if (critCount > 0) dpParts.push(`${critCount} 条固定标准`);
+      const dpExtra = (Number(el("ma-squad-max-rounds")?.value || 0) > 0) ||
+        (Number(el("ma-squad-max-assignments-per-round")?.value || 0) > 0) ||
+        (Number(el("ma-squad-max-total-stages")?.value || 0) > 0) ||
+        (el("ma-squad-allow-dynamic-invite") && !el("ma-squad-allow-dynamic-invite").checked) ||
+        Boolean(el("ma-squad-require-independent-review")?.checked);
+      if (dpParts.length === 0 && dpExtra) dpParts.push("已自定义护栏");
+      setBadge("ma-squad-dispatch-policy-badge", dpParts.length ? dpParts.join(" · ") : "默认自由编排", dpParts.length > 0);
+
+      const rules = Array.isArray(this.squadDraftRoutingRules) ? this.squadDraftRoutingRules : [];
+      const enRules = rules.filter(r => r && r.enabled !== false).length;
+      setBadge("ma-squad-routing-rules-badge", rules.length ? `${enRules} 条启用 / 共 ${rules.length} 条` : "未配置", rules.length > 0);
+
+      const bps = Array.isArray(this.squadDraftBlueprints) ? this.squadDraftBlueprints : [];
+      const bpGroups = new Set(bps.map(bp => String(bp?.group || "").trim() || "默认"));
+      setBadge("ma-squad-blueprints-badge", bps.length ? `${bps.length} 个阶段 · ${bpGroups.size} 个分组` : "未配置", bps.length > 0);
+
+      const prevRes = el("ma-squad-preview-result");
+      setBadge("ma-squad-preview-badge", prevRes && !prevRes.hidden ? "已预览" : "Dry-Run", Boolean(prevRes && !prevRes.hidden));
+    },
+
     onSquadLeaderChange() {
       const leader = el("ma-squad-leader")?.value;
       const picker = el("ma-squad-member-picker");
       const selected = picker ? Array.from(picker.selectedOptions).map(o => o.value) : [];
       if (leader && !selected.includes(leader)) selected.push(leader);
       this.squadDraftProfiles = this.collectSquadMemberProfiles(selected);
+      this.squadDraftRoutingRules = this.collectSquadRoutingRules();
+      this.squadDraftBlueprints = this.collectSquadBlueprints();
       this.renderSquadMemberCheckboxes(selected, leader);
       this.renderSquadMemberProfilesEditor(selected, leader);
+      this.renderSquadRoutingRulesEditor();
+      this.renderSquadBlueprintsEditor();
+      this.updateSquadConfigSectionBadges();
     },
 
     renderSquadMemberCheckboxes(selectedIds, leaderId) {
@@ -1615,7 +1752,12 @@
               const currentIds = Array.from(picker.selectedOptions).map(o => o.value);
               if (leaderId && !currentIds.includes(leaderId)) currentIds.push(leaderId);
               this.squadDraftProfiles = this.collectSquadMemberProfiles(currentIds);
+              this.squadDraftRoutingRules = this.collectSquadRoutingRules();
+              this.squadDraftBlueprints = this.collectSquadBlueprints();
               this.renderSquadMemberProfilesEditor(currentIds, leaderId);
+              this.renderSquadRoutingRulesEditor();
+              this.renderSquadBlueprintsEditor();
+              this.updateSquadConfigSectionBadges();
             }
           };
 
@@ -1809,6 +1951,7 @@
         empty.style.fontSize = "11.5px";
         empty.style.color = "var(--text-muted)";
         container.append(empty);
+        this.updateSquadConfigSectionBadges();
         return;
       }
       list.forEach((c, idx) => {
@@ -1863,6 +2006,7 @@
         card.append(grid);
         container.append(card);
       });
+      this.updateSquadConfigSectionBadges();
     },
 
     addSquadDefaultCriterion() {
@@ -1897,8 +2041,26 @@
         empty.style.fontSize = "11.5px";
         empty.style.color = "var(--text-muted)";
         container.append(empty);
+        this.updateSquadDispatchModeHint();
+        this.updateSquadConfigSectionBadges();
         return;
       }
+
+      const picker = el("ma-squad-member-picker");
+      const leaderId = el("ma-squad-leader")?.value || "";
+      const memberIds = Array.from(new Set(
+        (picker ? Array.from(picker.selectedOptions || []).map(o => o.value) : [])
+          .concat(leaderId ? [leaderId] : [])
+          .filter(Boolean)
+      ));
+      const agents = this.multiAgentConfig?.agents || [];
+      const agentName = id => agents.find(a => a.id === id)?.name || id;
+      const bpGroups = Array.from(new Set(
+        (Array.isArray(this.squadDraftBlueprints) ? this.squadDraftBlueprints : [])
+          .map(bp => String(bp?.group || "").trim())
+          .filter(Boolean)
+      ));
+
       list.forEach((r, idx) => {
         const card = document.createElement("div");
         card.className = "ma-squad-config-item";
@@ -1914,7 +2076,7 @@
         head.append(delBtn);
         card.append(head);
 
-        const mkInput = (labelTxt, id, val, type = "text", placeholder = "") => {
+        const mkFieldPair = (labelTxt, id, val, type = "text", placeholder = "") => {
           const lbl = document.createElement("label");
           lbl.className = "ma-squad-config-field";
           lbl.append(text("span", labelTxt));
@@ -1923,41 +2085,179 @@
           inp.className = "form-control";
           inp.id = id;
           inp.placeholder = placeholder;
-          if (type === "checkbox") inp.checked = Boolean(val);
-          else inp.value = val ?? "";
+          inp.value = val ?? "";
           lbl.append(inp);
+          return { lbl, inp };
+        };
+        const mkField = (labelTxt, id, val, type = "text", placeholder = "") => mkFieldPair(labelTxt, id, val, type, placeholder).lbl;
+
+        const mkToggle = (labelTxt, id, checked, titleTxt = "", onToggle = null) => {
+          const lbl = document.createElement("label");
+          lbl.className = "ma-squad-config-toggle";
+          if (titleTxt) lbl.title = titleTxt;
+          const inp = document.createElement("input");
+          inp.type = "checkbox";
+          inp.id = id;
+          inp.checked = Boolean(checked);
+          inp.onchange = () => {
+            if (typeof onToggle === "function") onToggle(Boolean(inp.checked));
+          };
+          lbl.append(inp, text("span", labelTxt));
           return lbl;
         };
 
+        const sub0 = document.createElement("div");
+        sub0.className = "ma-squad-config-subhead";
+        sub0.textContent = "基础信息与开关";
         const g1 = document.createElement("div");
         g1.className = "ma-squad-config-grid";
         g1.append(
-          mkInput("规则 ID", `ma-sq-rule-id-${idx}`, r.id || `rule-${idx + 1}`),
-          mkInput("规则名称", `ma-sq-rule-name-${idx}`, r.name || ""),
-          mkInput("优先级", `ma-sq-rule-prio-${idx}`, Number(r.priority || 0), "number"),
-          mkInput("启用", `ma-sq-rule-en-${idx}`, r.enabled !== false, "checkbox")
+          mkField("规则名称", `ma-sq-rule-name-${idx}`, r.name || ""),
+          mkField("优先级（越大越优先）", `ma-sq-rule-prio-${idx}`, Number(r.priority || 0), "number"),
+          mkField("规则 ID", `ma-sq-rule-id-${idx}`, r.id || `rule-${idx + 1}`)
         );
+        const toggleRow = document.createElement("div");
+        toggleRow.className = "ma-squad-config-toggle-row";
+        toggleRow.append(
+          mkToggle("启用规则", `ma-sq-rule-en-${idx}`, r.enabled !== false, "关闭后本规则不参与路由评估", checked => {
+            if (this.squadDraftRoutingRules[idx]) this.squadDraftRoutingRules[idx].enabled = checked;
+            this.updateSquadDispatchModeHint();
+            this.updateSquadConfigSectionBadges();
+          }),
+          mkToggle("强约束 (Enforce)", `ma-sq-rule-enforce-${idx}`, Boolean(r.enforce), "命中后作为硬约束强制应用目标/排除成员"),
+          mkToggle("强制直降 Solo", `ma-sq-rule-solo-${idx}`, Boolean(r.force_fast_path_solo), "命中后跳过多成员协作，直降为单专家快速通道")
+        );
+
+        const sub1 = document.createElement("div");
+        sub1.className = "ma-squad-config-subhead";
+        sub1.textContent = "① 触发条件（满足任一或组合匹配）";
         const g2 = document.createElement("div");
         g2.className = "ma-squad-config-grid";
         g2.append(
-          mkInput("关键词（逗号分隔）", `ma-sq-rule-kw-${idx}`, Array.isArray(r.keywords) ? r.keywords.join(", ") : "", "text", "如：osd, timeout"),
-          mkInput("正则（RE2）", `ma-sq-rule-rx-${idx}`, r.regex || "", "text", "可选正则匹配"),
-          mkInput("归档标签（逗号分隔）", `ma-sq-rule-tags-${idx}`, Array.isArray(r.archive_tags) ? r.archive_tags.join(", ") : "", "text", "如：ceph, prod"),
-          mkInput("切换蓝图分组", `ma-sq-rule-preset-${idx}`, r.stage_preset_id || "", "text", "可选分组名")
+          mkField("关键词（逗号分隔）", `ma-sq-rule-kw-${idx}`, Array.isArray(r.keywords) ? r.keywords.join(", ") : "", "text", "如：osd, timeout"),
+          mkField("正则（RE2）", `ma-sq-rule-rx-${idx}`, r.regex || "", "text", "可选正则匹配"),
+          mkField("归档标签（逗号分隔）", `ma-sq-rule-tags-${idx}`, Array.isArray(r.archive_tags) ? r.archive_tags.join(", ") : "", "text", "如：ceph, prod")
         );
+
+        const sub2 = document.createElement("div");
+        sub2.className = "ma-squad-config-subhead";
+        sub2.textContent = "② 命中后执行动作（点击下方标签快速勾选）";
+
+        const targetsPair = mkFieldPair("目标成员 ID（逗号分隔）", `ma-sq-rule-targets-${idx}`, Array.isArray(r.target_agent_ids) ? r.target_agent_ids.join(", ") : "");
+        const excludesPair = mkFieldPair("排除成员 ID（逗号分隔）", `ma-sq-rule-excludes-${idx}`, Array.isArray(r.exclude_agent_ids) ? r.exclude_agent_ids.join(", ") : "");
+        const compsLbl = mkField("目标组件（逗号分隔）", `ma-sq-rule-comps-${idx}`, Array.isArray(r.target_components) ? r.target_components.join(", ") : "");
+        const presetPair = mkFieldPair("切换蓝图分组", `ma-sq-rule-preset-${idx}`, r.stage_preset_id || "", "text", "可选分组名");
+
+        const targetsLbl = targetsPair.lbl;
+        const excludesLbl = excludesPair.lbl;
+        const presetLbl = presetPair.lbl;
+        const targetInput = targetsPair.inp;
+        const excludeInput = excludesPair.inp;
+        const presetInput = presetPair.inp;
+
+        const syncChipStates = (tChips, eChips) => {
+          const tSet = new Set(this.parseSquadCSV(targetInput ? targetInput.value : ""));
+          const eSet = new Set(this.parseSquadCSV(excludeInput ? excludeInput.value : ""));
+          tChips.forEach(({ id, btn }) => {
+            if (btn.classList?.toggle) btn.classList.toggle("is-selected", tSet.has(id));
+          });
+          eChips.forEach(({ id, btn }) => {
+            if (btn.classList?.toggle) btn.classList.toggle("is-excluded", eSet.has(id));
+          });
+        };
+
+        if (memberIds.length > 0) {
+          const tPicker = document.createElement("div");
+          tPicker.className = "ma-squad-chip-picker";
+          const ePicker = document.createElement("div");
+          ePicker.className = "ma-squad-chip-picker";
+          const tChips = [];
+          const eChips = [];
+
+          memberIds.forEach(aid => {
+            const labelStr = `${agentName(aid)} (${aid})`;
+            const tBtn = document.createElement("button");
+            tBtn.type = "button";
+            tBtn.className = "ma-squad-pick-chip";
+            tBtn.textContent = labelStr;
+            tBtn.onclick = () => {
+              const cur = new Set(this.parseSquadCSV(targetInput ? targetInput.value : ""));
+              const opp = new Set(this.parseSquadCSV(excludeInput ? excludeInput.value : ""));
+              if (cur.has(aid)) cur.delete(aid);
+              else {
+                cur.add(aid);
+                opp.delete(aid);
+              }
+              if (targetInput) targetInput.value = Array.from(cur).join(", ");
+              if (excludeInput) excludeInput.value = Array.from(opp).join(", ");
+              syncChipStates(tChips, eChips);
+            };
+            tChips.push({ id: aid, btn: tBtn });
+            tPicker.append(tBtn);
+
+            const eBtn = document.createElement("button");
+            eBtn.type = "button";
+            eBtn.className = "ma-squad-pick-chip";
+            eBtn.textContent = labelStr;
+            eBtn.onclick = () => {
+              const cur = new Set(this.parseSquadCSV(excludeInput ? excludeInput.value : ""));
+              const opp = new Set(this.parseSquadCSV(targetInput ? targetInput.value : ""));
+              if (cur.has(aid)) cur.delete(aid);
+              else {
+                cur.add(aid);
+                opp.delete(aid);
+              }
+              if (excludeInput) excludeInput.value = Array.from(cur).join(", ");
+              if (targetInput) targetInput.value = Array.from(opp).join(", ");
+              syncChipStates(tChips, eChips);
+            };
+            eChips.push({ id: aid, btn: eBtn });
+            ePicker.append(eBtn);
+          });
+
+          if (targetInput) targetInput.oninput = () => syncChipStates(tChips, eChips);
+          if (excludeInput) excludeInput.oninput = () => syncChipStates(tChips, eChips);
+          targetsLbl.append(tPicker);
+          excludesLbl.append(ePicker);
+          syncChipStates(tChips, eChips);
+        }
+
+        if (bpGroups.length > 0 && presetInput) {
+          const gPicker = document.createElement("div");
+          gPicker.className = "ma-squad-chip-picker";
+          const gChips = [];
+          const syncGroupChips = () => {
+            const val = presetInput.value.trim();
+            gChips.forEach(({ g, btn }) => {
+              if (btn.classList?.toggle) btn.classList.toggle("is-selected", val === g);
+            });
+          };
+          bpGroups.forEach(g => {
+            const gBtn = document.createElement("button");
+            gBtn.type = "button";
+            gBtn.className = "ma-squad-pick-chip";
+            gBtn.textContent = g;
+            gBtn.onclick = () => {
+              presetInput.value = presetInput.value.trim() === g ? "" : g;
+              syncGroupChips();
+            };
+            gChips.push({ g, btn: gBtn });
+            gPicker.append(gBtn);
+          });
+          presetInput.oninput = syncGroupChips;
+          presetLbl.append(gPicker);
+          syncGroupChips();
+        }
+
         const g3 = document.createElement("div");
         g3.className = "ma-squad-config-grid";
-        g3.append(
-          mkInput("目标成员 ID（逗号分隔）", `ma-sq-rule-targets-${idx}`, Array.isArray(r.target_agent_ids) ? r.target_agent_ids.join(", ") : ""),
-          mkInput("排除成员 ID（逗号分隔）", `ma-sq-rule-excludes-${idx}`, Array.isArray(r.exclude_agent_ids) ? r.exclude_agent_ids.join(", ") : ""),
-          mkInput("目标组件（逗号分隔）", `ma-sq-rule-comps-${idx}`, Array.isArray(r.target_components) ? r.target_components.join(", ") : ""),
-          mkInput("强约束 (Enforce)", `ma-sq-rule-enforce-${idx}`, Boolean(r.enforce), "checkbox"),
-          mkInput("强制直降 Solo", `ma-sq-rule-solo-${idx}`, Boolean(r.force_fast_path_solo), "checkbox")
-        );
-        const extra = mkInput("命中补充指引（可选）", `ma-sq-rule-extra-${idx}`, r.extra_instructions || "");
-        card.append(g1, g2, g3, extra);
+        g3.append(targetsLbl, excludesLbl, compsLbl, presetLbl);
+        const extra = mkField("命中补充指引（可选）", `ma-sq-rule-extra-${idx}`, r.extra_instructions || "");
+        card.append(sub0, g1, toggleRow, sub1, g2, sub2, g3, extra);
         container.append(card);
       });
+      this.updateSquadDispatchModeHint();
+      this.updateSquadConfigSectionBadges();
     },
 
     addSquadRoutingRule() {
@@ -2035,6 +2335,8 @@
         empty.style.fontSize = "11.5px";
         empty.style.color = "var(--text-muted)";
         container.append(empty);
+        this.updateSquadDispatchModeHint();
+        this.updateSquadConfigSectionBadges();
         return;
       }
       const picker = el("ma-squad-member-picker");
@@ -2052,6 +2354,8 @@
           this.squadDraftBlueprints = this.collectSquadBlueprints();
           this.squadDraftBlueprints.splice(idx, 1);
           this.renderSquadBlueprintsEditor();
+          this.squadDraftRoutingRules = this.collectSquadRoutingRules();
+          this.renderSquadRoutingRulesEditor();
         });
         delBtn.className = "btn btn-secondary btn-xs";
         head.append(delBtn);
@@ -2071,12 +2375,19 @@
         idIn.className = "form-control";
         idIn.id = `ma-sq-bp-id-${idx}`;
         idIn.value = bp.id || `stage-${idx + 1}`;
+        idIn.oninput = () => {
+          if (this.squadDraftBlueprints[idx]) this.squadDraftBlueprints[idx].id = idIn.value.trim();
+        };
 
         const grpIn = document.createElement("input");
         grpIn.className = "form-control";
         grpIn.id = `ma-sq-bp-grp-${idx}`;
         grpIn.placeholder = "留空=默认分组";
         grpIn.value = bp.group || "";
+        grpIn.oninput = () => {
+          if (this.squadDraftBlueprints[idx]) this.squadDraftBlueprints[idx].group = grpIn.value.trim();
+          this.updateSquadConfigSectionBadges();
+        };
 
         const titleIn = document.createElement("input");
         titleIn.className = "form-control";
@@ -2110,11 +2421,55 @@
         depsIn.id = `ma-sq-bp-deps-${idx}`;
         depsIn.placeholder = "同组阶段 ID（逗号分隔）";
         depsIn.value = Array.isArray(bp.depends_on) ? bp.depends_on.join(", ") : "";
+        const depsField = mkField("前置依赖 ID", depsIn);
 
+        const curGroup = String(bp.group || "").trim();
+        const curStageId = String(bp.id || "").trim();
+        const peerStageIds = list
+          .filter((other, oIdx) => oIdx !== idx && String(other?.group || "").trim() === curGroup)
+          .map(other => String(other?.id || "").trim())
+          .filter(sid => sid && sid !== curStageId);
+        if (peerStageIds.length > 0) {
+          const depPicker = document.createElement("div");
+          depPicker.className = "ma-squad-chip-picker";
+          const depChips = [];
+          const syncDepChips = () => {
+            const dSet = new Set(this.parseSquadCSV(depsIn.value));
+            depChips.forEach(({ sid, btn }) => {
+              if (btn.classList?.toggle) btn.classList.toggle("is-selected", dSet.has(sid));
+            });
+          };
+          peerStageIds.forEach(sid => {
+            const btn = document.createElement("button");
+            btn.type = "button";
+            btn.className = "ma-squad-pick-chip";
+            btn.textContent = sid;
+            btn.onclick = () => {
+              const cur = new Set(this.parseSquadCSV(depsIn.value));
+              if (cur.has(sid)) cur.delete(sid);
+              else cur.add(sid);
+              depsIn.value = Array.from(cur).join(", ");
+              syncDepChips();
+            };
+            depChips.push({ sid, btn });
+            depPicker.append(btn);
+          });
+          depsIn.oninput = syncDepChips;
+          depsField.append(depPicker);
+          syncDepChips();
+        }
+
+        const optLbl = document.createElement("label");
+        optLbl.className = "ma-squad-config-toggle";
+        optLbl.title = "勾选后该阶段失败不会阻塞主流程结案";
         const optIn = document.createElement("input");
         optIn.type = "checkbox";
         optIn.id = `ma-sq-bp-opt-${idx}`;
         optIn.checked = Boolean(bp.optional);
+        optLbl.append(optIn, text("span", "可选阶段（失败不阻塞主流程）"));
+        const optRow = document.createElement("div");
+        optRow.className = "ma-squad-config-toggle-row";
+        optRow.append(optLbl);
 
         g1.append(
           mkField("阶段 ID", idIn),
@@ -2122,8 +2477,7 @@
           mkField("阶段标题", titleIn),
           mkField("执行成员", agentSel),
           mkField("组件", compIn),
-          mkField("前置依赖 ID", depsIn),
-          mkField("可选阶段", optIn)
+          depsField
         );
 
         const instIn = document.createElement("textarea");
@@ -2133,9 +2487,11 @@
         instIn.placeholder = "阶段执行指令（支持 {{title}} / {{description}} / {{archive_id}}）";
         instIn.value = bp.instructions || "";
 
-        card.append(g1, mkField("阶段指令模板", instIn));
+        card.append(g1, optRow, mkField("阶段指令模板", instIn));
         container.append(card);
       });
+      this.updateSquadDispatchModeHint();
+      this.updateSquadConfigSectionBadges();
     },
 
     addSquadBlueprintStage() {
@@ -2306,6 +2662,8 @@
         const errLine = text("div", `❌ 预览失败：${err.message || err}`);
         errLine.className = "ma-squad-config-err";
         box.append(errLine);
+      } finally {
+        this.updateSquadConfigSectionBadges();
       }
     },
 
@@ -4462,6 +4820,10 @@
                 return `<span title="${this.escapeSoloHtml(arcTitle)}">📁 ${this.escapeSoloHtml(arcText)}</span>`;
               })()
             : "");
+      }
+      if (prefix === "ma-wb-solo" && typeof this.renderTaskArtifactsCard === "function") {
+        const soloArtEl = el("ma-wb-solo-artifacts");
+        if (soloArtEl) this.renderTaskArtifactsCard(soloArtEl, job);
       }
       if (threadEl) {
         const prevCount = Number(threadEl.dataset?.turnCount || 0);

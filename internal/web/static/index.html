@@ -1685,26 +1685,29 @@
             </div>
           </div>
 
-          <!-- 二级视图导航 (统一收拢系统所有日志) -->
+          <!-- 二级视图导航 (区分本页切换与跨菜单跳转) -->
           <div class="syslogs-subtabs-bar">
-            <div class="btn-group" style="display: flex; gap: 8px; flex-wrap: wrap;">
-              <button type="button" id="btn-logs-subtab-system" class="btn btn-primary btn-sm active" onclick="app.switchSystemLogsSubTab('system')">
+            <div class="syslogs-subtabs-group" role="tablist" aria-label="系统日志视图">
+              <button type="button" id="btn-logs-subtab-system" class="btn btn-primary btn-sm active" role="tab" aria-selected="true" onclick="app.switchSystemLogsSubTab('system')">
                 📟 实时系统日志
               </button>
-              <button type="button" id="btn-logs-subtab-executors" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('executors')">
+              <button type="button" id="btn-logs-subtab-executors" class="btn btn-secondary btn-sm" role="tab" aria-selected="false" onclick="app.switchSystemLogsSubTab('executors')">
                 ⚡ 执行器实时日志流
               </button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('audit')" title="跳转查看用户变更操作审计日志">
-                📋 操作审计日志 ↗
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('im')" title="跳转查看 IM 网关动作审计日志">
-                💬 IM 动作审计 ↗
-              </button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.switchSystemLogsSubTab('upgrade')" title="跳转查看集群升级历史日志">
-                🚀 升级历史日志 ↗
-              </button>
             </div>
-            <div style="display: flex; gap: 6px;">
+            <div style="display: flex; gap: 10px; align-items: center; flex-wrap: wrap;">
+              <div class="syslogs-external-links">
+                <span class="syslogs-external-label">前往审计中心：</span>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchSystemLogsSubTab('audit')" title="离开日志中心，跳转至审计中心查看用户变更操作审计">
+                  📋 操作审计 ↗
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchSystemLogsSubTab('im')" title="离开日志中心，跳转至审计中心查看 IM 网关动作审计">
+                  💬 IM 审计 ↗
+                </button>
+                <button type="button" class="btn btn-secondary btn-xs" onclick="app.switchSystemLogsSubTab('upgrade')" title="离开日志中心，跳转至审计中心查看集群升级历史">
+                  🚀 升级历史 ↗
+                </button>
+              </div>
               <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshSystemLogSources()">🔄 刷新来源</button>
             </div>
           </div>
@@ -1732,8 +1735,9 @@
               <button type="button" id="btn-logs-pause" class="btn btn-secondary btn-sm" onclick="app.toggleSystemLogPause()">⏸ 暂停流</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportSystemLogs('log')" title="导出纯文本 .log">⬇ .log</button>
               <button type="button" class="btn btn-secondary btn-sm" onclick="app.exportSystemLogs('jsonl')" title="导出 JSONL">⬇ .jsonl</button>
-              <button type="button" class="btn btn-secondary btn-sm" onclick="app.clearSystemLogView()">🧹 清屏</button>
-              <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearSystemLogBuffer()" title="清空服务端内存环形缓冲">🗑️ 清空缓冲</button>
+              <button type="button" class="btn btn-secondary btn-sm" onclick="app.clearSystemLogView()" title="仅清空当前浏览器画面，不影响服务端日志缓冲">🧹 仅清屏</button>
+              <span class="syslogs-toolbar-divider" aria-hidden="true"></span>
+              <button type="button" class="btn btn-secondary btn-sm syslogs-btn-danger" data-config-permission="audit:clear" onclick="app.clearSystemLogBuffer()" title="清空服务端内存环形缓冲（影响所有用户，操作将写入审计记录）">🗑️ 清空服务端缓冲</button>
             </div>
 
             <div class="syslogs-terminal-wrap">
@@ -1776,7 +1780,7 @@
                     <div id="syslogs-exec-meta" style="font-size: 11.5px; color: var(--text-muted, var(--text-secondary)); margin-top: 2px;">支持 SSE 实时流式查看 builtin 及各宿主机 agent-cli 执行器日志</div>
                   </div>
                   <div style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;">
-                    <input type="text" class="form-control form-control-sm" style="width: 150px;" placeholder="过滤当前流..." oninput="app.onExecutorLogFilterInput(this.value)">
+                    <input type="text" id="syslogs-exec-filter-input" class="form-control form-control-sm" style="width: 150px;" placeholder="过滤当前流..." oninput="app.onExecutorLogFilterInput(this.value)">
                     <button type="button" id="btn-logs-exec-err-only" class="btn btn-secondary btn-sm" onclick="app.toggleExecutorOnlyErrors()">仅错误/告警</button>
                     <button type="button" id="btn-logs-exec-pause" class="btn btn-secondary btn-sm" onclick="app.toggleExecutorLogPause()">⏸ 暂停流</button>
                     <button type="button" class="btn btn-secondary btn-sm" onclick="app.copyExecutorLogText()">📋 复制</button>
@@ -1788,6 +1792,7 @@
                   <div id="syslogs-exec-terminal" class="syslogs-terminal" style="height: calc(100vh - 350px);" onscroll="app.onExecutorLogScroll(this)">
                     <div class="syslogs-empty">从左侧选择一个运行端或执行任务以开始实时流式查看日志。</div>
                   </div>
+                  <button type="button" id="syslogs-exec-jump-bottom-btn" class="syslogs-jump-bottom" onclick="app.jumpExecutorLogsToBottom()">⬇ 回到底部</button>
                 </div>
               </div>
             </div>
@@ -4944,6 +4949,7 @@
                   <div class="card-body ma-report-main-content" id="ma-final-diagnosis-body" style="padding: 14px; width: 100%;">
                     <!-- JS 动态注入最终诊断内容 -->
                   </div>
+                  <div id="ma-wb-report-artifacts" class="ma-artifacts-mount" style="padding: 0 14px;" hidden></div>
                   <!-- 沉底：大文件数据与完整分析过程（作为底层技术明细与数据下载底座） -->
                   <details class="ma-design-process" id="ma-log-data-process" style="margin-top: 14px;" hidden>
                     <summary>📎 大文件数据与完整分析过程 (技术底座附录)</summary>
@@ -4968,6 +4974,7 @@
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-wb-solo-escalate" onclick="app.escalateSquadTask()" title="携带当前多轮探查结论升级为多专家协同小队">⬆️ 升级为小队协同</button>
                 </div>
               </div>
+              <div id="ma-wb-solo-artifacts" class="ma-artifacts-mount" style="padding: 0 14px;" hidden></div>
               <div class="ma-solo-chat-thread" id="ma-wb-solo-chat-thread" role="log" aria-live="polite"></div>
               <div class="ma-solo-composer" id="ma-wb-solo-composer">
                 <div class="ma-solo-composer-inner">
@@ -5401,7 +5408,7 @@
             <div id="ma-drawer-audit-meta" class="ma-drawer-kv-grid"></div>
           </div>
           <div class="ma-drawer-section" id="ma-drawer-timing-section" hidden>
-            <div class="ma-drawer-section-title"><span>⏱️ 端到端五段耗时拆解 (Timing Breakdown)</span></div>
+            <div class="ma-drawer-section-title"><span>⏱️ 执行性能与耗时分析</span></div>
             <div id="ma-drawer-timing-breakdown"></div>
           </div>
           <div class="ma-drawer-section" id="ma-drawer-artifacts-section" hidden>
@@ -8857,11 +8864,14 @@
 
           <div class="form-group" style="margin-bottom: 14px;">
             <details id="ma-squad-task-dispatch-overrides-wrap" class="ma-squad-config-section" style="margin-bottom: 0;">
-              <summary style="font-size:12px;color:var(--text-muted);font-weight:500;">🧭 分发策略单次覆盖（可选）</summary>
+              <summary style="font-size:12px;color:var(--text-muted);font-weight:500;">
+                <span>🧭 分发策略单次覆盖（可选）</span>
+                <span class="ma-squad-section-badge" id="ma-squad-task-overrides-badge"></span>
+              </summary>
               <div class="ma-squad-config-body">
                 <div class="ma-squad-override-grid">
                   <label class="ma-squad-config-field">分发模式覆盖
-                    <select id="ma-squad-task-dispatch-mode" class="form-control">
+                    <select id="ma-squad-task-dispatch-mode" class="form-control" onchange="app.updateSquadTaskOverridesBadge()">
                       <option value="">跟随小队默认</option>
                       <option value="leader_free">队长自由编排 (leader_free)</option>
                       <option value="blueprint_seed">预设流水线起步 (blueprint_seed)</option>
@@ -8869,7 +8879,7 @@
                     </select>
                   </label>
                   <label class="ma-squad-config-field">预设蓝图分组
-                    <select id="ma-squad-task-stage-preset" class="form-control">
+                    <select id="ma-squad-task-stage-preset" class="form-control" onchange="app.updateSquadTaskOverridesBadge()">
                       <option value="">默认 / 由规则决定</option>
                       <option value="none">不使用蓝图</option>
                     </select>
@@ -8886,7 +8896,7 @@
                   </div>
                 </div>
                 <label class="ma-squad-config-field">限定排查组件（逗号分隔）
-                  <input id="ma-squad-task-target-components" class="form-control" type="text" placeholder="例如：osd, mon">
+                  <input id="ma-squad-task-target-components" class="form-control" type="text" placeholder="例如：osd, mon" oninput="app.updateSquadTaskOverridesBadge()">
                 </label>
               </div>
             </details>
@@ -9014,7 +9024,7 @@
         </label>
         <label class="ma-field">队长调度规则
           <textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea>
-          <span class="ma-hint">小队执行由队长首轮自动推导固化验收标准，随后依据标准进行分派与验收。请勿在调度规则中要求首轮绕过规划直接分派。</span>
+          <span class="ma-hint">默认由队长首轮动态规划验收标准并分派；若在下方配置了「固定默认验收标准」或「预设阶段流水线蓝图」，任务将按策略自动跳过首轮规划。</span>
         </label>
         <label class="ma-field">小队共享技能（可选）
           <div id="ma-squad-skills-checkboxes" class="ma-checkbox-grid"></div>
@@ -9053,6 +9063,7 @@
         <details class="ma-squad-config-section" id="ma-squad-member-profiles-section">
           <summary>
             <span>🧩 成员分工与备选矩阵（角色 / 能力 / 备选 / 次数上限）</span>
+            <span class="ma-squad-section-badge" id="ma-squad-member-profiles-badge"></span>
           </summary>
           <div class="ma-squad-config-body">
             <span class="ma-hint" style="margin:0;">为当前小队内的成员配置专属角色、职责补充、能力标签（用于快速通道匹配）、调度属性、小队内备选兜底及单任务最大分派次数（不会修改全局 Agent 配置）。</span>
@@ -9062,40 +9073,42 @@
         <details class="ma-squad-config-section" id="ma-squad-dispatch-policy-section">
           <summary>
             <span>🧭 分发模式、治理护栏与固定验收标准</span>
+            <span class="ma-squad-section-badge" id="ma-squad-dispatch-policy-badge"></span>
           </summary>
           <div class="ma-squad-config-body">
             <div class="ma-squad-config-grid">
               <label class="ma-squad-config-field">分发模式
-                <select id="ma-squad-dispatch-mode" class="form-control">
+                <select id="ma-squad-dispatch-mode" class="form-control" onchange="app.onSquadDispatchPolicyChange()">
                   <option value="leader_free">队长自由编排 (leader_free)</option>
                   <option value="blueprint_seed">预设流水线起步 (blueprint_seed)</option>
                   <option value="blueprint_strict">严格蓝图受控 (blueprint_strict)</option>
                 </select>
               </label>
               <label class="ma-squad-config-field">路由策略
-                <select id="ma-squad-routing-strategy" class="form-control">
+                <select id="ma-squad-routing-strategy" class="form-control" onchange="app.onSquadDispatchPolicyChange()">
                   <option value="llm">LLM 自主决策 (llm)</option>
                   <option value="rules_first">规则优先强制 (rules_first)</option>
                   <option value="rules_only">仅按规则限定 (rules_only)</option>
                 </select>
               </label>
               <label class="ma-squad-config-field">最大轮次 (1..32，0=默认16)
-                <input id="ma-squad-max-rounds" class="form-control" type="number" min="0" max="32" value="0">
+                <input id="ma-squad-max-rounds" class="form-control" type="number" min="0" max="32" value="0" onchange="app.onSquadDispatchPolicyChange()">
               </label>
               <label class="ma-squad-config-field">单轮分派上限 (1..32，0=默认16)
-                <input id="ma-squad-max-assignments-per-round" class="form-control" type="number" min="0" max="32" value="0">
+                <input id="ma-squad-max-assignments-per-round" class="form-control" type="number" min="0" max="32" value="0" onchange="app.onSquadDispatchPolicyChange()">
               </label>
               <label class="ma-squad-config-field">总阶段上限 (4..128，0=默认96)
-                <input id="ma-squad-max-total-stages" class="form-control" type="number" min="0" max="128" value="0">
+                <input id="ma-squad-max-total-stages" class="form-control" type="number" min="0" max="128" value="0" onchange="app.onSquadDispatchPolicyChange()">
               </label>
             </div>
+            <div id="ma-squad-dispatch-mode-hint" class="ma-squad-mode-hint"></div>
             <div class="ma-checkbox-grid" style="grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));">
               <label class="ma-checkbox-card" style="margin: 0;">
-                <input id="ma-squad-allow-dynamic-invite" type="checkbox" checked>
+                <input id="ma-squad-allow-dynamic-invite" type="checkbox" checked onchange="app.onSquadDispatchPolicyChange()">
                 <span><strong>允许动态邀请外部专家</strong><small style="display:block;color:var(--text-muted);font-size:11px;">关闭后队长不可调用 invite_specialist</small></span>
               </label>
               <label class="ma-checkbox-card" style="margin: 0;">
-                <input id="ma-squad-require-independent-review" type="checkbox">
+                <input id="ma-squad-require-independent-review" type="checkbox" onchange="app.onSquadDispatchPolicyChange()">
                 <span><strong>强制独立复核结案</strong><small style="display:block;color:var(--text-muted);font-size:11px;">优先要求 reviewer 角色，否则非队长成员完成</small></span>
               </label>
             </div>
@@ -9111,6 +9124,7 @@
         <details class="ma-squad-config-section" id="ma-squad-routing-rules-section">
           <summary>
             <span>🔀 条件路由规则引擎（关键词 / 正则 / 归档标签）</span>
+            <span class="ma-squad-section-badge" id="ma-squad-routing-rules-badge"></span>
           </summary>
           <div class="ma-squad-config-body">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -9123,6 +9137,7 @@
         <details class="ma-squad-config-section" id="ma-squad-blueprints-section">
           <summary>
             <span>🗺️ 预设阶段流水线蓝图 (DAG)</span>
+            <span class="ma-squad-section-badge" id="ma-squad-blueprints-badge"></span>
           </summary>
           <div class="ma-squad-config-body">
             <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
@@ -9135,6 +9150,7 @@
         <details class="ma-squad-config-section" id="ma-squad-preview-section">
           <summary>
             <span>🧪 分发路由模拟预览（Dry-Run）</span>
+            <span class="ma-squad-section-badge" id="ma-squad-preview-badge"></span>
           </summary>
           <div class="ma-squad-config-body">
             <div class="ma-squad-config-grid">

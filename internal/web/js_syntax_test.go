@@ -1225,3 +1225,17 @@ func TestJavaScript_SquadDispatchConfigUI(t *testing.T) {
 	}
 	t.Logf("✔ AI 小队分工与分发配置 UI 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_RecentUIMentalModelAudit 看护近期改动的心智模型一致性优化（产物前置、抽屉定位、小队规则/蓝图交互、日志中心非阻塞与状态同步）
+func TestJavaScript_RecentUIMentalModelAudit(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_recent_ui_mental_model_audit.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 近期 UI 心智模型审计回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 近期 UI 心智模型审计回归测试通过:\n%s", string(output))
+}
