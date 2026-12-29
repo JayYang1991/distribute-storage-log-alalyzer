@@ -463,3 +463,250 @@ func TestFullConfigBackup_MaskedMode(t *testing.T) {
 		}
 	}
 }
+
+func TestFullConfigBackup_CompleteCoverageAndSafetyGuards(t *testing.T) {
+	server, st, _, cleanup := setupFullConfigTestServer(t)
+	defer cleanup()
+
+	// Seed P0/P1 configs and secrets on source server.
+	if err := st.SaveRetentionConfig(&model.RetentionConfig{
+		RetentionDays:             90,
+		HighWatermarkPercent:      80,
+		EmergencyWatermarkPercent: 90,
+		TargetWatermarkPercent:    70,
+		AutoCleanEnabled:          true,
+		ExemptTags:                []string{"keep-forever", "sev1"},
+		DefaultMergePrefixes:      []string{"node-a"},
+	}); err != nil {
+		t.Fatalf("SaveRetentionConfig failed: %v", err)
+	}
+	if err := st.SaveClientConfigTemplate(json.RawMessage(`{"heartbeat_sec":15,"max_tasks":4}`)); err != nil {
+		t.Fatalf("SaveClientConfigTemplate failed: %v", err)
+	}
+	if err := st.SaveInboxPreferences(model.InboxPreferences{
+		Username:             "storage_dev",
+		IncludeStageHandoffs: true,
+	}); err != nil {
+		t.Fatalf("SaveInboxPreferences failed: %v", err)
+	}
+	if err := st.SaveAPIToken(&model.APIToken{
+		ID:        "tok_backup_1",
+		Name:      "ci-token",
+		TokenHash: "sha256_real_token_hash_value",
+		Status:    "active",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveAPIToken failed: %v", err)
+	}
+	if err := st.SaveAutopilot(model.Autopilot{
+		ID:            "ap_backup_1",
+		Name:          "nightly",
+		Enabled:       true,
+		WebhookSecret: "whsec_real_secret_value",
+	}); err != nil {
+		t.Fatalf("SaveAutopilot failed: %v", err)
+	}
+	if err := st.SaveChatGatewayConfig(&model.ChatGatewayConfig{
+		Enabled:      true,
+		Secret:       "gw_real_shared_secret_value",
+		PublicWebURL: "https://log.example.com",
+	}); err != nil {
+		t.Fatalf("SaveChatGatewayConfig failed: %v", err)
+	}
+	if err := st.SaveLogKBBundle(&model.LogKBBundleAsset{
+		ID:        "kb_1",
+		Name:      "ceph-kb",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveLogKBBundle failed: %v", err)
+	}
+	if err := st.SaveSandboxImage(&model.SandboxImageRecord{
+		ID:         "img_1",
+		Filename:   "diag-sandbox.tar",
+		RepoTag:    "diag-sandbox:v1",
+		IsDefault:  true,
+		UploadedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveSandboxImage failed: %v", err)
+	}
+	if err := st.SaveEmbeddingModel(&model.EmbeddingModelAsset{
+		ID:        "emb_1",
+		Name:      "bge-m3",
+		CreatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveEmbeddingModel failed: %v", err)
+	}
+	if err := st.SaveTEIDeployment(&model.TEIDeployment{
+		ID:        "tei_1",
+		Status:    "ready",
+		UpdatedAt: time.Now().UTC(),
+	}); err != nil {
+		t.Fatalf("SaveTEIDeployment failed: %v", err)
+	}
+	if err := st.SaveDiagnosisRuntime(model.DiagnosisRuntime{
+		ID:                  "rt_1",
+		Name:                "host-agent-1",
+		Group:               "default",
+		Approved:            true,
+		Online:              true,
+		TokenHash:           "rt_real_token_hash",
+		ApprovedToken:       "rt_real_approved_token",
+		RegistrationKeyHash: "rt_real_reg_key_hash",
+	}); err != nil {
+		t.Fatalf("SaveDiagnosisRuntime failed: %v", err)
+	}
+	if err := st.SaveHAConfig(&config.HAConfig{
+		HAMode:    "active-standby",
+		PeerURL:   "http://10.0.0.2:8080",
+		GatewayIP: "10.0.0.1",
+	}); err != nil {
+		t.Fatalf("SaveHAConfig failed: %v", err)
+	}
+	if err := st.SaveAINoiseProposals([]model.AINoiseProposal{{
+		ID: "prop_1",
+	}}); err != nil {
+		t.Fatalf("SaveAINoiseProposals failed: %v", err)
+	}
+	diagCfg, err := st.GetDiagnosisConfig()
+	if err != nil {
+		t.Fatalf("GetDiagnosisConfig failed: %v", err)
+	}
+	diagCfg.GlobalMaxRunningJobs = 12
+	diagCfg.Skills = []model.DiagnosisSkill{{
+		ID:          "skill-net-drop",
+		Name:        "net-drop",
+		Description: "check packet drops",
+		Content:     "run ethtool -S",
+		Status:      "published",
+	}}
+	if err := st.SaveDiagnosisConfig(diagCfg); err != nil {
+		t.Fatalf("SaveDiagnosisConfig failed: %v", err)
+	}
+	// Create a second revision for the skill.
+	diagCfg2, _ := st.GetDiagnosisConfig()
+	diagCfg2.Skills[0].Content = "run ethtool -S and tc -s qdisc"
+	if err := st.SaveDiagnosisConfig(diagCfg2); err != nil {
+		t.Fatalf("SaveDiagnosisConfig v2 failed: %v", err)
+	}
+
+	// 1. Masked export must omit runtime credentials and still include all P0/P1 configs.
+	maskedPkg, err := server.collectFullConfigurations("masked", "admin")
+	if err != nil {
+		t.Fatalf("collectFullConfigurations(masked) failed: %v", err)
+	}
+	if !maskedPkg.Summary.RetentionConfig || !maskedPkg.Summary.ClientConfigTemplate || !maskedPkg.Summary.HAConfig {
+		t.Fatalf("expected P0/P1 flags set in summary: %+v", maskedPkg.Summary)
+	}
+	if maskedPkg.Summary.InboxPrefs != 1 || maskedPkg.Summary.SkillRevisions < 2 ||
+		maskedPkg.Summary.LogKBBundles != 1 || maskedPkg.Summary.SandboxImages != 1 ||
+		maskedPkg.Summary.EmbeddingModels != 1 || maskedPkg.Summary.TEIDeployments != 1 ||
+		maskedPkg.Summary.DiagnosisRuntimes != 1 {
+		t.Fatalf("unexpected P0/P1 counts in summary: %+v", maskedPkg.Summary)
+	}
+	if maskedPkg.Configurations.DiagnosisRuntimes[0].ApprovedToken != "" ||
+		maskedPkg.Configurations.DiagnosisRuntimes[0].TokenHash != "" {
+		t.Fatalf("masked export must omit runtime credentials: %+v", maskedPkg.Configurations.DiagnosisRuntimes[0])
+	}
+
+	// 2. Re-importing masked export onto the same server must NOT clobber real secrets.
+	origSysAI := server.aiSvc.GetConfig()
+	origUserAI, _ := st.GetUserAIConfig("storage_dev")
+	resMasked, err := server.applyFullConfigurations(maskedPkg)
+	if err != nil {
+		t.Fatalf("applyFullConfigurations(masked) failed: %v", err)
+	}
+	if got := server.aiSvc.GetConfig().APIKey; got != origSysAI.APIKey {
+		t.Fatalf("masked import overwrote SystemAI APIKey: got %q want %q", got, origSysAI.APIKey)
+	}
+	if gotUserAI, _ := st.GetUserAIConfig("storage_dev"); gotUserAI == nil || gotUserAI.APIKey != origUserAI.APIKey {
+		t.Fatalf("masked import overwrote user AIConfig APIKey: got %+v want %q", gotUserAI, origUserAI.APIKey)
+	}
+	if gotToks, _ := st.ListAPITokens(); len(gotToks) == 0 || gotToks[0].TokenHash != "sha256_real_token_hash_value" {
+		t.Fatalf("masked import overwrote APIToken hash: %+v", gotToks)
+	}
+	if gotGW, _ := st.GetChatGatewayConfig(); gotGW == nil || gotGW.Secret != "gw_real_shared_secret_value" {
+		t.Fatalf("masked import overwrote ChatGateway secret: %+v", gotGW)
+	}
+	if gotAPs, _ := st.ListAutopilots(); len(gotAPs) == 0 || gotAPs[0].WebhookSecret != "whsec_real_secret_value" {
+		t.Fatalf("masked import overwrote Autopilot webhook secret: %+v", gotAPs)
+	}
+	if gotRT, _ := st.GetDiagnosisRuntime("rt_1"); gotRT.TokenHash != "rt_real_token_hash" || gotRT.ApprovedToken != "rt_real_approved_token" {
+		t.Fatalf("masked import overwrote runtime credentials: %+v", gotRT)
+	}
+	summaryMap := resMasked["summary"].(map[string]int)
+	if summaryMap["system_ai"] != 1 || summaryMap["diagnosis_config"] != 1 || summaryMap["noise_proposals"] != 1 ||
+		summaryMap["retention_config"] != 1 || summaryMap["client_config_template"] != 1 || summaryMap["inbox_prefs"] != 1 {
+		t.Fatalf("missing expected keys in restored summary: %+v", summaryMap)
+	}
+
+	// 3. Encrypted export restores cleanly onto a fresh server even with mismatched DiagnosisConfig.Revision.
+	encPkg, err := server.collectFullConfigurations("encrypted", "admin")
+	if err != nil {
+		t.Fatalf("collectFullConfigurations(encrypted) failed: %v", err)
+	}
+	targetServer, targetStore, _, targetCleanup := setupFullConfigTestServer(t)
+	defer targetCleanup()
+
+	// Bump target Revision so it differs from encPkg.Configurations.DiagnosisConfig.Revision.
+	targetDiag, _ := targetStore.GetDiagnosisConfig()
+	targetDiag.GlobalMaxRunningJobs = 1
+	for i := 0; i < 4; i++ {
+		if err := targetStore.SaveDiagnosisConfig(targetDiag); err != nil {
+			t.Fatalf("bump target revision %d failed: %v", i, err)
+		}
+		targetDiag, _ = targetStore.GetDiagnosisConfig()
+	}
+
+	// Default restore skips HAConfig.
+	resDefault, err := targetServer.applyFullConfigurations(encPkg)
+	if err != nil {
+		t.Fatalf("applyFullConfigurations(encrypted) failed: %v", err)
+	}
+	if warns, _ := resDefault["warnings"].([]string); len(warns) == 0 {
+		t.Fatalf("expected warning explaining ha_config was skipped by default")
+	}
+	if gotHA, _ := targetStore.GetHAConfig(); gotHA != nil {
+		t.Fatalf("expected ha_config skipped by default on restore, got %+v", gotHA)
+	}
+
+	// Verify DiagnosisConfig restored despite Revision mismatch.
+	restoredDiag, err := targetStore.GetDiagnosisConfig()
+	if err != nil || restoredDiag.GlobalMaxRunningJobs != 12 {
+		t.Fatalf("DiagnosisConfig failed to restore across revision mismatch: err=%v got=%+v", err, restoredDiag)
+	}
+	if revs, err := targetStore.ListAllSkillRevisions(); err != nil || len(revs) < 2 {
+		t.Fatalf("SkillRevisions failed to restore: err=%v count=%d", err, len(revs))
+	}
+	if ret, err := targetStore.GetRetentionConfig(); err != nil || ret.RetentionDays != 90 || len(ret.ExemptTags) != 2 {
+		t.Fatalf("RetentionConfig failed to restore: err=%v got=%+v", err, ret)
+	}
+	if tpl, err := targetStore.GetClientConfigTemplate(); err != nil || !strings.Contains(string(tpl), "heartbeat_sec") {
+		t.Fatalf("ClientConfigTemplate failed to restore: err=%v got=%s", err, string(tpl))
+	}
+	if prefs, err := targetStore.GetInboxPreferences("storage_dev"); err != nil || !prefs.IncludeStageHandoffs {
+		t.Fatalf("InboxPreferences failed to restore: err=%v got=%+v", err, prefs)
+	}
+	if gotKB, err := targetStore.GetLogKBBundle("kb_1"); err != nil || gotKB == nil {
+		t.Fatalf("LogKBBundle failed to restore: err=%v got=%+v", err, gotKB)
+	}
+	if gotImg, err := targetStore.GetSandboxImage("img_1"); err != nil || !gotImg.IsDefault {
+		t.Fatalf("SandboxImage failed to restore: err=%v got=%+v", err, gotImg)
+	}
+	if gotEmb, err := targetStore.GetEmbeddingModel("emb_1"); err != nil || gotEmb == nil {
+		t.Fatalf("EmbeddingModel failed to restore: err=%v got=%+v", err, gotEmb)
+	}
+	if gotTEI, err := targetStore.GetTEIDeployment("tei_1"); err != nil || gotTEI == nil {
+		t.Fatalf("TEIDeployment failed to restore: err=%v got=%+v", err, gotTEI)
+	}
+	if gotRT, err := targetStore.GetDiagnosisRuntime("rt_1"); err != nil || gotRT.Online || gotRT.TokenHash != "rt_real_token_hash" || gotRT.ApprovedToken != "rt_real_approved_token" {
+		t.Fatalf("DiagnosisRuntime failed to restore with credentials and Online=false: err=%v got=%+v", err, gotRT)
+	}
+
+	// Explicit ApplyHAConfig: true restores ha_config.
+	if _, err := targetServer.applyFullConfigurations(encPkg, configRestoreOptions{ApplyHAConfig: true}); err != nil {
+		t.Fatalf("applyFullConfigurations(ApplyHAConfig=true) failed: %v", err)
+	}
+	if gotHA, err := targetStore.GetHAConfig(); err != nil || gotHA == nil || gotHA.PeerURL != "http://10.0.0.2:8080" {
+		t.Fatalf("expected ha_config restored when ApplyHAConfig=true, err=%v got=%+v", err, gotHA)
+	}
+}

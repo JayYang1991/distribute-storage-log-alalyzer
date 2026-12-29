@@ -805,8 +805,7 @@ func (s *Server) handleExportUsers(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, "生成备份数据失败: "+err.Error(), http.StatusInternalServerError)
 				return
 			}
-			totalItems := pkg.Summary.Users + pkg.Summary.APITokens + pkg.Summary.Rules + pkg.Summary.Tools + pkg.Summary.PreprocessRules + pkg.Summary.ExtractScripts + pkg.Summary.ChartScripts
-			envelope, err := EncryptBackupPayloadWithMagic(rawPlain, password, totalItems, BackupMagicConfig)
+			envelope, err := EncryptBackupPayloadWithMagic(rawPlain, password, countBackupSummaryItems(pkg.Summary), BackupMagicConfig)
 			if err != nil {
 				http.Error(w, "加密配置备份失败: "+err.Error(), http.StatusInternalServerError)
 				return

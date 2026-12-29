@@ -314,3 +314,26 @@ func (s *Store) SaveInboxPreferences(prefs model.InboxPreferences) error {
 		return b.Put([]byte(prefs.Username), data)
 	})
 }
+
+// ListInboxPreferences returns all persisted user inbox preferences ordered by username.
+func (s *Store) ListInboxPreferences() ([]model.InboxPreferences, error) {
+	items := []model.InboxPreferences{}
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(diagnosisInboxPrefsBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			var prefs model.InboxPreferences
+			if err := json.Unmarshal(v, &prefs); err != nil {
+				return err
+			}
+			if prefs.Username == "" {
+				prefs.Username = string(k)
+			}
+			items = append(items, prefs)
+			return nil
+		})
+	})
+	return items, err
+}

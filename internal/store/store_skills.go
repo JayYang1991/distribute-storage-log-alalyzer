@@ -445,3 +445,54 @@ func (s *Store) ListSkillTelemetry() (map[string]model.SkillTelemetry, error) {
 	})
 	return out, err
 }
+
+// ListAllSkillRevisions returns all persisted skill revisions across all skills ordered by skill ID and version.
+func (s *Store) ListAllSkillRevisions() ([]model.SkillRevision, error) {
+	items := []model.SkillRevision{}
+	err := s.view(func(tx *bolt.Tx) error {
+		rb := tx.Bucket(diagnosisSkillRevisionsBucket)
+		if rb == nil {
+			return nil
+		}
+		return rb.ForEach(func(_, v []byte) error {
+			var rev model.SkillRevision
+			if err := json.Unmarshal(v, &rev); err != nil {
+				return err
+			}
+			items = append(items, rev)
+			return nil
+		})
+	})
+	return items, err
+}
+
+// RestoreSkillRevisions persists backed-up skill revisions idempotently and prunes each skill to maxSkillRevisionsPerSkill.
+func (s *Store) RestoreSkillRevisions(revs []model.SkillRevision) error {
+	if len(revs) == 0 {
+		return nil
+	}
+	return s.update(func(tx *bolt.Tx) error {
+		rb, err := tx.CreateBucketIfNotExists(diagnosisSkillRevisionsBucket)
+		if err != nil {
+			return err
+		}
+		touched := make(map[string]struct{})
+		for _, rev := range revs {
+			if rev.SkillID == "" || rev.Version <= 0 {
+				continue
+			}
+			data, err := json.Marshal(rev)
+			if err != nil {
+				return err
+			}
+			if err := rb.Put(skillRevisionKey(rev.SkillID, rev.Version), data); err != nil {
+				return err
+			}
+			touched[rev.SkillID] = struct{}{}
+		}
+		for skillID := range touched {
+			pruneSkillRevisions(rb, skillID, maxSkillRevisionsPerSkill)
+		}
+		return nil
+	})
+}
