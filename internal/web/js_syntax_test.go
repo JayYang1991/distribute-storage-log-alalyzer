@@ -1239,3 +1239,17 @@ func TestJavaScript_RecentUIMentalModelAudit(t *testing.T) {
 	}
 	t.Logf("✔ 近期 UI 心智模型审计回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_ShareWorkbench 看护无痕/分享访客模式下独立专家工作台分享链接直达与竞态守卫
+func TestJavaScript_ShareWorkbench(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_share_workbench.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 独立工作台分享链接回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 独立工作台分享链接回归测试通过:\n%s", string(output))
+}

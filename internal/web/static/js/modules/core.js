@@ -1323,7 +1323,20 @@ const app = {
           const targetJob = jobParam || shareData.job_id;
           if (targetJob) {
             const targetArchive = shareData.archive_id || archiveParam || "";
-            if (typeof this.viewDiagnosis === "function") {
+            if (!targetArchive) {
+              this.squadWorkbench = true;
+              this.currentDiagnosisArchiveID = "";
+              this.currentArchiveId = "";
+              const modal = document.getElementById("modal-diagnosis");
+              if (modal) {
+                modal.classList.add("maximized");
+                const icon = document.getElementById("icon-diag-maximize");
+                if (icon) icon.textContent = "🗗";
+              }
+              const rulesTabBtn = document.getElementById("diag-tab-btn-rules");
+              if (rulesTabBtn) rulesTabBtn.hidden = true;
+              this.openModal("modal-diagnosis");
+            } else if (typeof this.viewDiagnosis === "function") {
               await this.viewDiagnosis(targetArchive, false);
             }
             if (typeof this.openJobInWorkbench === "function") {

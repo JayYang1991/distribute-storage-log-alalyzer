@@ -3425,6 +3425,8 @@
     async selectMultiAgentJob(id, isPoll = false) {
       clearTimeout(this.multiAgentTimer);
       const user = this.currentUser;
+      const reqEpoch = (this._maSelectJobEpoch || 0) + 1;
+      this._maSelectJobEpoch = reqEpoch;
       const select = el("ma-job-select");
       if (select) select.value = id || "";
       if (!isPoll) {
@@ -3440,7 +3442,7 @@
         const job = await this.multiAgentRequest("jobs/" + encodeURIComponent(id));
         if (!job || !Array.isArray(job.issues)) return;
         if (this.currentUser !== user) return;
-        if (select && select.value !== id) return;
+        if (this._maSelectJobEpoch !== reqEpoch) return;
         const prevJob = this.multiAgentJob;
         if (prevJob?.id === job.id && prevJob.revision > job.revision) return;
 
@@ -3455,7 +3457,21 @@
           return;
         }
 
-        if (isStandaloneSquad && !isPoll && typeof this.toggleNewDiagnosisForm === "function") {
+        if (select) {
+          const opts = Array.from(select.options || []);
+          if (!opts.some(opt => opt.value === id)) {
+            const isSoloJob = typeof this.isSoloJob === "function"
+              ? this.isSoloJob(job)
+              : Boolean(job.kind === "solo" || job.execution_mode === "direct");
+            const prefix = isSoloJob ? "👤 [专家] " : job.kind === "squad" ? "👥 [小队] " : "📋 [任务] ";
+            const opt = text("option", `${prefix}${job.title || job.symptom || job.id} (${job.id})`);
+            opt.value = id;
+            select.append(opt);
+          }
+          select.value = id;
+        }
+
+        if ((isStandaloneSquad || Boolean(this.shareToken)) && !isPoll && typeof this.toggleNewDiagnosisForm === "function") {
           this.toggleNewDiagnosisForm(false);
         }
 
