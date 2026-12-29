@@ -78,11 +78,15 @@ agent-cli chat-bridge \
 1. **Adapter → Bridge（stdout 每行一条 JSON）**
    - 群聊旁路上下文（仅写入桥接端环形缓存，不上传 Manager、不触发 LLM，也不提前下载大文件）：
      ```json
-     {"type":"context_event","group_id":"grp-1","message_id":"m-099","sender_id":"lisi","sender_name":"李四","text":"node-03 osd.12 延迟飙升到 800ms","timestamp":"2026-12-26T10:00:00Z","file_refs":[{"ref_id":"f-1","im_file_key":"imk-1","name":"node03.tar.gz","size":268435456,"kind":"archive"}]}
+     {"type":"context_event","group_id":"grp-1","group_name":"存储SRE排障群","chat_type":"group","message_id":"m-099","sender_id":"lisi","sender_name":"李四","text":"node-03 osd.12 延迟飙升到 800ms","timestamp":"2026-12-26T10:00:00Z","file_refs":[{"ref_id":"f-1","im_file_key":"imk-1","name":"node03.tar.gz","size":268435456,"kind":"archive"}]}
      ```
-   - 入站触发消息（支持 `quoted_message`、`file_refs` 按需拉取，以及向后兼容的 `attachments`）：
+   - 入站触发消息（支持 `group_name`、`chat_type`（`group` | `direct`）、`quoted_message`、`file_refs` 按需拉取，以及向后兼容的 `attachments`）：
      ```json
-     {"type":"inbound","group_id":"grp-1","thread_id":"","message_id":"m-100","reply_to_message_id":"m-099","sender_id":"zhangsan","sender_name":"张三","text":"@bot 上传一下","mentioned":true,"file_refs":[]}
+     {"type":"inbound","group_id":"grp-1","group_name":"存储SRE排障群","chat_type":"group","thread_id":"","message_id":"m-100","reply_to_message_id":"m-099","sender_id":"zhangsan","sender_name":"张三","text":"@bot 上传一下","mentioned":true,"file_refs":[]}
+     ```
+     私聊示例（无需 `@机器人`，`chat_type` 为 `"direct"`；若适配器暂无法填 `chat_type`，也可用 `dm:`/`direct:`/`p2p:`/`private:` 作为 `group_id` 前缀）：
+     ```json
+     {"type":"inbound","group_id":"dm:zhangsan","chat_type":"direct","message_id":"m-201","sender_id":"zhangsan","sender_name":"张三","text":"上传 标签:客户A-1229","mentioned":false,"file_refs":[{"ref_id":"f-2","im_file_key":"imk-2","name":"crash.tar.gz","size":1048576,"kind":"archive"}]}
      ```
    - 发送回执（用于绑定引用回复）：
      ```json
@@ -148,15 +152,17 @@ async def main():
 
         async for raw in ws:
             ev = json.loads(raw)
-            # TODO: 按内部 IM 字段提取并上报
+            # TODO: 按内部 IM 字段提取并上报（群聊填 group_name 与 chat_type="group"，私聊填 chat_type="direct"）
             emit({
                 "type": "inbound",
                 "group_id": ev["room_id"],
+                "group_name": ev.get("room_name", ""),
+                "chat_type": "direct" if ev.get("is_direct") else "group",
                 "message_id": ev["msg_id"],
                 "reply_to_message_id": ev.get("reply_id", ""),
                 "sender_id": ev["from_user"],
                 "text": ev["content"],
-                "mentioned": True,
+                "mentioned": bool(ev.get("is_direct") or ev.get("mentioned")),
             })
 
 asyncio.run(main())
@@ -181,6 +187,8 @@ asyncio.run(main())
     "event_type_path": "type",
     "event_type_value": "message",
     "group_id_path": "data.group_id",
+    "group_name_path": "data.group_name",
+    "chat_type_path": "data.chat_type",
     "message_id_path": "data.msg_id",
     "reply_to_path": "data.reply_to",
     "sender_id_path": "data.sender",
@@ -283,7 +291,7 @@ Bridge 会自动记忆 `local_path` 供后续懒拉取/上传使用，并在向 
 
 ### 6.7 全平台能力自然语言调用与高危二次确认
 
-平台 MCP 服务现已开放 **62** 个工具（含原诊断/归档检索/IM 工具与新增 30 个运维管理类工具），无论是 `builtin` 内置意图路由器还是 `executor_mcp` 绑定执行器模式，均可在群聊中通过自然语言按发起用户的实时 RBAC 权限调用全平台能力：
+平台 MCP 服务现已开放 **67** 个工具（含原诊断/归档检索/IM 工具与全平台运维管理类工具），无论是 `builtin` 内置意图路由器还是 `executor_mcp` 绑定执行器模式，均可在群聊中通过自然语言按发起用户的实时 RBAC 权限调用全平台能力：
 
 | 能力域 | 代表工具 | 典型自然语言示例 |
 | --- | --- | --- |
@@ -385,3 +393,63 @@ IM 回复（包括上传完成回调、上传去重、高危初筛告警及流�
 ### 6.14 随 `agent-cli` 自动拉起与托管
 
 不再需要为 `chat-bridge` 或自定义 IM 适配器单独编写 systemd/Windows 服务脚本：直接在 `agent-cli` 的本地 `config.json` 中配置 `managed_processes` 即可随 `agent-cli` 开机自启、进程树回收、日志轮转与崩溃退避重启，并支持 `agent-cli proc reload` 免重启热重载。完整配置字段与示例见 [`docs/AGENT_CLI.md`](AGENT_CLI.md)。
+
+### 6.15 群单包追加与私聊标签策略（自定义适配器适配要点）
+
+从 `v1.1.8`（提交 `5ca844e`）起，Manager 默认启用 **「群单包追加」（`group_archive_mode="single_append"`）** 与 **「私聊强制用户输入标签」（`direct_require_tag=true`）**。自定义 IM 适配器（`stdio`、`ws-json` 或直连 `/api/chat/v1/*`）只需补充两个可选字段即可完整对接。
+
+#### 1. 入站字段契约
+
+| 字段 | 位置 | 取值与语义 |
+| --- | --- | --- |
+| `group_name` | `stdio` NDJSON / `ws-json` `group_name_path` / HTTP `inbound` JSON / `upload` & `append` 表单（或 URL 编码请求头 `X-Chat-Group-Name`） | UTF-8 群名称（支持中文、数字、字母、`_`、`-`）。群首次建包默认命名为 `<group_name>_<group_id>`（例如 `存储SRE排障群_grp1001.tar.gz`）；若省略则自动回退为 `group_<group_id>`。**建议优先放在 multipart 表单字段中传递中文群名**，避免部分 HTTP 代理剥离非 ASCII 请求头。 |
+| `chat_type` | `stdio` NDJSON / `ws-json` `chat_type_path` / HTTP `inbound` JSON / `upload` & `append` 表单（或请求头 `X-Chat-Type`） | `"group"` / `"channel"` / `"room"` 表示群聊；`"direct"` / `"private"` / `"dm"` / `"p2p"` / `"single"` 表示 1:1 私聊。若留空，Manager 与 Bridge 也会按 `group_id` 前缀（`dm:`、`direct:`、`p2p:`、`private:`）自动兜底识别私聊。 |
+
+#### 2. 群聊「单包追加」行为与轮换规则
+
+- **默认对所有群生效**：`group_archive_mode` 支持三种模式：
+  - `single_append`（默认）：所有群均持续追加到各自唯一的活跃归档包；
+  - `allowlist_append`：仅 `group_append_groups` 列表中的群启用单包追加，其余群按每次消息独立建包；
+  - `legacy_per_message`：全部群回退为每次消息独立建包。
+- **群改名连续性**：活跃归档按 `(channel, group_id)` 绑定（持久化在 `bbolt` 的 `chat_group_archives_v1` bucket），群名修改后后续附件仍自动追加到同一 `archive_id`。
+- **自动重建与手动轮换**：若旧归档被删除、处理失败或达到 `group_archive_max_size_gb` / `group_archive_max_appends` 上限，下一次上传自动解绑并创建新包；群成员也可发送 `/archive rotate`、`/archive new`、`/archive reset`、`/新归档`、`/重置归档` 或 `开启新归档` 立即轮换到新包（旧包保留可查）。
+- **防 409 串行追加与纯文本自动打包**：`POST /api/chat/v1/archives/{id}/append` 按 `archive_id` 加串行锁，若归档正在 `extracting` / `merging` / `repack=running`，会自动排队等待并在回调完成时唤醒（最长 90s），避免并发上传触发 `409 Conflict`；纯文本日志（`.log`、`.txt`、`.out`、`.json`、`.csv`、`.err`、`.trace`、`.syslog`）会被自动打包为 `.tar.gz` 后交由 Worker 合并。
+
+#### 3. 私聊行为与强制标签流程
+
+- **免 `@机器人` 与绕过群白名单**：私聊消息在 Bridge 与 Manager 两端都会直接放行，无需 `mentioned=true`，且不受仅针对群聊的 `allowed_groups` 白名单限制。
+- **禁止自动生成标签**：当 `direct_require_tag=true`（默认）时：
+  - 消息未携带标签 → 返回 `action: "require_upload_tag"` 并创建待回复草稿（`draft_id` / `binding_id`），提示用户回复标签名；
+  - 随消息附带内联标签（`标签:xxx`、`标签：xxx`、`tag:xxx`、`tag=xxx` 或 `#xxx`）→ 校验合法（非空、≤ 64 字符、不含逗号/分号/换行）后一步完成上传；
+  - 标签与已有归档重复 → 返回 `require_upload_tag` 并提示用户更换新标签，或直接回复 **「追加」** / `append` 追加合并到该归档；
+  - 直连 `POST /api/chat/v1/archives/upload` 且未传 `tags` → 返回 `400 {"code":"missing_tag",...}`。
+  - 在 `llm_gateway_mcp` / `executor_mcp` 模式下，`im_trigger_upload` 遇到私聊缺标签同样返回 `require_upload_tag` 结构并透传 `draft_id`/`binding_id`，避免大模型擅自编造标签。
+
+#### 4. `BridgeAction` 扩展字段（直连网关的自定义桥接端参考）
+
+使用 `agent-cli chat-bridge` 时已自动处理以下字段；若自行实现 HTTP 桥接客户端，需按 `mode` 路由上传目标：
+
+```json
+{
+  "type": "upload_files",
+  "action_id": "cact-xxx",
+  "sender_id": "alice",
+  "mode": "append",
+  "target_archive_id": "arc-grp-1001",
+  "archive_name": "存储SRE排障群_grp1001.tar.gz",
+  "file_refs": [{"ref_id": "f-2", "im_file_key": "k-2", "name": "node2.log", "size": 1024, "kind": "log"}]
+}
+```
+
+- `mode == "append"` 且 `target_archive_id` 非空：将本批 `file_refs` **单次流式 POST** 到 `/api/chat/v1/archives/{url_encode(target_archive_id)}/append`，回调 `/api/chat/v1/uploads/complete` 时回传 `"mode": "append"`。
+- `mode == "create"` 或空：POST 到 `/api/chat/v1/archives/upload`，若 `archive_name` 非空则随 multipart 表单透传 `archive_name` 字段。
+
+#### 5. 自定义适配器上线自检清单
+
+1. **群聊上报 `group_name` 与 `chat_type="group"`**：首次上传后确认平台归档名为 `<群名>_<群ID>.<ext>`，第二次上传自动追加到同一 `archive_id`。
+2. **私聊上报 `chat_type="direct"`（或 `dm:` 前缀）**：即使 `mentioned=false` 也能触发响应，且缺标签时收到 `require_upload_tag` 提示。
+3. **回写 `sent_ack` 真实 `bot_message_id`**：确保私聊标签追问、重复标签回复「追加」、群聊阻塞选项确认与 `/reply` 引用续聊均可命中对应草稿或任务。
+4. **中文群名编码安全**：直连 HTTP 时同时携带 UTF-8 multipart 字段 `group_name` 与 URL 编码请求头 `X-Chat-Group-Name`。
+5. **纯文本日志直接放行**：无需适配器侧自行压缩 `.log` / `.txt`，Manager `/append` 端点会自动打包为 `.tar.gz`。
+6. **大文件按需拉取**：在 `fetch_file_result` 中优先返回 `download_url` + `download_headers` 或本地一次性 `stream_url`，避免大包落盘。
+7. **任务轮换提示**：若群聊切换排障主题，可引导值守同学发送 `/archive rotate` 或 `/新归档` 开启新归档包。
