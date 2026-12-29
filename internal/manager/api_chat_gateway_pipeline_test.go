@@ -402,3 +402,187 @@ func TestChatPipelineRejectsRefIDAsUploadActionID(t *testing.T) {
 		t.Fatalf("unexpected pipeline response: %+v", m)
 	}
 }
+
+func TestChatPipelineWaitsForArchiveExtractionThenStartsSquad(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	st := srv.store
+	extractDir := t.TempDir()
+
+	// 1. Upload action starts pipeline.
+	p, err := srv.createChatPipeline(admin, chatPipelineStartParams{
+		SourceMode:     "executor_mcp",
+		Preset:         "upload_and_squad",
+		Channel:        "im",
+		GroupID:        "grp-extract-1",
+		UploadActionID: "cact-extract-1",
+		SquadID:        "sq-1",
+		Description:    "node-1 14:20 写入超时导致 OSD 掉线",
+	})
+	if err != nil {
+		t.Fatalf("createChatPipeline failed: %v", err)
+	}
+
+	// 2. Bridge upload completes, but large archive is still extracting (no ExtractPath yet).
+	arc := &model.LogArchive{
+		ID:       "arc-big-1",
+		Filename: "big-logs.tar.gz",
+		Status:   "extracting",
+	}
+	_ = st.SaveArchive(arc)
+	srv.onChatPipelineUploadComplete("cact-extract-1", []string{arc.ID}, "")
+
+	p, _ = st.GetChatPipeline(p.ID)
+	if p.Status != "waiting_event" || p.CurrentStepIndex != 0 {
+		t.Fatalf("expected pipeline waiting at upload_files step while extracting, got status=%s step=%d err=%s", p.Status, p.CurrentStepIndex, p.LastError)
+	}
+	if p.JobID != "" {
+		t.Fatalf("expected no job created while archive is extracting, got job_id=%s", p.JobID)
+	}
+
+	// 3. Worker finishes extraction and marks archive ready with ExtractPath.
+	arc.Status = "ready"
+	arc.ExtractPath = extractDir
+	_ = st.SaveArchive(arc)
+	srv.onChatPipelineArchiveReady(arc)
+
+	p, _ = st.GetChatPipeline(p.ID)
+	if p.Status != "waiting_event" || p.CurrentStepIndex != 1 || p.JobID == "" {
+		t.Fatalf("expected pipeline to advance to run_squad and create job once ready, got status=%s step=%d job_id=%s err=%s", p.Status, p.CurrentStepIndex, p.JobID, p.LastError)
+	}
+}
+
+func TestChatPipelineFailsWhenArchiveExtractionFails(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	st := srv.store
+
+	p, err := srv.createChatPipeline(admin, chatPipelineStartParams{
+		SourceMode:     "executor_mcp",
+		Preset:         "upload_and_squad",
+		Channel:        "im",
+		GroupID:        "grp-extract-fail",
+		UploadActionID: "cact-extract-fail",
+		SquadID:        "sq-1",
+		Description:    "node-2 IO hang 报错",
+	})
+	if err != nil {
+		t.Fatalf("createChatPipeline failed: %v", err)
+	}
+	arc := &model.LogArchive{
+		ID:       "arc-big-fail",
+		Filename: "corrupt.tar.gz",
+		Status:   "extracting",
+	}
+	_ = st.SaveArchive(arc)
+	srv.onChatPipelineUploadComplete("cact-extract-fail", []string{arc.ID}, "")
+
+	// Extraction fails.
+	arc.Status = "failed"
+	arc.ErrorMsg = "unexpected EOF"
+	_ = st.SaveArchive(arc)
+	srv.onChatPipelineArchiveReady(arc)
+
+	p, _ = st.GetChatPipeline(p.ID)
+	if p.Status != "failed" || !strings.Contains(p.LastError, "unexpected EOF") {
+		t.Fatalf("expected pipeline failed with extraction error, got status=%s err=%s", p.Status, p.LastError)
+	}
+}
+
+func TestRunUploadFollowUpDefersWhenArchiveExtracting(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	st := srv.store
+	extractDir := t.TempDir()
+
+	arc := &model.LogArchive{
+		ID:       "arc-fu-big",
+		Filename: "large.tar.gz",
+		Status:   "extracting",
+	}
+	_ = st.SaveArchive(arc)
+
+	inReq := model.ChatInboundRequest{
+		Channel:   "im",
+		GroupID:   "grp-fu-big",
+		MessageID: "msg-fu-big",
+		SenderID:  admin.Username,
+	}
+	resp := srv.runUploadFollowUp(admin, inReq, arc.ID, &model.ChatBridgeUploadFollowUp{
+		Kind:        "squad",
+		SquadID:     "sq-1",
+		Description: "node-3 15:10 写入延迟飙升",
+	}, "", "✅ 日志包上传完成。")
+
+	if resp.Action != "pipeline_started" || resp.PipelineID == "" {
+		t.Fatalf("expected deferred pipeline_started when archive is extracting, got %+v", resp)
+	}
+	if strings.Contains(resp.ReplyText, "归档尚未就绪") || strings.Contains(resp.ReplyText, "创建任务失败") {
+		t.Fatalf("reply should not report archive not ready error: %s", resp.ReplyText)
+	}
+
+	// Self-heal via sweeper once archive becomes ready.
+	arc.Status = "ready"
+	arc.ExtractPath = extractDir
+	_ = st.SaveArchive(arc)
+	srv.sweepChatPipelines()
+
+	p, _ := st.GetChatPipeline(resp.PipelineID)
+	if p == nil || p.CurrentStepIndex != 1 || p.JobID == "" {
+		t.Fatalf("expected sweeper to advance deferred pipeline and create job, got %+v", p)
+	}
+
+	// Failed archive returns immediate clear error.
+	arcFail := &model.LogArchive{
+		ID:       "arc-fu-fail",
+		Filename: "bad.tar.gz",
+		Status:   "failed",
+		ErrorMsg: "no space left on device",
+	}
+	_ = st.SaveArchive(arcFail)
+	failResp := srv.runUploadFollowUp(admin, inReq, arcFail.ID, &model.ChatBridgeUploadFollowUp{
+		Kind:        "squad",
+		SquadID:     "sq-1",
+		Description: "node-3 15:10 写入延迟飙升",
+	}, "", "")
+	if failResp.Action != "error" || !strings.Contains(failResp.ReplyText, "no space left on device") {
+		t.Fatalf("expected error reply with failure cause, got %+v", failResp)
+	}
+}
+
+func TestChatPipelineReadyWithEmptyExtractPathWaitsInsteadOfFailing(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	st := srv.store
+
+	arc := &model.LogArchive{
+		ID:       "arc-race",
+		Filename: "race.tar.gz",
+		Status:   "ready",
+		// ExtractPath intentionally empty to simulate race condition before extract path is persisted.
+	}
+	_ = st.SaveArchive(arc)
+
+	p, err := srv.createChatPipeline(admin, chatPipelineStartParams{
+		SourceMode:      "executor_mcp",
+		Preset:          "upload_and_squad",
+		Channel:         "im",
+		GroupID:         "grp-race",
+		ArchiveIDs:      []string{arc.ID},
+		SquadID:         "sq-1",
+		Description:     "node-4 写入超时",
+		AlreadyUploaded: true,
+	})
+	if err != nil {
+		t.Fatalf("createChatPipeline failed: %v", err)
+	}
+	if p.Status != "waiting_event" || p.JobID != "" {
+		t.Fatalf("expected pipeline to stay in waiting_event on archive-not-ready race, got status=%s job=%s err=%s", p.Status, p.JobID, p.LastError)
+	}
+
+	// Once ExtractPath is populated, wakeup creates the diagnosis job.
+	arc.ExtractPath = t.TempDir()
+	_ = st.SaveArchive(arc)
+	srv.onChatPipelineArchiveReady(arc)
+
+	p, _ = st.GetChatPipeline(p.ID)
+	if p.JobID == "" {
+		t.Fatalf("expected diagnosis job created after ExtractPath populated, got status=%s err=%s", p.Status, p.LastError)
+	}
+}

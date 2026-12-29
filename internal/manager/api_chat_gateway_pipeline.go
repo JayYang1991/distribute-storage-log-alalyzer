@@ -324,6 +324,21 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 		switch step.Type {
 		case "upload_files":
 			if len(p.ArchiveIDs) > 0 && (step.Status == "waiting_event" || p.UploadActionID == "") {
+				ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
+				if failMsg != "" {
+					s.failChatPipelineStep(p, step, failMsg)
+					return
+				}
+				if waiting && !ready {
+					if step.Status == "pending" {
+						step.Status = "waiting_event"
+						step.StartedAt = now
+					}
+					step.OutputSummary = "日志包已上传，等待解压与索引就绪: " + strings.Join(p.ArchiveIDs, ", ")
+					p.Status = "waiting_event"
+					s.savePipelineAndReturn(p)
+					return
+				}
 				step.Status = "succeeded"
 				if step.StartedAt.IsZero() {
 					step.StartedAt = now
@@ -450,6 +465,18 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 			}
 			resp := s.createAndBindChatTask(u, inReq, kind, sqID, agID, arcID, title, desc, firstNonEmpty(step.WorkflowType, p.WorkflowType))
 			if resp.JobID == "" {
+				if arcID != "" && s.store != nil {
+					if arc, aErr := s.store.GetArchive(arcID); aErr == nil && arc != nil && !isArchiveTerminalFailure(arc) && strings.Contains(resp.ReplyText, "归档尚未就绪") {
+						if step.StartedAt.IsZero() {
+							step.StartedAt = now
+						}
+						step.Status = "waiting_event"
+						step.OutputSummary = "归档尚未就绪，等待解压完成后自动启动诊断: " + arcID
+						p.Status = "waiting_event"
+						s.savePipelineAndReturn(p)
+						return
+					}
+				}
 				s.failChatPipelineStep(p, step, firstNonEmpty(resp.ReplyText, "创建诊断任务失败"))
 				return
 			}
@@ -744,6 +771,73 @@ func evalSingleConditionClause(clause string, rep *model.DiagnosisReport) bool {
 
 // --- Event Hooks ---
 
+func isArchiveTerminalFailure(arc *model.LogArchive) bool {
+	if arc == nil {
+		return false
+	}
+	st := strings.ToLower(strings.TrimSpace(arc.Status))
+	return st == "failed" || st == "error"
+}
+
+func isArchivePendingOrExtracting(arc *model.LogArchive) bool {
+	if arc == nil {
+		return false
+	}
+	st := strings.ToLower(strings.TrimSpace(arc.Status))
+	return st != "ready" && st != "failed" && st != "error"
+}
+
+func (s *Server) checkPipelineArchivesReady(archiveIDs []string) (ready bool, waiting bool, failMsg string) {
+	if s.store == nil || len(archiveIDs) == 0 {
+		return false, true, ""
+	}
+	for _, aid := range archiveIDs {
+		arc, err := s.store.GetArchive(aid)
+		if err != nil || arc == nil {
+			continue
+		}
+		if isArchiveTerminalFailure(arc) {
+			msg := strings.TrimSpace(arc.ErrorMsg)
+			if msg == "" {
+				msg = "归档解压或处理失败"
+			}
+			return false, false, fmt.Sprintf("归档 %s 处理失败：%s", aid, msg)
+		}
+		if isArchivePendingOrExtracting(arc) {
+			return false, true, ""
+		}
+	}
+	return true, false, ""
+}
+
+func (s *Server) onChatPipelineArchiveReady(archive *model.LogArchive) {
+	if s.store == nil || archive == nil {
+		return
+	}
+	pipelines, err := s.store.FindChatPipelinesByArchive(archive.ID)
+	if err != nil || len(pipelines) == 0 {
+		return
+	}
+	for i := range pipelines {
+		p := &pipelines[i]
+		if p.CurrentStepIndex >= len(p.Steps) {
+			continue
+		}
+		step := &p.Steps[p.CurrentStepIndex]
+		if step.Type == "upload_files" || ((step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event") {
+			if isArchiveTerminalFailure(archive) {
+				msg := strings.TrimSpace(archive.ErrorMsg)
+				if msg == "" {
+					msg = "归档解压或处理失败"
+				}
+				s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", archive.ID, msg))
+				continue
+			}
+			s.advanceChatPipeline(p, nil)
+		}
+	}
+}
+
 func (s *Server) onChatPipelineUploadComplete(actionID string, archiveIDs []string, errMsg string) {
 	if s.store == nil || strings.TrimSpace(actionID) == "" {
 		return
@@ -931,6 +1025,18 @@ func (s *Server) sweepChatPipelines() {
 			continue
 		}
 		step := &p.Steps[p.CurrentStepIndex]
+		// Self-heal missed archive ready/failed event for upload_files waiting on extraction.
+		if step.Type == "upload_files" && len(p.ArchiveIDs) > 0 {
+			ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
+			if failMsg != "" {
+				s.failChatPipelineStep(p, step, failMsg)
+				continue
+			}
+			if ready && !waiting {
+				s.advanceChatPipeline(p, nil)
+				continue
+			}
+		}
 		// Self-heal missed archive report event.
 		if step.Type == "wait_archive_report" && len(p.ArchiveIDs) > 0 {
 			if arc, aErr := s.store.GetArchive(p.ArchiveIDs[0]); aErr == nil && arc != nil && arc.HasReport {
@@ -938,6 +1044,18 @@ func (s *Server) sweepChatPipelines() {
 					s.advanceChatPipeline(p, rep)
 					continue
 				}
+			}
+		}
+		// Self-heal diagnose step waiting for archive readiness (JobID not created yet).
+		if (step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event" && len(p.ArchiveIDs) > 0 {
+			ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
+			if failMsg != "" {
+				s.failChatPipelineStep(p, step, failMsg)
+				continue
+			}
+			if ready && !waiting {
+				s.advanceChatPipeline(p, nil)
+				continue
 			}
 		}
 		// Self-heal missed job terminal event.

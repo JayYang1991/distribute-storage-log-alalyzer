@@ -23,10 +23,11 @@ import (
 
 // Scheduler 分布式任务调度中心
 type Scheduler struct {
-	store        *store.Store
-	clusterToken string
-	mu           sync.RWMutex
-	analyzeSem   chan struct{} // 本地任务并发信号量
+	store                *store.Store
+	clusterToken         string
+	onArchiveStateChange func(*model.LogArchive)
+	mu                   sync.RWMutex
+	analyzeSem           chan struct{} // 本地任务并发信号量
 }
 
 func NewScheduler(s *store.Store, clusterToken ...string) *Scheduler {
@@ -38,6 +39,21 @@ func NewScheduler(s *store.Store, clusterToken ...string) *Scheduler {
 		sc.clusterToken = clusterToken[0]
 	}
 	return sc
+}
+
+func (sc *Scheduler) SetOnArchiveStateChange(fn func(*model.LogArchive)) {
+	sc.mu.Lock()
+	defer sc.mu.Unlock()
+	sc.onArchiveStateChange = fn
+}
+
+func (sc *Scheduler) notifyArchiveStateChange(archive *model.LogArchive) {
+	sc.mu.RLock()
+	fn := sc.onArchiveStateChange
+	sc.mu.RUnlock()
+	if fn != nil && archive != nil {
+		fn(archive)
+	}
 }
 
 func (sc *Scheduler) SetClusterToken(token string) {
@@ -177,6 +193,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		}
 		archive.ErrorMsg = fmt.Sprintf("解压失败: %s", errMsg)
 		_ = sc.store.SaveArchive(archive)
+		sc.notifyArchiveStateChange(archive)
 		_ = os.RemoveAll(extractDir)
 		return
 	}
@@ -239,6 +256,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 		archive.Status = "failed"
 		archive.ErrorMsg = fmt.Sprintf("故障规则匹配失败: %v", err)
 		_ = sc.store.SaveArchive(archive)
+		sc.notifyArchiveStateChange(archive)
 		return
 	}
 	report.Category = archive.Category
@@ -248,6 +266,7 @@ func (sc *Scheduler) runLocalAnalyze(archive *model.LogArchive, archivePath, ext
 	archive.Status = "ready"
 	archive.FinishTime = time.Now()
 	_ = sc.store.SaveArchive(archive)
+	sc.notifyArchiveStateChange(archive)
 	log.Printf("[Scheduler] 日志包 %s (分类: %s) 处理完成！检出 %d 处故障事件，健康得分: %d", archive.Filename, archive.Category, report.TotalEvents, report.HealthScore)
 }
 
@@ -355,6 +374,7 @@ func (sc *Scheduler) callRemoteWorkerAnalyze(node *model.Node, archive *model.Lo
 	}
 	archive.FinishTime = time.Now()
 	_ = sc.store.SaveArchive(archive)
+	sc.notifyArchiveStateChange(archive)
 	return nil
 }
 

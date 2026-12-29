@@ -459,6 +459,9 @@ func (s *Server) runUploadFollowUp(u *model.User, req model.ChatInboundRequest, 
 	}
 	title := firstNonEmpty(fu.Title, truncateChatText(desc, 60))
 	if strings.EqualFold(fu.Kind, "squad") && strings.TrimSpace(fu.SquadID) != "" {
+		if resp, handled := s.deferFollowUpIfArchiveNotReady(u, req, archiveID, "upload_and_squad", fu.SquadID, "", fu.WorkflowType, title, desc, incidentSummary, note); handled {
+			return resp
+		}
 		if s.effectiveChatGatewayConfig().RequireConfirmForSquad {
 			summary := fmt.Sprintf("准备发起小队诊断任务（需你确认后执行）：\n- 小队：%s\n- 归档：%s\n- 问题：%s\n请引用本消息回复“确认”开始，或回复“取消”。", fu.SquadID, archiveID, title)
 			if note != "" {
@@ -482,6 +485,9 @@ func (s *Server) runUploadFollowUp(u *model.User, req model.ChatInboundRequest, 
 		return resp
 	}
 	if strings.TrimSpace(fu.AgentID) != "" {
+		if resp, handled := s.deferFollowUpIfArchiveNotReady(u, req, archiveID, "upload_and_solo", "", fu.AgentID, "", title, desc, incidentSummary, note); handled {
+			return resp
+		}
 		resp := s.createAndBindChatTask(u, req, "solo", "", fu.AgentID, archiveID, title, desc, "")
 		if note != "" {
 			resp.ReplyText = note + "\n\n" + resp.ReplyText
@@ -496,6 +502,73 @@ func (s *Server) runUploadFollowUp(u *model.User, req model.ChatInboundRequest, 
 		ArchiveIDs:     []string{archiveID},
 		MentionUserIDs: []string{req.SenderID},
 	}
+}
+
+func (s *Server) deferFollowUpIfArchiveNotReady(
+	u *model.User,
+	req model.ChatInboundRequest,
+	archiveID, preset, squadID, agentID, workflowType, title, desc, incidentSummary, note string,
+) (model.ChatInboundResponse, bool) {
+	if s.store == nil || strings.TrimSpace(archiveID) == "" {
+		return model.ChatInboundResponse{}, false
+	}
+	arc, err := s.store.GetArchive(archiveID)
+	if err != nil || arc == nil {
+		return model.ChatInboundResponse{}, false
+	}
+	if isArchiveTerminalFailure(arc) {
+		msg := strings.TrimSpace(arc.ErrorMsg)
+		if msg == "" {
+			msg = "归档解压或处理失败"
+		}
+		reply := fmt.Sprintf("❌ 归档 %s 处理失败：%s", archiveID, msg)
+		if note != "" {
+			reply = note + "\n\n" + reply
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "error",
+			ReplyText:      reply,
+			WebURL:         s.chatWebURL("archive", archiveID),
+			ArchiveIDs:     []string{archiveID},
+			MentionUserIDs: []string{req.SenderID},
+		}, true
+	}
+	if !isArchivePendingOrExtracting(arc) {
+		return model.ChatInboundResponse{}, false
+	}
+	p, pErr := s.createChatPipeline(u, chatPipelineStartParams{
+		SourceMode:       "builtin",
+		Preset:           preset,
+		Channel:          req.Channel,
+		GroupID:          req.GroupID,
+		ThreadID:         req.ThreadID,
+		ReplyToMessageID: req.MessageID,
+		ArchiveIDs:       []string{archiveID},
+		Title:            title,
+		Description:      desc,
+		IncidentSummary:  incidentSummary,
+		SquadID:          squadID,
+		AgentID:          agentID,
+		WorkflowType:     workflowType,
+	})
+	if pErr != nil || p == nil {
+		return model.ChatInboundResponse{}, false
+	}
+	msg := fmt.Sprintf("⏳ 日志包正在解压与索引中（归档：%s），已登记流水线 [%s]，就绪后将自动发起 AI 分析并回传结果。", archiveID, p.ID)
+	if note != "" {
+		msg = note + "\n\n" + msg
+	}
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         "pipeline_started",
+		PipelineID:     p.ID,
+		JobID:          p.JobID,
+		ReplyText:      msg,
+		WebURL:         s.chatWebURL("archive", archiveID),
+		ArchiveIDs:     []string{archiveID},
+		MentionUserIDs: []string{req.SenderID},
+	}, true
 }
 
 func (s *Server) promptConfirmUpload(
@@ -784,6 +857,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 			ThreadID:         req.ThreadID,
 			ReplyToMessageID: req.ReplyToMessageID,
 			MentionUserIDs:   []string{u.Username},
+			PipelineID:       followResp.PipelineID,
 			JobID:            followResp.JobID,
 			BindingID:        followResp.BindingID,
 			Status:           "upload_done",
@@ -795,7 +869,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 		if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
 			s.notifyChatOutbound()
 		}
-		writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "upload_done", "archive_ids": archiveIDs, "job_id": followResp.JobID, "draft_id": followResp.DraftID})
+		writeAgentJSON(w, http.StatusOK, map[string]interface{}{"ok": true, "status": "upload_done", "archive_ids": archiveIDs, "pipeline_id": followResp.PipelineID, "job_id": followResp.JobID, "draft_id": followResp.DraftID})
 		return
 	}
 

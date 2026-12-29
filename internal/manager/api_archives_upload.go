@@ -447,6 +447,9 @@ func (s *Server) handleClusterArchiveCallback(w http.ResponseWriter, r *http.Req
 		http.Error(w, fmt.Sprintf("保存归档状态失败: %v", err), http.StatusInternalServerError)
 		return
 	}
+	if archive.Status == "ready" || archive.Status == "failed" || archive.Status == "error" {
+		s.onChatPipelineArchiveReady(archive)
+	}
 	if req.Report != nil {
 		s.maybePublishChatArchivePrecheckAlert(archive, req.Report)
 	}

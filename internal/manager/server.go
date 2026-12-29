@@ -265,6 +265,7 @@ func NewServer(cfg *config.Config, s *store.Store, staticFS http.FileSystem) *Se
 	if aiService != nil {
 		aiService.SetCacheMetricsRecorder(srv.singleFileMetrics)
 	}
+	srv.scheduler.SetOnArchiveStateChange(srv.onChatPipelineArchiveReady)
 	srv.serverCtx, srv.serverCancel = context.WithCancel(context.Background())
 	if aiService != nil {
 		aiService.SetExecutionProxy(srv.completeExecutionModel)
