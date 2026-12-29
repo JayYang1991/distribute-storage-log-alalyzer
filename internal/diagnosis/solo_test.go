@@ -501,3 +501,74 @@ func TestReconcileSoloStateHealsCorruptedHistoricalJob(t *testing.T) {
 		t.Fatalf("expected turn 3 queued and root active, got turn=%+v root=%q", turn3, job.Issues[0].Status)
 	}
 }
+
+func TestSoloMalformedToolEnvelopeNotPersistedAsReport(t *testing.T) {
+	codec := &soloTextOrJSONCodec{allowTools: true}
+
+	// Exact incident payload: unknown params (archive_id/include_files) + trailing </parameter>.
+	incidentPayload := `{"tool":{"name":"get_archive_version","archive_id":"arc_1798507096954652450","include_files":true},"memory":"请求归档包文件明细/清单"}</parameter>`
+	if step, err := codec.Decode(incidentPayload); err == nil || step != nil {
+		t.Fatalf("expected decode error for invalid get_archive_version envelope, got step=%+v err=%v", step, err)
+	}
+
+	// Truncated/broken JSON tool envelope must also be rejected, never persisted as a final report.
+	brokenEnvelope := `{"tool":{"include_files":true</parameter>`
+	if step, err := codec.Decode(brokenEnvelope); err == nil || step != nil {
+		t.Fatalf("expected decode error for truncated tool envelope, got step=%+v err=%v", step, err)
+	}
+
+	// Verify Execute feeds the decode error back and lets the model recover with a clean final report.
+	cfg := soloTestConfig()
+	job, err := NewSoloJob("admin", "排查抓包", "分析归档", "storage", "arc-1", cfg)
+	if err != nil {
+		t.Fatalf("NewSoloJob failed: %v", err)
+	}
+	run, err := Claim(job, "builtin", time.Now().UTC(), []string{"builtin"})
+	if err != nil {
+		t.Fatalf("Claim failed: %v", err)
+	}
+	task := MakeTask(job, *run)
+	turn := 0
+	var sawFeedback bool
+	finding, err := Execute(context.Background(), task, func(ctx context.Context, sys, prompt string) (string, error) {
+		turn++
+		if turn == 1 {
+			return incidentPayload, nil
+		}
+		if strings.Contains(prompt, "invalid tool call envelope") {
+			sawFeedback = true
+		}
+		return "已完成分析：归档为 Generic 且未发现有效抓包证据。", nil
+	}, func(ctx context.Context, req ToolRequest) (json.RawMessage, error) {
+		return nil, nil
+	}, func(string, string, ...string) error { return nil })
+	if err != nil {
+		t.Fatalf("Execute failed after recovery: %v", err)
+	}
+	if !sawFeedback {
+		t.Fatal("expected Execute to feed invalid tool envelope error back to model on next turn")
+	}
+	if strings.Contains(finding.Report, "</parameter>") || strings.Contains(finding.Report, `"tool"`) {
+		t.Fatalf("final report must not contain raw tool envelope or XML tag, got %q", finding.Report)
+	}
+}
+
+func TestSoloRemoteExposesDiscoveryTools(t *testing.T) {
+	cfg := soloTestConfig()
+	cfg.Agents[0].Executor = "remote"
+	cfg.Agents[0].RuntimeIDs = []string{"rt-remote"}
+	job, err := NewSoloJob("admin", "远程排查", "查看归档文件并分析", "storage", "arc-remote-1", cfg)
+	if err != nil {
+		t.Fatalf("NewSoloJob failed: %v", err)
+	}
+	task := MakeTask(job, model.DiagnosisRun{IssueID: job.Issues[1].ID})
+	for _, want := range []string{"list_directory", "find_files", "list_tools", "get_archive_version", "request_log_materialization", "register_local_evidence"} {
+		if FindTool(task.Tools, want) == nil {
+			t.Errorf("expected remote solo task with archive to expose tool %q", want)
+		}
+	}
+	verTool := FindTool(task.Tools, "get_archive_version")
+	if verTool == nil || !strings.Contains(verTool.Description, "list_directory") || !strings.Contains(verTool.Description, "不接受任何参数") {
+		t.Errorf("expected get_archive_version description to clarify no-params and point to list_directory, got %+v", verTool)
+	}
+}

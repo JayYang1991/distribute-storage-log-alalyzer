@@ -938,49 +938,80 @@ func (c *soloTextOrJSONCodec) Decode(raw string) (*react.ParsedStep, error) {
 		return nil, errors.New("empty response")
 	}
 	if rawBytes, _ := react.ExtractEnvelopeJSONDetailed(trimmed); len(rawBytes) > 0 {
-		var env struct {
-			Tool   *ToolRequest            `json:"tool"`
-			Tools  []ToolRequest           `json:"tools"`
-			Result *model.DiagnosisFinding `json:"result"`
-			Memory string                  `json:"memory"`
+		var loose struct {
+			Tool   json.RawMessage   `json:"tool"`
+			Tools  []json.RawMessage `json:"tools"`
+			Result json.RawMessage   `json:"result"`
+			Memory string            `json:"memory"`
 		}
-		if json.Unmarshal(rawBytes, &env) == nil && (env.Tool != nil || len(env.Tools) > 0 || env.Result != nil) {
-			var calls []react.ToolCall
-			if env.Tool != nil && env.Tool.Name != "" {
-				reqJSON, _ := json.Marshal(env.Tool)
-				calls = append(calls, react.ToolCall{Name: env.Tool.Name, InputRaw: string(reqJSON)})
-			}
-			for _, tReq := range env.Tools {
-				if tReq.Name == "" {
-					continue
-				}
-				reqJSON, _ := json.Marshal(tReq)
-				calls = append(calls, react.ToolCall{Name: tReq.Name, InputRaw: string(reqJSON)})
-			}
-			if len(calls) > 0 && env.Result == nil {
+		if json.Unmarshal(rawBytes, &loose) == nil {
+			hasTool := len(strings.TrimSpace(string(loose.Tool))) > 0 && strings.TrimSpace(string(loose.Tool)) != "null"
+			hasTools := len(loose.Tools) > 0
+			hasResult := len(strings.TrimSpace(string(loose.Result))) > 0 && strings.TrimSpace(string(loose.Result)) != "null"
+			if hasTool || hasTools {
 				if !c.allowTools {
 					return nil, errors.New("tool calls are disabled for this solo task; answer directly without calling platform tools")
 				}
-				return &react.ParsedStep{
-					ToolCalls: calls,
-					Memory:    env.Memory,
-					Raw:       string(rawBytes),
-				}, nil
-			}
-			if env.Result != nil && len(calls) == 0 {
-				if env.Result.Memory == "" && env.Memory != "" {
-					env.Result.Memory = env.Memory
+				var calls []react.ToolCall
+				parseOne := func(rawTool json.RawMessage) (react.ToolCall, error) {
+					var req ToolRequest
+					if err := json.Unmarshal(rawTool, &req); err != nil {
+						return react.ToolCall{}, fmt.Errorf("invalid tool call envelope: %w", err)
+					}
+					if strings.TrimSpace(req.Name) == "" {
+						return react.ToolCall{}, errors.New("invalid tool call envelope: missing tool.name")
+					}
+					reqJSON, _ := json.Marshal(req)
+					return react.ToolCall{Name: req.Name, InputRaw: string(reqJSON)}, nil
 				}
-				if ValidateSoloFinding(env.Result) == nil {
+				if hasTool {
+					tc, err := parseOne(loose.Tool)
+					if err != nil {
+						return nil, err
+					}
+					calls = append(calls, tc)
+				}
+				for _, tRaw := range loose.Tools {
+					if len(strings.TrimSpace(string(tRaw))) == 0 || strings.TrimSpace(string(tRaw)) == "null" {
+						continue
+					}
+					tc, err := parseOne(tRaw)
+					if err != nil {
+						return nil, err
+					}
+					calls = append(calls, tc)
+				}
+				if len(calls) > 0 && !hasResult {
 					return &react.ParsedStep{
-						ResultFinding: env.Result,
-						IsFinal:       true,
-						Memory:        env.Memory,
-						Raw:           string(rawBytes),
+						ToolCalls: calls,
+						Memory:    loose.Memory,
+						Raw:       string(rawBytes),
 					}, nil
+				}
+				return nil, errors.New("tool call envelope must specify valid tool(s) without mixing result")
+			}
+			if hasResult {
+				var finding model.DiagnosisFinding
+				if json.Unmarshal(loose.Result, &finding) == nil {
+					if finding.Memory == "" && loose.Memory != "" {
+						finding.Memory = loose.Memory
+					}
+					if ValidateSoloFinding(&finding) == nil {
+						return &react.ParsedStep{
+							ResultFinding: &finding,
+							IsFinal:       true,
+							Memory:        loose.Memory,
+							Raw:           string(rawBytes),
+						}, nil
+					}
 				}
 			}
 		}
+	}
+	// Never persist a malformed/unexecuted tool-call text envelope or stray XML </parameter> closing tag as a final report.
+	if (strings.HasPrefix(trimmed, "{\"tool\"") || strings.HasPrefix(trimmed, "{\"tools\"")) ||
+		(strings.Contains(trimmed, "\"tool\"") && strings.Contains(trimmed, "</parameter>")) {
+		return nil, errors.New("malformed or unexecuted tool call envelope; fix the JSON tool call (do not emit XML </parameter> tags) or deliver a plain-text final report")
 	}
 	finding := &model.DiagnosisFinding{
 		Summary:        soloSummaryFromReport(trimmed),

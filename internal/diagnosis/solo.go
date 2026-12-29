@@ -592,7 +592,7 @@ func MakeSoloTask(j *model.DiagnosisJob, _ model.DiagnosisRun, t Task) Task {
 			if def.Name == "request_verification" || def.Name == "append_memory" || def.Name == "read_memory" {
 				continue
 			}
-			if t.Agent.Executor == "remote" && def.Name != "register_local_evidence" && def.Name != "request_log_materialization" && def.Name != "submit_analysis_artifact" && def.Name != "get_archive_version" && def.Name != "read_skill" && def.Name != "read_skill_file" {
+			if t.Agent.Executor == "remote" && def.Name != "register_local_evidence" && def.Name != "request_log_materialization" && def.Name != "submit_analysis_artifact" && def.Name != "get_archive_version" && def.Name != "list_directory" && def.Name != "find_files" && def.Name != "list_tools" && def.Name != "read_skill" && def.Name != "read_skill_file" {
 				continue
 			}
 			tools = append(tools, def)
