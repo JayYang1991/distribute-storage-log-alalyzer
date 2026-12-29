@@ -3561,10 +3561,12 @@
 
       if (taskResultEl) {
         if (root.error && ["failed", "blocked"].includes(root.status)) {
-          taskResultEl.textContent = `【任务异常中断 / 失败原因】\n${root.error}\n\n` + (root.result?.report || root.result?.summary || "");
-          taskResultEl.style.color = "#dc2626";
+          const bodyMd = root.result?.report || root.result?.summary || "";
+          const errBanner = `<div style="color:#dc2626; font-weight:600; margin-bottom:${bodyMd ? "10px" : "0"}; white-space:pre-wrap;">【任务异常中断 / 失败原因】\n${this.escapeSoloHtml(root.error)}</div>`;
+          taskResultEl.innerHTML = errBanner + (bodyMd ? this.renderSoloDeliverableHtml(bodyMd) : "");
+          taskResultEl.style.color = "";
         } else {
-          taskResultEl.textContent = rawReport;
+          taskResultEl.innerHTML = this.renderSoloDeliverableHtml(rawReport);
           taskResultEl.style.color = "";
         }
       }

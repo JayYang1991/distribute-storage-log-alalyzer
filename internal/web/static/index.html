@@ -2260,7 +2260,6 @@
               <div class="card" id="ma-squad-task-detail" hidden><div class="card-header"><h4 class="card-title" id="ma-squad-task-detail-title"></h4><div style="display: flex; gap: 6px; align-items: center; flex-wrap: wrap;"><button class="btn btn-primary btn-sm" id="btn-squad-detail-full" onclick="app.openSquadWorkbenchFromDetail()" style="display: inline-flex; align-items: center; gap: 4px; padding: 4px 10px; font-size: 12px;">📑 进入完整工作台</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-escalate" onclick="app.escalateSquadTask()" hidden style="margin-right:6px;">⬆️ 升级为完整小队协同</button><button class="btn btn-warning btn-sm" id="ma-squad-task-retry" onclick="app.retrySquadTask()" hidden style="margin-right:6px;">🔄 重试任务</button><button class="btn btn-secondary btn-sm" id="ma-squad-task-cancel" onclick="app.cancelSquadTask()">取消任务</button><button type="button" class="btn btn-secondary btn-sm" id="btn-squad-detail-close" onclick="app.closeSquadTaskDetailPreview()" title="收起摘要预览">✕ 关闭预览</button></div></div><div class="card-body">
               <p id="ma-squad-task-status" role="status"></p>
               <div id="ma-squad-task-timing" class="ma-timing-mount" hidden></div>
-              <div id="ma-squad-task-artifacts" class="ma-artifacts-mount" hidden></div>
               <!-- 独立专家多轮对话工作台（预览视图） -->
               <section id="ma-solo-chat-panel" class="ma-solo-chat-panel" hidden>
                 <div class="ma-solo-chat-meta" id="ma-solo-chat-meta"></div>
@@ -2271,7 +2270,7 @@
                     <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-solo', '请进一步深入分析最可能的根因及排除依据')">🔬 深挖根因依据</button>
                     <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-solo', '请总结一套可直接用于现场止血与预防的行动清单')">🛡️ 止血与预防清单</button>
                   </div>
-                  <textarea id="ma-solo-composer-input" class="form-control ma-solo-composer-input" rows="3" maxlength="16000" placeholder="向独立专家继续追问或补充现场反馈（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-solo')"></textarea>
+                  <textarea id="ma-solo-composer-input" class="form-control ma-solo-composer-input" rows="2" maxlength="16000" placeholder="向独立专家继续追问或补充现场反馈（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-solo')"></textarea>
                   <div class="ma-solo-composer-actions">
                     <label class="ma-solo-reset-label" title="开启全新会话生成一代新会话 ID，不再延续上一轮 CLI/执行器记忆">
                       <input type="checkbox" id="ma-solo-reset-session">
@@ -2287,13 +2286,14 @@
 
               <div id="ma-squad-task-result-box" class="ma-squad-result-collapsible" style="position: relative; margin-bottom: 14px;">
                 <div id="ma-squad-task-result-content" class="ma-squad-task-markdown collapsed" style="transition: max-height 0.25s ease;">
-                  <pre id="ma-squad-task-result" style="white-space:pre-wrap; margin: 0;"></pre>
+                  <div id="ma-squad-task-result" class="ma-squad-task-result-body"></div>
                 </div>
                 <div id="ma-squad-task-result-mask" class="ma-squad-task-result-mask" style="display: none;"></div>
                 <div id="ma-squad-task-result-actions" style="margin-top: 8px; display: flex; justify-content: center;">
                   <button type="button" id="btn-toggle-squad-task-expand" class="btn btn-secondary btn-xs" onclick="app.toggleSquadTaskResultExpand()" style="font-size: 11.5px; padding: 2px 14px; display: none;">展开完整报告 ▾</button>
                 </div>
               </div>
+              <div id="ma-squad-task-artifacts" class="ma-artifacts-mount" hidden></div>
 
               <!-- SRE 小队协同实时指挥舱 (紧凑 HUD 模式) -->
               <div id="ma-squad-command-cockpit" class="card squad-command-cockpit" hidden>

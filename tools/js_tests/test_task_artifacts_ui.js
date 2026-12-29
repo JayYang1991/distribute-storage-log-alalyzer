@@ -183,6 +183,26 @@ async function run() {
   app.renderMultiAgentMetricsRibbon(job);
   assert.ok(collectText(get('ma-metrics-ribbon')).includes('生成文件:') && collectText(get('ma-metrics-ribbon')).includes('1 个'), 'metrics ribbon must show finalized artifact count');
 
+  // 7. Quick preview card places artifacts AFTER solo chat and squad report, uses rows="2", and renders Markdown
+  const soloPanelIdx = html.indexOf('id="ma-solo-chat-panel"');
+  const resultBoxIdx = html.indexOf('id="ma-squad-task-result-box"');
+  const previewArtIdx = html.indexOf('id="ma-squad-task-artifacts"');
+  assert.ok(soloPanelIdx > 0 && resultBoxIdx > soloPanelIdx && previewArtIdx > resultBoxIdx,
+    'ma-squad-task-artifacts must sit AFTER #ma-solo-chat-panel and #ma-squad-task-result-box');
+  assert.ok(/id="ma-solo-composer-input"[^>]*rows="2"/.test(html),
+    'preview solo composer textarea must default to rows="2"');
+  assert.ok(html.includes('<div id="ma-squad-task-result" class="ma-squad-task-result-body"></div>'),
+    'ma-squad-task-result must be a div container for rendered Markdown');
+
+  let formattedWith = '';
+  app.formatMarkdown = md => { formattedWith = md; return `<h3 class="md-ok">${md}</h3>`; };
+  app.renderSquadTask({
+    ...job,
+    issues: [{ id: 'root', kind: 'root', status: 'done', result: { report: '## 小队结论\n**已定位**' } }]
+  });
+  assert.equal(formattedWith, '## 小队结论\n**已定位**', 'renderSquadTask must pass report through formatMarkdown');
+  assert.ok(get('ma-squad-task-result').innerHTML.includes('class="md-ok"'), 'rendered Markdown HTML must be mounted in #ma-squad-task-result');
+
   console.log('✔ test_task_artifacts_ui.js passed');
 }
 
