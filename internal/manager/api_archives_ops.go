@@ -24,7 +24,7 @@ import (
 )
 
 func (s *Server) handleArchiveSubArchives(w http.ResponseWriter, r *http.Request, archive *model.LogArchive) {
-	if archive.ExtractPath == "" {
+	if isArchiveNonReadyStatus(archive) || archive.ExtractPath == "" {
 		http.Error(w, "日志包解包尚未完成，请稍后重试", http.StatusBadRequest)
 		return
 	}
@@ -148,7 +148,7 @@ func (s *Server) handleArchiveSubArchives(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleArchiveFilesList(w http.ResponseWriter, archive *model.LogArchive) {
-	if archive.ExtractPath == "" {
+	if isArchiveNonReadyStatus(archive) || archive.ExtractPath == "" {
 		http.Error(w, "日志仍在解包分析中，请稍后刷新", http.StatusBadRequest)
 		return
 	}
@@ -202,7 +202,7 @@ func (s *Server) handleArchiveFileTimeRange(w http.ResponseWriter, r *http.Reque
 }
 
 func (s *Server) handleArchiveTreeNodes(w http.ResponseWriter, r *http.Request, archive *model.LogArchive) {
-	if archive.ExtractPath == "" {
+	if isArchiveNonReadyStatus(archive) || archive.ExtractPath == "" {
 		http.Error(w, "日志仍在解包分析中，请稍后刷新", http.StatusBadRequest)
 		return
 	}
@@ -744,7 +744,7 @@ func (s *Server) handleArchiveReparseVersion(w http.ResponseWriter, r *http.Requ
 		})
 		return
 	}
-	if archive.ExtractPath == "" {
+	if isArchiveNonReadyStatus(archive) || archive.ExtractPath == "" {
 		http.Error(w, "日志包解包尚未完成，请稍后重试", http.StatusBadRequest)
 		return
 	}
@@ -1053,6 +1053,9 @@ func (s *Server) RedetectArchiveCategory(archive *model.LogArchive, categories [
 	if archive == nil {
 		return "", fmt.Errorf("archive cannot be nil")
 	}
+	if isArchiveNonReadyStatus(archive) {
+		return "", fmt.Errorf("归档尚未就绪，请等待解压完成后再重新检测分类")
+	}
 	if categories == nil {
 		var err error
 		categories, err = s.store.ListCategories()
@@ -1081,6 +1084,9 @@ func (s *Server) RedetectArchiveCategory(archive *model.LogArchive, categories [
 func (s *Server) ReDiagnoseArchive(archive *model.LogArchive) (*model.DiagnosisReport, error) {
 	if archive == nil {
 		return nil, fmt.Errorf("archive cannot be nil")
+	}
+	if isArchiveNonReadyStatus(archive) || strings.TrimSpace(archive.ExtractPath) == "" {
+		return nil, fmt.Errorf("归档尚未就绪，请等待解压完成后再重新诊断")
 	}
 
 	ruleList, err := s.store.ListRules()

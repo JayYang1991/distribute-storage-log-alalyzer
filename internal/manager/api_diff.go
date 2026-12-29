@@ -94,6 +94,10 @@ func (s *Server) handleAnalysisTemplates(w http.ResponseWriter, r *http.Request)
 		http.Error(w, "归档包不存在", http.StatusNotFound)
 		return
 	}
+	if isArchiveNonReadyStatus(arc) || strings.TrimSpace(arc.ExtractPath) == "" {
+		http.Error(w, "归档尚未就绪，请等待解包完成后再查询日志模板", http.StatusBadRequest)
+		return
+	}
 	templates := s.archiveLogTemplates(arc)
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(templates)

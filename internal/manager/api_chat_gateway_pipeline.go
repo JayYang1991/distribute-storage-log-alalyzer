@@ -366,8 +366,18 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 			}
 			rep := latestReport
 			if rep == nil {
-				if arc, err := s.store.GetArchive(p.ArchiveIDs[0]); err == nil && arc != nil && arc.HasReport {
-					rep, _ = s.store.GetReport(p.ArchiveIDs[0])
+				if arc, err := s.store.GetArchive(p.ArchiveIDs[0]); err == nil && arc != nil {
+					if isArchiveTerminalFailure(arc) {
+						msg := strings.TrimSpace(arc.ErrorMsg)
+						if msg == "" {
+							msg = "归档解压或规则诊断失败"
+						}
+						s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", arc.ID, msg))
+						return
+					}
+					if arc.HasReport {
+						rep, _ = s.store.GetReport(p.ArchiveIDs[0])
+					}
 				}
 			}
 			if rep != nil {
@@ -787,6 +797,17 @@ func isArchivePendingOrExtracting(arc *model.LogArchive) bool {
 	return st != "ready" && st != "failed" && st != "error"
 }
 
+// isArchiveNonReadyStatus reports whether an archive has an explicit non-ready status
+// (e.g. pending/uploading/extracting/analyzing/merging/failed/error).
+// Empty status is ignored so legacy unit test fixtures that only populate ExtractPath continue to work.
+func isArchiveNonReadyStatus(arc *model.LogArchive) bool {
+	if arc == nil {
+		return true
+	}
+	st := strings.ToLower(strings.TrimSpace(arc.Status))
+	return st != "" && st != "ready"
+}
+
 func (s *Server) checkPipelineArchivesReady(archiveIDs []string) (ready bool, waiting bool, failMsg string) {
 	if s.store == nil || len(archiveIDs) == 0 {
 		return false, true, ""
@@ -834,6 +855,14 @@ func (s *Server) onChatPipelineArchiveReady(archive *model.LogArchive) {
 				continue
 			}
 			s.advanceChatPipeline(p, nil)
+			continue
+		}
+		if step.Type == "wait_archive_report" && isArchiveTerminalFailure(archive) {
+			msg := strings.TrimSpace(archive.ErrorMsg)
+			if msg == "" {
+				msg = "归档解压或规则诊断失败"
+			}
+			s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", archive.ID, msg))
 		}
 	}
 }
@@ -1037,12 +1066,22 @@ func (s *Server) sweepChatPipelines() {
 				continue
 			}
 		}
-		// Self-heal missed archive report event.
+		// Self-heal missed archive report event (or terminal archive failure).
 		if step.Type == "wait_archive_report" && len(p.ArchiveIDs) > 0 {
-			if arc, aErr := s.store.GetArchive(p.ArchiveIDs[0]); aErr == nil && arc != nil && arc.HasReport {
-				if rep, rErr := s.store.GetReport(p.ArchiveIDs[0]); rErr == nil && rep != nil {
-					s.advanceChatPipeline(p, rep)
+			if arc, aErr := s.store.GetArchive(p.ArchiveIDs[0]); aErr == nil && arc != nil {
+				if isArchiveTerminalFailure(arc) {
+					msg := strings.TrimSpace(arc.ErrorMsg)
+					if msg == "" {
+						msg = "归档解压或规则诊断失败"
+					}
+					s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", arc.ID, msg))
 					continue
+				}
+				if arc.HasReport {
+					if rep, rErr := s.store.GetReport(p.ArchiveIDs[0]); rErr == nil && rep != nil {
+						s.advanceChatPipeline(p, rep)
+						continue
+					}
 				}
 			}
 		}

@@ -1116,6 +1116,21 @@ func (s *Server) createAndBindChatTask(u *model.User, req model.ChatInboundReque
 	}
 }
 
+// createAndBindChatTaskOrDefer creates a diagnosis job immediately when the archive is ready,
+// or defers execution into a persistent chat pipeline if the archive is still extracting.
+func (s *Server) createAndBindChatTaskOrDefer(u *model.User, req model.ChatInboundRequest, kind, squadID, agentID, archiveID, title, description, workflowType string) model.ChatInboundResponse {
+	if archiveID != "" {
+		preset := "upload_and_solo"
+		if strings.EqualFold(kind, "squad") || (squadID != "" && agentID == "") {
+			preset = "upload_and_squad"
+		}
+		if resp, handled := s.deferFollowUpIfArchiveNotReady(u, req, archiveID, preset, squadID, agentID, workflowType, title, description, "", ""); handled {
+			return resp
+		}
+	}
+	return s.createAndBindChatTask(u, req, kind, squadID, agentID, archiveID, title, description, workflowType)
+}
+
 func (s *Server) createDraftWithBinding(u *model.User, req model.ChatInboundRequest, draft *model.ChatPendingDraft, replyText string) model.ChatInboundResponse {
 	cfg := s.effectiveChatGatewayConfig()
 	if draft.ID == "" {
@@ -1224,14 +1239,14 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 			}
 			kind := firstNonEmpty(draft.Action, "squad")
 			title := firstNonEmpty(draft.Title, truncateChatText(symptom, 60))
-			return s.createAndBindChatTask(u, req, kind, draft.SquadID, draft.AgentID, draft.ArchiveID, title, symptom, draft.WorkflowType)
+			return s.createAndBindChatTaskOrDefer(u, req, kind, draft.SquadID, draft.AgentID, draft.ArchiveID, title, symptom, draft.WorkflowType)
 		}
 		if draft.Kind == "confirm_squad" {
 			if isConfirmText(text) {
 				_ = s.store.DeleteChatDraft(draft.ID)
 				reqCopy := req
 				reqCopy.MessageID = draft.MessageID + ":confirm"
-				return s.createAndBindChatTask(u, reqCopy, "squad", draft.SquadID, "", draft.ArchiveID, draft.Title, draft.Description, draft.WorkflowType)
+				return s.createAndBindChatTaskOrDefer(u, reqCopy, "squad", draft.SquadID, "", draft.ArchiveID, draft.Title, draft.Description, draft.WorkflowType)
 			}
 			return model.ChatInboundResponse{
 				OK:             true,
@@ -1276,15 +1291,15 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 			reqCopy.MessageID = draft.MessageID + ":opt:" + strconv.Itoa(chosen.Index)
 			switch chosen.Kind {
 			case "squad":
-				return s.createAndBindChatTask(u, reqCopy, "squad", chosen.Value, "", firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
+				return s.createAndBindChatTaskOrDefer(u, reqCopy, "squad", chosen.Value, "", firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
 			case "solo":
-				return s.createAndBindChatTask(u, reqCopy, "solo", "", chosen.Value, firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
+				return s.createAndBindChatTaskOrDefer(u, reqCopy, "solo", "", chosen.Value, firstNonEmpty(chosen.ArchiveID, draft.ArchiveID), draft.Title, draft.Description, draft.WorkflowType)
 			case "archive":
 				if draft.SquadID != "" {
-					return s.createAndBindChatTask(u, reqCopy, "squad", draft.SquadID, "", chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
+					return s.createAndBindChatTaskOrDefer(u, reqCopy, "squad", draft.SquadID, "", chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
 				}
 				if draft.AgentID != "" {
-					return s.createAndBindChatTask(u, reqCopy, "solo", "", draft.AgentID, chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
+					return s.createAndBindChatTaskOrDefer(u, reqCopy, "solo", "", draft.AgentID, chosen.Value, draft.Title, draft.Description, draft.WorkflowType)
 				}
 				return s.executeChatQuickQuery(ctx, u, req, "report", chosen.Value, "")
 			case "task_result":
@@ -1559,9 +1574,9 @@ func (s *Server) handleExplicitCommandTask(u *model.User, req model.ChatInboundR
 	targetID := parts[0]
 	desc := strings.Join(parts[1:], " ")
 	if kind == "squad" {
-		return s.createAndBindChatTask(u, req, "squad", targetID, "", attachedArchiveID, truncateChatText(desc, 60), desc, "")
+		return s.createAndBindChatTaskOrDefer(u, req, "squad", targetID, "", attachedArchiveID, truncateChatText(desc, 60), desc, "")
 	}
-	return s.createAndBindChatTask(u, req, "solo", "", targetID, attachedArchiveID, truncateChatText(desc, 60), desc, "")
+	return s.createAndBindChatTaskOrDefer(u, req, "solo", "", targetID, attachedArchiveID, truncateChatText(desc, 60), desc, "")
 }
 
 type chatIntentDecision struct {
@@ -1893,7 +1908,7 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 				WorkflowType: decision.WorkflowType,
 			}, summary)
 		}
-		return s.createAndBindChatTask(u, req, "squad", decision.SquadID, "", decision.ArchiveID, title, desc, decision.WorkflowType)
+		return s.createAndBindChatTaskOrDefer(u, req, "squad", decision.SquadID, "", decision.ArchiveID, title, desc, decision.WorkflowType)
 	case "create_solo_task":
 		if decision.AgentID == "" {
 			log.Printf("[ChatGateway] intent route fallback user=%s msg=%s reason=missing_target action=create_solo_task", u.Username, req.MessageID)
@@ -1901,7 +1916,7 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 		}
 		title := firstNonEmpty(decision.Title, truncateChatText(text, 60))
 		desc := firstNonEmpty(decision.Description, text)
-		return s.createAndBindChatTask(u, req, "solo", "", decision.AgentID, decision.ArchiveID, title, desc, "")
+		return s.createAndBindChatTaskOrDefer(u, req, "solo", "", decision.AgentID, decision.ArchiveID, title, desc, "")
 	case "task_control":
 		op := firstNonEmpty(decision.ControlOp, "status")
 		return s.executeChatTaskControl(u, req, op, decision.JobID)

@@ -179,11 +179,18 @@ func (s *Server) handleAIDiagnosisStream(w http.ResponseWriter, r *http.Request)
 	archiveID = strings.TrimSpace(archiveID)
 
 	archive, err := s.store.GetArchive(archiveID)
-	if err != nil {
+	if err != nil || archive == nil {
 		http.Error(w, "归档日志不存在", http.StatusNotFound)
 		return
 	}
-	_ = archive
+	if isArchiveNonReadyStatus(archive) {
+		if isArchiveTerminalFailure(archive) {
+			http.Error(w, "归档处理失败："+strings.TrimSpace(archive.ErrorMsg), http.StatusBadRequest)
+			return
+		}
+		http.Error(w, "归档尚未就绪，请等待解包与规则初筛完成后再触发 AI 分析", http.StatusBadRequest)
+		return
+	}
 
 	if currentUser.Role == "guest" {
 		http.Error(w, "访客模式不支持触发 AI 分析", http.StatusForbidden)
@@ -841,6 +848,10 @@ func (s *Server) handleAISingleFileStream(w http.ResponseWriter, r *http.Request
 	archive, err := s.store.GetArchive(archiveID)
 	if err != nil || archive == nil {
 		http.Error(w, "归档日志不存在", http.StatusNotFound)
+		return
+	}
+	if isArchiveNonReadyStatus(archive) || strings.TrimSpace(archive.ExtractPath) == "" {
+		http.Error(w, "归档尚未就绪，请等待解包完成后再执行单文件 AI 分析", http.StatusBadRequest)
 		return
 	}
 

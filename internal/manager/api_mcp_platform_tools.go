@@ -554,6 +554,9 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		if u.Role != model.RoleAdmin && arc.Username != u.Username {
 			return nil, true, errors.New("无权重新诊断该日志归档包")
 		}
+		if isArchiveNonReadyStatus(arc) || strings.TrimSpace(arc.ExtractPath) == "" {
+			return nil, true, errors.New("归档尚未就绪，请等待解压与索引完成后再重新诊断")
+		}
 		report, err := s.ReDiagnoseArchive(arc)
 		if err != nil {
 			return nil, true, fmt.Errorf("重新诊断失败: %v", err)
@@ -591,6 +594,9 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		arc, err := s.store.GetArchive(arcID)
 		if err != nil || arc == nil {
 			return nil, true, errors.New("归档包不存在")
+		}
+		if arc.Status == "extracting" || arc.Status == "analyzing" || arc.Status == "merging" {
+			return nil, true, fmt.Errorf("该归档当前正处于 %s 状态，请等待完成后再触发重新解压", arc.Status)
 		}
 		arc.Status = "extracting"
 		arc.ErrorMsg = ""

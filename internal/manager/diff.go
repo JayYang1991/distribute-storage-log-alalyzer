@@ -354,9 +354,15 @@ func (s *Server) compareArchiveScopesWithConfigRoots(ctx context.Context, archiv
 	if err != nil || arcA == nil {
 		return nil, fmt.Errorf("基准日志包不存在: %s", archiveIDA)
 	}
+	if isArchiveNonReadyStatus(arcA) || strings.TrimSpace(arcA.ExtractPath) == "" {
+		return nil, fmt.Errorf("基准日志包尚未就绪: %s", archiveIDA)
+	}
 	arcB, err := s.store.GetArchive(archiveIDB)
 	if err != nil || arcB == nil {
 		return nil, fmt.Errorf("对比目标日志包不存在: %s", archiveIDB)
+	}
+	if isArchiveNonReadyStatus(arcB) || strings.TrimSpace(arcB.ExtractPath) == "" {
+		return nil, fmt.Errorf("对比目标日志包尚未就绪: %s", archiveIDB)
 	}
 
 	// 校验同包同子路径
