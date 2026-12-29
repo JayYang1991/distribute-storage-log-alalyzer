@@ -2032,10 +2032,20 @@ const app = {
 
   formatMarkdown(md) {
     if (!md) return "";
-    // 1. 先抽取保护代码块，避免代码块内部符号被 Markdown 规则破坏
+    // 1. 先抽取保护代码块（含 Mermaid 图表），避免代码块内部符号被 Markdown 规则破坏
     const codeBlocks = [];
-    let text = md.replace(/```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g, (match, lang, code) => {
+    let text = String(md).replace(/```([a-zA-Z0-9_-]*)[ \t]*\r?\n([\s\S]*?)```/g, (match, lang, code) => {
       const id = `__CODE_BLOCK_${codeBlocks.length}__`;
+      if (String(lang || "").toLowerCase() === "mermaid" && typeof this.renderMermaidToSVG === "function") {
+        const src = String(code || "").trim();
+        const svg = this.renderMermaidToSVG(src);
+        const encoded = encodeURIComponent(src);
+        const card = svg
+          ? `<div class="mc-mermaid-card"><div class="mc-mermaid-head"><span>📊 Mermaid 图表</span><div class="mc-mermaid-actions"><button type="button" class="btn btn-secondary btn-xs" onclick="app.openMermaidLightbox('${encoded}')">🔍 全屏查看</button></div></div><div class="mc-mermaid-body">${svg}</div></div>`
+          : `<div class="mc-mermaid-card"><div class="mc-mermaid-head"><span>Mermaid 源码</span><button type="button" class="btn btn-secondary btn-xs" onclick="app.openMermaidLightbox('${encoded}')">🔍 查看源码</button></div><pre class="mc-code-block">${this.escape(src)}</pre></div>`;
+        codeBlocks.push(card);
+        return id;
+      }
       codeBlocks.push(`<pre style="background:#080c14; border:1px solid rgba(255,255,255,0.1); border-radius:6px; padding:12px; margin:10px 0; overflow-x:auto;"><code class="language-${lang}">${this.escape(code)}</code></pre>`);
       return id;
     });
@@ -2078,20 +2088,26 @@ const app = {
 
     let html = this.escape(text);
 
-    // 2. 行内代码与粗体
+    // 2. 行内代码、粗体与斜体
     html = html.replace(/`([^`\n]+)`/g, '<code style="color:var(--primary); background:var(--primary-glow); padding:2px 5px; border-radius:3px;">$1</code>');
     html = html.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+    html = html.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
 
-    // 3. 标题
+    // 3. 标题 (#### -> ### -> ## -> #)
     html = html.replace(/^#### (.*$)/gim, '<h5 style="color:var(--primary); font-size:13px; margin: 12px 0 6px 0;">$1</h5>');
     html = html.replace(/^### (.*$)/gim, '<h4 style="color:var(--primary); font-size:14px; margin: 14px 0 8px 0; border-bottom: 1px solid var(--border-color); padding-bottom: 4px;">$1</h4>');
     html = html.replace(/^## (.*$)/gim, '<h3 style="color:var(--text-main); font-size:15px; margin: 16px 0 10px 0;">$1</h3>');
+    html = html.replace(/^# (.*$)/gim, '<h2 style="color:var(--text-main); font-size:16px; margin: 18px 0 10px 0; border-bottom: 1px solid var(--border-color); padding-bottom: 6px;">$1</h2>');
+
+    // 3.5 分隔线 (--- 或 ***)
+    html = html.replace(/^[ \t]*(?:-{3,}|\*{3,})[ \t]*$/gm, '<hr style="border:none; border-top:1px solid var(--border-color); margin:12px 0;">');
 
     // 4. 引用块 (> 或 &gt;)
     html = html.replace(/^(&gt;|>)\s*(.*$)/gim, '<blockquote style="border-left: 3px solid var(--primary); padding: 6px 12px; margin: 8px 0; background: var(--primary-glow); color: var(--text-muted); border-radius: 0 4px 4px 0;">$2</blockquote>');
 
-    // 5. 无序列表 (-)
+    // 5. 无序列表 (-) 与有序列表 (1.)
     html = html.replace(/^\s*-\s+(.*$)/gim, '<li style="margin-left: 20px; list-style-type: disc; margin-bottom: 4px;">$1</li>');
+    html = html.replace(/^\s*(\d+)\.\s+(.*$)/gim, '<li value="$1" style="margin-left: 20px; list-style-type: decimal; margin-bottom: 4px;">$2</li>');
 
     // 6. 段落与换行
     html = html.replace(/\n\n/g, '<div style="height: 8px;"></div>');

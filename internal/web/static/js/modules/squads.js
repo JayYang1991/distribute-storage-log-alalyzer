@@ -4696,6 +4696,9 @@
 
     renderSoloDeliverableHtml(rawText) {
       const content = String(rawText || "");
+      if (typeof this.formatMarkdown === "function") {
+        return this.formatMarkdown(content);
+      }
       if (typeof this.renderMarkdown === "function") {
         return this.renderMarkdown(content);
       }

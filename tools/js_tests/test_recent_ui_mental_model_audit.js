@@ -121,6 +121,7 @@ function createSandbox(files) {
     setInterval: () => 0,
     clearInterval: () => {},
     fetch: async () => ({ ok: true, json: async () => ({}) }),
+    localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
     Date
   });
 
@@ -379,6 +380,49 @@ async function run() {
   logApp.copyToClipboard = async txt => { copiedLog = txt; return true; };
   await logApp.copyExecutorLogText();
   assert.equal(copiedLog, 'hello world');
+
+  // Solo deliverable renders full Markdown (via core.js formatMarkdown) instead of minimal stub.
+  const { app: mdApp } = createSandbox([
+    'internal/web/static/js/modules/core.js',
+    'internal/web/static/js/modules/squads.js'
+  ]);
+  const sampleReport = [
+    '# 抓包丢包诊断报告',
+    '',
+    '## 结论',
+    '**根因**为 *rx_discards_phy* 计数器增长，<script>alert(1)</script>',
+    '',
+    '### 证据表',
+    '| 编号 | 现象 |',
+    '| --- | --- |',
+    '| E1 | rx_dropped +120 |',
+    '',
+    '#### 建议动作',
+    '1. 核查网卡 Ring Buffer',
+    '- 执行 `ethtool -g eth0`',
+    '',
+    '> 注：仅基于现场日志判断',
+    '',
+    '---',
+    '',
+    '```bash',
+    'ethtool -S eth0 | grep discard',
+    '```'
+  ].join('\n');
+  const renderedMd = mdApp.renderSoloDeliverableHtml(sampleReport);
+  assert.ok(renderedMd.includes('<h2') && renderedMd.includes('抓包丢包诊断报告'), 'H1 must render as heading');
+  assert.ok(renderedMd.includes('<h3') && renderedMd.includes('结论'), 'H2 must render as heading');
+  assert.ok(renderedMd.includes('<h4') && renderedMd.includes('证据表'), 'H3 must render as heading');
+  assert.ok(renderedMd.includes('<h5') && renderedMd.includes('建议动作'), 'H4 must render as heading');
+  assert.ok(renderedMd.includes('<table') && renderedMd.includes('<th') && renderedMd.includes('rx_dropped +120'), 'Markdown table must render as HTML table');
+  assert.ok(renderedMd.includes('<strong>根因</strong>'), 'bold text must render');
+  assert.ok(renderedMd.includes('<em>rx_discards_phy</em>'), 'italic text must render');
+  assert.ok(renderedMd.includes('<li value="1"') && renderedMd.includes('list-style-type: decimal'), 'ordered list must render');
+  assert.ok(renderedMd.includes('list-style-type: disc'), 'bullet list must render');
+  assert.ok(renderedMd.includes('<blockquote'), 'blockquote must render');
+  assert.ok(renderedMd.includes('<hr '), 'horizontal rule must render');
+  assert.ok(renderedMd.includes('<pre ') && renderedMd.includes('class="language-bash"'), 'fenced code block must render');
+  assert.ok(!renderedMd.includes('<script>alert(1)</script>') && renderedMd.includes('&lt;script&gt;'), 'raw HTML must be escaped against XSS');
 
   console.log('PASS: test_recent_ui_mental_model_audit.js');
 }
