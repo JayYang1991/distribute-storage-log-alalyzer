@@ -3813,12 +3813,12 @@
         } else if (isSolo) {
           p8.style.cursor = "pointer";
           p8.onclick = () => {
-            const target = el("ma-wb-solo-artifacts");
-            if (target && !target.hidden) {
-              if (typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth", block: "nearest" });
-              if (target.classList?.add) {
-                target.classList.add("ma-drawer-section-highlight");
-                setTimeout(() => target.classList?.remove?.("ma-drawer-section-highlight"), 1600);
+            if (typeof this.scrollToSoloArtifacts === "function") {
+              this.scrollToSoloArtifacts();
+            } else {
+              const target = el("ma-wb-solo-artifacts");
+              if (target && !target.hidden) {
+                if (typeof target.scrollIntoView === "function") target.scrollIntoView({ behavior: "smooth", block: "nearest" });
               }
             }
           };

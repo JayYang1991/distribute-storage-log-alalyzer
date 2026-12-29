@@ -5010,8 +5010,10 @@
                   <button type="button" class="btn btn-secondary btn-xs" id="btn-wb-solo-escalate" onclick="app.escalateSquadTask()" title="携带当前多轮探查结论升级为多专家协同小队">⬆️ 升级为小队协同</button>
                 </div>
               </div>
-              <div id="ma-wb-solo-artifacts" class="ma-artifacts-mount" style="padding: 0 14px;" hidden></div>
-              <div class="ma-solo-chat-thread" id="ma-wb-solo-chat-thread" role="log" aria-live="polite"></div>
+              <div class="ma-solo-chat-thread" id="ma-wb-solo-chat-thread" role="log" aria-live="polite">
+                <div class="ma-solo-chat-turns" id="ma-wb-solo-chat-turns"></div>
+                <div id="ma-wb-solo-artifacts" class="ma-artifacts-mount ma-solo-artifacts-mount" hidden></div>
+              </div>
               <div class="ma-solo-composer" id="ma-wb-solo-composer">
                 <div class="ma-solo-composer-inner">
                   <div class="ma-solo-quick-chips">
@@ -5019,7 +5021,7 @@
                     <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-wb-solo', '请进一步深入分析最可能的根因及排除依据')">🔬 深挖根因依据</button>
                     <button type="button" class="ma-solo-chip" onclick="app.fillSoloQuickPrompt('ma-wb-solo', '请总结一套可直接用于现场止血与预防的行动清单')">🛡️ 止血与预防清单</button>
                   </div>
-                  <textarea id="ma-wb-solo-composer-input" class="form-control ma-solo-composer-input" rows="3" maxlength="16000" placeholder="向独立专家继续追问或补充现场输出（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-wb-solo')"></textarea>
+                  <textarea id="ma-wb-solo-composer-input" class="form-control ma-solo-composer-input" rows="2" maxlength="16000" placeholder="向独立专家继续追问或补充现场输出（Ctrl+Enter / Cmd+Enter 发送）..." onkeydown="app.onSoloComposerKeydown(event, 'ma-wb-solo')"></textarea>
                   <div class="ma-solo-composer-actions">
                     <label class="ma-solo-reset-label" title="开启全新会话生成一代新会话 ID，不再延续上一轮 CLI/执行器记忆">
                       <input type="checkbox" id="ma-wb-solo-reset-session">

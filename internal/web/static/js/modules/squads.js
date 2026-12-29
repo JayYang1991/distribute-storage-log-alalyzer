@@ -4787,10 +4787,28 @@
       }).join("");
     },
 
+    scrollToSoloArtifacts() {
+      const target = el("ma-wb-solo-artifacts");
+      if (target && !target.hidden) {
+        if (typeof target.scrollIntoView === "function") {
+          target.scrollIntoView({ behavior: "smooth", block: "nearest" });
+        }
+        if (target.classList && typeof target.classList.add === "function") {
+          target.classList.add("ma-drawer-section-highlight");
+          setTimeout(() => {
+            if (target.classList && typeof target.classList.remove === "function") {
+              target.classList.remove("ma-drawer-section-highlight");
+            }
+          }, 1600);
+        }
+      }
+    },
+
     renderSoloChatPanel(job, prefix = "ma-solo") {
       if (!job || !this.isSoloJob(job)) return;
       const metaEl = el(`${prefix}-chat-meta`);
       const threadEl = el(`${prefix}-chat-thread`);
+      const turnsEl = prefix === "ma-wb-solo" ? (el(`${prefix}-chat-turns`) || threadEl) : threadEl;
       const sendBtn = el(`${prefix}-send-btn`);
       const stopBtn = el(`${prefix}-stop-turn-btn`);
       const inputEl = el(`${prefix}-composer-input`);
@@ -4800,6 +4818,7 @@
       const agentName = (job.config?.agents || this.multiAgentConfig?.agents || []).find(a => a.id === job.direct_agent_id)?.name || job.direct_agent_id || "独立专家";
       const sessionGen = Number(job.solo_session_gen || 0);
       const rootStatus = job.issues?.[0]?.status || job.status || "";
+      const finalizedArtifacts = (job.artifacts || []).filter(a => a && (a.status === "finalized" || a.status === "verified"));
 
       if (metaEl) {
         const sessionLabel = sessionGen > 0 ? `🔗 延续会话上下文 (Gen #${sessionGen + 1})` : "🔗 延续会话上下文";
@@ -4807,10 +4826,14 @@
         const warnBadge = (!running && (rootStatus === "failed" || rootStatus === "blocked"))
           ? `<span class="ma-solo-status-warn" style="color:#f59e0b;font-size:11px;font-weight:600;" title="${this.escapeSoloHtml(rootError)}">⚠️ ${rootStatus === "blocked" ? "待重发/人工介入" : "上轮已终止 · 可直接追问"}</span>`
           : "";
+        const artifactJumpBadge = (prefix === "ma-wb-solo" && finalizedArtifacts.length > 0)
+          ? `<button type="button" class="ma-solo-artifacts-jump-badge" onclick="app.scrollToSoloArtifacts()" title="跳转至回复下方的生成附件与下载列表">📎 附件 ${finalizedArtifacts.length}</button>`
+          : "";
         metaEl.innerHTML =
           `<strong>⚡ ${this.escapeSoloHtml(agentName)}</strong>` +
           `<span class="ma-solo-turn-badge">💬 共 ${turns.length} 轮对话</span>` +
           `<span class="ma-solo-session-badge">${sessionLabel}</span>` +
+          artifactJumpBadge +
           warnBadge +
           (job.archive_id || job.archive_name
             ? (() => {
@@ -4825,13 +4848,15 @@
         const soloArtEl = el("ma-wb-solo-artifacts");
         if (soloArtEl) this.renderTaskArtifactsCard(soloArtEl, job);
       }
-      if (threadEl) {
+      if (threadEl && turnsEl) {
         const prevCount = Number(threadEl.dataset?.turnCount || 0);
         const nearBottom = (threadEl.scrollHeight - threadEl.scrollTop - threadEl.clientHeight) < 80;
-        threadEl.innerHTML = this.renderSoloConversationHTML(job, prefix);
+        turnsEl.innerHTML = this.renderSoloConversationHTML(job, prefix);
         if (threadEl.dataset) threadEl.dataset.turnCount = String(turns.length);
-        if (turns.length > prevCount || (running && nearBottom)) {
+        if ((prevCount > 0 && turns.length > prevCount) || (running && nearBottom)) {
           threadEl.scrollTop = threadEl.scrollHeight;
+        } else if (prevCount === 0 && !running) {
+          threadEl.scrollTop = 0;
         }
       }
       if (stopBtn) {

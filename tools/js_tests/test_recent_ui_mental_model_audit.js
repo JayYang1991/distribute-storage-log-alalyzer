@@ -208,25 +208,62 @@ async function run() {
   assert.equal(maGet('ma-drawer-artifacts-section').scrolledIntoView, true, 'drawer focusSectionId must scroll target into view');
   assert.equal(maGet('ma-drawer-artifacts-section').classList.contains('ma-drawer-section-highlight'), true, 'drawer focusSectionId must apply highlight class');
 
-  // Solo workbench surfaces artifacts directly and clicking ribbon pill scrolls to them.
+  // Solo workbench places artifacts AFTER expert turns inside the scrollable thread,
+  // emits a clickable jump badge in meta, compacts composer, and keeps completed reports scrolled to top.
+  const threadStart = html.indexOf('id="ma-wb-solo-chat-thread"');
+  const turnsIdx = html.indexOf('id="ma-wb-solo-chat-turns"');
+  const soloArtIdx = html.indexOf('id="ma-wb-solo-artifacts"');
+  const composerIdx = html.indexOf('id="ma-wb-solo-composer"');
+  assert.ok(threadStart > 0 && turnsIdx > threadStart && soloArtIdx > turnsIdx && soloArtIdx < composerIdx,
+    'ma-wb-solo-artifacts must sit inside #ma-wb-solo-chat-thread AFTER #ma-wb-solo-chat-turns and BEFORE composer');
+  assert.ok(/id="ma-wb-solo-composer-input"[^>]*rows="2"/.test(html),
+    'solo composer textarea must default to rows="2" to maximize reply reading area');
+  assert.ok(css.includes('.ma-solo-chat-turns'), 'style.css must define .ma-solo-chat-turns');
+  assert.ok(css.includes('.ma-solo-artifacts-mount'), 'style.css must define .ma-solo-artifacts-mount');
+  assert.ok(css.includes('.ma-solo-artifacts-jump-badge'), 'style.css must define .ma-solo-artifacts-jump-badge');
+  assert.ok(css.includes('max-width: min(1200px, 100%);'), 'style.css must widen solo reply reading area');
+
   const soloJob = {
     id: 'job-solo-art',
     kind: 'solo',
     status: 'done',
     direct_agent_id: 'lead',
-    issues: [{ id: 'root', kind: 'root', status: 'done' }],
+    issues: [{ id: 'root', kind: 'root', status: 'done', result: { report: '## 根因分析\n完整专家结论正文' } }],
+    solo_turns: [{ turn: 1, issue_id: 'root', status: 'done', prompt: '请排查', report: '## 根因分析\n完整专家结论正文' }],
     artifacts: [
       { id: 's1', filename: 'check.sh', file_type: 'script', description: '巡检脚本', size_bytes: 512, status: 'finalized' }
     ]
   };
+  const soloThread = maGet('ma-wb-solo-chat-thread');
+  soloThread.dataset = {};
+  soloThread.scrollHeight = 1200;
+  soloThread.clientHeight = 480;
+  soloThread.scrollTop = 999;
   maApp.renderSoloChatPanel(soloJob, 'ma-wb-solo');
   assert.equal(maGet('ma-wb-solo-artifacts').hidden, false, 'Solo workbench must display finalized artifacts');
   assert.ok(collectText(maGet('ma-wb-solo-artifacts')).includes('check.sh'));
+  assert.ok(maGet('ma-wb-solo-chat-turns').innerHTML.includes('完整专家结论正文'), 'expert reply must render into #ma-wb-solo-chat-turns');
+  assert.ok(maGet('ma-wb-solo-chat-meta').innerHTML.includes('ma-solo-artifacts-jump-badge') && maGet('ma-wb-solo-chat-meta').innerHTML.includes('附件 1'),
+    'solo header meta must show clickable attachment jump badge');
+  assert.equal(soloThread.scrollTop, 0, 'opening an already-completed solo report must keep scrollTop at 0 so user reads from top');
+
+  // Sending a follow-up turn scrolls down to show the new turn.
+  const soloJobTurn2 = {
+    ...soloJob,
+    solo_turns: [
+      ...soloJob.solo_turns,
+      { turn: 2, issue_id: 't2', status: 'running', prompt: '继续追问' }
+    ]
+  };
+  maApp.renderSoloChatPanel(soloJobTurn2, 'ma-wb-solo');
+  assert.equal(soloThread.scrollTop, soloThread.scrollHeight, 'adding a follow-up turn must scroll thread to bottom');
+
   maApp.renderMultiAgentMetricsRibbon(soloJob);
   const soloArtPill = findByClass(maGet('ma-metrics-ribbon'), 'ma-metric-pill').find(p => collectText(p).includes('生成文件'));
   assert.ok(soloArtPill && typeof soloArtPill.onclick === 'function', 'Solo artifact pill should be clickable');
   soloArtPill.onclick();
   assert.equal(maGet('ma-wb-solo-artifacts').scrolledIntoView, true, 'clicking Solo artifact pill must scroll to Solo artifacts');
+  assert.equal(maGet('ma-wb-solo-artifacts').classList.contains('ma-drawer-section-highlight'), true, 'scrollToSoloArtifacts must highlight artifacts mount');
 
   // ------------------------------------------------------------------
   // 2. Squad dispatch config UX mental model
