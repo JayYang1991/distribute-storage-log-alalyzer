@@ -112,11 +112,13 @@ func TestChatGatewayAuthAndUserRBAC(t *testing.T) {
 func TestChatGatewayNLPRoutingConfirmClarifyAndReplyFlows(t *testing.T) {
 	srv, st, _, _, _ := newAgentGatewayTestServer(t)
 	const gwSecret = "test-gw-secret-nlp"
+	zero := 0
 	srv.cfg.ChatGateway = model.ChatGatewayConfig{
 		Enabled:                true,
 		Secret:                 gwSecret,
 		PublicWebURL:           "https://analyzer.test",
 		MaxActiveTasksPerUser:  2,
+		MaxActiveTasksPerGroup: &zero,
 		RequireConfirmForSquad: true,
 		DraftTTLMinutes:        15,
 	}

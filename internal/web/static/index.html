@@ -2802,6 +2802,16 @@
                         <div class="mc-field-tip">默认 2，防止单用户同时发起过多诊断任务</div>
                       </div>
                       <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-max-group-uploads">单群并发上传上限</label>
+                        <input type="number" id="mc-chat-gw-max-group-uploads" class="form-control form-control-sm" min="0" max="50" value="1">
+                        <div class="mc-field-tip">默认 1（0 表示不限）；诊断进行中允许补充上传</div>
+                      </div>
+                      <div class="form-group" style="margin: 0;">
+                        <label class="form-label" for="mc-chat-gw-max-group-tasks">单群并发诊断上限</label>
+                        <input type="number" id="mc-chat-gw-max-group-tasks" class="form-control form-control-sm" min="0" max="50" value="1">
+                        <div class="mc-field-tip">默认 1（0 表示不限）；blocked 待确认任务计入占用</div>
+                      </div>
+                      <div class="form-group" style="margin: 0;">
                         <label class="form-label" for="mc-chat-gw-draft-ttl">草稿过期时间（分钟）</label>
                         <input type="number" id="mc-chat-gw-draft-ttl" class="form-control form-control-sm" min="1" max="1440" value="15">
                         <div class="mc-field-tip">默认 15 分钟，超期未确认草稿自动失效</div>

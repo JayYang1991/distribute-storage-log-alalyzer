@@ -40,11 +40,37 @@ type ChatGatewayConfig struct {
 	PipelineDiagnoseTimeoutSec  int      `json:"pipeline_diagnose_timeout_sec,omitempty"`
 	PipelineWebhookAllowedHosts []string `json:"pipeline_webhook_allowed_hosts,omitempty"`
 	// Group single-archive append & direct chat tag policy.
-	GroupArchiveMode       string   `json:"group_archive_mode,omitempty"` // single_append (default) | allowlist_append | legacy_per_message
-	GroupAppendGroups      []string `json:"group_append_groups,omitempty"`
-	DirectRequireTag       *bool    `json:"direct_require_tag,omitempty"` // defaults to true
-	GroupArchiveMaxSizeGB  int      `json:"group_archive_max_size_gb,omitempty"`
-	GroupArchiveMaxAppends int      `json:"group_archive_max_appends,omitempty"`
+	GroupArchiveMode         string   `json:"group_archive_mode,omitempty"` // single_append (default) | allowlist_append | legacy_per_message
+	GroupAppendGroups        []string `json:"group_append_groups,omitempty"`
+	DirectRequireTag         *bool    `json:"direct_require_tag,omitempty"` // defaults to true
+	GroupArchiveMaxSizeGB    int      `json:"group_archive_max_size_gb,omitempty"`
+	GroupArchiveMaxAppends   int      `json:"group_archive_max_appends,omitempty"`
+	MaxActiveUploadsPerGroup *int     `json:"max_active_uploads_per_group,omitempty"` // nil -> default 1; 0 -> unlimited
+	MaxActiveTasksPerGroup   *int     `json:"max_active_tasks_per_group,omitempty"`   // nil -> default 1; 0 -> unlimited
+}
+
+// EffectiveMaxActiveUploadsPerGroup returns the max concurrent active upload operations allowed per group chat.
+// Defaults to 1 when unset; returns 0 to indicate unlimited.
+func (c ChatGatewayConfig) EffectiveMaxActiveUploadsPerGroup() int {
+	if c.MaxActiveUploadsPerGroup == nil {
+		return 1
+	}
+	if *c.MaxActiveUploadsPerGroup <= 0 {
+		return 0
+	}
+	return *c.MaxActiveUploadsPerGroup
+}
+
+// EffectiveMaxActiveTasksPerGroup returns the max concurrent active diagnosis tasks allowed per group chat.
+// Defaults to 1 when unset; returns 0 to indicate unlimited.
+func (c ChatGatewayConfig) EffectiveMaxActiveTasksPerGroup() int {
+	if c.MaxActiveTasksPerGroup == nil {
+		return 1
+	}
+	if *c.MaxActiveTasksPerGroup <= 0 {
+		return 0
+	}
+	return *c.MaxActiveTasksPerGroup
 }
 
 // EffectiveGroupArchiveMode returns the normalized group archive mode, defaulting to "single_append".

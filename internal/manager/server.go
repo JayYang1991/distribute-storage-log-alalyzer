@@ -95,6 +95,8 @@ type Server struct {
 	chatRPCMu                sync.Mutex
 	chatRPCPending           map[string]chan model.ChatBridgeRPCReply
 	chatRPCSubs              map[string]map[chan model.ChatBridgeRPCRequest]struct{}
+	chatGroupSlotMu          sync.Mutex
+	chatActiveUploads        map[string][]chatActiveUploadEntry
 	clientReleaseCacheMu     sync.RWMutex
 	clientReleaseCache       map[string]cachedClientRelease
 	logHubMu                 sync.Mutex

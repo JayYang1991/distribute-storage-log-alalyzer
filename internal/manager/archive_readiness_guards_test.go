@@ -62,6 +62,13 @@ func TestChatPipelineWaitArchiveReportFailsOnArchiveFailure(t *testing.T) {
 func TestChatEntryPointsDeferWhenArchiveExtracting(t *testing.T) {
 	srv, admin, _ := newPipelineTestServer(t)
 	st := srv.store
+	zero := 0
+	if gwCfg, err := st.GetChatGatewayConfig(); err == nil && gwCfg != nil {
+		gwCfg.MaxActiveTasksPerGroup = &zero
+		_ = st.SaveChatGatewayConfig(gwCfg)
+	} else {
+		srv.cfg.ChatGateway.MaxActiveTasksPerGroup = &zero
+	}
 	arc := &model.LogArchive{ID: "arc-cmd-extract", Filename: "big.tar.gz", Status: "extracting"}
 	_ = st.SaveArchive(arc)
 

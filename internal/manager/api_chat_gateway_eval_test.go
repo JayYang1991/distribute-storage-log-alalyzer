@@ -44,10 +44,13 @@ func TestChatGatewayGoldenEvalSuite(t *testing.T) {
 
 	srv, st, _, _, _ := newAgentGatewayTestServer(t)
 	gwSecret := "gw-eval-secret"
+	zero := 0
 	srv.cfg.ChatGateway = model.ChatGatewayConfig{
-		Enabled:      true,
-		Secret:       gwSecret,
-		PublicWebURL: "https://eval.test",
+		Enabled:                  true,
+		Secret:                   gwSecret,
+		PublicWebURL:             "https://eval.test",
+		MaxActiveUploadsPerGroup: &zero,
+		MaxActiveTasksPerGroup:   &zero,
 	}
 	_ = st.SaveUser(&model.User{
 		Username: "alice", Role: model.RoleUser, Status: "active",

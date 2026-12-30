@@ -301,6 +301,21 @@ func (s *Server) planChatFileUpload(
 			MentionUserIDs: []string{req.SenderID},
 		}
 	}
+	// Combined upload+diagnose checks diagnosis slot up front; pure upload is allowed while a diagnosis is running.
+	if !req.IsDirectChat() && strings.TrimSpace(req.GroupID) != "" && followUp != nil && (followUp.Kind == "solo" || followUp.Kind == "squad") {
+		if conflictMsg, ok := s.checkGroupDiagnosisSlot(req.Channel, req.GroupID, cfg); !ok {
+			reply := conflictMsg
+			if prefixNote != "" {
+				reply = prefixNote + "\n\n" + conflictMsg
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "rate_limited",
+				ReplyText:      reply,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+	}
 
 	uploadable := filterUploadableRefs(targetRefs)
 	var existingIDs []string
@@ -468,6 +483,20 @@ func (s *Server) planChatFileUpload(
 	}
 
 	actionID := diagnosis.ID("cact-")
+	if !req.IsDirectChat() && strings.TrimSpace(req.GroupID) != "" {
+		if _, conflictMsg, _ := s.reserveGroupUploadSlot(req.Channel, req.GroupID, u.Username, "bridge_action", actionID, cfg, false); conflictMsg != "" {
+			reply := conflictMsg
+			if prefixNote != "" {
+				reply = prefixNote + "\n\n" + conflictMsg
+			}
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "rate_limited",
+				ReplyText:      reply,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+	}
 	act := model.ChatBridgeAction{
 		Type:            "upload_files",
 		ActionID:        actionID,
@@ -813,6 +842,9 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 	}
 
 	if strings.TrimSpace(req.Error) != "" {
+		if req.ActionID != "" {
+			s.releaseGroupUploadActionSlot(req.Channel, req.GroupID, req.ActionID)
+		}
 		s.onChatPipelineUploadComplete(req.ActionID, nil, strings.TrimSpace(req.Error))
 		ev := &model.ChatOutboundEvent{
 			EventID:          diagnosis.ID("cev-"),
@@ -898,6 +930,7 @@ func (s *Server) handleChatUploadComplete(w http.ResponseWriter, r *http.Request
 
 	// Advance any chat pipeline waiting on this upload action_id.
 	if req.ActionID != "" {
+		s.releaseGroupUploadActionSlot(req.Channel, req.GroupID, req.ActionID)
 		s.onChatPipelineUploadComplete(req.ActionID, archiveIDs, "")
 	}
 	auditSummary := fmt.Sprintf("上传完成，归档 ID：%s", strings.Join(archiveIDs, "、"))

@@ -432,7 +432,7 @@ func (s *Server) mcpIMTriggerUpload(ctx context.Context, u *model.User, args map
 	}
 
 	resp := s.planChatFileUpload(u, sess.InboundReq, chosen, merge, tagBase, remark, swVersion, incidentSummary, fu, "")
-	if resp.Action == "forbidden" || resp.Action == "unsupported_file" || resp.Action == "file_too_large" || resp.Action == "quota_exceeded" || resp.Action == "missing_attachment" {
+	if resp.Action == "forbidden" || resp.Action == "unsupported_file" || resp.Action == "file_too_large" || resp.Action == "quota_exceeded" || resp.Action == "missing_attachment" || resp.Action == "rate_limited" {
 		return nil, errors.New(resp.ReplyText)
 	}
 	if resp.Action == "require_upload_tag" {

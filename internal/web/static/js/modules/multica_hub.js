@@ -1620,6 +1620,8 @@
       const pubUrlInput = el("mc-chat-gw-public-url");
       const effUrlTip = el("mc-chat-gw-effective-url-tip");
       const maxActiveInput = el("mc-chat-gw-max-active");
+      const maxGroupUploadsInput = el("mc-chat-gw-max-group-uploads");
+      const maxGroupTasksInput = el("mc-chat-gw-max-group-tasks");
       const draftTTLInput = el("mc-chat-gw-draft-ttl");
       const confirmCb = el("mc-chat-gw-confirm-squad");
 
@@ -1682,6 +1684,8 @@
           : "留空时将自动使用 Manager 节点地址作为群消息跳转链接。";
       }
       if (maxActiveInput) maxActiveInput.value = String(cfg.max_active_tasks_per_user || 2);
+      if (maxGroupUploadsInput) maxGroupUploadsInput.value = String(cfg.max_active_uploads_per_group ?? 1);
+      if (maxGroupTasksInput) maxGroupTasksInput.value = String(cfg.max_active_tasks_per_group ?? 1);
       if (draftTTLInput) draftTTLInput.value = String(cfg.draft_ttl_minutes || 15);
       if (confirmCb) confirmCb.checked = Boolean(cfg.require_confirm_for_squad);
       const grpCtxCb = el("mc-chat-gw-group-context");
@@ -2021,6 +2025,10 @@
       const secret = (secretInput?.value || "").trim();
       const publicWebURL = (el("mc-chat-gw-public-url")?.value || "").trim();
       const maxActive = Number(el("mc-chat-gw-max-active")?.value || 2);
+      const rawMaxGroupUploads = el("mc-chat-gw-max-group-uploads")?.value;
+      const maxGroupUploads = rawMaxGroupUploads === "" || rawMaxGroupUploads == null ? 1 : Number(rawMaxGroupUploads);
+      const rawMaxGroupTasks = el("mc-chat-gw-max-group-tasks")?.value;
+      const maxGroupTasks = rawMaxGroupTasks === "" || rawMaxGroupTasks == null ? 1 : Number(rawMaxGroupTasks);
       const draftTTL = Number(el("mc-chat-gw-draft-ttl")?.value || 15);
       const requireConfirm = Boolean(el("mc-chat-gw-confirm-squad")?.checked);
       const groupContextEnabled = el("mc-chat-gw-group-context") ? Boolean(el("mc-chat-gw-group-context").checked) : true;
@@ -2086,6 +2094,8 @@
         enabled,
         public_web_url: publicWebURL,
         max_active_tasks_per_user: Number.isFinite(maxActive) && maxActive > 0 ? Math.floor(maxActive) : 2,
+        max_active_uploads_per_group: Number.isFinite(maxGroupUploads) && maxGroupUploads >= 0 ? Math.floor(maxGroupUploads) : 1,
+        max_active_tasks_per_group: Number.isFinite(maxGroupTasks) && maxGroupTasks >= 0 ? Math.floor(maxGroupTasks) : 1,
         draft_ttl_minutes: Number.isFinite(draftTTL) && draftTTL > 0 ? Math.floor(draftTTL) : 15,
         require_confirm_for_squad: requireConfirm,
         group_context_enabled: groupContextEnabled,

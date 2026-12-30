@@ -41,13 +41,17 @@ func TestAgentV1AndMCPConfigBackupV2(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("SaveSquadTemplate failed: %v", err)
 	}
+	maxGroupUploads := 2
+	maxGroupTasks := 0
 	if err := st.SaveChatGatewayConfig(&model.ChatGatewayConfig{
-		Enabled:                true,
-		Secret:                 "chat-secret-4321",
-		PublicWebURL:           "https://logs.example.com",
-		MaxActiveTasksPerUser:  3,
-		RequireConfirmForSquad: true,
-		DraftTTLMinutes:        25,
+		Enabled:                  true,
+		Secret:                   "chat-secret-4321",
+		PublicWebURL:             "https://logs.example.com",
+		MaxActiveTasksPerUser:    3,
+		MaxActiveUploadsPerGroup: &maxGroupUploads,
+		MaxActiveTasksPerGroup:   &maxGroupTasks,
+		RequireConfirmForSquad:   true,
+		DraftTTLMinutes:          25,
 	}); err != nil {
 		t.Fatalf("SaveChatGatewayConfig failed: %v", err)
 	}
@@ -172,7 +176,8 @@ func TestAgentV1AndMCPConfigBackupV2(t *testing.T) {
 	if tpls, _ := st.ListSquadTemplates(); len(tpls) != 1 || tpls[0].Key != "tpl-1" {
 		t.Fatalf("squad_templates not restored: %+v", tpls)
 	}
-	if gw, _ := st.GetChatGatewayConfig(); gw == nil || !gw.Enabled || gw.Secret != "chat-secret-4321" || gw.MaxActiveTasksPerUser != 3 {
+	if gw, _ := st.GetChatGatewayConfig(); gw == nil || !gw.Enabled || gw.Secret != "chat-secret-4321" || gw.MaxActiveTasksPerUser != 3 ||
+		gw.EffectiveMaxActiveUploadsPerGroup() != 2 || gw.MaxActiveTasksPerGroup == nil || gw.EffectiveMaxActiveTasksPerGroup() != 0 {
 		t.Fatalf("chat_gateway not restored faithfully: %+v", gw)
 	}
 }

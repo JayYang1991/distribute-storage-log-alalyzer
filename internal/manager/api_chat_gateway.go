@@ -201,6 +201,8 @@ func buildChatGatewayConfigView(meta chatGatewayConfigMeta) map[string]interface
 		"public_web_url_source":          meta.PublicWebURLSource,
 		"effective_public_web_url":       meta.EffectivePublicWebURL,
 		"max_active_tasks_per_user":      cfg.MaxActiveTasksPerUser,
+		"max_active_uploads_per_group":   cfg.EffectiveMaxActiveUploadsPerGroup(),
+		"max_active_tasks_per_group":     cfg.EffectiveMaxActiveTasksPerGroup(),
 		"require_confirm_for_squad":      cfg.RequireConfirmForSquad,
 		"draft_ttl_minutes":              cfg.DraftTTLMinutes,
 		"group_context_enabled":          cfg.IsGroupContextEnabled(),
@@ -311,6 +313,8 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			ClearSecret                 bool     `json:"clear_secret"`
 			PublicWebURL                string   `json:"public_web_url"`
 			MaxActiveTasksPerUser       int      `json:"max_active_tasks_per_user"`
+			MaxActiveUploadsPerGroup    *int     `json:"max_active_uploads_per_group"`
+			MaxActiveTasksPerGroup      *int     `json:"max_active_tasks_per_group"`
 			RequireConfirmForSquad      bool     `json:"require_confirm_for_squad"`
 			DraftTTLMinutes             int      `json:"draft_ttl_minutes"`
 			GroupContextEnabled         *bool    `json:"group_context_enabled"`
@@ -554,11 +558,40 @@ func (s *Server) handleChatGatewayConfig(w http.ResponseWriter, r *http.Request)
 			maxGroupAppends = 1000
 		}
 
+		var maxGroupUploads *int
+		if req.MaxActiveUploadsPerGroup != nil {
+			v := *req.MaxActiveUploadsPerGroup
+			if v < 0 {
+				v = 0
+			} else if v > 50 {
+				v = 50
+			}
+			maxGroupUploads = &v
+		} else if prevMeta.Stored != nil && prevMeta.Stored.MaxActiveUploadsPerGroup != nil {
+			v := *prevMeta.Stored.MaxActiveUploadsPerGroup
+			maxGroupUploads = &v
+		}
+		var maxGroupTasks *int
+		if req.MaxActiveTasksPerGroup != nil {
+			v := *req.MaxActiveTasksPerGroup
+			if v < 0 {
+				v = 0
+			} else if v > 50 {
+				v = 50
+			}
+			maxGroupTasks = &v
+		} else if prevMeta.Stored != nil && prevMeta.Stored.MaxActiveTasksPerGroup != nil {
+			v := *prevMeta.Stored.MaxActiveTasksPerGroup
+			maxGroupTasks = &v
+		}
+
 		toSave := &model.ChatGatewayConfig{
 			Enabled:                     req.Enabled,
 			Secret:                      nextSecret,
 			PublicWebURL:                pubURL,
 			MaxActiveTasksPerUser:       maxActive,
+			MaxActiveUploadsPerGroup:    maxGroupUploads,
+			MaxActiveTasksPerGroup:      maxGroupTasks,
 			RequireConfirmForSquad:      req.RequireConfirmForSquad,
 			DraftTTLMinutes:             draftTTL,
 			GroupContextEnabled:         grpCtxEnabled,
@@ -765,6 +798,21 @@ func (s *Server) handleChatArchiveUpload(w http.ResponseWriter, r *http.Request)
 	isDirect := model.IsDirectChatTarget(chatType, groupID)
 	cfg := s.effectiveChatGatewayConfig()
 	autoGenerateTag := !(isDirect && cfg.IsDirectRequireTag())
+
+	if !isDirect && groupID != "" {
+		actionID := strings.TrimSpace(r.Header.Get("X-Chat-Action-ID"))
+		slotTok, conflictMsg, _ := s.reserveGroupUploadSlot(ch, groupID, u.Username, "http_upload", actionID, cfg, true)
+		if conflictMsg != "" {
+			writeAgentJSON(w, http.StatusTooManyRequests, map[string]string{
+				"code":  "rate_limited",
+				"error": conflictMsg,
+			})
+			return
+		}
+		if slotTok != "" {
+			defer s.releaseGroupUploadSlot(ch, groupID, slotTok)
+		}
+	}
 
 	capW := newChatUploadResponseCapture()
 	s.handleUploadArchiveForUser(capW, r, u, autoGenerateTag, true)
@@ -1135,6 +1183,19 @@ func (s *Server) createAndBindChatTask(u *model.User, req model.ChatInboundReque
 	if len(idemKey) > 128 {
 		idemKey = idemKey[:128]
 	}
+	isGroup := !req.IsDirectChat() && strings.TrimSpace(req.GroupID) != ""
+	if isGroup {
+		s.chatGroupSlotMu.Lock()
+		if conflictMsg, ok := s.checkGroupDiagnosisSlot(req.Channel, req.GroupID, cfg); !ok {
+			s.chatGroupSlotMu.Unlock()
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "rate_limited",
+				ReplyText:      conflictMsg,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+	}
 	job, reused, err := s.agentCreateTask(u, agentCreateTaskRequest{
 		Kind:              kind,
 		SquadID:           squadID,
@@ -1150,6 +1211,9 @@ func (s *Server) createAndBindChatTask(u *model.User, req model.ChatInboundReque
 		ExternalThreadID:  req.ThreadID,
 		ExternalMessageID: req.MessageID,
 	})
+	if isGroup {
+		s.chatGroupSlotMu.Unlock()
+	}
 	if err != nil {
 		return model.ChatInboundResponse{
 			OK:             true,

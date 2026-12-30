@@ -1161,7 +1161,18 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			TriggerSource:        "mcp",
 		}
 		sess := applyChatSessionToTaskReq(ctx, &taskReq)
+		isGroup := sess != nil && !sess.InboundReq.IsDirectChat() && strings.TrimSpace(taskReq.ExternalGroupID) != ""
+		if isGroup {
+			s.chatGroupSlotMu.Lock()
+			if conflictMsg, ok := s.checkGroupDiagnosisSlot(taskReq.ExternalChannel, taskReq.ExternalGroupID, s.effectiveChatGatewayConfig()); !ok {
+				s.chatGroupSlotMu.Unlock()
+				return nil, errors.New(conflictMsg)
+			}
+		}
 		job, _, err := s.agentCreateTask(u, taskReq)
+		if isGroup {
+			s.chatGroupSlotMu.Unlock()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -1185,7 +1196,18 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			TriggerSource:        "mcp",
 		}
 		sess := applyChatSessionToTaskReq(ctx, &taskReq)
+		isGroup := sess != nil && !sess.InboundReq.IsDirectChat() && strings.TrimSpace(taskReq.ExternalGroupID) != ""
+		if isGroup {
+			s.chatGroupSlotMu.Lock()
+			if conflictMsg, ok := s.checkGroupDiagnosisSlot(taskReq.ExternalChannel, taskReq.ExternalGroupID, s.effectiveChatGatewayConfig()); !ok {
+				s.chatGroupSlotMu.Unlock()
+				return nil, errors.New(conflictMsg)
+			}
+		}
 		job, _, err := s.agentCreateTask(u, taskReq)
+		if isGroup {
+			s.chatGroupSlotMu.Unlock()
+		}
 		if err != nil {
 			return nil, err
 		}
