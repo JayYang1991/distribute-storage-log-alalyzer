@@ -1547,6 +1547,7 @@
       if (el("ma-squad-description")) el("ma-squad-description").value = squad?.description || "";
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
+      if (el("ma-squad-report-template")) el("ma-squad-report-template").value = squad?.report_template || "";
       const schedPol = squad?.scheduling_policy || {};
       if (el("ma-squad-enable-incremental-review")) el("ma-squad-enable-incremental-review").checked = Boolean(schedPol.enable_incremental_review);
       if (el("ma-squad-enable-early-stop")) el("ma-squad-enable-early-stop").checked = Boolean(schedPol.enable_early_stop);
@@ -2582,6 +2583,7 @@
         description: el("ma-squad-description")?.value?.trim() || "",
         workflow_type: workflowType,
         instructions: el("ma-squad-instructions")?.value || "",
+        report_template: String(el("ma-squad-report-template")?.value || "").trim(),
         member_ids: ids,
         leader_agent_id: leader,
         skill_ids: squadSkillIDs,

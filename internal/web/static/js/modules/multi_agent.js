@@ -6829,6 +6829,138 @@
           in_loop_validation_retries: Number(el("ma-react-validation-retries").value || 2)
         };
       }
+      if (el("ma-rp-style")) {
+        const rp = {};
+        const styleVal = String(el("ma-rp-style").value || "").trim();
+        const sumGuide = String(el("ma-rp-summary-guidance")?.value || "").trim();
+        const sumMax = Number(el("ma-rp-summary-max-chars")?.value || 0);
+        const soloOverride = String(el("ma-rp-solo-override")?.value || "").trim();
+        const soloTpl = String(el("ma-rp-solo-template")?.value || "").trim();
+        const squadStyle = String(el("ma-rp-squad-leader-style")?.value || "").trim();
+        const squadLeaderTpl = String(el("ma-rp-squad-leader-template")?.value || "").trim();
+        const squadMemberTpl = String(el("ma-rp-squad-member-template")?.value || "").trim();
+        if (styleVal) rp.style_instructions = styleVal;
+        if (sumGuide) rp.summary_guidance = sumGuide;
+        if (Number.isFinite(sumMax) && sumMax > 0) rp.summary_max_chars = Math.round(sumMax);
+        if (soloOverride) rp.solo_prompt_override = soloOverride;
+        if (soloTpl) rp.solo_report_template = soloTpl;
+        if (squadStyle) rp.squad_leader_style = squadStyle;
+        if (squadLeaderTpl) rp.squad_leader_template = squadLeaderTpl;
+        if (squadMemberTpl) rp.squad_member_template = squadMemberTpl;
+        if (Object.keys(rp).length > 0) {
+          cfg.report_policy = rp;
+        } else {
+          delete cfg.report_policy;
+        }
+      }
+    },
+
+    getReportPolicyPresets() {
+      return {
+        sre_concise: {
+          style_instructions: "语言简洁直接、先给结论再给依据；优先使用表格和短条目；所有定量结论必须附带具体指标值与时间戳。",
+          summary_guidance: "150~300 字，包含：结论等级、最可能根因、2~3 条核心证据、1 条最优先止血/排查动作。",
+          template: "## 结论摘要\n（结论等级、根因判断、关键证据与优先动作）\n\n## 关键证据表\n| 编号 | 时间/位置 | 现象与定量指标 |\n| --- | --- | --- |\n\n## 快速止血与下一步排查\n1. 立即执行：\n2. 需确认的验证命令："
+        },
+        rca_full: {
+          style_instructions: "严谨客观、证据闭环；明确区分“已证实事实”“合理推断”“未验证假设”，并对排除的备选根因给出依据。",
+          summary_guidance: "200~400 字，概括故障影响、根因机制、关键因果证据链、已排除方向与长期整改建议。",
+          template: "## 结论摘要\n（结论判定、根因机制、核心证据链、关键建议）\n\n## 故障时间线\n| 时间 | 组件/节点 | 关键事件 |\n| --- | --- | --- |\n\n## 根因与因果链分析\n\n## 替代解释与排除依据\n\n## 证据明细（E1–En）\n\n## 处置与预防建议\n- 短期止血：\n- 长期改进："
+        },
+        executive_summary: {
+          style_instructions: "专业克制、通俗易懂；避免堆砌底层日志原文，用业务影响和可执行建议组织内容。",
+          summary_guidance: "120~220 字，直述影响范围、当前状态、核心原因及下一步处理计划与预计风险。",
+          template: "## 结论摘要\n（影响范围、当前判断、核心原因与建议）\n\n## 业务影响与当前状态\n\n## 核心原因说明\n\n## 后续行动计划与风险提示\n| 优先级 | 行动项 | 预期效果/风险 |\n| --- | --- | --- |"
+        }
+      };
+    },
+
+    switchReportPolicyTab(tab) {
+      const target = (tab === "solo" || tab === "squad") ? tab : "general";
+      this._reportPolicyActiveTab = target;
+      ["general", "solo", "squad"].forEach(k => {
+        const pane = el(`ma-rp-pane-${k}`);
+        const btn = el(`ma-rp-tab-${k}`);
+        if (pane) pane.style.display = k === target ? "flex" : "none";
+        if (btn) btn.className = k === target ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
+      });
+      this.renderReportPolicyPreview();
+    },
+
+    applyReportPolicyPreset(presetId) {
+      const id = presetId || el("ma-report-policy-preset")?.value || "sre_concise";
+      const preset = this.getReportPolicyPresets()[id];
+      if (!preset) return;
+      if (el("ma-rp-style")) el("ma-rp-style").value = preset.style_instructions;
+      if (el("ma-rp-summary-guidance")) el("ma-rp-summary-guidance").value = preset.summary_guidance;
+      if (el("ma-rp-solo-template")) el("ma-rp-solo-template").value = preset.template;
+      if (el("ma-rp-squad-leader-template")) el("ma-rp-squad-leader-template").value = preset.template;
+      this.checkReportPolicyWarnings();
+      this.markMultiAgentConfigDirty();
+      this.renderReportPolicyPreview();
+    },
+
+    resetReportPolicyDefaults() {
+      ["ma-rp-style", "ma-rp-summary-guidance", "ma-rp-solo-override", "ma-rp-solo-template", "ma-rp-squad-leader-style", "ma-rp-squad-leader-template", "ma-rp-squad-member-template"].forEach(id => {
+        if (el(id)) el(id).value = "";
+      });
+      if (el("ma-rp-summary-max-chars")) el("ma-rp-summary-max-chars").value = "0";
+      this.checkReportPolicyWarnings();
+      this.markMultiAgentConfigDirty();
+      this.renderReportPolicyPreview();
+    },
+
+    checkReportPolicyWarnings() {
+      const warnEl = el("ma-report-policy-warn");
+      if (!warnEl) return;
+      const combined = `${el("ma-rp-squad-leader-template")?.value || ""}\n${el("ma-rp-squad-member-template")?.value || ""}`;
+      if (/workflow_action|acceptance_checks/i.test(combined)) {
+        warnEl.style.display = "block";
+        warnEl.textContent = "⚠️ 提示：小队模板中检测到 workflow_action / acceptance_checks 字样。外层 JSON 协议由系统锁定保障，此处只需填写 result.report 内部的 Markdown 章节结构。";
+      } else {
+        warnEl.style.display = "none";
+        warnEl.textContent = "";
+      }
+    },
+
+    toggleReportPolicyPreview(force) {
+      const box = el("ma-report-policy-preview");
+      if (!box) return;
+      const show = typeof force === "boolean" ? force : (box.style.display === "none" || !box.style.display);
+      box.style.display = show ? "block" : "none";
+      if (show) this.renderReportPolicyPreview();
+    },
+
+    renderReportPolicyPreview() {
+      const body = el("ma-report-policy-preview-body");
+      if (!body) return;
+      const tab = this._reportPolicyActiveTab || "general";
+      const style = String(el("ma-rp-style")?.value || "").trim();
+      const sumGuide = String(el("ma-rp-summary-guidance")?.value || "").trim();
+      const soloOverride = String(el("ma-rp-solo-override")?.value || "").trim();
+      const soloTpl = String(el("ma-rp-solo-template")?.value || "").trim();
+      const squadStyle = String(el("ma-rp-squad-leader-style")?.value || "").trim();
+      const squadTpl = String(el("ma-rp-squad-leader-template")?.value || "").trim();
+      const memberTpl = String(el("ma-rp-squad-member-template")?.value || "").trim();
+
+      const blocks = [];
+      if (tab === "solo") {
+        blocks.push(soloOverride || "[内置默认：独立专家任务系统提示词（含 ## 结论摘要 引导）]");
+      } else if (tab === "squad") {
+        blocks.push("[系统锁定：小队队长/成员外层 JSON 协议、反幻觉证据门禁与红线约束]");
+      } else {
+        blocks.push("[系统锁定：各角色内置提示词与协议内核]");
+      }
+      const extras = [];
+      if (style) extras.push("### 报告风格规范\n" + style);
+      if (tab === "squad" && squadStyle) extras.push("### 角色汇总补充规范\n" + squadStyle);
+      if (sumGuide && tab !== "squad_member") extras.push("### 结论摘要（IM / 预览）要求\n" + sumGuide);
+      if (tab === "solo" && soloTpl) extras.push("### 报告输出模板\n" + soloTpl);
+      if (tab === "squad") {
+        if (squadTpl) extras.push("### 队长最终报告模板（仅约束 result.report）\n" + squadTpl);
+        if (memberTpl) extras.push("### 成员阶段报告模板（仅约束 result.report）\n" + memberTpl);
+      }
+      body.textContent = extras.length > 0 ? `${blocks[0]}\n\n【管理员全局报告规范】\n${extras.join("\n\n")}` : blocks[0];
     },
 
     markMultiAgentConfigDirty() {
@@ -7113,6 +7245,16 @@
       if (el("ma-react-obs-threshold")) el("ma-react-obs-threshold").value = reactPol.obs_mask_threshold_bytes || 1500;
       if (el("ma-react-watermark")) el("ma-react-watermark").value = reactPol.compaction_watermark_pct || 80;
       if (el("ma-react-validation-retries")) el("ma-react-validation-retries").value = (typeof reactPol.in_loop_validation_retries === "number") ? reactPol.in_loop_validation_retries : 2;
+      const repPol = cfg.report_policy || {};
+      if (el("ma-rp-style")) el("ma-rp-style").value = repPol.style_instructions || "";
+      if (el("ma-rp-summary-guidance")) el("ma-rp-summary-guidance").value = repPol.summary_guidance || "";
+      if (el("ma-rp-summary-max-chars")) el("ma-rp-summary-max-chars").value = (typeof repPol.summary_max_chars === "number") ? repPol.summary_max_chars : 0;
+      if (el("ma-rp-solo-override")) el("ma-rp-solo-override").value = repPol.solo_prompt_override || "";
+      if (el("ma-rp-solo-template")) el("ma-rp-solo-template").value = repPol.solo_report_template || "";
+      if (el("ma-rp-squad-leader-style")) el("ma-rp-squad-leader-style").value = repPol.squad_leader_style || "";
+      if (el("ma-rp-squad-leader-template")) el("ma-rp-squad-leader-template").value = repPol.squad_leader_template || "";
+      if (el("ma-rp-squad-member-template")) el("ma-rp-squad-member-template").value = repPol.squad_member_template || "";
+      if (typeof this.checkReportPolicyWarnings === "function") this.checkReportPolicyWarnings();
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
       if (typeof this.renderAgentSquads === "function") this.renderAgentSquads();
@@ -8478,6 +8620,7 @@
       this.renderMultiAgentAgentSkillChoices(agent?.skill_ids || []);
       el("ma-agent-name").value = agent?.name || "";
       el("ma-agent-instructions").value = agent?.instructions || "";
+      if (el("ma-agent-report-template")) el("ma-agent-report-template").value = agent?.report_template || "";
       el("ma-agent-knowledge").value = agent?.knowledge || "";
       el("ma-agent-executor").value = agent?.executor || "builtin";
       if (el("ma-agent-model-group")) el("ma-agent-model-group").value = agent?.model_group || "";
@@ -9684,7 +9827,7 @@
         expertId = this.generateMultiAgentExpertID();
         el("ma-agent-id").value = expertId;
       }
-      const agent = { id: expertId, name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: [] };
+      const agent = { id: expertId, name: el("ma-agent-name").value.trim(), instructions: el("ma-agent-instructions").value.trim(), report_template: String(el("ma-agent-report-template")?.value || "").trim(), knowledge: el("ma-agent-knowledge").value, executor: el("ma-agent-executor").value, runtime_ids: [] };
       let executorId = "";
       if (agent.executor === "remote") {
         const customInput = el("ma-agent-custom-executor-input");

@@ -1581,6 +1581,72 @@
                       </div>
                     </div>
 
+                    <div class="ma-policy-section" id="ma-report-policy-card" style="margin-top: 14px; border: 1px solid var(--border-color); border-radius: 8px; padding: 12px; background: var(--bg-subtle);">
+                      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 10px;">
+                        <div>
+                          <div style="font-size: 13px; font-weight: 700; color: var(--text-main);">📝 报告输出与全局提示词规范 (Report Output Policy)</div>
+                          <div class="ma-hint" style="margin: 2px 0 0 0; font-size: 11.5px;">一处配置、全局复用。留空字段自动回退内置默认；外层 JSON 协议与证据门禁由系统锁定保障。仅对新创建任务生效。</div>
+                        </div>
+                        <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+                          <select id="ma-report-policy-preset" class="form-control" style="width: auto; font-size: 11.5px; padding: 3px 8px;">
+                            <option value="sre_concise">预设：SRE 简明排障版</option>
+                            <option value="rca_full">预设：根因复盘完整版</option>
+                            <option value="executive_summary">预设：管理层执行摘要版</option>
+                          </select>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-apply-report-preset" onclick="app.applyReportPolicyPreset()">✨ 套用预设</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-reset-report-policy" onclick="app.resetReportPolicyDefaults()">↺ 恢复默认</button>
+                          <button type="button" class="btn btn-secondary btn-xs" id="btn-preview-report-policy" onclick="app.toggleReportPolicyPreview()">👁 预览拼装 Prompt</button>
+                        </div>
+                      </div>
+                      <div class="ma-report-policy-tabs" style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap;">
+                        <button type="button" class="btn btn-primary btn-xs" id="ma-rp-tab-general" onclick="app.switchReportPolicyTab('general')">通用风格与摘要</button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="ma-rp-tab-solo" onclick="app.switchReportPolicyTab('solo')">独立专家 (Solo)</button>
+                        <button type="button" class="btn btn-secondary btn-xs" id="ma-rp-tab-squad" onclick="app.switchReportPolicyTab('squad')">AI 小队 (Squad)</button>
+                      </div>
+                      <div id="ma-rp-pane-general" style="display: flex; flex-direction: column; gap: 8px;">
+                        <label class="ma-field" style="margin: 0;">全局报告风格与写作规范（可选，作用于单专家与小队）
+                          <textarea id="ma-rp-style" class="form-control" rows="2" maxlength="8000" placeholder="留空使用默认。例如：语言简洁直接，所有定量结论附带指标值与时间戳，区分事实与推断。" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                        <div style="display: grid; grid-template-columns: 1fr 220px; gap: 10px; align-items: start;">
+                          <label class="ma-field" style="margin: 0;">结论摘要（IM / 列表预览）要求（可选）
+                            <textarea id="ma-rp-summary-guidance" class="form-control" rows="2" maxlength="2000" placeholder="留空使用默认（150~400 字，含结论判定、核心根因、2~3 条证据与优先建议）。" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                          </label>
+                          <label class="ma-field" style="margin: 0;">IM 结论摘要最大字数
+                            <input id="ma-rp-summary-max-chars" class="form-control" type="number" min="0" max="1200" value="0" placeholder="0=默认(500)" onchange="app.markMultiAgentConfigDirty()" title="0 表示默认（有附件 500 / 无附件 700）；自定义范围 120~1200">
+                            <span style="font-size: 11px; color: var(--text-muted);">0 为默认，范围 120~1200</span>
+                          </label>
+                        </div>
+                      </div>
+                      <div id="ma-rp-pane-solo" style="display: none; flex-direction: column; gap: 8px;">
+                        <label class="ma-field" style="margin: 0;">独立专家系统提示词覆写（可选，留空保留内置默认提示词）
+                          <textarea id="ma-rp-solo-override" class="form-control" rows="3" maxlength="16000" placeholder="留空则沿用平台内置的独立专家提示词；填写后将作为 Solo 基础指令。" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                        <label class="ma-field" style="margin: 0;">独立专家 Markdown 报告骨架模板（可选）
+                          <textarea id="ma-rp-solo-template" class="form-control" rows="4" maxlength="8000" placeholder="例如：\n## 结论摘要\n## 关键证据表\n## 排查与止血建议" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                      </div>
+                      <div id="ma-rp-pane-squad" style="display: none; flex-direction: column; gap: 8px;">
+                        <div class="ma-hint" style="margin: 0; padding: 6px 10px; border-radius: 6px; border: 1px dashed var(--border-color); font-size: 11.5px;">🔒 协议保护：小队外层 JSON 信封（<code>summary</code> / <code>memory</code> / <code>report</code> / <code>workflow_action</code>）与反幻觉证据门禁由系统锁定，此处仅定制 <code>result.report</code> 内部排版与汇总风格。</div>
+                        <label class="ma-field" style="margin: 0;">队长汇总风格补充（可选）
+                          <textarea id="ma-rp-squad-leader-style" class="form-control" rows="2" maxlength="8000" placeholder="留空使用默认。例如：队长汇总时突出因果链与跨组件关联，明确列出已排除假设。" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                        <label class="ma-field" style="margin: 0;">小队最终交付报告 Markdown 模板（可选）
+                          <textarea id="ma-rp-squad-leader-template" class="form-control" rows="4" maxlength="8000" placeholder="例如：\n## 结论摘要\n## 故障时间线\n## 根因与因果链\n## 处置建议" oninput="app.checkReportPolicyWarnings()" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                        <label class="ma-field" style="margin: 0;">小队成员阶段报告 Markdown 模板（可选）
+                          <textarea id="ma-rp-squad-member-template" class="form-control" rows="3" maxlength="8000" placeholder="可选：约束各成员提交给队长的阶段 report 章节结构。" oninput="app.checkReportPolicyWarnings()" onchange="app.markMultiAgentConfigDirty()"></textarea>
+                        </label>
+                      </div>
+                      <div id="ma-report-policy-warn" class="ma-hint" style="color: #d97706; margin-top: 8px; display: none;"></div>
+                      <div id="ma-report-policy-preview" style="display: none; margin-top: 10px; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; background: var(--bg-card);">
+                        <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
+                          <strong style="font-size: 12px;">最终拼装 Prompt 预览（当前激活页签角色）</strong>
+                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.toggleReportPolicyPreview(false)">收起</button>
+                        </div>
+                        <pre id="ma-report-policy-preview-body" style="white-space: pre-wrap; max-height: 240px; overflow: auto; margin: 0; font-size: 11.5px;"></pre>
+                      </div>
+                    </div>
+
                     <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">🛡️ <strong>全平台通用基础设施保护网</strong>：所有 AI 小队任务共同严格继承上述时限与算力配额，防止单任务失控死锁或突发流量过度消耗 API 资源。</p>
                   </div>
                 </div>
@@ -9064,6 +9130,9 @@
           <textarea id="ma-squad-instructions" class="form-control" rows="4" maxlength="16000" placeholder="例如：先交给需求专家澄清，再交给实施专家，最后由验证专家复核。"></textarea>
           <span class="ma-hint">默认由队长首轮动态规划验收标准并分派；若在下方配置了「固定默认验收标准」或「预设阶段流水线蓝图」，任务将按策略自动跳过首轮规划。</span>
         </label>
+        <label class="ma-field">小队报告输出模板覆盖（可选，优先级高于全局报告规范）
+          <textarea id="ma-squad-report-template" class="form-control" rows="3" maxlength="8000" placeholder="留空则继承全局报告输出模板；仅约束 result.report 内部 Markdown 章节结构。"></textarea>
+        </label>
         <label class="ma-field">小队共享技能（可选）
           <div id="ma-squad-skills-checkboxes" class="ma-checkbox-grid"></div>
           <select id="ma-squad-skills" multiple size="3" style="display: none;"></select>
@@ -9866,6 +9935,7 @@
           </div>
         </div>
         <label class="ma-field" style="margin-top: 14px;">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
+        <label class="ma-field">专家报告输出模板覆盖（可选，优先级高于全局与小队模板）<textarea id="ma-agent-report-template" class="form-control" rows="3" maxlength="8000" placeholder="留空则继承小队或全局报告输出模板；支持直接填写 Markdown 章节骨架。"></textarea></label>
         <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
         <label class="ma-field">添加共享技能（勾选装载）
           <div id="ma-agent-skills-checkboxes" class="ma-checkbox-grid"></div>

@@ -198,6 +198,20 @@ func TestJavaScript_ReActPolicyUI(t *testing.T) {
 	t.Logf("✔ 前端 ReAct 策略与参数配置看护测试 100%% 通过:\n%s", string(output))
 }
 
+// TestJavaScript_ReportPolicyUI 看护全局报告输出与提示词规范配置界面、预设、预览与局部覆写字段
+func TestJavaScript_ReportPolicyUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_report_policy_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Report policy frontend test failed: %v\n%s", err, output)
+	}
+	t.Logf("✔ 前端报告输出规范配置看护测试 100%% 通过:\n%s", string(output))
+}
+
 // TestJavaScript_ChatGatewayUI 看护 IM 聊天网关管理界面配置、脱敏回显、管理员权限与环境变量覆盖提示
 func TestJavaScript_ChatGatewayUI(t *testing.T) {
 	node, err := exec.LookPath("node")
