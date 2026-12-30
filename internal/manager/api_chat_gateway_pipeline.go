@@ -501,13 +501,13 @@ func (s *Server) advanceChatPipeline(p *model.ChatPipelineRun, latestReport *mod
 
 		case "post_report":
 			step.StartedAt = now
-			text, webURL := s.renderChatPipelineReportText(p, latestReport)
+			text, webURL, artifacts := s.renderChatPipelineReportText(p, latestReport)
 			step.Status = "succeeded"
 			step.FinishedAt = now
 			step.OutputSummary = "已推送报告至群聊"
 			p.NotifiedDone = true
 			p.CurrentStepIndex++
-			s.emitChatPipelineEvent(p, "pipeline_done", "流水线分析完成", text, webURL)
+			s.emitChatPipelineEventWithArtifacts(p, "pipeline_done", "流水线分析完成", text, webURL, artifacts)
 			continue
 
 		case "webhook":
@@ -550,6 +550,10 @@ func (s *Server) failChatPipelineStep(p *model.ChatPipelineRun, step *model.Chat
 }
 
 func (s *Server) emitChatPipelineEvent(p *model.ChatPipelineRun, status, title, text, webURL string) {
+	s.emitChatPipelineEventWithArtifacts(p, status, title, text, webURL, nil)
+}
+
+func (s *Server) emitChatPipelineEventWithArtifacts(p *model.ChatPipelineRun, status, title, text, webURL string, artifacts []model.ChatArtifactLink) {
 	if s.store == nil || p == nil || strings.TrimSpace(p.GroupID) == "" {
 		return
 	}
@@ -569,6 +573,10 @@ func (s *Server) emitChatPipelineEvent(p *model.ChatPipelineRun, status, title, 
 		Owner:      p.Owner,
 		CreatedAt:  time.Now().UTC(),
 	})
+	maxText := 1800
+	if status == "pipeline_done" {
+		maxText = 3200
+	}
 	ev := &model.ChatOutboundEvent{
 		EventID:          diagnosis.ID("cev-"),
 		Channel:          p.Channel,
@@ -582,8 +590,9 @@ func (s *Server) emitChatPipelineEvent(p *model.ChatPipelineRun, status, title, 
 		Owner:            p.Owner,
 		Status:           status,
 		Title:            title,
-		Text:             truncateChatText(text, 1800),
+		Text:             truncateChatText(text, maxText),
 		WebURL:           webURL,
+		Artifacts:        artifacts,
 		CreatedAt:        time.Now().UTC(),
 	}
 	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
@@ -591,29 +600,37 @@ func (s *Server) emitChatPipelineEvent(p *model.ChatPipelineRun, status, title, 
 	}
 }
 
-func (s *Server) renderChatPipelineReportText(p *model.ChatPipelineRun, rep *model.DiagnosisReport) (string, string) {
+func (s *Server) renderChatPipelineReportText(p *model.ChatPipelineRun, rep *model.DiagnosisReport) (string, string, []model.ChatArtifactLink) {
 	arcID := ""
 	if len(p.ArchiveIDs) > 0 {
 		arcID = p.ArchiveIDs[0]
 	}
-	// If a diagnosis job finished, prefer its summary and link.
+	// If a diagnosis job finished, reuse the shared rich job-done renderer and include pipeline/archive metadata.
 	if p.JobID != "" && s.store != nil {
 		if job, err := s.store.GetDiagnosis(p.JobID); err == nil && job != nil {
-			webURL := s.chatWebURL("job", job.ID)
-			lines := []string{fmt.Sprintf("📊 流水线 [%s] 分析完成（任务：%s）", p.ID, job.ID)}
-			if arcID != "" {
-				lines = append(lines, "- 归档："+arcID)
+			title := strings.TrimSpace(job.Symptom)
+			if title == "" {
+				title = job.ID
 			}
-			if len(job.Issues) > 0 && job.Issues[0].Result != nil {
-				summary := strings.TrimSpace(job.Issues[0].Result.Summary)
-				if summary != "" {
-					lines = append(lines, "\n"+truncateChatText(summary, 900))
-				}
+			webURL := s.chatWebURL("job", job.ID)
+			artLinks := s.buildChatArtifactLinks(job)
+			doneLines := s.buildChatJobDoneLines(job, title, artLinks)
+			meta := fmt.Sprintf("流水线：%s", p.ID)
+			if arcID != "" {
+				meta += " · 归档：" + arcID
+			}
+			lines := make([]string, 0, len(doneLines)+3)
+			lines = append(lines, doneLines[0], meta)
+			if len(doneLines) > 1 {
+				lines = append(lines, doneLines[1:]...)
+			}
+			if artSection := formatChatArtifactSection(artLinks); artSection != "" {
+				lines = append(lines, artSection)
 			}
 			if webURL != "" {
-				lines = append(lines, "\n详情："+webURL)
+				lines = append(lines, "详情："+webURL)
 			}
-			return strings.Join(lines, "\n"), webURL
+			return strings.Join(lines, "\n"), webURL, artLinks
 		}
 	}
 	// Otherwise render archive rule-based precheck report.
@@ -648,13 +665,13 @@ func (s *Server) renderChatPipelineReportText(p *model.ChatPipelineRun, rep *mod
 		if webURL != "" {
 			lines = append(lines, "详情："+webURL)
 		}
-		return strings.Join(lines, "\n"), webURL
+		return strings.Join(lines, "\n"), webURL, nil
 	}
 	text := fmt.Sprintf("✅ 流水线 [%s] 已完成。", p.ID)
 	if webURL != "" {
 		text += "\n详情：" + webURL
 	}
-	return text, webURL
+	return text, webURL, nil
 }
 
 func (s *Server) executeChatPipelineWebhook(p *model.ChatPipelineRun, step *model.ChatPipelineStep, rep *model.DiagnosisReport) error {
@@ -901,15 +918,16 @@ func (s *Server) onChatPipelineArchiveReportReady(archive *model.LogArchive, rep
 	}
 }
 
-func (s *Server) onChatPipelineJobEvent(job *model.DiagnosisJob, status string, _ *model.DiagnosisIssue) {
+func (s *Server) onChatPipelineJobEvent(job *model.DiagnosisJob, status string, _ *model.DiagnosisIssue) bool {
 	if s.store == nil || job == nil {
-		return
+		return false
 	}
 	pipelines, err := s.store.FindChatPipelinesByJob(job.ID)
 	if err != nil || len(pipelines) == 0 {
-		return
+		return false
 	}
 	status = strings.ToLower(strings.TrimSpace(status))
+	notifiedByPipeline := false
 	for i := range pipelines {
 		p := &pipelines[i]
 		if p.CurrentStepIndex >= len(p.Steps) {
@@ -927,12 +945,18 @@ func (s *Server) onChatPipelineJobEvent(job *model.DiagnosisJob, status string, 
 			step.OutputSummary = "诊断任务已完成: " + job.ID
 			p.CurrentStepIndex++
 			s.advanceChatPipeline(p, nil)
+			if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
+				notifiedByPipeline = true
+			}
 		case "failed":
 			reason := "诊断任务失败"
 			if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
 				reason = truncateChatText(job.Issues[0].Error, 300)
 			}
 			s.failChatPipelineStep(p, step, reason)
+			if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
+				notifiedByPipeline = true
+			}
 		case "cancelled":
 			step.Status = "cancelled"
 			step.FinishedAt = now
@@ -941,6 +965,7 @@ func (s *Server) onChatPipelineJobEvent(job *model.DiagnosisJob, status string, 
 			s.savePipelineAndReturn(p)
 		}
 	}
+	return notifiedByPipeline
 }
 
 func (s *Server) cancelChatPipeline(u *model.User, pipelineID string) (*model.ChatPipelineRun, error) {

@@ -586,3 +586,105 @@ func TestChatPipelineReadyWithEmptyExtractPathWaitsInsteadOfFailing(t *testing.T
 		t.Fatalf("expected diagnosis job created after ExtractPath populated, got status=%s err=%s", p.Status, p.LastError)
 	}
 }
+
+func TestChatPipelineSingleTerminalNotificationAndSharedSummary(t *testing.T) {
+	srv, admin, _ := newPipelineTestServer(t)
+	st := srv.store
+	arc := &model.LogArchive{
+		ID:          "arc-dedup-1",
+		Filename:    "dedup.tar.gz",
+		Status:      "ready",
+		ExtractPath: t.TempDir(),
+	}
+	_ = st.SaveArchive(arc)
+
+	// 1. Done terminal event on pipeline job emits EXACTLY 1 event (pipeline_done), reusing shared summary renderer.
+	pDone, err := srv.createChatPipeline(admin, chatPipelineStartParams{
+		SourceMode:      "builtin",
+		Preset:          "upload_and_squad",
+		Channel:         "im",
+		GroupID:         "grp-dedup-done",
+		ArchiveIDs:      []string{arc.ID},
+		SquadID:         "sq-1",
+		Description:     "OSD 丢包排查",
+		AlreadyUploaded: true,
+	})
+	if err != nil || pDone.JobID == "" {
+		t.Fatalf("create pipeline done fixture failed: p=%+v err=%v", pDone, err)
+	}
+	_ = st.UpdateDiagnosis(pDone.JobID, func(j *model.DiagnosisJob) error {
+		j.ExternalChannel = "im"
+		j.ExternalGroupID = "grp-dedup-done"
+		j.Issues[0].Status = "done"
+		j.Issues[0].Result = &model.DiagnosisFinding{
+			Summary:            "OSD 丢包排查", // title-like summary forces ExtractReportSummary fallback
+			RootCauseComponent: "osd.3 / nic-bond0",
+			Report:             "## 结论\n\n**微突发导致 rx_discards_phy 丢包并触发 TCP 重传突增。**\n\n## 证据\n- E1: 18:46:29 丢包计数跳变",
+		}
+		return nil
+	})
+	jobDone, _ := st.GetDiagnosis(pDone.JobID)
+	srv.publishChatJobEvent(jobDone, "blocked", nil) // non-terminal still emits from publishChatJobEvent
+	srv.publishChatJobEvent(jobDone, "done", nil)
+
+	events, _ := st.ListChatOutboundEventsAfter(0, "im", 50)
+	var doneEvents []model.ChatOutboundEvent
+	var blockedEvents []model.ChatOutboundEvent
+	for _, ev := range events {
+		if ev.GroupID != "grp-dedup-done" {
+			continue
+		}
+		if ev.Status == "pipeline_done" || ev.Status == "done" {
+			doneEvents = append(doneEvents, ev)
+		}
+		if ev.Status == "blocked" {
+			blockedEvents = append(blockedEvents, ev)
+		}
+	}
+	if len(blockedEvents) != 1 {
+		t.Fatalf("expected 1 blocked event on pipeline job, got %d (%+v)", len(blockedEvents), blockedEvents)
+	}
+	if len(doneEvents) != 1 || doneEvents[0].Status != "pipeline_done" {
+		t.Fatalf("expected EXACTLY 1 terminal done event (pipeline_done), got %d (%+v)", len(doneEvents), doneEvents)
+	}
+	for _, want := range []string{pDone.ID, arc.ID, "微突发", "osd.3 / nic-bond0", "直接引用本消息可继续追问"} {
+		if !strings.Contains(doneEvents[0].Text, want) {
+			t.Fatalf("pipeline_done text missing %q:\n%s", want, doneEvents[0].Text)
+		}
+	}
+
+	// 2. Failed terminal event on pipeline job emits EXACTLY 1 event (pipeline_failed).
+	pFail, err := srv.createChatPipeline(admin, chatPipelineStartParams{
+		SourceMode:      "builtin",
+		Preset:          "upload_and_squad",
+		Channel:         "im",
+		GroupID:         "grp-dedup-fail",
+		ArchiveIDs:      []string{arc.ID},
+		SquadID:         "sq-1",
+		Description:     "节点超时排查",
+		AlreadyUploaded: true,
+	})
+	if err != nil || pFail.JobID == "" {
+		t.Fatalf("create pipeline fail fixture failed: p=%+v err=%v", pFail, err)
+	}
+	_ = st.UpdateDiagnosis(pFail.JobID, func(j *model.DiagnosisJob) error {
+		j.ExternalChannel = "im"
+		j.ExternalGroupID = "grp-dedup-fail"
+		j.Issues[0].Status = "failed"
+		j.Issues[0].Error = "executor crashed"
+		return nil
+	})
+	jobFail, _ := st.GetDiagnosis(pFail.JobID)
+	srv.publishChatJobEvent(jobFail, "failed", nil)
+
+	eventsAfterFail, _ := st.ListChatOutboundEventsAfter(0, "im", 50)
+	var failEvents []model.ChatOutboundEvent
+	for _, ev := range eventsAfterFail {
+		if ev.GroupID == "grp-dedup-fail" && (ev.Status == "pipeline_failed" || ev.Status == "failed") {
+			failEvents = append(failEvents, ev)
+		}
+	}
+	if len(failEvents) != 1 || failEvents[0].Status != "pipeline_failed" {
+		t.Fatalf("expected EXACTLY 1 terminal failed event (pipeline_failed), got %d (%+v)", len(failEvents), failEvents)
+	}
+}

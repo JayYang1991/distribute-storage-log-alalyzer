@@ -2785,9 +2785,39 @@ func effectiveChatResultSummary(title string, res *model.DiagnosisFinding) strin
 	return summary
 }
 
+func (s *Server) buildChatJobDoneLines(job *model.DiagnosisJob, title string, artLinks []model.ChatArtifactLink) []string {
+	if strings.TrimSpace(title) == "" {
+		title = job.ID
+	}
+	lines := []string{fmt.Sprintf("[%s] 诊断完成：%s", job.ID, title)}
+	if len(job.Issues) > 0 && job.Issues[0].Result != nil {
+		if sum := effectiveChatResultSummary(title, job.Issues[0].Result); sum != "" {
+			sumLimit := 700
+			if len(artLinks) > 0 {
+				sumLimit = 500
+			}
+			if job.Config.ReportPolicy != nil && job.Config.ReportPolicy.SummaryMaxChars > 0 {
+				sumLimit = job.Config.ReportPolicy.EffectiveSummaryMaxChars()
+			}
+			lines = append(lines, "结论摘要："+truncateChatText(sum, sumLimit))
+		}
+		if rc := strings.TrimSpace(job.Issues[0].Result.RootCauseComponent); rc != "" {
+			lines = append(lines, "根因组件："+truncateChatText(rc, 300))
+		}
+	}
+	if job.IsSolo() {
+		lines = append(lines, "直接引用本消息可继续追问，或回复“重置会话：<新问题>”。")
+	} else {
+		lines = append(lines, "直接引用本消息可继续追问、补充新线索，或 @成员ID 定向排查。")
+	}
+	return lines
+}
+
 func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, completedIssue *model.DiagnosisIssue) {
 	if job != nil && s.store != nil {
-		s.onChatPipelineJobEvent(job, status, completedIssue)
+		if s.onChatPipelineJobEvent(job, status, completedIssue) {
+			return
+		}
 	}
 	if job == nil || strings.TrimSpace(job.ExternalChannel) == "" || strings.TrimSpace(job.ExternalGroupID) == "" {
 		return
@@ -2804,27 +2834,7 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 	var lines []string
 	switch status {
 	case "done":
-		lines = append(lines, fmt.Sprintf("[%s] 诊断完成：%s", job.ID, title))
-		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
-			if s := effectiveChatResultSummary(title, job.Issues[0].Result); s != "" {
-				sumLimit := 700
-				if len(artLinks) > 0 {
-					sumLimit = 500
-				}
-				if job.Config.ReportPolicy != nil && job.Config.ReportPolicy.SummaryMaxChars > 0 {
-					sumLimit = job.Config.ReportPolicy.EffectiveSummaryMaxChars()
-				}
-				lines = append(lines, "结论摘要："+truncateChatText(s, sumLimit))
-			}
-			if rc := strings.TrimSpace(job.Issues[0].Result.RootCauseComponent); rc != "" {
-				lines = append(lines, "根因组件："+truncateChatText(rc, 300))
-			}
-		}
-		if job.IsSolo() {
-			lines = append(lines, "直接引用本消息可继续追问，或回复“重置会话：<新问题>”。")
-		} else {
-			lines = append(lines, "直接引用本消息可继续追问、补充新线索，或 @成员ID 定向排查。")
-		}
+		lines = s.buildChatJobDoneLines(job, title, artLinks)
 	case "blocked":
 		lines = append(lines, fmt.Sprintf("[%s] 需要 @%s 确认：%s", job.ID, job.Owner, title))
 		var root *model.DiagnosisIssue
