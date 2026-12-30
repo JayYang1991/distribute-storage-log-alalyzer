@@ -109,8 +109,9 @@ func TestChatGateway_GroupSingleAppendDefaultAndRenameAndRotate(t *testing.T) {
 	if act1.ArchiveName != "存储SRE排障群_grp1001.tar.gz" {
 		t.Fatalf("expected Chinese UTF-8 archive name 存储SRE排障群_grp1001.tar.gz, got %q", act1.ArchiveName)
 	}
-	if len(act1.Tags) == 0 || !strings.Contains(act1.Tags[0], "存储SRE排障群_grp1001") {
-		t.Fatalf("expected Chinese UTF-8 tag, got %v", act1.Tags)
+	wantTagPrefix := time.Now().Format("20060102") + "_存储SRE排障群_grp1001"
+	if len(act1.Tags) == 0 || act1.Tags[0] != wantTagPrefix {
+		t.Fatalf("expected Chinese UTF-8 tag %q, got %v", wantTagPrefix, act1.Tags)
 	}
 
 	// Simulate created archive saved on platform and reported via /uploads/complete.

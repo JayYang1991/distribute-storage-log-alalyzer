@@ -461,7 +461,8 @@ func (s *Server) planChatFileUpload(
 			baseName := formatGroupArchiveBaseName(req.GroupName, req.GroupID)
 			mergeArchives = len(pending) > 1
 			archiveName = formatGroupArchiveFilename(baseName, pending[0].Name, mergeArchives)
-			baseTag := s.ensureUniqueUnicodeTag(baseName)
+			datePrefix := time.Now().Format("20060102")
+			baseTag := s.ensureUniqueUnicodeTag(datePrefix + "_" + baseName)
 			if strings.TrimSpace(tagBase) != "" {
 				// Keep semantic tagBase first (preserving existing contract) and append group name tag.
 				primary := s.ensureUniqueChatTag(tagBase)
