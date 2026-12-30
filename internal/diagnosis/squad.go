@@ -709,7 +709,7 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 首轮严禁直接使用 dispatch 分派任务或使用 complete 交付。验收标准一旦生成将被平台固化冻结。若目标过于模糊无法定义明确标准，请返回 blocked 并明确指出需要人工澄清的问题，严禁私自弱化目标。
 
 在后续所有轮次中，必须严格依据已冻结的验收标准指导任务分派与验证，严禁替换、删除或降低标准。每一个验收条目均为必选项。后续轮次严禁再次输出 workflow_action="plan" 或输出 acceptance_criteria。
-若要最终交付完成，必须在 report 中提供详细报告，并在 acceptance_checks 中为【每一条】验收标准提供核验记录：
+若要最终交付完成，必须在 report 中提供详细报告，并在 summary 中填写 150~400 字（3~5 句）的简洁结论摘要（包含结论判定、核心根因、2~3 条关键证据与优先建议动作，禁止只重复标题或写“已完成分析”），同时在 acceptance_checks 中为【每一条】验收标准提供核验记录：
 [{"criterion_id":"C1","status":"passed|failed|unknown","reason":"具体核验结论","evidence_issue_ids":["具体的已完成阶段 ID"],"evidence_ids":["平台证据 ID（诊断证据门禁开启时必填）"]}]
 仅当所有核验项状态均为 passed、具有非空判定原因且引用了真实产出报告的阶段 ID 时，平台门禁方可通过。对于委托任务，必须引用已记录成果的成员或前序阶段；失败、挂起或取消的阶段不能作为通过证据。平台会将引用与报告哈希严格绑定。声明不等于测试：严禁声称执行了未实际运行的检查。若存在未通过或无法验证的条目，请分派整改/修复任务（workflow_action="dispatch"）或在确需人工介入时返回 blocked，严禁直接宣告 complete。在 dispatch 或 blocked 轮次中可包含部分 acceptance_checks 以记录当前进度。
 
@@ -758,7 +758,7 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
    • 严禁以“本地无工具/ToolSearch无匹配/ExecuteTool返回null”为由放弃取证或拒绝登记证据。
 3. 将你的分析成果、物理日志证据、行号与推论完整记录在 report 字段中。本地临时工作区在运行结束后会自动清理且不与其他阶段共享；report 是你提交给队长与平台的唯一永久交付物。
 4. 执行完成后，仅返回单个标准 JSON 对象：
-   {"result":{"summary":"成果简述","memory":"上下文记录","report":"详细分析报告与证据","workflow_action":"complete"}}
+   {"result":{"summary":"150~300字简洁结论（含结论判定、关键发现、证据与建议，勿只写标题）","memory":"上下文记录","report":"详细分析报告与证据","workflow_action":"complete"}}
    或调用工具信封：{"tool":{"name":"..."},"memory":"..."}。
 5. 仅当遇到必须等待人工介入的不可恢复外部阻塞（如关键输入缺失或需求严重矛盾）时，方可返回：
    {"result":{"summary":"受阻原因","memory":"备忘","report":"阶段进展","workflow_action":"blocked","blocking_reason":"missing_input","blocking_resource":"缺少的文件或资源"}}

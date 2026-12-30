@@ -18,7 +18,7 @@ const soloExecutorInstructions = `当前任务为【独立专家任务】，由�
 【执行与交付要求】：
 1. 专注完成 task.issue.title 与 task.issue.question 中描述的目标，给出准确、完整、可直接使用的结论或方案。
 2. 事实与假设区分：未实际执行的命令或环境检查须明确标注为“建议步骤”，不得编造执行结果。
-3. 交付格式自由：你可以直接输出清晰的 Markdown / 纯文本作为最终报告；若需返回结构化结果，也可使用 JSON 信封 {"result":{"summary":"简述","report":"完整报告"}}。
+3. 交付格式自由：你可以直接输出清晰的 Markdown / 纯文本作为最终报告；若需返回结构化结果，也可使用 JSON 信封 {"result":{"summary":"结论摘要","report":"完整报告"}}。无论采用哪种格式，请在报告开头提供 ` + "`## 结论摘要`" + `（或在 JSON summary 中填写）约 150~400 字的简洁总结，包含：结论判定、最可能根因、2~3 条核心证据与优先建议动作，禁止只重复标题或“已完成分析”。
 4. 仅当遇到必须人工介入的不可恢复阻塞时，说明阻塞原因并等待人工补充。`
 
 // NewSoloJob creates a standalone single-expert AI task without requiring a squad or log archive.
@@ -639,11 +639,174 @@ func boundSoloHistoryEntries(entries []SoloHistoryEntry, totalBudget int) []Solo
 	return out
 }
 
-func soloSummaryFromReport(report string) string {
+var summarySectionKeywords = []string{
+	"结论摘要", "核心结论", "诊断结论", "执行摘要", "总体结论", "最终结论",
+	"摘要", "总结", "tl;dr", "tldr", "executive summary", "summary",
+}
+
+func isSummaryHeading(line string) bool {
+	if !strings.HasPrefix(line, "#") {
+		return false
+	}
+	heading := strings.TrimSpace(strings.TrimLeft(line, "# \t"))
+	heading = strings.Trim(heading, "*`：: ")
+	lower := strings.ToLower(heading)
+	for _, kw := range summarySectionKeywords {
+		if lower == kw || strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func isMarkdownNoiseLine(line string) bool {
+	t := strings.TrimSpace(line)
+	if t == "" {
+		return true
+	}
+	if strings.HasPrefix(t, "```") || strings.HasPrefix(t, "---") || strings.HasPrefix(t, "***") || strings.HasPrefix(t, "===") {
+		return true
+	}
+	if strings.HasPrefix(t, "|") {
+		// Skip markdown table separator rows and bare tables when extracting concise prose summary.
+		cleaned := strings.Trim(t, "|:- \t")
+		if cleaned == "" {
+			return true
+		}
+		return true
+	}
+	return false
+}
+
+func isMetadataLine(line string) bool {
+	t := strings.TrimSpace(strings.TrimLeft(line, "-*• \t"))
+	if len([]rune(t)) > 120 {
+		return false
+	}
+	for _, prefix := range []string{
+		"归档：", "归档:", "任务：", "任务:", "时间：", "时间:", "专家：", "专家:",
+		"分析对象：", "分析对象:", "生成时间：", "生成时间:", "报告时间：", "报告时间:",
+		"archive:", "task:", "date:", "author:",
+	} {
+		if strings.HasPrefix(strings.ToLower(t), prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+func cleanSummaryLine(line string) string {
+	t := strings.TrimSpace(line)
+	t = strings.TrimLeft(t, "#> \t")
+	t = strings.ReplaceAll(t, "**", "")
+	t = strings.ReplaceAll(t, "`", "")
+	return strings.TrimSpace(t)
+}
+
+func boundRunes(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
+		return s
+	}
+	return strings.TrimSpace(string(runes[:maxRunes]))
+}
+
+// ExtractReportSummary extracts a concise executive summary from a Markdown report.
+// It prefers dedicated conclusion/summary sections, otherwise skips leading titles
+// and metadata lines to return the first substantive content paragraph.
+func ExtractReportSummary(report string) string {
+	const maxSummaryRunes = 450
 	trimmed := strings.TrimSpace(report)
 	if trimmed == "" {
 		return ""
 	}
+	rawLines := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n")
+
+	// 1. Prefer dedicated summary/conclusion section body.
+	inCode := false
+	for i, raw := range rawLines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") {
+			inCode = !inCode
+			continue
+		}
+		if inCode || !isSummaryHeading(line) {
+			continue
+		}
+		var body []string
+		bodyRunes := 0
+		for j := i + 1; j < len(rawLines); j++ {
+			next := strings.TrimSpace(rawLines[j])
+			if strings.HasPrefix(next, "```") {
+				break
+			}
+			if strings.HasPrefix(next, "#") {
+				if len(body) > 0 {
+					break
+				}
+				continue
+			}
+			if isMarkdownNoiseLine(next) {
+				if len(body) > 0 && next == "" && bodyRunes >= 80 {
+					break
+				}
+				continue
+			}
+			cleaned := cleanSummaryLine(next)
+			if cleaned == "" {
+				continue
+			}
+			body = append(body, cleaned)
+			bodyRunes += len([]rune(cleaned))
+			if bodyRunes >= maxSummaryRunes {
+				break
+			}
+		}
+		if len(body) > 0 {
+			return boundRunes(strings.Join(body, "\n"), maxSummaryRunes)
+		}
+	}
+
+	// 2. Otherwise skip leading headings, rules, code fences, and metadata lines.
+	inCode = false
+	var para []string
+	paraRunes := 0
+	for _, raw := range rawLines {
+		line := strings.TrimSpace(raw)
+		if strings.HasPrefix(line, "```") {
+			if len(para) > 0 {
+				break
+			}
+			inCode = !inCode
+			continue
+		}
+		if inCode || isMarkdownNoiseLine(line) {
+			if len(para) > 0 && line == "" && paraRunes >= 80 {
+				break
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "#") || isMetadataLine(line) {
+			if len(para) > 0 && strings.HasPrefix(line, "#") {
+				break
+			}
+			continue
+		}
+		cleaned := cleanSummaryLine(line)
+		if cleaned == "" {
+			continue
+		}
+		para = append(para, cleaned)
+		paraRunes += len([]rune(cleaned))
+		if paraRunes >= maxSummaryRunes {
+			break
+		}
+	}
+	if len(para) > 0 {
+		return boundRunes(strings.Join(para, "\n"), maxSummaryRunes)
+	}
+
+	// 3. Degenerate fallback: first non-empty line stripped of markdown prefix.
 	firstLine := trimmed
 	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
 		firstLine = strings.TrimSpace(trimmed[:idx])
@@ -652,7 +815,11 @@ func soloSummaryFromReport(report string) string {
 	if firstLine == "" {
 		firstLine = trimmed
 	}
-	return boundedText(firstLine, 240)
+	return boundRunes(firstLine, maxSummaryRunes)
+}
+
+func soloSummaryFromReport(report string) string {
+	return ExtractReportSummary(report)
 }
 
 // ValidateSoloFinding validates a standalone expert task finding with minimal structural requirements.

@@ -143,3 +143,36 @@ func TestMCPSubmitChatPipelineSymptomSoftGate(t *testing.T) {
 		t.Fatalf("expected exploratory triage prompt on pipeline description, got %+v", p)
 	}
 }
+
+func TestEffectiveChatResultSummaryFallback(t *testing.T) {
+	title := "抓包.7z 丢包原因分析（操作系统专家）"
+	report := "# 抓包.7z 丢包原因分析（操作系统视角）\n\n## 结论摘要\n结论 probable：18:46:29 出现 1ms 微突发触发 RX Ring 丢包，TCP 重传升至 183 次/秒，建议调大 Ring Buffer。"
+
+	// Title-like summary ("...（操作系统视角）") falls back to report summary section.
+	got := effectiveChatResultSummary(title, &model.DiagnosisFinding{
+		Summary: "抓包.7z 丢包原因分析（操作系统视角）",
+		Report:  report,
+	})
+	if !strings.Contains(got, "18:46:29 出现 1ms 微突发") {
+		t.Fatalf("expected fallback to report summary section, got %q", got)
+	}
+
+	// Empty summary falls back to report summary section.
+	gotEmpty := effectiveChatResultSummary(title, &model.DiagnosisFinding{
+		Summary: "",
+		Report:  report,
+	})
+	if !strings.Contains(gotEmpty, "183 次/秒") {
+		t.Fatalf("expected empty summary fallback to report summary section, got %q", gotEmpty)
+	}
+
+	// Substantive summary is preserved verbatim.
+	realSummary := "已定位到 OSD.12 网络微突发丢包（rx_discards_phy +42），TCP 重传突增至 183 次/秒，建议扩容 Ring Buffer。"
+	gotReal := effectiveChatResultSummary(title, &model.DiagnosisFinding{
+		Summary: realSummary,
+		Report:  report,
+	})
+	if gotReal != realSummary {
+		t.Fatalf("expected substantive summary preserved verbatim, got %q", gotReal)
+	}
+}

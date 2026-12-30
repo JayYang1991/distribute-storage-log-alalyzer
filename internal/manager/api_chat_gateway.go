@@ -2663,6 +2663,64 @@ func (s *Server) executeChatTaskControl(u *model.User, req model.ChatInboundRequ
 	return model.ChatInboundResponse{OK: true, Action: "task_status", ReplyText: reply, JobID: job.ID, WebURL: webURL, MentionUserIDs: []string{req.SenderID}}
 }
 
+func normalizeSummaryCompareText(s string) string {
+	s = strings.ToLower(strings.TrimSpace(s))
+	var b strings.Builder
+	for _, r := range s {
+		switch r {
+		case ' ', '\t', '\r', '\n', '(', ')', '（', '）', '：', ':', '，', ',', '。', '.', '、', '-', '_', '#', '*', '`', '"', '\'':
+			continue
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return b.String()
+}
+
+func isTitleLikeSummary(summary, title string) bool {
+	s := strings.TrimSpace(summary)
+	if s == "" {
+		return true
+	}
+	ns := normalizeSummaryCompareText(s)
+	nt := normalizeSummaryCompareText(title)
+	if ns == "" {
+		return true
+	}
+	if nt != "" {
+		if ns == nt || strings.HasPrefix(nt, ns) || (strings.HasPrefix(ns, nt) && len([]rune(ns))-len([]rune(nt)) <= 12) {
+			return true
+		}
+		// Handle cases like title="抓包.7z 丢包原因分析（操作系统专家）" vs summary="抓包.7z 丢包原因分析（操作系统视角）".
+		baseTitle := nt
+		for _, suffix := range []string{"操作系统专家", "网络专家", "存储专家", "专家", "诊断", "排查", "分析报告", "报告"} {
+			baseTitle = strings.TrimSuffix(baseTitle, suffix)
+		}
+		baseSum := ns
+		for _, suffix := range []string{"操作系统视角", "网络视角", "存储视角", "视角", "分析报告", "报告"} {
+			baseSum = strings.TrimSuffix(baseSum, suffix)
+		}
+		if len([]rune(baseTitle)) >= 6 && baseSum == baseTitle {
+			return true
+		}
+	}
+	return len([]rune(s)) <= 20
+}
+
+func effectiveChatResultSummary(title string, res *model.DiagnosisFinding) string {
+	if res == nil {
+		return ""
+	}
+	summary := strings.TrimSpace(res.Summary)
+	report := strings.TrimSpace(res.Report)
+	if report != "" && isTitleLikeSummary(summary, title) {
+		if extracted := strings.TrimSpace(diagnosis.ExtractReportSummary(report)); extracted != "" && !isTitleLikeSummary(extracted, title) {
+			return extracted
+		}
+	}
+	return summary
+}
+
 func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, completedIssue *model.DiagnosisIssue) {
 	if job != nil && s.store != nil {
 		s.onChatPipelineJobEvent(job, status, completedIssue)
@@ -2684,7 +2742,7 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 	case "done":
 		lines = append(lines, fmt.Sprintf("[%s] 诊断完成：%s", job.ID, title))
 		if len(job.Issues) > 0 && job.Issues[0].Result != nil {
-			if s := strings.TrimSpace(job.Issues[0].Result.Summary); s != "" {
+			if s := effectiveChatResultSummary(title, job.Issues[0].Result); s != "" {
 				sumLimit := 700
 				if len(artLinks) > 0 {
 					sumLimit = 500

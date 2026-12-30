@@ -590,3 +590,66 @@ func TestSoloRemoteExposesDiscoveryTools(t *testing.T) {
 		}
 	}
 }
+
+func TestExtractReportSummaryAndPromptGuidance(t *testing.T) {
+	// 1. Report starting with H1 title and having a ## 结论摘要 section.
+	reportWithSection := strings.Join([]string{
+		"# 抓包.7z 丢包原因分析（操作系统视角）",
+		"",
+		"- 归档：arc_123",
+		"- 时间：2026-12-29",
+		"",
+		"## 结论摘要",
+		"结论为 **probable**：18:46:29 出现 1ms 微突发导致网卡 RX Ring 溢出，rx_discards_phy 同步增长，TCP 重传突增至 183 次/秒。",
+		"建议优先核查并调大网卡 Ring Buffer 与 softnet_backlog。",
+		"",
+		"## 详细证据",
+		"| 编号 | 指标 |",
+		"| --- | --- |",
+		"| E1 | rx_discards_phy +42 |",
+	}, "\n")
+	got := soloSummaryFromReport(reportWithSection)
+	if strings.Contains(got, "抓包.7z 丢包原因分析（操作系统视角）") {
+		t.Fatalf("expected summary to skip H1 title, got %q", got)
+	}
+	if !strings.Contains(got, "18:46:29 出现 1ms 微突发") || !strings.Contains(got, "183 次/秒") {
+		t.Fatalf("expected summary to extract conclusion section body, got %q", got)
+	}
+
+	// 2. Report without summary heading skips leading title and metadata lines.
+	reportNoSection := strings.Join([]string{
+		"# 网络丢包排查报告",
+		"归档：arc_456",
+		"---",
+		"",
+		"现场抓包显示 18:46:29 存在瞬时带宽尖峰，超出队列处理能力并触发重传。",
+		"",
+		"## 后续命令",
+		"```bash",
+		"ethtool -g eth0",
+		"```",
+	}, "\n")
+	got2 := ExtractReportSummary(reportNoSection)
+	if strings.Contains(got2, "网络丢包排查报告") || strings.Contains(got2, "归档：") {
+		t.Fatalf("expected leading title and metadata skipped, got %q", got2)
+	}
+	if !strings.Contains(got2, "瞬时带宽尖峰") {
+		t.Fatalf("expected first substantive paragraph extracted, got %q", got2)
+	}
+
+	// 3. Single-line report fallback still returns content.
+	if got3 := ExtractReportSummary("# 简短结论"); got3 != "简短结论" {
+		t.Fatalf("expected degenerate single-line fallback, got %q", got3)
+	}
+
+	// 4. Solo and Squad prompts explicitly require concise executive summary.
+	if !strings.Contains(soloExecutorInstructions, "## 结论摘要") {
+		t.Fatalf("expected soloExecutorInstructions to require ## 结论摘要")
+	}
+	if !strings.Contains(squadLeaderExecutorInstructions, "150~400 字") {
+		t.Fatalf("expected squadLeaderExecutorInstructions to specify summary length and elements")
+	}
+	if !strings.Contains(squadMemberExecutorInstructions, "勿只写标题") {
+		t.Fatalf("expected squadMemberExecutorInstructions to warn against title-only summary")
+	}
+}
