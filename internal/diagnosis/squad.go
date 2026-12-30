@@ -25,7 +25,7 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 	}
 	seen := map[string]bool{}
 	for _, s := range cfg.Squads {
-		if strings.TrimSpace(s.ID) == "" || len(s.ID) > 80 || seen[s.ID] || strings.TrimSpace(s.Name) == "" || len(s.Name) > 100 || len(s.Description) > 2000 || len(s.Instructions) > 16000 {
+		if strings.TrimSpace(s.ID) == "" || len(s.ID) > 80 || seen[s.ID] || strings.TrimSpace(s.Name) == "" || len(s.Name) > 100 || len(s.Description) > 2000 || len(s.Instructions) > 16000 || len(s.ReportTemplate) > maxReportPolicyTemplateBytes {
 			return errors.New("小队 ID 必须唯一且名称必填，配置不能超过长度限制")
 		}
 		seen[s.ID] = true

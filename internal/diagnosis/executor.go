@@ -75,6 +75,8 @@ type Task struct {
 	Collaboration           CollaborationPage                  `json:"collaboration"`
 	Tools                   []ToolDefinition                   `json:"tools,omitempty"`
 	ReActPolicy             *model.ReActEnginePolicy           `json:"react_policy,omitempty"`
+	ReportPolicy            *model.ReportOutputPolicy          `json:"report_policy,omitempty"`
+	SquadReportTemplate     string                             `json:"squad_report_template,omitempty"`
 	ValidateResult          func(model.DiagnosisFinding) error `json:"-"`
 	Blackboard              model.IncidentBlackboard           `json:"blackboard"`
 	HumanGuidance           []model.DiagnosisHumanGuidance     `json:"human_guidance,omitempty"`
@@ -135,6 +137,10 @@ func MakeTask(j *model.DiagnosisJob, r model.DiagnosisRun) Task {
 	t.ExecutionCapabilities = TaskCapabilities(t.Agent.Executor)
 	reactPol := j.Config.EffectiveReActPolicy(&t.Agent)
 	t.ReActPolicy = &reactPol
+	t.ReportPolicy = j.Config.ReportPolicy
+	if j.Squad != nil {
+		t.SquadReportTemplate = j.Squad.ReportTemplate
+	}
 	t.Skills = ResolveTaskSkills(j, i, t.Agent)
 	t.SessionFingerprint = ComputeSessionFingerprint(t.Agent, t.Skills)
 	if j.IsSolo() {
@@ -553,9 +559,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 
 	// The Manager's catalog travels in every task, including native session
 	// continuations whose system prompt is only sent on their first turn.
-	instructions := executorInstructions
+	instructions := BuildRoleInstructions("", t.ReportPolicy, "", t.Agent.ReportTemplate)
 	if t.Kind == "solo" {
-		instructions = soloExecutorInstructions
+		instructions = BuildRoleInstructions("solo", t.ReportPolicy, "", t.Agent.ReportTemplate)
 		if !hasNonSkillTools {
 			if len(t.Tools) == 0 {
 				instructions += "\n\n【工具与权限声明】：当前独立任务未关联任何日志归档，平台未开放任何文件/日志/证据工具。若你的角色设定或技能文档中提到这些工具，在本次任务中请忽略并禁止调用，严禁输出 {\"tool\": ...}，请直接输出最终解答或报告。"
@@ -566,9 +572,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 	} else if t.Kind == "squad" {
 		if t.Issue.Kind == "squad_leader" {
-			instructions = squadLeaderExecutorInstructions
+			instructions = BuildRoleInstructions("squad_leader", t.ReportPolicy, t.SquadReportTemplate, t.Agent.ReportTemplate)
 		} else {
-			instructions = squadMemberExecutorInstructions
+			instructions = BuildRoleInstructions("squad_member", t.ReportPolicy, t.SquadReportTemplate, t.Agent.ReportTemplate)
 		}
 	}
 	if FindTool(t.Tools, "append_memory") != nil {

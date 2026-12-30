@@ -572,6 +572,16 @@ func TestFullConfigBackup_CompleteCoverageAndSafetyGuards(t *testing.T) {
 		t.Fatalf("GetDiagnosisConfig failed: %v", err)
 	}
 	diagCfg.GlobalMaxRunningJobs = 12
+	diagCfg.ReportPolicy = &model.ReportOutputPolicy{
+		StyleInstructions:   "简洁直接、先结论后证据",
+		SoloReportTemplate:  "## 结论摘要\n## 关键证据",
+		SquadLeaderTemplate: "## 根因与因果链",
+		SummaryGuidance:     "150~300 字",
+		SummaryMaxChars:     360,
+	}
+	if len(diagCfg.Agents) > 0 {
+		diagCfg.Agents[0].ReportTemplate = "## 专家定制模板"
+	}
 	diagCfg.Skills = []model.DiagnosisSkill{{
 		ID:          "skill-net-drop",
 		Name:        "net-drop",
@@ -673,6 +683,12 @@ func TestFullConfigBackup_CompleteCoverageAndSafetyGuards(t *testing.T) {
 	restoredDiag, err := targetStore.GetDiagnosisConfig()
 	if err != nil || restoredDiag.GlobalMaxRunningJobs != 12 {
 		t.Fatalf("DiagnosisConfig failed to restore across revision mismatch: err=%v got=%+v", err, restoredDiag)
+	}
+	if restoredDiag.ReportPolicy == nil || restoredDiag.ReportPolicy.SummaryMaxChars != 360 || restoredDiag.ReportPolicy.SoloReportTemplate != "## 结论摘要\n## 关键证据" {
+		t.Fatalf("ReportPolicy failed to restore: %+v", restoredDiag.ReportPolicy)
+	}
+	if len(restoredDiag.Agents) > 0 && len(diagCfg.Agents) > 0 && restoredDiag.Agents[0].ReportTemplate != "## 专家定制模板" {
+		t.Fatalf("Agent ReportTemplate failed to restore: %+v", restoredDiag.Agents[0])
 	}
 	if revs, err := targetStore.ListAllSkillRevisions(); err != nil || len(revs) < 2 {
 		t.Fatalf("SkillRevisions failed to restore: err=%v count=%d", err, len(revs))

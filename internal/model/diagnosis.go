@@ -11,6 +11,7 @@ import (
 type DiagnosisConfig struct {
 	InferenceBudget            *InferenceBudgetPolicy `json:"inference_budget,omitempty"`
 	ReActPolicy                *ReActEnginePolicy     `json:"react_policy,omitempty"`
+	ReportPolicy               *ReportOutputPolicy    `json:"report_policy,omitempty"`
 	Squads                     []AgentSquad           `json:"squads,omitempty"`
 	Skills                     []DiagnosisSkill       `json:"skills,omitempty"`
 	Revision                   int                    `json:"revision"`
@@ -37,6 +38,40 @@ type DiagnosisConfig struct {
 	BuiltinMaxConcurrency      int                    `json:"builtin_max_concurrency,omitempty"`
 	ModelProxyMaxQueue         int                    `json:"model_proxy_max_queue,omitempty"`
 	ThrottleWaitTimeoutSec     int                    `json:"throttle_wait_timeout_sec,omitempty"`
+}
+
+const (
+	DefaultReportSummaryMaxChars = 500
+	MinReportSummaryMaxChars     = 120
+	MaxReportSummaryMaxChars     = 1200
+)
+
+// ReportOutputPolicy defines administrator-owned global report style, prompt overrides,
+// Markdown templates, and IM summary limits while keeping protocol/safety gates locked.
+type ReportOutputPolicy struct {
+	StyleInstructions   string `json:"style_instructions,omitempty"`
+	SoloPromptOverride  string `json:"solo_prompt_override,omitempty"`
+	SoloReportTemplate  string `json:"solo_report_template,omitempty"`
+	SquadLeaderTemplate string `json:"squad_leader_template,omitempty"`
+	SquadLeaderStyle    string `json:"squad_leader_style,omitempty"`
+	SquadMemberTemplate string `json:"squad_member_template,omitempty"`
+	SummaryGuidance     string `json:"summary_guidance,omitempty"`
+	SummaryMaxChars     int    `json:"summary_max_chars,omitempty"`
+}
+
+// EffectiveSummaryMaxChars returns the configured IM summary character cap, clamped
+// to [MinReportSummaryMaxChars, MaxReportSummaryMaxChars], or DefaultReportSummaryMaxChars if unset.
+func (p *ReportOutputPolicy) EffectiveSummaryMaxChars() int {
+	if p == nil || p.SummaryMaxChars <= 0 {
+		return DefaultReportSummaryMaxChars
+	}
+	if p.SummaryMaxChars < MinReportSummaryMaxChars {
+		return MinReportSummaryMaxChars
+	}
+	if p.SummaryMaxChars > MaxReportSummaryMaxChars {
+		return MaxReportSummaryMaxChars
+	}
+	return p.SummaryMaxChars
 }
 
 // ReActEnginePolicy controls the agent's iterative reasoning, tool execution, and self-healing loop.
@@ -349,6 +384,7 @@ type DiagnosisAgent struct {
 	ID                  string             `json:"id"`
 	Name                string             `json:"name"`
 	Instructions        string             `json:"instructions"`
+	ReportTemplate      string             `json:"report_template,omitempty"`
 	Knowledge           string             `json:"knowledge,omitempty"`
 	Executor            string             `json:"executor"` // builtin or remote
 	RuntimeIDs          []string           `json:"runtime_ids,omitempty"`

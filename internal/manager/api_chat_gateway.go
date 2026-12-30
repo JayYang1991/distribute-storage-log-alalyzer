@@ -2747,6 +2747,9 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 				if len(artLinks) > 0 {
 					sumLimit = 500
 				}
+				if job.Config.ReportPolicy != nil && job.Config.ReportPolicy.SummaryMaxChars > 0 {
+					sumLimit = job.Config.ReportPolicy.EffectiveSummaryMaxChars()
+				}
 				lines = append(lines, "结论摘要："+truncateChatText(s, sumLimit))
 			}
 			if rc := strings.TrimSpace(job.Issues[0].Result.RootCauseComponent); rc != "" {

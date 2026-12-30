@@ -34,6 +34,9 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 			return err
 		}
 	}
+	if err := ValidateReportOutputPolicy(cfg.ReportPolicy); err != nil {
+		return err
+	}
 	if err := model.ValidateDiagnosisSkills(cfg.Skills); err != nil {
 		return err
 	}
@@ -42,7 +45,7 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	}
 	agents := map[string]bool{}
 	for _, a := range cfg.Agents {
-		if len(a.ID) > 80 || len(a.Instructions) > 32000 || len(a.Knowledge) > 64000 {
+		if len(a.ID) > 80 || len(a.Instructions) > 32000 || len(a.ReportTemplate) > maxReportPolicyTemplateBytes || len(a.Knowledge) > 64000 {
 			return errors.New("expert configuration exceeds size limit")
 		}
 		if strings.TrimSpace(a.ID) == "" || agents[a.ID] || strings.TrimSpace(a.Instructions) == "" {

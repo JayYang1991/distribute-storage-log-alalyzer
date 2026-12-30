@@ -117,6 +117,7 @@ type AgentSquad struct {
 	Name                 string                 `json:"name"`
 	Description          string                 `json:"description,omitempty"`
 	Instructions         string                 `json:"instructions,omitempty"`
+	ReportTemplate       string                 `json:"report_template,omitempty"`
 	MemberIDs            []string               `json:"member_ids"`
 	LeaderAgentID        string                 `json:"leader_agent_id"`
 	SkillIDs             []string               `json:"skill_ids,omitempty"`
