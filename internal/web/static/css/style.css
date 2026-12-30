@@ -11711,6 +11711,78 @@ th.sortable-th.sorted-desc .sort-indicator {
 .mc-mcp-grid-single {
   grid-template-columns: 1fr;
 }
+.mc-mcp-jump-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  padding: 6px 10px;
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-color);
+}
+.mc-mcp-jump-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-main);
+  background: var(--bg-card);
+  border: 1px solid var(--border-color);
+  border-radius: 999px;
+  text-decoration: none;
+  cursor: pointer;
+}
+.mc-mcp-jump-chip:hover {
+  border-color: var(--primary, #38bdf8);
+  color: var(--primary, #38bdf8);
+}
+.mc-mcp-collapsible {
+  border: 1px solid var(--border-color);
+  border-radius: 8px;
+  background: var(--bg-subtle);
+  padding: 8px 12px;
+}
+.mc-mcp-collapsible > summary {
+  cursor: pointer;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-main);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  list-style: none;
+}
+.mc-mcp-collapsible-hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+.mc-mcp-collapsible-body {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-color);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.mc-mcp-tools-scroll {
+  max-height: 360px;
+  overflow-y: auto;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+}
+.mc-field-tip {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--text-muted);
+  margin-top: 4px;
+}
 
 .mc-mcp-builder-toolbar {
   display: flex;

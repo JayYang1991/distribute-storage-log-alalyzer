@@ -136,5 +136,18 @@ function setupApp() {
   app.onAgentA2APolicyChange();
   assert.strictEqual(get("ma-agent-allowed-callers-row").style.display, "none");
 
+  // 6. Compact MCP page uses quick-jump bar, collapsible reference & secondary sections, and inline tips.
+  const rootDir = path.resolve(__dirname, "../..");
+  const html = fs.readFileSync(path.join(rootDir, "internal/web/static/index.html"), "utf8");
+  const css = fs.readFileSync(path.join(rootDir, "internal/web/static/css/style.css"), "utf8");
+  assert(html.includes('class="mc-mcp-jump-bar"'), "MCP subview must include quick-jump navigation bar");
+  assert(html.includes('<details class="mc-mcp-collapsible" id="mc-mcp-reference-details">'), "MCP resources/tools must be collapsible by default");
+  assert(html.includes('<details class="mc-mcp-collapsible" id="mc-chat-gw-group-archive-details">'), "Group archive policy must be collapsible");
+  assert(html.includes('<details class="mc-mcp-collapsible" id="mc-chat-gw-pipelines-details">'), "Pipeline history must be collapsible");
+  assert(html.includes('<details class="mc-mcp-collapsible" id="mc-chat-gw-sim-details">'), "Dry-run simulator must be collapsible");
+  assert(html.includes('<details class="mc-mcp-collapsible" id="mc-chat-gw-snippets-details">'), "Bridge snippets must be collapsible");
+  assert(html.includes('class="mc-field-tip"'), "MCP & IM gateway fields must include inline configuration tips");
+  assert(css.includes(".mc-mcp-jump-bar") && css.includes(".mc-mcp-collapsible") && css.includes(".mc-mcp-tools-scroll") && css.includes(".mc-field-tip"), "style.css must define compact MCP classes");
+
   console.log("✔ test_multica_architect_parity.js passed");
 })();

@@ -2643,7 +2643,14 @@
 
             <!-- 子视图 F：MCP 接入中心 -->
             <div id="ma-squad-subview-mcp" style="display: none;">
-              <div class="card">
+              <nav class="mc-mcp-jump-bar" aria-label="MCP 与聊天网关快捷导航">
+                <a class="mc-mcp-jump-chip" href="#mc-mcp-connect-card" onclick="event.preventDefault(); document.getElementById('mc-mcp-connect-card')?.scrollIntoView({behavior:'smooth',block:'start'});">🔌 MCP 接入</a>
+                <a class="mc-mcp-jump-chip" href="#mc-mcp-reference-details" onclick="event.preventDefault(); const d=document.getElementById('mc-mcp-reference-details'); if(d){d.open=true; d.scrollIntoView({behavior:'smooth',block:'start'});}">🧰 工具与资源清单</a>
+                <a class="mc-mcp-jump-chip" href="#mc-chat-gateway-card" onclick="event.preventDefault(); document.getElementById('mc-chat-gateway-card')?.scrollIntoView({behavior:'smooth',block:'start'});">💬 IM 聊天网关</a>
+                <a class="mc-mcp-jump-chip" href="#mc-chat-gw-routing-section" onclick="event.preventDefault(); document.getElementById('mc-chat-gw-routing-section')?.scrollIntoView({behavior:'smooth',block:'start'});">⚙️ 路由与流水线</a>
+                <a class="mc-mcp-jump-chip" href="#mc-chat-gw-snippets-details" onclick="event.preventDefault(); const d=document.getElementById('mc-chat-gw-snippets-details'); if(d){d.open=true; d.scrollIntoView({behavior:'smooth',block:'start'});}">📋 桥接与自检</a>
+              </nav>
+              <div class="card" id="mc-mcp-connect-card">
                 <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap;">
                   <div>
                     <span class="card-title">🔌 MCP 接入中心（Model Context Protocol）</span>
@@ -2655,7 +2662,7 @@
                     <button type="button" class="btn btn-primary btn-sm" onclick="app.loadMCPConnectInfo()">🔄 刷新工具清单</button>
                   </div>
                 </div>
-                <div class="card-body" style="display: flex; flex-direction: column; gap: 16px;">
+                <div class="card-body" style="display: flex; flex-direction: column; gap: 12px;">
                   <div class="mc-mcp-steps" aria-label="MCP 三步接入引导">
                     <div class="mc-mcp-step">
                       <span class="mc-mcp-step-num">1</span>
@@ -2696,29 +2703,41 @@
                   <div class="mc-mcp-grid mc-mcp-grid-single">
                     <div class="mc-mcp-card" id="mc-mcp-card-claude">
                       <div class="mc-mcp-card-head"><strong>Claude Code (~/.claude.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('claude')">复制</button></div>
+                      <div class="mc-field-tip">💡 合并写入 <code>~/.claude.json</code> 的 <code>mcpServers</code> 字段，重启 Claude Code 后生效；内网自签证书请使用可信域名或代理。</div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-claude"></pre>
                     </div>
                     <div class="mc-mcp-card" id="mc-mcp-card-codex" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>Codex CLI (~/.codex/config.toml)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('codex')">复制</button></div>
+                      <div class="mc-field-tip">💡 追加至 <code>~/.codex/config.toml</code>，支持 HTTP Streamable MCP；修改后重新开启 Codex 会话即可加载工具。</div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-codex"></pre>
                     </div>
                     <div class="mc-mcp-card" id="mc-mcp-card-cursor" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>Cursor (.cursor/mcp.json)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cursor')">复制</button></div>
+                      <div class="mc-field-tip">💡 放入项目 <code>.cursor/mcp.json</code> 或全局 Cursor MCP 设置后，在 Settings → MCP 中确认状态为绿灯。</div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-cursor"></pre>
                     </div>
                     <div class="mc-mcp-card" id="mc-mcp-card-cli" style="display: none;">
                       <div class="mc-mcp-card-head"><strong>agent-cli mcp (Stdio 桥接)</strong><button type="button" class="btn btn-secondary btn-xs" onclick="app.copyMCPSnippet('cli')">复制</button></div>
+                      <div class="mc-field-tip">💡 适合无法直接暴露 HTTP 的本地/受限网络客户端，通过 <code>agent-cli</code> 本地 Stdio 桥接转发至 Manager。</div>
                       <pre class="mc-code-block" id="mc-mcp-snippet-cli"></pre>
                     </div>
                   </div>
-                  <div>
-                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 6px;">📚 可读资源 (Resources)</div>
-                    <div id="mc-mcp-resources-list" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
-                  </div>
-                  <div>
-                    <div style="font-size: 13px; font-weight: 600; margin-bottom: 8px;">🧰 已暴露工具 (Tools)</div>
-                    <div class="table-responsive"><table class="data-table"><thead><tr><th>工具名</th><th>说明</th><th>必填参数</th></tr></thead><tbody id="mc-mcp-tools-tbody"></tbody></table></div>
-                  </div>
+                  <details class="mc-mcp-collapsible" id="mc-mcp-reference-details">
+                    <summary>
+                      <span>📚 可读资源与已暴露工具清单 (Resources &amp; Tools)</span>
+                      <span class="mc-mcp-collapsible-hint">默认折叠以缩短页面，点击展开查阅</span>
+                    </summary>
+                    <div class="mc-mcp-collapsible-body">
+                      <div>
+                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">📚 可读资源 (Resources)</div>
+                        <div id="mc-mcp-resources-list" style="display: flex; gap: 8px; flex-wrap: wrap;"></div>
+                      </div>
+                      <div>
+                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">🧰 已暴露工具 (Tools)</div>
+                        <div class="table-responsive mc-mcp-tools-scroll"><table class="data-table"><thead><tr><th>工具名</th><th>说明</th><th>必填参数</th></tr></thead><tbody id="mc-mcp-tools-tbody"></tbody></table></div>
+                      </div>
+                    </div>
+                  </details>
                 </div>
               </div>
 
@@ -2780,10 +2799,12 @@
                       <div class="form-group" style="margin: 0;">
                         <label class="form-label" for="mc-chat-gw-max-active">每用户并发任务上限</label>
                         <input type="number" id="mc-chat-gw-max-active" class="form-control form-control-sm" min="1" max="50" value="2">
+                        <div class="mc-field-tip">默认 2，防止单用户同时发起过多诊断任务</div>
                       </div>
                       <div class="form-group" style="margin: 0;">
                         <label class="form-label" for="mc-chat-gw-draft-ttl">草稿过期时间（分钟）</label>
                         <input type="number" id="mc-chat-gw-draft-ttl" class="form-control form-control-sm" min="1" max="1440" value="15">
+                        <div class="mc-field-tip">默认 15 分钟，超期未确认草稿自动失效</div>
                       </div>
                       <label for="mc-chat-gw-confirm-squad" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-subtle); margin: 0;">
                         <input type="checkbox" id="mc-chat-gw-confirm-squad">
@@ -2799,10 +2820,12 @@
                       <div class="form-group" style="margin: 0;">
                         <label class="form-label" for="mc-chat-gw-context-window">上下文窗口（分钟）</label>
                         <input type="number" id="mc-chat-gw-context-window" class="form-control form-control-sm" min="10" max="1440" value="120">
+                        <div class="mc-field-tip">默认 120 分钟，控制故障上下文回溯跨度</div>
                       </div>
                       <div class="form-group" style="margin: 0;">
                         <label class="form-label" for="mc-chat-gw-max-upload-mb">单文件上传上限（MB）</label>
                         <input type="number" id="mc-chat-gw-max-upload-mb" class="form-control form-control-sm" min="10" max="20480" value="2048">
+                        <div class="mc-field-tip">需与反向代理/Nginx body 上限保持一致</div>
                       </div>
                       <label for="mc-chat-gw-precheck-alerts" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; padding: 6px 10px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-subtle); margin: 0;">
                         <input type="checkbox" id="mc-chat-gw-precheck-alerts" checked>
@@ -2813,45 +2836,48 @@
                     <div class="form-group" style="margin: 0;">
                       <label class="form-label" for="mc-chat-gw-allowed-groups">允许接入的群聊 ID 白名单（逗号分隔，留空允许全部群）</label>
                       <input type="text" id="mc-chat-gw-allowed-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
+                      <div class="mc-field-tip">留空表示允许全部已接入群聊；配置后仅白名单内的群消息会被网关处理。</div>
                     </div>
 
-                    <div style="padding: 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 10px;">
-                      <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap;">
-                        <div style="font-size: 12.5px; font-weight: 600;">📦 群归档追加与私聊标签策略</div>
+                    <details class="mc-mcp-collapsible" id="mc-chat-gw-group-archive-details">
+                      <summary>
+                        <span>📦 群归档追加与私聊标签策略</span>
                         <span id="mc-chat-gw-group-archive-badge" style="font-size: 11px; padding: 2px 8px; border-radius: 999px; background: var(--bg-card); border: 1px solid var(--border-color); color: var(--text-muted);">群单包追加（全部群默认）</span>
-                      </div>
-                      <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: end;">
-                        <div class="form-group" style="margin: 0;">
-                          <label class="form-label" for="mc-chat-gw-group-archive-mode">群附件归档模式（<code>group_archive_mode</code>）</label>
-                          <select id="mc-chat-gw-group-archive-mode" class="form-control form-control-sm" onchange="app.onChatGatewayGroupArchiveModeChange()">
-                            <option value="single_append">全部群默认单包追加（推荐，以 群名_群ID 命名）</option>
-                            <option value="allowlist_append">仅白名单群单包追加（allowlist_append）</option>
-                            <option value="legacy_per_message">每次消息独立建包（legacy_per_message）</option>
-                          </select>
+                      </summary>
+                      <div class="mc-mcp-collapsible-body">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; align-items: end;">
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-group-archive-mode">群附件归档模式（<code>group_archive_mode</code>）</label>
+                            <select id="mc-chat-gw-group-archive-mode" class="form-control form-control-sm" onchange="app.onChatGatewayGroupArchiveModeChange()">
+                              <option value="single_append">全部群默认单包追加（推荐，以 群名_群ID 命名）</option>
+                              <option value="allowlist_append">仅白名单群单包追加（allowlist_append）</option>
+                              <option value="legacy_per_message">每次消息独立建包（legacy_per_message）</option>
+                            </select>
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-group-max-size-gb">单群包自动轮换大小阈值（GB，0 不限）</label>
+                            <input type="number" id="mc-chat-gw-group-max-size-gb" class="form-control form-control-sm" min="0" max="1024" value="0">
+                          </div>
+                          <div class="form-group" style="margin: 0;">
+                            <label class="form-label" for="mc-chat-gw-group-max-appends">单群包最大追加次数（0 不限）</label>
+                            <input type="number" id="mc-chat-gw-group-max-appends" class="form-control form-control-sm" min="0" max="1000" value="0">
+                          </div>
+                          <label for="mc-chat-gw-direct-require-tag" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; padding: 0 10px; height: 31px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
+                            <input type="checkbox" id="mc-chat-gw-direct-require-tag" checked style="margin: 0;">
+                            <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">私聊上传禁止自动生成标签，提示用户输入</span>
+                          </label>
                         </div>
-                        <div class="form-group" style="margin: 0;">
-                          <label class="form-label" for="mc-chat-gw-group-max-size-gb">单群包自动轮换大小阈值（GB，0 不限）</label>
-                          <input type="number" id="mc-chat-gw-group-max-size-gb" class="form-control form-control-sm" min="0" max="1024" value="0">
+                        <div class="form-group" id="mc-chat-gw-group-append-groups-wrap" style="margin: 0; display: none;">
+                          <label class="form-label" for="mc-chat-gw-group-append-groups">启用单包追加的群 ID 白名单（逗号分隔）</label>
+                          <input type="text" id="mc-chat-gw-group-append-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
                         </div>
-                        <div class="form-group" style="margin: 0;">
-                          <label class="form-label" for="mc-chat-gw-group-max-appends">单群包最大追加次数（0 不限）</label>
-                          <input type="number" id="mc-chat-gw-group-max-appends" class="form-control form-control-sm" min="0" max="1000" value="0">
+                        <div style="font-size: 11.5px; color: var(--text-muted);">
+                          默认所有群聊附件自动追加到同一归档包（以 <code>群名_群ID</code> 命名，群改名仍延续原包，支持 <code>/archive rotate</code> 或 <code>/新归档</code> 手动轮换）；私聊无需 <code>@机器人</code> 且不自动造标签。
                         </div>
-                        <label for="mc-chat-gw-direct-require-tag" style="display: inline-flex; align-items: center; gap: 8px; font-size: 12px; cursor: pointer; padding: 0 10px; height: 31px; border: 1px solid var(--border-color); border-radius: 6px; background: var(--bg-card); margin: 0;">
-                          <input type="checkbox" id="mc-chat-gw-direct-require-tag" checked style="margin: 0;">
-                          <span style="white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">私聊上传禁止自动生成标签，提示用户输入</span>
-                        </label>
                       </div>
-                      <div class="form-group" id="mc-chat-gw-group-append-groups-wrap" style="margin: 0; display: none;">
-                        <label class="form-label" for="mc-chat-gw-group-append-groups">启用单包追加的群 ID 白名单（逗号分隔）</label>
-                        <input type="text" id="mc-chat-gw-group-append-groups" class="form-control form-control-sm" placeholder="例如：grp-sre-01, grp-storage-oncall">
-                      </div>
-                      <div style="font-size: 11.5px; color: var(--text-muted);">
-                        默认所有群聊附件自动追加到同一归档包（以 <code>群名_群ID</code> 命名，群改名仍延续原包，支持 <code>/archive rotate</code> 或 <code>/新归档</code> 手动轮换）；私聊无需 <code>@机器人</code> 且不自动造标签。
-                      </div>
-                    </div>
+                    </details>
 
-                    <div style="border-top: 1px dashed var(--border-color); padding-top: 12px; display: flex; flex-direction: column; gap: 10px;">
+                    <div id="mc-chat-gw-routing-section" style="border-top: 1px dashed var(--border-color); padding-top: 12px; display: flex; flex-direction: column; gap: 10px;">
                       <div style="display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;">
                         <div class="form-group" style="margin: 0; min-width: 260px; flex: 1;">
                           <label class="form-label" for="mc-chat-gw-routing-mode">意图路由引擎（混合架构 L0 + L1）</label>
@@ -3007,42 +3033,60 @@
                         </details>
                       </div>
 
-                      <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
-                        <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;">
-                          <div style="font-size: 12.5px; font-weight: 600;">📋 异步流水线运行记录</div>
-                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadChatPipelines()">↻ 刷新</button>
+                      <details class="mc-mcp-collapsible" id="mc-chat-gw-pipelines-details">
+                        <summary>
+                          <span>📋 异步流水线运行记录</span>
+                          <span class="mc-mcp-collapsible-hint">展开查看最近运行状态</span>
+                        </summary>
+                        <div class="mc-mcp-collapsible-body">
+                          <div style="display: flex; justify-content: flex-end;">
+                            <button type="button" class="btn btn-secondary btn-xs" onclick="app.loadChatPipelines()">↻ 刷新</button>
+                          </div>
+                          <div id="mc-chat-gw-pipelines-list" style="font-size: 12px; color: var(--text-muted); max-height: 220px; overflow-y: auto;">点击刷新查看最近流水线运行状态。</div>
                         </div>
-                        <div id="mc-chat-gw-pipelines-list" style="font-size: 12px; color: var(--text-muted); max-height: 220px; overflow-y: auto;">点击刷新查看最近流水线运行状态。</div>
-                      </div>
+                      </details>
 
-                      <div style="padding: 10px 12px; border-radius: 8px; background: var(--bg-subtle); border: 1px solid var(--border-color);">
-                        <div style="font-size: 12.5px; font-weight: 600; margin-bottom: 6px;">🧪 路由干跑仿真器（Dry-Run，零副作用、不调用模型）</div>
-                        <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
-                          <input type="text" id="mc-chat-gw-sim-text" class="form-control form-control-sm" style="flex: 1; min-width: 220px;" placeholder="输入模拟群消息，例如：@bot 帮我把刚才群里的日志包上传并排查慢盘">
-                          <button type="button" id="btn-chat-gw-simulate" class="btn btn-secondary btn-sm" onclick="app.simulateChatGatewayRoute()">▶ 仿真测试路由</button>
+                      <details class="mc-mcp-collapsible" id="mc-chat-gw-sim-details">
+                        <summary>
+                          <span>🧪 路由干跑仿真器（Dry-Run，零副作用、不调用模型）</span>
+                          <span class="mc-mcp-collapsible-hint">展开模拟群消息路由</span>
+                        </summary>
+                        <div class="mc-mcp-collapsible-body">
+                          <div style="display: flex; gap: 8px; align-items: center; flex-wrap: wrap;">
+                            <input type="text" id="mc-chat-gw-sim-text" class="form-control form-control-sm" style="flex: 1; min-width: 220px;" placeholder="输入模拟群消息，例如：@bot 帮我把刚才群里的日志包上传并排查慢盘">
+                            <button type="button" id="btn-chat-gw-simulate" class="btn btn-secondary btn-sm" onclick="app.simulateChatGatewayRoute()">▶ 仿真测试路由</button>
+                          </div>
+                          <div id="mc-chat-gw-sim-result" style="display: none; font-size: 12px; line-height: 1.5; padding: 8px 10px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border-color);"></div>
                         </div>
-                        <div id="mc-chat-gw-sim-result" style="display: none; margin-top: 8px; font-size: 12px; line-height: 1.5; padding: 8px 10px; border-radius: 6px; background: var(--bg-card); border: 1px solid var(--border-color);"></div>
-                      </div>
+                      </details>
                     </div>
 
                     <div id="mc-chat-gw-save-msg" style="display: none; font-size: 12px; padding: 6px 10px; border-radius: 6px;"></div>
 
-                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px;">
-                      <div class="mc-mcp-card">
-                        <div class="mc-mcp-card-head">
-                          <strong>桥接端启动示例（agent-cli chat-bridge）</strong>
-                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('bridge')">复制</button>
+                    <details class="mc-mcp-collapsible" id="mc-chat-gw-snippets-details">
+                      <summary>
+                        <span>📋 桥接端启动示例与连通性自检命令</span>
+                        <span class="mc-mcp-collapsible-hint">agent-cli chat-bridge &amp; curl</span>
+                      </summary>
+                      <div class="mc-mcp-collapsible-body">
+                        <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 12px;">
+                          <div class="mc-mcp-card">
+                            <div class="mc-mcp-card-head">
+                              <strong>桥接端启动示例（agent-cli chat-bridge）</strong>
+                              <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('bridge')">复制</button>
+                            </div>
+                            <pre class="mc-code-block" id="mc-chat-gw-snippet-bridge" style="font-size: 11.5px;"></pre>
+                          </div>
+                          <div class="mc-mcp-card">
+                            <div class="mc-mcp-card-head">
+                              <strong>连通性自检（curl /api/chat/v1/inbound）</strong>
+                              <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('curl')">复制</button>
+                            </div>
+                            <pre class="mc-code-block" id="mc-chat-gw-snippet-curl" style="font-size: 11.5px;"></pre>
+                          </div>
                         </div>
-                        <pre class="mc-code-block" id="mc-chat-gw-snippet-bridge" style="font-size: 11.5px;"></pre>
                       </div>
-                      <div class="mc-mcp-card">
-                        <div class="mc-mcp-card-head">
-                          <strong>连通性自检（curl /api/chat/v1/inbound）</strong>
-                          <button type="button" class="btn btn-secondary btn-xs" onclick="app.copyChatGatewaySnippet('curl')">复制</button>
-                        </div>
-                        <pre class="mc-code-block" id="mc-chat-gw-snippet-curl" style="font-size: 11.5px;"></pre>
-                      </div>
-                    </div>
+                    </details>
                   </div>
                 </div>
               </div>
