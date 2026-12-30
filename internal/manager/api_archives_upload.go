@@ -538,6 +538,11 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 		uploadSize     int64
 	)
 
+	overrideName := strings.TrimSpace(r.FormValue("archive_name"))
+	if overrideName != "" {
+		overrideName = model.NormalizeFilename(overrideName)
+	}
+
 	if len(uploadedHeaders) == 1 {
 		f, err := uploadedHeaders[0].Open()
 		if err != nil {
@@ -546,11 +551,21 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 		}
 		defer f.Close()
 		uploadStream = f
-		uploadFilename = model.NormalizeFilename(uploadedHeaders[0].Filename)
+		origName := model.NormalizeFilename(uploadedHeaders[0].Filename)
+		if overrideName != "" {
+			uploadFilename = preserveSingleArchiveExtension(overrideName, origName)
+		} else {
+			uploadFilename = origName
+		}
 		uploadSize = uploadedHeaders[0].Size
 	} else {
-		// 多压缩包合并处理：解压各包 1 层提取内部文件后，合并并重新打包，以首包格式与名称命名
-		firstFilename := model.NormalizeFilename(uploadedHeaders[0].Filename)
+		// 多压缩包合并处理：解压各包 1 层提取内部文件后，合并并按最终目标文件名格式重新打包
+		// 注意：必须在调用 worker.MergeArchives 之前应用 archive_name，否则当首包为 .zip/.tar
+		// 而 archive_name 为 .tar.gz（如群聊合并归档）时，会把 ZIP/TAR 内容误命名为 .tar.gz 导致 gzip: invalid header。
+		targetMergeName := model.NormalizeFilename(uploadedHeaders[0].Filename)
+		if overrideName != "" {
+			targetMergeName = overrideName
+		}
 		mergeDir, err := os.MkdirTemp("", "manager-archive-merge-*")
 		if err != nil {
 			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("创建临时合并空间失败: %v", err))
@@ -584,7 +599,7 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 			partPaths = append(partPaths, partPath)
 		}
 
-		mergedPath := filepath.Join(mergeDir, firstFilename)
+		mergedPath := filepath.Join(mergeDir, targetMergeName)
 		if err := worker.MergeArchives(partPaths, mergedPath); err != nil {
 			writeErr(http.StatusInternalServerError, "merge_failed", fmt.Sprintf("多压缩包解压合并打包失败: %v", err))
 			return
@@ -604,16 +619,13 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 		}
 
 		uploadStream = mergedFile
-		uploadFilename = firstFilename
+		uploadFilename = targetMergeName
 		uploadSize = fi.Size()
 		log.Printf("[Manager] 用户 %s 成功将 %d 个上传压缩包合并为单个归档 [%s] (合并后大小: %d 字节)",
 			currentUser.Username, len(uploadedHeaders), uploadFilename, uploadSize)
 	}
 
 	targetNodeID := r.FormValue("target_node_id")
-	if overrideName := strings.TrimSpace(r.FormValue("archive_name")); overrideName != "" {
-		uploadFilename = model.NormalizeFilename(overrideName)
-	}
 	tagsStr := r.FormValue("tags")
 	remark := r.FormValue("remark")
 	softwareVersion := strings.TrimSpace(r.FormValue("software_version"))
@@ -762,4 +774,36 @@ func (s *Server) handleUploadArchiveForUser(w http.ResponseWriter, r *http.Reque
 
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(archive)
+}
+
+func archiveCompoundExt(name string) string {
+	lower := strings.ToLower(strings.TrimSpace(name))
+	for _, ext := range []string{".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".tgz", ".tbz2", ".txz", ".zip", ".tar", ".gz", ".bz2", ".xz", ".7z", ".rar"} {
+		if strings.HasSuffix(lower, ext) {
+			return name[len(name)-len(ext):]
+		}
+	}
+	return ""
+}
+
+// preserveSingleArchiveExtension prevents a caller-supplied archive_name override (e.g. ".tar.gz")
+// from mislabeling a single uploaded archive of a different binary format (e.g. ".zip" or ".7z").
+func preserveSingleArchiveExtension(overrideName, origName string) string {
+	overrideName = strings.TrimSpace(overrideName)
+	origExt := archiveCompoundExt(origName)
+	if overrideName == "" || origExt == "" {
+		return overrideName
+	}
+	overrideExt := archiveCompoundExt(overrideName)
+	if strings.EqualFold(overrideExt, origExt) {
+		return overrideName
+	}
+	if overrideExt == "" {
+		return overrideName + origExt
+	}
+	base := strings.TrimSuffix(overrideName, overrideExt)
+	if strings.TrimSpace(base) == "" {
+		return origName
+	}
+	return base + origExt
 }
