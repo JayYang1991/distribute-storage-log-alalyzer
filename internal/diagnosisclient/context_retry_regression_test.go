@@ -248,3 +248,78 @@ func TestEvidenceRegistrationRejectedInRunCorrection(t *testing.T) {
 		t.Fatalf("expected 证据登记原地纠偏引导 to be injected into Agent instructions on correction retry")
 	}
 }
+
+func TestEvidenceQuotaExhaustedGuidanceDoesNotSuggestFixingLineNumbers(t *testing.T) {
+	var completeCalls, modelCalls atomic.Int32
+	var sawQuotaGuidance, sawLineFixGuidance atomic.Bool
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			if completeCalls.Add(1) == 1 {
+				http.Error(w, "【证据登记校验未通过】[evidence_quota_exhausted]：小队证据配额已达上限（1000/1000），请停止登记新证据并直接复用已登记 evidence_ids 提交结果", http.StatusBadRequest)
+				return
+			}
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, `{"ok":true,"terminal":true}`)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			turn := modelCalls.Add(1)
+			var body struct {
+				Messages []struct {
+					Role    string `json:"role"`
+					Content string `json:"content"`
+				} `json:"messages"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			for _, m := range body.Messages {
+				if strings.Contains(m.Content, "证据配额已满纠偏引导") {
+					sawQuotaGuidance.Store(true)
+				}
+				if strings.Contains(m.Content, "请修正行号后重新提交") || strings.Contains(m.Content, "证据登记原地纠偏引导") {
+					sawLineFixGuidance.Store(true)
+				}
+			}
+			answer := `{"result":{"summary":"done","report":"report","memory":"notes","workflow_action":"complete","register_evidences":[{"file":"os/sys.log","start_line":10,"end_line":20}]}}`
+			if turn > 1 {
+				answer = `{"result":{"summary":"done reused","report":"report","memory":"notes","workflow_action":"complete"}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{
+		ManagerURL: srv.URL,
+		Token:      "runtime",
+		WorkDir:    t.TempDir(),
+		MaxRetries: 1,
+		Executors: []Executor{
+			{ID: "api", Kind: "api", Model: model.AIConfig{Provider: "openai", BaseURL: srv.URL, Model: "mock", ContextWindow: 65536}},
+		},
+	}
+	task := diagnosis.Task{
+		JobID: "job-quota",
+		Kind:  "squad",
+		Issue: model.DiagnosisIssue{ID: "stage-os", Kind: "squad_member"},
+		Run:   model.DiagnosisRun{ID: "run-os", Deadline: time.Now().Add(time.Minute)},
+		Agent: model.DiagnosisAgent{ID: "os", Executor: "remote", ExecutorID: "api"},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c.execute(ctx, task)
+
+	if completeCalls.Load() != 2 {
+		t.Fatalf("expected 2 complete calls, got %d", completeCalls.Load())
+	}
+	if !sawQuotaGuidance.Load() {
+		t.Fatal("expected quota exhausted guidance to be injected on retry")
+	}
+	if sawLineFixGuidance.Load() {
+		t.Fatal("quota exhausted error must not inject line-number-fixing guidance")
+	}
+}

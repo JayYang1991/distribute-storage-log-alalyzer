@@ -2337,6 +2337,13 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					"1) 【推荐・零下载直登】：调用 `register_remote_evidence`（支持 `items` 数组批量）：`{\"tool\":{\"name\":\"register_remote_evidence\",\"file\":\"<授权日志相对路径>\",\"start_line\":120,\"end_line\":125,\"excerpt\":\"<原文片段>\",\"statement\":\"<结论>\"}}`；\n" +
 					"2) 【先物化再登记】：先调用 `request_log_materialization`（闭区间 `end_line - start_line + 1 <= 20000`，如 1-20000、20001-40000）获取 `materialization_id`，再批量通过 `register_local_evidence`（`items` 数组）或交付 `result.register_evidences` 登记。"
 				_ = checkpoint("", "物化记录缺失校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 沙箱日志无物化记录：请改用 register_remote_evidence 零下载直登，或先 request_log_materialization 再登记证据。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "evidence_quota_exhausted") || strings.Contains(validation.detail, "证据配额已达上限") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【证据配额已满纠偏引导】：当前任务证据总量已达上限，切勿修改行号重试登记新证据！请：\n" +
+					"1) 清空或移除 result.register_evidences；\n" +
+					"2) 在 observations / acceptance_checks / memory_records 中直接复用任务内已登记的 evidence_ids；\n" +
+					"3) 对没有现成已登记 evidence_ids 的 memory_records，请将其降级为 kind=\"hypothesis\" 或 \"unknown\"（或移除对应 fact 条目）后立即重新提交 complete。"
+				_ = checkpoint("", "证据配额已满校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[纠偏引导] 任务证据配额已达上限，请停止登记新证据，清空 register_evidences 并复用既有 evidence_ids（或将无证据条目标记为 hypothesis/unknown）后重新提交。\n", validation.detail))
 			} else if strings.Contains(validation.detail, "证据登记校验未通过") || strings.Contains(validation.detail, "evidence_registration_rejected") || strings.Contains(validation.detail, "证据登记失败") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【证据登记原地纠偏引导】：你提交的 register_evidences 存在行号越界、文件不存在或内容不匹配。请仔细核实日志文件的实际行数与物理行号，修正 register_evidences 字段中的 start_line 和 end_line 后重新提交结果（多条请一次批量提交），严禁放弃取证或直接忽略证据！"

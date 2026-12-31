@@ -802,8 +802,12 @@ func (s *Server) handleRegisterRemoteEvidence(w http.ResponseWriter, r *http.Req
 		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
 			return e
 		}
+		if dup := findDuplicateEvidence(job.Evidence, ev); dup != nil {
+			ev = *dup
+			return nil
+		}
 		if len(job.Evidence) >= job.Config.GetMaxEvidencePerJob() {
-			return errors.New("diagnosis evidence budget exhausted")
+			return evidenceQuotaExhaustedErr(len(job.Evidence), job.Config.GetMaxEvidencePerJob())
 		}
 		job.Evidence = append(job.Evidence, ev)
 		return nil

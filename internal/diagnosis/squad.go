@@ -1771,10 +1771,7 @@ func MaintainSquadQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, un
 					changed = true
 				}
 				reason := unavailable(Agent(j, i.AgentID))
-				timeout := QueueTimeout(j.Config)
-				if reason != "" && timeout > 30*time.Second {
-					timeout = 30 * time.Second
-				}
+				timeout := effectiveUnavailableQueueTimeout(QueueTimeout(j.Config), reason)
 				if now.Sub(i.QueuedAt) >= timeout {
 					if reason == "" {
 						reason = "执行环境繁忙或未领取任务"

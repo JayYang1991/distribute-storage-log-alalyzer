@@ -610,7 +610,17 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 			cancel()
 		}
 	}()
-	err = client.Run(ctx)
+	func() {
+		defer func() {
+			if rec := recover(); rec != nil {
+				err = fmt.Errorf("daemon panic: %v", rec)
+				if client.Logger != nil {
+					client.Logger.Printf("[AgentCLI] daemon panic recovered (version=%s): %v", version, rec)
+				}
+			}
+		}()
+		err = client.Run(ctx)
+	}()
 	shutdown, closeCancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer closeCancel()
 	_ = server.Shutdown(shutdown)
@@ -619,6 +629,9 @@ func runDaemon(parent context.Context, path, version string, supervised bool) er
 	mu.Unlock()
 	if supervised && os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID") != "" {
 		client.Logger.Printf("[UpgradeTrial] worker exiting (trial_id=%s, explicit_stop=%t, err=%v)", os.Getenv("DISTLOG_AGENT_UPGRADE_TRIAL_ID"), explicitStop, err)
+	}
+	if client.Logger != nil {
+		client.Logger.Printf("[AgentCLI] daemon exiting (version=%s, supervised=%t, explicit_stop=%t, ctx_err=%v, err=%v)", version, supervised, explicitStop, ctx.Err(), err)
 	}
 	if supervised && explicitStop {
 		return ErrDaemonStopped

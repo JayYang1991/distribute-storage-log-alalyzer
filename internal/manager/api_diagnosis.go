@@ -2222,8 +2222,12 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 					if regErr != nil {
 						return fmt.Errorf("【证据登记校验未通过】：登记证据文件 %q (行号 %d..%d) 失败: %w", targetLabel, item.StartLine, item.EndLine, regErr)
 					}
+					if dup := findDuplicateEvidence(j.Evidence, *ev); dup != nil {
+						registeredIDs = append(registeredIDs, dup.ID)
+						continue
+					}
 					if len(j.Evidence) >= j.Config.GetMaxEvidencePerJob() {
-						return errors.New("【证据登记校验未通过】：小队证据配额已达上限")
+						return evidenceQuotaExhaustedErr(len(j.Evidence), j.Config.GetMaxEvidencePerJob())
 					}
 					j.Evidence = append(j.Evidence, *ev)
 					registeredIDs = append(registeredIDs, ev.ID)

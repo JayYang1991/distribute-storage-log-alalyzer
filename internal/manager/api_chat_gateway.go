@@ -2916,6 +2916,8 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 	}
 	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
 		s.notifyChatOutbound()
+	} else {
+		log.Printf("[ChatGateway] append outbound event failed job=%s status=%s channel=%s group=%s: %v", job.ID, status, job.ExternalChannel, job.ExternalGroupID, err)
 	}
 }
 

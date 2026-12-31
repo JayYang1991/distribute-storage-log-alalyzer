@@ -467,10 +467,7 @@ func MaintainSoloQueues(j *model.DiagnosisJob, now time.Time, unavailable func(m
 						changed = true
 					}
 				}
-				timeout := QueueTimeout(j.Config)
-				if reason != "" && timeout > 30*time.Second {
-					timeout = 30 * time.Second
-				}
+				timeout := effectiveUnavailableQueueTimeout(QueueTimeout(j.Config), reason)
 				if now.Sub(i.QueuedAt) < timeout {
 					continue
 				}

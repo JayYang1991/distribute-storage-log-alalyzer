@@ -1080,12 +1080,19 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
+	deduplicated := false
 	err = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
 		if _, e := s.validateActiveRun(job, req.RunID, rt); e != nil {
 			return e
 		}
+		if dup := findDuplicateEvidence(job.Evidence, *ev); dup != nil {
+			evCopy := *dup
+			ev = &evCopy
+			deduplicated = true
+			return nil
+		}
 		if len(job.Evidence) >= job.Config.GetMaxEvidencePerJob() {
-			return errors.New("diagnosis evidence budget exhausted")
+			return evidenceQuotaExhaustedErr(len(job.Evidence), job.Config.GetMaxEvidencePerJob())
 		}
 		job.Evidence = append(job.Evidence, *ev)
 		return nil
@@ -1096,10 +1103,37 @@ func (s *Server) handleRegisterLocalEvidence(w http.ResponseWriter, r *http.Requ
 	}
 
 	diagnosisJSON(w, http.StatusOK, map[string]interface{}{
-		"evidence_id": ev.ID,
-		"evidence":    *ev,
-		"verified":    true,
+		"evidence_id":  ev.ID,
+		"evidence":     *ev,
+		"verified":     true,
+		"deduplicated": deduplicated,
 	})
+}
+
+func findDuplicateEvidence(existing []model.DiagnosisEvidence, candidate model.DiagnosisEvidence) *model.DiagnosisEvidence {
+	candFile := strings.TrimSpace(candidate.File)
+	candHash := strings.TrimSpace(candidate.SHA256)
+	for idx := range existing {
+		cur := &existing[idx]
+		if strings.TrimSpace(cur.File) != candFile {
+			continue
+		}
+		if cur.LineStart != candidate.LineStart || cur.LineEnd != candidate.LineEnd {
+			continue
+		}
+		if candHash != "" && strings.TrimSpace(cur.SHA256) != "" && strings.TrimSpace(cur.SHA256) != candHash {
+			continue
+		}
+		if candHash == "" && strings.TrimSpace(cur.Content) != strings.TrimSpace(candidate.Content) {
+			continue
+		}
+		return cur
+	}
+	return nil
+}
+
+func evidenceQuotaExhaustedErr(current, limit int) error {
+	return fmt.Errorf("【证据登记校验未通过】[evidence_quota_exhausted]：小队证据配额已达上限（%d/%d），请停止登记新证据并直接复用已登记 evidence_ids 提交结果", current, limit)
 }
 
 // registerLocalEvidenceCore performs authoritative server-side evidence verification from local observations.

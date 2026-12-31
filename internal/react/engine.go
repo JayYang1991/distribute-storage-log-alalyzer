@@ -174,6 +174,9 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 		if decErr != nil {
 			invalidResponses++
 			if invalidResponses >= 3 {
+				if strings.Contains(decErr.Error(), "unknown field") {
+					return nil, fmt.Errorf("protocol schema mismatch (unknown field; check Manager/client version compatibility): %w", decErr)
+				}
 				return nil, fmt.Errorf("model returned invalid protocol structure: %w", decErr)
 			}
 			correction := req.Codec.FormatInvalidCorrection(decErr, "")

@@ -423,10 +423,7 @@ func MaintainQueuesWithGlobalUsage(j *model.DiagnosisJob, now time.Time, unavail
 				continue
 			}
 			reason := unavailable(Agent(j, i.AgentID))
-			timeout := QueueTimeout(j.Config)
-			if reason != "" && timeout > 30*time.Second {
-				timeout = 30 * time.Second
-			}
+			timeout := effectiveUnavailableQueueTimeout(QueueTimeout(j.Config), reason)
 			if now.Sub(i.QueuedAt) < timeout {
 				continue
 			}
@@ -540,8 +537,12 @@ func RuntimeUnavailable(agent model.DiagnosisAgent, runtimes []model.DiagnosisRu
 
 // Configured hard budgets cannot silently disappear on an older client.
 func RuntimeUnavailableForConfig(cfg model.DiagnosisConfig, agent model.DiagnosisAgent, runtimes []model.DiagnosisRuntime, now time.Time) string {
+	baseReason := RuntimeUnavailable(agent, runtimes, now)
 	if cfg.InferenceBudget == nil || agent.Executor == "builtin" {
-		return RuntimeUnavailable(agent, runtimes, now)
+		return baseReason
+	}
+	if baseReason != "" {
+		return baseReason
 	}
 	filtered := append([]model.DiagnosisRuntime{}, runtimes...)
 	for n := range filtered {
@@ -574,4 +575,30 @@ func RuntimeSupportsBudget(rt model.DiagnosisRuntime, executor string) bool {
 		found = true
 	}
 	return found
+}
+
+const (
+	permanentUnavailableQueueTimeout = 30 * time.Second
+	transientOfflineQueueTimeout     = 120 * time.Second
+)
+
+// effectiveUnavailableQueueTimeout keeps a 30s fast-fail for permanent issues
+// (unapproved, missing, incompatible protocol) while giving transiently offline
+// runtimes a longer grace window to reconnect during upgrades or restarts.
+func effectiveUnavailableQueueTimeout(base time.Duration, reason string) time.Duration {
+	if reason == "" {
+		return base
+	}
+	isTransientOffline := strings.Contains(reason, "运行环境离线") &&
+		!strings.Contains(reason, "未批准") &&
+		!strings.Contains(reason, "不存在") &&
+		!strings.Contains(reason, "协议 v3")
+	limit := permanentUnavailableQueueTimeout
+	if isTransientOffline {
+		limit = transientOfflineQueueTimeout
+	}
+	if base > limit {
+		return limit
+	}
+	return base
 }
