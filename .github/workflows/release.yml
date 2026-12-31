@@ -136,16 +136,38 @@ jobs:
             "dist/sandbox/dla-log-sandbox-${{ github.ref_name }}-arm64.tar.gz.sha256"
           )
 
+          retry_gh() {
+            local max_attempts=4
+            local attempt=1
+            while true; do
+              if "$@"; then
+                return 0
+              fi
+              if [ "$attempt" -ge "$max_attempts" ]; then
+                echo "Command failed after ${max_attempts} attempts: $*" >&2
+                return 1
+              fi
+              local delay=$((attempt * 5))
+              echo "Attempt ${attempt}/${max_attempts} failed, retrying in ${delay}s: $*" >&2
+              sleep "$delay"
+              attempt=$((attempt + 1))
+            done
+          }
+
           if ! gh release view "${{ github.ref_name }}" >/dev/null 2>&1; then
             echo "Creating new GitHub Release for ${{ github.ref_name }}..."
-            gh release create "${{ github.ref_name }}" "${ASSETS[@]}" \
+            retry_gh gh release create "${{ github.ref_name }}" \
               --title "$RELEASE_TITLE" \
               --notes-file /tmp/release_notes.md \
               --generate-notes
           else
             echo "Updating existing GitHub Release for ${{ github.ref_name }}..."
-            gh release edit "${{ github.ref_name }}" \
+            retry_gh gh release edit "${{ github.ref_name }}" \
               --title "$RELEASE_TITLE" \
               --notes-file /tmp/release_notes.md
-            gh release upload "${{ github.ref_name }}" "${ASSETS[@]}" --clobber
           fi
+
+          for asset in "${ASSETS[@]}"; do
+            echo "Uploading asset: ${asset}"
+            retry_gh gh release upload "${{ github.ref_name }}" "$asset" --clobber
+          done
