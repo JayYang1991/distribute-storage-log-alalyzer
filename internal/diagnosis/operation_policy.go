@@ -12,7 +12,7 @@ const ContextProtocolVersion = InferenceBudgetVersion
 
 func LocalToolNeedsJournal(name string) bool {
 	switch name {
-	case "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
+	case "request_log_materialization", "register_local_evidence", "register_remote_evidence", "submit_analysis_artifact":
 		return true
 	}
 	return false

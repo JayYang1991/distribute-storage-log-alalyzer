@@ -622,13 +622,17 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			p += "\n\n---\n" + FormatSoloConversationPrompt(soloHist, t.SoloTurn, t.Issue.Question)
 		}
 		if len(t.ConfiguredFiles) > 0 {
-			if t.Agent.Executor == "remote" {
+			if t.RemoteSandbox {
+				p += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n当前为远端 Docker 沙箱零下载模式：以上日志位于日志节点沙箱 `/inputs/`（只读挂载），本地 `$TASK_INPUTS` 为空。请优先通过沙箱批量探针读取分析；登记证据时直接调用 `register_remote_evidence`（支持 `items` 批量）或在交付的 `result.register_evidences` 中批量提交，切勿未先调用 `request_log_materialization` 就引用本地 `materialization_id`。\n"
+			} else if t.Agent.Executor == "remote" {
 				p += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n这些授权日志文件可在本地 $TASK_INPUTS (inputs/) 目录下直接访问，或通过 request_log_materialization 按需获取。\n"
 			} else {
 				p += "\n\n---\n## [已授权组件日志 / Configured Component Logs]\n" + strings.Join(t.ConfiguredFiles, ", ") + "\n已授权日志文件可通过平台工具（如 list_directory, search_logs, read_log_context 等）进行受控只读访问并登记证据。\n"
 			}
 		} else if t.ArchiveID != "" {
-			if t.Agent.Executor == "remote" {
+			if t.RemoteSandbox {
+				p += "\n\n---\n## [已授权组件日志 / Authorized Component Logs]\n当前为远端 Docker 沙箱零下载模式：授权日志位于日志节点沙箱 `/inputs/`（只读挂载），本地 `$TASK_INPUTS` 为空。请优先通过沙箱批量探针读取分析；登记证据时直接调用 `register_remote_evidence`（支持 `items` 批量）或在交付的 `result.register_evidences` 中批量提交，切勿未先调用 `request_log_materialization` 就引用本地 `materialization_id`。\n"
+			} else if t.Agent.Executor == "remote" {
 				p += "\n\n---\n## [已授权组件日志 / Authorized Component Logs]\n授权组件日志文件预置在 $TASK_INPUTS (inputs/) 目录下，或可通过 request_log_materialization 按需获取。\n"
 			} else {
 				p += "\n\n---\n## [已授权组件日志 / Authorized Component Logs]\n已授权归档日志可通过平台工具进行受控只读访问并登记证据。\n"
@@ -661,7 +665,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				"2. 【双引擎自由协同】：\n" +
 				"   • 引擎 A (初筛/索引): 使用 $TASK_LOG_ANALYZER analyze-log 或 rg/grep 快速定位关键词与错误聚集点；\n" +
 				"   • 引擎 B (通用编码推演): 复杂跨文件时序 Join、时延分位数统计或状态机回放，请自由编写 Python/Shell 脚本（保存在 ../outputs/）；\n" +
-				"3. 【直接登记证据】：支持传入上述对应的 MaterializationID（或 file 源文件相对路径）调用 register_local_evidence 登记平台证据。支持切片行号或原始日志物理行号，无需先调用 list_local_inputs！\n"
+				"3. 【直接登记证据】：支持传入上述对应的 MaterializationID（或 file 源文件相对路径）调用 register_local_evidence 登记平台证据（多条证据请优先使用 `items` 数组或交付时 `result.register_evidences` 批量提交，减少往返回合）。支持切片行号或原始日志物理行号，无需先调用 list_local_inputs！\n"
 		}
 		if t.RemoteSandbox {
 			p += "\n\n---\n## [远端 Docker 沙箱模式 / REMOTE SANDBOX READY (ZERO DOWNLOAD)]\n" +
@@ -673,7 +677,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 				"   • 原地执行: `$TASK_LOG_ANALYZER sandbox-exec --cmd \"python3 probe.py /inputs/...\" --timeout 120`\n" +
 				"   • 拉取摘要: `$TASK_LOG_ANALYZER sandbox-pull --path summary.json --dest \"$TASK_OUTPUTS/summary.json\"`（严禁拉取 `/inputs`）\n" +
 				"   （无本地 Shell 的执行器可直接调用平台工具 `sandbox_push` / `sandbox_exec` / `sandbox_pull`。）\n" +
-				"3. 【防幻觉证据登记】：检查返回中的 `truncated` 标记（截断输出不得得出“未发现错误”的阴性结论），输出 1-based 原始物理行号，并调用 `register_remote_evidence` 完成服务端原文核验登记。\n"
+				"3. 【防幻觉批量证据登记】：检查返回中的 `truncated` 标记（截断输出不得得出“未发现错误”的阴性结论），输出 1-based 原始物理行号。请优先通过 `register_remote_evidence`（支持 `items` 数组一次登记多条）或交付时 `result.register_evidences` 批量完成服务端原文核验登记，严禁逐条调用浪费回合。\n"
 		}
 		if len(t.UnmaterializedFiles) > 0 {
 			p += "\n\n---\n## [未预下载候选日志 / UNMATERIALIZED LOGS (PLATFORM TOOLS NEEDED)]\n" +

@@ -355,7 +355,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			count := int(req.Selection.EndLine - req.Selection.StartLine + 1)
 			if count > 20000 {
-				http.Error(w, "requested line window exceeds maximum of 20000 lines", http.StatusBadRequest)
+				http.Error(w, fmt.Sprintf("requested line window (%d lines, inclusive %d-%d) exceeds maximum of 20000 lines; use end_line - start_line + 1 <= 20000 (e.g., 1-20000, 20001-40000)", count, req.Selection.StartLine, req.Selection.EndLine), http.StatusBadRequest)
 				return
 			}
 			sourceVer, err = s.remoteLogVersion(r.Context(), archive, reqFileClean)
@@ -451,7 +451,7 @@ func (s *Server) handleCreateMaterialization(w http.ResponseWriter, r *http.Requ
 			}
 			count := int(req.Selection.EndLine - req.Selection.StartLine + 1)
 			if count > 20000 {
-				http.Error(w, "requested line window exceeds maximum of 20000 lines", http.StatusBadRequest)
+				http.Error(w, fmt.Sprintf("requested line window (%d lines, inclusive %d-%d) exceeds maximum of 20000 lines; use end_line - start_line + 1 <= 20000 (e.g., 1-20000, 20001-40000)", count, req.Selection.StartLine, req.Selection.EndLine), http.StatusBadRequest)
 				return
 			}
 			lines, _, _, readErr := worker.ReadFileLinesWithIndex(fullPath, int(req.Selection.StartLine), count)

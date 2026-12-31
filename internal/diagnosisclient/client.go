@@ -1946,6 +1946,33 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 			e := c.call(ctx, "sandbox/pull", pullReq, &out)
 			return out, e
 		case "register_remote_evidence":
+			var batchArgs struct {
+				Items []model.RemoteEvidenceRegisterRequest `json:"items"`
+			}
+			_ = json.Unmarshal(reqBytes, &batchArgs)
+			if len(batchArgs.Items) > 0 {
+				if len(batchArgs.Items) > 32 {
+					return nil, fmt.Errorf("register_remote_evidence batch items exceeds limit of 32 (got %d)", len(batchArgs.Items))
+				}
+				results := make([]map[string]interface{}, 0, len(batchArgs.Items))
+				okCount, failCount := 0, 0
+				for idx, item := range batchArgs.Items {
+					item.JobID, item.RunID = t.JobID, t.Run.ID
+					var itemOut json.RawMessage
+					if itemErr := c.call(ctx, "evidence/register-remote", item, &itemOut); itemErr != nil {
+						failCount++
+						results = append(results, map[string]interface{}{"index": idx, "ok": false, "file": item.File, "start_line": item.StartLine, "error": itemErr.Error()})
+					} else {
+						okCount++
+						results = append(results, map[string]interface{}{"index": idx, "ok": true, "evidence": json.RawMessage(itemOut)})
+					}
+				}
+				return json.Marshal(map[string]interface{}{
+					"results":          results,
+					"registered_count": okCount,
+					"failed_count":     failCount,
+				})
+			}
 			var evReq model.RemoteEvidenceRegisterRequest
 			if err := json.Unmarshal(reqBytes, &evReq); err != nil {
 				return nil, fmt.Errorf("invalid register_remote_evidence arguments: %w", err)
@@ -2010,7 +2037,7 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				"inputs": inputs,
 			})
 		case "register_local_evidence":
-			var args struct {
+			type localEvArg struct {
 				MaterializationID string `json:"materialization_id"`
 				File              string `json:"file"`
 				StartLine         int64  `json:"start_line"`
@@ -2018,6 +2045,73 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				Excerpt           string `json:"excerpt"`
 				Statement         string `json:"statement"`
 			}
+			var batchArgs struct {
+				Items []localEvArg `json:"items"`
+			}
+			_ = json.Unmarshal(reqBytes, &batchArgs)
+			resolveLocalMat := func(item localEvArg) (string, int64, int64) {
+				sl, el := item.StartLine, item.EndLine
+				if sl <= 0 {
+					sl = 1
+				}
+				if el <= 0 || el < sl {
+					el = sl
+				}
+				if el-sl >= 100 {
+					el = sl + 99
+				}
+				matID := strings.TrimSpace(item.MaterializationID)
+				if matID == "" || strings.HasPrefix(matID, "inputs/") || strings.Contains(matID, "/") || strings.Contains(matID, "\\") {
+					targetFile := item.File
+					if targetFile == "" {
+						targetFile = matID
+					}
+					inputs, _ := broker.ListLocalInputs()
+					cleanTarget := strings.TrimPrefix(strings.TrimPrefix(targetFile, "../"), "inputs/")
+					var matchedMatID string
+					for _, in := range inputs {
+						inClean := strings.TrimPrefix(in.LocalRelativePath, "inputs/")
+						srcClean := strings.TrimPrefix(in.SourceRelativePath, "inputs/")
+						if cleanTarget != "" && (in.LocalRelativePath == cleanTarget || inClean == cleanTarget || in.SourceRelativePath == cleanTarget || srcClean == cleanTarget || strings.HasSuffix(in.LocalRelativePath, cleanTarget) || strings.HasSuffix(inClean, cleanTarget) || strings.HasSuffix(in.SourceRelativePath, cleanTarget) || strings.HasSuffix(srcClean, cleanTarget)) {
+							matchedMatID = in.MaterializationID
+							if in.Complete {
+								break
+							}
+						}
+					}
+					if matchedMatID == "" && len(inputs) == 1 {
+						matchedMatID = inputs[0].MaterializationID
+					}
+					if matchedMatID != "" {
+						matID = matchedMatID
+					}
+				}
+				return matID, sl, el
+			}
+			if len(batchArgs.Items) > 0 {
+				if len(batchArgs.Items) > 32 {
+					return nil, fmt.Errorf("register_local_evidence batch items exceeds limit of 32 (got %d)", len(batchArgs.Items))
+				}
+				results := make([]map[string]interface{}, 0, len(batchArgs.Items))
+				okCount, failCount := 0, 0
+				for idx, item := range batchArgs.Items {
+					matID, sl, el := resolveLocalMat(item)
+					ev, itemErr := broker.RegisterLocalEvidence(ctx, matID, sl, el, item.Excerpt, item.Statement)
+					if itemErr != nil {
+						failCount++
+						results = append(results, map[string]interface{}{"index": idx, "ok": false, "materialization_id": matID, "start_line": sl, "error": itemErr.Error()})
+					} else {
+						okCount++
+						results = append(results, map[string]interface{}{"index": idx, "ok": true, "evidence": ev})
+					}
+				}
+				return json.Marshal(map[string]interface{}{
+					"results":          results,
+					"registered_count": okCount,
+					"failed_count":     failCount,
+				})
+			}
+			var args localEvArg
 			if err := json.Unmarshal(reqBytes, &args); err != nil {
 				return nil, fmt.Errorf("invalid register_local_evidence arguments: %w", err)
 			}
@@ -2237,18 +2331,24 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【因果时序门禁整改引导】：当前判定了根因组件，必须提供合法的因果链 causal_links，且原因时间必须早于或等于结果时间。请核实证据时间戳并调整因果链起止组件；若证据不足以确认因果，请撤销 root_cause_component 或分派整改任务。"
 				_ = checkpoint("", "因果门禁校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 根因因果链必须严格满足时序先后因果关系。\n", validation.detail))
+			} else if strings.Contains(validation.detail, "materialization_not_found") {
+				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
+					"\n【物化缺失整改引导】：沙箱 `/inputs/` 中的零下载日志文件没有本地物化记录，切勿仅修改行号重试。请二选一完成证据登记：\n" +
+					"1) 【推荐・零下载直登】：调用 `register_remote_evidence`（支持 `items` 数组批量）：`{\"tool\":{\"name\":\"register_remote_evidence\",\"file\":\"<授权日志相对路径>\",\"start_line\":120,\"end_line\":125,\"excerpt\":\"<原文片段>\",\"statement\":\"<结论>\"}}`；\n" +
+					"2) 【先物化再登记】：先调用 `request_log_materialization`（闭区间 `end_line - start_line + 1 <= 20000`，如 1-20000、20001-40000）获取 `materialization_id`，再批量通过 `register_local_evidence`（`items` 数组）或交付 `result.register_evidences` 登记。"
+				_ = checkpoint("", "物化记录缺失校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] 沙箱日志无物化记录：请改用 register_remote_evidence 零下载直登，或先 request_log_materialization 再登记证据。\n", validation.detail))
 			} else if strings.Contains(validation.detail, "证据登记校验未通过") || strings.Contains(validation.detail, "evidence_registration_rejected") || strings.Contains(validation.detail, "证据登记失败") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
-					"\n【证据登记原地纠偏引导】：你提交的 register_evidences 存在行号越界、文件不存在或内容不匹配。请仔细核实日志文件的实际行数与物理行号，修正 register_evidences 字段中的 start_line 和 end_line 后重新提交结果，严禁放弃取证或直接忽略证据！"
+					"\n【证据登记原地纠偏引导】：你提交的 register_evidences 存在行号越界、文件不存在或内容不匹配。请仔细核实日志文件的实际行数与物理行号，修正 register_evidences 字段中的 start_line 和 end_line 后重新提交结果（多条请一次批量提交），严禁放弃取证或直接忽略证据！"
 				_ = checkpoint("", "证据登记校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[原地纠偏引导] 证据登记参数未通过校验，请修正行号后重新提交。\n", validation.detail))
 			} else if strings.Contains(validation.detail, "invalid memory record") || strings.Contains(validation.detail, "too many delivery memory records") || strings.Contains(validation.detail, "fact requires registered evidence") || strings.Contains(validation.detail, "invalid memory kind") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【结构化记忆字段与长度整改引导】：你提交的 result.memory_records 未通过平台校验。请确保：\n" +
 					"1) memory_records 总数 <= 32；\n" +
-					"2) 每条记录必须包含非空 id（<= 160 字节）、合法 kind（fact|hypothesis|excluded|decision|todo|unknown，其中 fact 必须提供已登记的 evidence_ids）、非空 content（<= 8000 字节）；\n" +
-					"3) evidence_ids <= 32，source_issue_ids <= 64，memory_references <= 64；\n" +
+					"2) 每条记录必须包含非空 id（<= 160 字节）、合法 kind（fact|hypothesis|excluded|decision|todo|unknown）；若提示 `fact requires registered evidence`，请先通过 `register_remote_evidence` / `register_local_evidence`（支持 `items` 批量）或交付 `result.register_evidences` 登记真实证据并填入 `evidence_ids`，或将该条暂时降级为 `kind=\"hypothesis\"` / `\"unknown\"`；\n" +
+					"3) evidence_ids <= 32，source_issue_ids <= 64，memory_references <= 64，content <= 8000 字节；\n" +
 					"4) 若分析内容较长，请将详尽说明放入 result.report，memory_records 仅保留精炼结构化条目后重新提交。"
-				_ = checkpoint("", "结构化记忆校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] result.memory_records 字段或长度超限（id<=160B, content<=8000B, records<=32），请精简或修正后重新提交。\n", validation.detail))
+				_ = checkpoint("", "结构化记忆校验驳回", fmt.Sprintf("\n[SQUAD VALIDATION REJECTED] %s\n[整改引导] result.memory_records 未通过校验（kind=fact 必须附带已登记 evidence_ids，或降级为 hypothesis/unknown）。\n", validation.detail))
 			} else if t.Issue.Kind != "squad_leader" || strings.Contains(validation.detail, "只有队长") {
 				t.Agent.Instructions = baseInstructions + "\n[小队流程校验驳回 / SQUAD VALIDATION REJECTED]: " + validation.detail +
 					"\n【队员整改引导】：你是小队队员，无权制定验收标准、提交验收或分派任务。请在 report 中提供当前阶段的分析与排查成果，并返回 workflow_action='complete'（或遇到外部不可抗力时返回 blocked）。严禁在输出中包含 acceptance_criteria、acceptance_checks 或 assignments。"
