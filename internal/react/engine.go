@@ -222,7 +222,7 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 				}
 			}
 
-			if req.BogusMissingChecker != nil && step == 0 && req.BogusMissingChecker(parsedStep) {
+			if req.BogusMissingChecker != nil && req.BogusMissingChecker(parsedStep) {
 				invalidResponses++
 				if invalidResponses >= 3 {
 					return &RunResult{
@@ -237,9 +237,11 @@ func (e *Engine) Run(ctx context.Context, req RunRequest) (*RunResult, error) {
 				}
 				correction := "【诊断提醒与协议纠正 / PROTOCOL CORRECTION】\n" +
 					"警告：检测到你误以为平台工具必须在本地作为可执行命令或 MCP 存在（如调用 ToolSearch/ExecuteTool 失败）并得出了“平台工具不可用/未能登记证据”的错误结论！\n" +
-					"1. 宿主本地能力：你可自由使用 Shell、Python 脚本、rg/grep 分析 ../inputs/ 目录下的本地日志；\n" +
+					"1. 宿主本地能力：你可自由使用 Shell、Python 脚本、rg/grep 分析 ../inputs/ 或沙箱 /inputs/ 目录下的日志；\n" +
 					"2. 平台工具协议：诊断与登记工具由平台服务端执行。若需检索远端日志或登记已发现的异常行号以获取 ev-... 证据 ID，直接在回复中输出纯 JSON 工具信封，例如：\n" +
-					"   {\"tool\":{\"name\":\"register_local_evidence\",\"materialization_id\":\"...\",\"start_line\":10,\"end_line\":12},\"memory\":\"登记异常行\"}\n" +
+					"   {\"tool\":{\"name\":\"register_remote_evidence\",\"file\":\"<授权日志相对路径>\",\"start_line\":10,\"end_line\":12,\"excerpt\":\"...\",\"statement\":\"...\"},\"memory\":\"零下载直登异常行\"}\n" +
+					"   或\n" +
+					"   {\"tool\":{\"name\":\"register_local_evidence\",\"materialization_id\":\"...\",\"start_line\":10,\"end_line\":12},\"memory\":\"登记已物化异常行\"}\n" +
 					"   或\n" +
 					"   {\"tool\":{\"name\":\"read_log_context\",\"file\":\"...\",\"start_line\":1},\"memory\":\"读取原文上下文\"}\n" +
 					"平台服务端收到后会在下一轮返回权威数据。请立即通过本地脚本分析或输出标准 {\"tool\":...} 信封开展调查！"

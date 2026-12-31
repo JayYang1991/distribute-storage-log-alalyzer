@@ -1656,6 +1656,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 						} else {
 							tmpDir, err := os.MkdirTemp(task.dir, ".tmp_extract_*")
 							if err == nil {
+								_ = os.Chmod(tmpDir, 0755)
 								var extractErr error
 								if task.rule != nil {
 									if logger != nil {
@@ -1737,6 +1738,7 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 						} else {
 							tmpDir, err := os.MkdirTemp(task.dir, ".tmp_extract_*")
 							if err == nil {
+								_ = os.Chmod(tmpDir, 0755)
 								var extractErr error
 								if task.rule != nil {
 									if logger != nil {
@@ -1784,7 +1786,9 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 											finalDest = filepath.Join(task.dir, task.cleanName+"_extracted")
 										}
 										if _, destErr := os.Stat(finalDest); os.IsNotExist(destErr) {
-											_ = os.Rename(tmpDir, finalDest)
+											if renameErr := os.Rename(tmpDir, finalDest); renameErr == nil {
+												_ = os.Chmod(finalDest, 0755)
+											}
 										} else {
 											_ = moveDirContents(tmpDir, finalDest)
 										}
@@ -2552,7 +2556,8 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 			_ = os.MkdirAll(target, 0755)
 		case tar.TypeReg, tar.TypeRegA:
 			_ = os.MkdirAll(filepath.Dir(target), 0755)
-			outFile, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, header.FileInfo().Mode())
+			fileMode := readableExtractedFileMode(header.FileInfo().Mode())
+			outFile, err := os.OpenFile(target, os.O_CREATE|os.O_RDWR|os.O_TRUNC, fileMode)
 			if err != nil {
 				continue
 			}
@@ -2561,6 +2566,7 @@ func untar(r io.Reader, dest string, lineMap map[string]int64) error {
 			_, copyErr := io.CopyBuffer(cw, tr, *bufPtr)
 			release()
 			outFile.Close()
+			_ = os.Chmod(target, fileMode)
 			if copyErr != nil && !isTolerableArchiveReadError(copyErr) {
 				return copyErr
 			}
@@ -2642,7 +2648,8 @@ func extractSingleZipFile(f *zip.File, dest string, lineMap *concurrentLineMap, 
 	}
 
 	_ = os.MkdirAll(filepath.Dir(target), 0755)
-	outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, f.Mode())
+	fileMode := readableExtractedFileMode(f.Mode())
+	outFile, err := os.OpenFile(target, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, fileMode)
 	if err != nil {
 		return
 	}
@@ -2656,10 +2663,18 @@ func extractSingleZipFile(f *zip.File, dest string, lineMap *concurrentLineMap, 
 	_, _ = io.CopyBuffer(cw, rc, buf)
 	release()
 	outFile.Close()
+	_ = os.Chmod(target, fileMode)
 	rc.Close()
 	if lineMap != nil {
 		lineMap.Set(target, cw.lines)
 	}
+}
+
+// readableExtractedFileMode strips special bits and guarantees at least 0644 so
+// non-root sandbox processes (uid=65534) can read extracted log files while
+// preserving any execute bits from the archive entry.
+func readableExtractedFileMode(mode fs.FileMode) fs.FileMode {
+	return mode.Perm() | 0644
 }
 
 func extract7z(src, dest string, lineMap map[string]int64) error {

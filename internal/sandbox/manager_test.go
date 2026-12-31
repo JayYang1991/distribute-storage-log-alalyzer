@@ -375,3 +375,72 @@ func TestImportImageIdempotencyAndSmokeFailure(t *testing.T) {
 		t.Fatal("expected error when python3 smoke test fails")
 	}
 }
+
+func TestPrepareInputsMountHealsRestrictedPermissions(t *testing.T) {
+	root := t.TempDir()
+	extractDir := filepath.Join(root, "extract")
+	subDir := filepath.Join(extractDir, "10.194.126.145", "collect_log")
+	if err := os.MkdirAll(subDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	logFile := filepath.Join(subDir, "mdc.log")
+	if err := os.WriteFile(logFile, []byte("err line\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Simulate root:0700 directory and root:0600 file produced by legacy extraction.
+	if err := os.Chmod(logFile, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. FileAccess != nil path (hard-linked inputs-view).
+	runDir1 := filepath.Join(root, "run1")
+	fa := &model.ComponentFileAccess{Include: []string{"**/*.log"}}
+	mount1, view1, err := prepareInputsMount(extractDir, runDir1, fa)
+	if err != nil {
+		t.Fatalf("prepareInputsMount (with FileAccess) failed: %v", err)
+	}
+	if mount1 != view1 || view1 == "" {
+		t.Fatalf("expected viewDir mount, got mount=%q view=%q", mount1, view1)
+	}
+	viewFile := filepath.Join(view1, "10.194.126.145", "collect_log", "mdc.log")
+	if fi, err := os.Stat(viewFile); err != nil {
+		t.Fatalf("stat view file failed: %v", err)
+	} else if fi.Mode().Perm()&0444 != 0444 {
+		t.Fatalf("expected view file world-readable (0444), got %#o", fi.Mode().Perm())
+	}
+	if fi, err := os.Stat(filepath.Dir(viewFile)); err != nil {
+		t.Fatalf("stat view dir failed: %v", err)
+	} else if fi.Mode().Perm()&0555 != 0555 {
+		t.Fatalf("expected view dir world-traversable (0555), got %#o", fi.Mode().Perm())
+	}
+
+	// Re-restrict permissions to test full-archive mount path independently.
+	if err := os.Chmod(logFile, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(subDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. FileAccess == nil path (direct mount of extractDir).
+	mount2, view2, err := prepareInputsMount(extractDir, filepath.Join(root, "run2"), nil)
+	if err != nil {
+		t.Fatalf("prepareInputsMount (nil FileAccess) failed: %v", err)
+	}
+	if mount2 != extractDir || view2 != "" {
+		t.Fatalf("expected direct extractDir mount, got mount=%q view=%q", mount2, view2)
+	}
+	if fi, err := os.Stat(subDir); err != nil {
+		t.Fatalf("stat subDir failed: %v", err)
+	} else if fi.Mode().Perm()&0555 != 0555 {
+		t.Fatalf("expected subDir world-traversable (0555), got %#o", fi.Mode().Perm())
+	}
+	if fi, err := os.Stat(logFile); err != nil {
+		t.Fatalf("stat logFile failed: %v", err)
+	} else if fi.Mode().Perm()&0444 != 0444 {
+		t.Fatalf("expected logFile world-readable (0444), got %#o", fi.Mode().Perm())
+	}
+}

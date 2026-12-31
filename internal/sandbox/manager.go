@@ -580,11 +580,54 @@ func (m *Manager) Push(ctx context.Context, req model.SandboxPushRequest) (*mode
 	}, nil
 }
 
+func ensureWorldReadableTree(root string) {
+	_ = filepath.WalkDir(root, func(p string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		perm := info.Mode().Perm()
+		if d.IsDir() {
+			if perm&0555 != 0555 {
+				_ = os.Chmod(p, perm|0555)
+			}
+		} else if info.Mode().IsRegular() {
+			if perm&0444 != 0444 {
+				_ = os.Chmod(p, perm|0444)
+			}
+		}
+		return nil
+	})
+}
+
+func ensureDirTraversable(dir string) {
+	if info, err := os.Stat(dir); err == nil && info.IsDir() {
+		if perm := info.Mode().Perm(); perm&0555 != 0555 {
+			_ = os.Chmod(dir, perm|0555)
+		}
+	}
+}
+
+func ensureFileWorldReadable(path string) {
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		if perm := info.Mode().Perm(); perm&0444 != 0444 {
+			_ = os.Chmod(path, perm|0444)
+		}
+	}
+}
+
 // prepareInputsMount returns the directory path to bind-mount read-only as /inputs.
 // When FileAccess is empty/nil, it mounts the full extractDir directly (zero overhead).
 // When FileAccess rules are configured, it builds a hard-linked read-only view containing only allowed files.
 func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess) (mountDir, viewDir string, err error) {
 	if fa == nil || (len(fa.Include) == 0 && len(fa.Exclude) == 0) {
+		ensureWorldReadableTree(extractDir)
 		return extractDir, "", nil
 	}
 	viewDir = filepath.Join(runDir, "inputs-view")
@@ -592,6 +635,7 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 	if err := os.MkdirAll(viewDir, 0755); err != nil {
 		return "", "", err
 	}
+	ensureDirTraversable(viewDir)
 	err = filepath.WalkDir(extractDir, func(p string, d fs.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return nil
@@ -614,8 +658,15 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 			return nil
 		}
 		dst := filepath.Join(viewDir, rel)
-		if err := os.MkdirAll(filepath.Dir(dst), 0755); err != nil {
+		parent := filepath.Dir(dst)
+		if err := os.MkdirAll(parent, 0755); err != nil {
 			return err
+		}
+		for cur := parent; strings.HasPrefix(cur, viewDir); cur = filepath.Dir(cur) {
+			ensureDirTraversable(cur)
+			if cur == viewDir {
+				break
+			}
 		}
 		if linkErr := os.Link(p, dst); linkErr != nil {
 			// Fallback copy only when cross-device linking is not possible.
@@ -623,6 +674,7 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 				return err
 			}
 		}
+		ensureFileWorldReadable(dst)
 		return nil
 	})
 	if err != nil {
