@@ -1094,6 +1094,61 @@ func TestSanitizeTerminalTextAndTruncateUTF8(t *testing.T) {
 	}
 }
 
+func TestSanitizeTerminalTextSplitUTF8AndStreamWriter(t *testing.T) {
+	// 1. Leading-truncated UTF-8 Chinese JSON (simulates ringBufferWriter cut mid-character)
+	sample := []byte("refuted表示存在明确反证或因果链断裂")
+	cutStart := strings.Index(string(sample), "表") + 1 // cut inside 3-byte UTF-8 rune '表'
+	gotLeading := sanitizeTerminalText(sample[cutStart:])
+	if !strings.Contains(gotLeading, "示存在明确反证或因果链断裂") {
+		t.Fatalf("expected intact UTF-8 Chinese preserved after leading cut, got %q", gotLeading)
+	}
+	if strings.Contains(gotLeading, "琛") || strings.Contains(gotLeading, "ず") {
+		t.Fatalf("split UTF-8 must not be misdecoded as GBK, got %q", gotLeading)
+	}
+
+	// 2. Trailing-truncated UTF-8 Chinese (simulates pipe chunk cut mid-character)
+	gotTrailing := sanitizeTerminalText(sample[:len(sample)-1])
+	if !strings.Contains(gotTrailing, "refuted表示存在明确反证或因果链断") {
+		t.Fatalf("expected intact UTF-8 Chinese preserved after trailing cut, got %q", gotTrailing)
+	}
+	if strings.Contains(gotTrailing, "琛") || strings.Contains(gotTrailing, "ず") {
+		t.Fatalf("trailing-split UTF-8 must not be misdecoded as GBK, got %q", gotTrailing)
+	}
+
+	// 3. Pure GBK and mixed ASCII+GBK still decode cleanly to UTF-8
+	gbkMixed := append([]byte("error: "), 0xB2, 0xCE, 0xCA, 0xFD, 0xB4, 0xED, 0xCE, 0xF3)
+	if got := sanitizeTerminalText(gbkMixed); got != "error: 参数错误" {
+		t.Fatalf("expected mixed ASCII+GBK decoded to 'error: 参数错误', got %q", got)
+	}
+	// Single 2-byte GBK char whose second byte is ASCII ('A'=0x41): "丄" (0x81 0x41)
+	if got := sanitizeTerminalText([]byte{0x81, 0x41}); got != "丄" {
+		t.Fatalf("expected single GBK char decoded to '丄', got %q", got)
+	}
+
+	// 4. streamWriter buffers incomplete trailing UTF-8 bytes across Write calls
+	var received strings.Builder
+	reporter := &streamingReporter{send: func(chunk string) {
+		received.WriteString(chunk)
+	}}
+	sw := &streamWriter{limit: 1024, reporter: reporter}
+	full := []byte("规划阶段：生成并固化任务验收标准")
+	splitPos := strings.Index(string(full), "固") + 1 // split inside 3-byte '固'
+	if _, err := sw.Write(full[:splitPos]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := sw.Write(full[splitPos:]); err != nil {
+		t.Fatal(err)
+	}
+	sw.Flush()
+	reporter.Flush()
+	if got := received.String(); got != string(full) {
+		t.Fatalf("expected streamWriter to reassemble exact UTF-8 %q, got %q", string(full), got)
+	}
+	if strings.Contains(received.String(), "\uFFFD") {
+		t.Fatalf("streamWriter output must not contain replacement char: %q", received.String())
+	}
+}
+
 func TestCommandAdapterNDJSONAndCustomArgsPreview(t *testing.T) {
 	preview := buildExecutorCommandPreview(Executor{
 		ID:      "claude-custom",

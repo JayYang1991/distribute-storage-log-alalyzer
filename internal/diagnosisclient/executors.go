@@ -291,6 +291,45 @@ func (r *streamingReporter) Flush() {
 
 var ansiEscapeRe = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b`)
 
+// trimUTF8BoundaryBytes strips up to 3 leading continuation bytes and up to 3
+// trailing incomplete UTF-8 sequence bytes that commonly occur at pipe chunk
+// or ring-buffer cut boundaries.
+func trimUTF8BoundaryBytes(raw []byte) []byte {
+	start := 0
+	for start < len(raw) && start < 3 && raw[start]&0xC0 == 0x80 {
+		start++
+	}
+	end := len(raw)
+	if end > start {
+		limit := end - 3
+		if limit < start {
+			limit = start
+		}
+		for i := end - 1; i >= limit; i-- {
+			b := raw[i]
+			if b&0xC0 == 0x80 {
+				continue
+			}
+			if b >= 0xC0 && !utf8.FullRune(raw[i:end]) {
+				end = i
+			}
+			break
+		}
+	}
+	return raw[start:end]
+}
+
+func containsMultiByteUTF8(b []byte) bool {
+	for i := 0; i < len(b); {
+		r, size := utf8.DecodeRune(b[i:])
+		if r != utf8.RuneError && size > 1 {
+			return true
+		}
+		i += size
+	}
+	return false
+}
+
 // sanitizeTerminalText normalizes non-UTF-8 (e.g. Windows GBK/CP936) bytes to UTF-8
 // and strips ANSI terminal escape sequences so Web consoles render clean text.
 func sanitizeTerminalText(raw []byte) string {
@@ -300,10 +339,31 @@ func sanitizeTerminalText(raw []byte) string {
 	var text string
 	if utf8.Valid(raw) {
 		text = string(raw)
-	} else if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
-		text = string(decoded)
-	} else {
+	} else if trimmed := trimUTF8BoundaryBytes(raw); len(trimmed) > 0 && utf8.Valid(trimmed) && containsMultiByteUTF8(trimmed) {
+		// Split UTF-8 chunk or ring-buffer truncation: keep UTF-8 rather than misdecoding as GBK.
 		text = string(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+	} else {
+		utf8InvalidBytes := 0
+		utf8MultiByteRunes := 0
+		for i := 0; i < len(raw); {
+			r, size := utf8.DecodeRune(raw[i:])
+			if r == utf8.RuneError && size == 1 {
+				utf8InvalidBytes++
+			} else if size > 1 {
+				utf8MultiByteRunes++
+			}
+			i += size
+		}
+		if decoded, err := simplifiedchinese.GBK.NewDecoder().Bytes(raw); err == nil && utf8.Valid(decoded) {
+			gbkReplacementRunes := strings.Count(string(decoded), "\uFFFD")
+			if gbkReplacementRunes < utf8InvalidBytes && (utf8MultiByteRunes == 0 || utf8InvalidBytes > utf8MultiByteRunes) {
+				text = string(decoded)
+			} else {
+				text = string(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+			}
+		} else {
+			text = string(bytes.ToValidUTF8(raw, []byte("\uFFFD")))
+		}
 	}
 	return ansiEscapeRe.ReplaceAllString(text, "")
 }
@@ -326,6 +386,7 @@ func truncateUTF8(s string, maxBytes int) string {
 type streamWriter struct {
 	mu           sync.Mutex
 	buf          bytes.Buffer
+	pendingUTF8  []byte
 	limit        int
 	reporter     *streamingReporter
 	tap          *executorEventTap
@@ -350,9 +411,52 @@ func (w *streamWriter) Write(p []byte) (int, error) {
 	if w.tap != nil {
 		w.tap.Write(p)
 	} else if w.reporter != nil {
-		w.reporter.Append(sanitizeTerminalText(p))
+		w.mu.Lock()
+		var data []byte
+		if len(w.pendingUTF8) > 0 {
+			data = make([]byte, len(w.pendingUTF8)+len(p))
+			copy(data, w.pendingUTF8)
+			copy(data[len(w.pendingUTF8):], p)
+			w.pendingUTF8 = nil
+		} else {
+			data = p
+		}
+		split := len(data)
+		limit := split - 3
+		if limit < 0 {
+			limit = 0
+		}
+		for i := split - 1; i >= limit; i-- {
+			b := data[i]
+			if b&0xC0 == 0x80 {
+				continue
+			}
+			if b >= 0xC0 && !utf8.FullRune(data[i:split]) {
+				w.pendingUTF8 = append([]byte(nil), data[i:split]...)
+				split = i
+			}
+			break
+		}
+		w.mu.Unlock()
+		if split > 0 {
+			w.reporter.Append(sanitizeTerminalText(data[:split]))
+		}
 	}
 	return n, nil
+}
+
+// Flush emits any trailing incomplete UTF-8 bytes held across Write chunk boundaries.
+func (w *streamWriter) Flush() {
+	if w.tap != nil || w.reporter == nil {
+		return
+	}
+	w.mu.Lock()
+	rem := w.pendingUTF8
+	w.pendingUTF8 = nil
+	w.mu.Unlock()
+	if len(rem) > 0 {
+		w.reporter.Append(sanitizeTerminalText(rem))
+	}
 }
 
 func (w *streamWriter) Bytes() []byte {
@@ -1218,6 +1322,8 @@ func (c *Client) commandCompleteDetailedIn(ctx context.Context, e Executor, syst
 	decoder.mu.Unlock()
 
 	if reporter != nil {
+		stdoutWriter.Flush()
+		stderrWriter.Flush()
 		if usageReported {
 			reporter.Append(fmt.Sprintf("\n[EXECUTOR OUTPUT END] (Tokens: Prompt=%d, Completion=%d, Total=%d)\n%s\n\n", usageSnap.PromptTokens, usageSnap.CompletionTokens, usageSnap.TotalTokens, strings.Repeat("=", 80)))
 		} else {
