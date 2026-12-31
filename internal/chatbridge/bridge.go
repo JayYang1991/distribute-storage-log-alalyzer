@@ -895,7 +895,9 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 	} else {
 		for i, sp := range specs {
 			var tags []string
-			if i < len(act.Tags) {
+			if len(specs) == 1 {
+				tags = act.Tags
+			} else if i < len(act.Tags) {
 				tags = []string{act.Tags[i]}
 			} else if len(act.Tags) == 1 && len(specs) > 1 {
 				tags = []string{fmt.Sprintf("%s-%d", act.Tags[0], i+1)}

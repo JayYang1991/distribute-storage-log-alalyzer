@@ -197,3 +197,103 @@ func firstStr(a, b string) string {
 	}
 	return strings.TrimSpace(b)
 }
+
+func TestBridge_SingleFileCreatePreservesAllTagsAndMultiFileSplits(t *testing.T) {
+	tmpDir := t.TempDir()
+	log1 := filepath.Join(tmpDir, "a.log")
+	log2 := filepath.Join(tmpDir, "b.log")
+	if err := os.WriteFile(log1, []byte("log a\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(log2, []byte("log b\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var (
+		mu       sync.Mutex
+		gotTags  []string
+		gotNames []string
+	)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/v1/archives/upload":
+			_ = r.ParseMultipartForm(16 << 20)
+			mu.Lock()
+			gotTags = append(gotTags, r.FormValue("tags"))
+			if fhs := r.MultipartForm.File["file"]; len(fhs) > 0 {
+				gotNames = append(gotNames, fhs[0].Filename)
+			}
+			mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"id":"arc-tag-1"}`))
+		case "/api/chat/v1/uploads/complete":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"ok":true}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	adapter := &stubGroupAppendAdapter{}
+	b, err := NewBridge(srv.URL, "sec", "internal", filepath.Join(tmpDir, "state.json"), adapter)
+	if err != nil {
+		t.Fatalf("NewBridge failed: %v", err)
+	}
+	b.rememberLocalFiles([]FileRef{
+		{RefID: "f-a", LocalPath: log1, Name: "a.log"},
+		{RefID: "f-b", LocalPath: log2, Name: "b.log"},
+	})
+
+	// 1. Single-file create with semantic tag + dated group tag MUST forward both tags.
+	b.executeUploadFilesAction(context.Background(), InboundMessage{
+		Channel:   "internal",
+		GroupID:   "grp1001",
+		GroupName: "存储SRE排障群",
+		ChatType:  "group",
+		MessageID: "m-single",
+		SenderID:  "alice",
+	}, BridgeAction{
+		Type:        "upload_files",
+		ActionID:    "cact-single-tags",
+		SenderID:    "alice",
+		Mode:        "create",
+		ArchiveName: "20261231_存储SRE排障群_grp1001.tar.gz",
+		Tags:        []string{"客户A-1229", "20261231_存储SRE排障群_grp1001"},
+		FileRefs:    []FileRef{{RefID: "f-a", Name: "a.log", LocalPath: log1}},
+	})
+
+	mu.Lock()
+	if len(gotTags) != 1 || gotTags[0] != "客户A-1229,20261231_存储SRE排障群_grp1001" {
+		mu.Unlock()
+		t.Fatalf("expected single-file create to preserve all tags, got %v", gotTags)
+	}
+	gotTags = nil
+	gotNames = nil
+	mu.Unlock()
+
+	// 2. Multi-file non-merge MUST keep per-file tag mapping without mixing tags.
+	b.executeUploadFilesAction(context.Background(), InboundMessage{
+		Channel:   "internal",
+		GroupID:   "dm:alice",
+		ChatType:  "direct",
+		MessageID: "m-multi",
+		SenderID:  "alice",
+	}, BridgeAction{
+		Type:          "upload_files",
+		ActionID:      "cact-multi-tags",
+		SenderID:      "alice",
+		MergeArchives: false,
+		Tags:          []string{"tag-1", "tag-2"},
+		FileRefs: []FileRef{
+			{RefID: "f-a", Name: "a.log", LocalPath: log1},
+			{RefID: "f-b", Name: "b.log", LocalPath: log2},
+		},
+	})
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(gotTags) != 2 || gotTags[0] != "tag-1" || gotTags[1] != "tag-2" {
+		t.Fatalf("expected multi-file non-merge to split tags per file, got tags=%v names=%v", gotTags, gotNames)
+	}
+}

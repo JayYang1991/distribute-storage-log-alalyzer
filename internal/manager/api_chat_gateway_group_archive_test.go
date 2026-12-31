@@ -106,10 +106,11 @@ func TestChatGateway_GroupSingleAppendDefaultAndRenameAndRotate(t *testing.T) {
 	if act1.Mode != "create" || act1.TargetArchiveID != "" {
 		t.Fatalf("expected create mode on first group upload, got %+v", act1)
 	}
-	if act1.ArchiveName != "存储SRE排障群_grp1001.tar.gz" {
-		t.Fatalf("expected Chinese UTF-8 archive name 存储SRE排障群_grp1001.tar.gz, got %q", act1.ArchiveName)
-	}
 	wantTagPrefix := time.Now().Format("20060102") + "_存储SRE排障群_grp1001"
+	wantArchiveName := wantTagPrefix + ".tar.gz"
+	if act1.ArchiveName != wantArchiveName {
+		t.Fatalf("expected dated Chinese UTF-8 archive name %q, got %q", wantArchiveName, act1.ArchiveName)
+	}
 	if len(act1.Tags) == 0 || act1.Tags[0] != wantTagPrefix {
 		t.Fatalf("expected Chinese UTF-8 tag %q, got %v", wantTagPrefix, act1.Tags)
 	}
@@ -217,8 +218,9 @@ func TestChatGateway_GroupSingleAppendDefaultAndRenameAndRotate(t *testing.T) {
 	})
 	var resp3 model.ChatInboundResponse
 	_ = json.Unmarshal(w3.Body.Bytes(), &resp3)
-	if len(resp3.BridgeActions) != 1 || resp3.BridgeActions[0].Mode != "create" || resp3.BridgeActions[0].ArchiveName != "存储SRE排障群_新名称_grp1001.tar.gz" {
-		t.Fatalf("expected auto-recreate after delete, got %+v", resp3)
+	wantRecreatedArchiveName := time.Now().Format("20060102") + "_存储SRE排障群_新名称_grp1001.tar.gz"
+	if len(resp3.BridgeActions) != 1 || resp3.BridgeActions[0].Mode != "create" || resp3.BridgeActions[0].ArchiveName != wantRecreatedArchiveName {
+		t.Fatalf("expected auto-recreate after delete with %q, got %+v", wantRecreatedArchiveName, resp3)
 	}
 
 	// 4. Re-bind archive and test /archive rotate clears active binding.
