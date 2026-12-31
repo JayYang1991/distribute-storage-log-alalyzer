@@ -590,6 +590,7 @@ func (j *DiagnosisJob) ComputeTimingBreakdown() *JobTimingBreakdown {
 			tb.StageQueueWaitMs += stageQueue
 		}
 		if run.Timing != nil {
+			tb.TimingReportedRuns++
 			if run.Timing.PrepMs > 0 {
 				tb.PrepMs += run.Timing.PrepMs
 			}
@@ -608,7 +609,14 @@ func (j *DiagnosisJob) ComputeTimingBreakdown() *JobTimingBreakdown {
 			if run.Timing.ToolCalls > 0 {
 				tb.ToolCalls += run.Timing.ToolCalls
 			}
+		} else {
+			tb.TimingMissingRuns++
 		}
+	}
+	if tb.TimingMissingRuns > 0 {
+		tb.InferenceCallsScope = "reported_runs_only"
+	} else if tb.RunCount > 0 {
+		tb.InferenceCallsScope = "all_runs"
 	}
 	tb.QueueWaitMs = tb.AdmissionQueueMs + tb.StageQueueWaitMs
 
@@ -785,20 +793,26 @@ type RunTimingBreakdown struct {
 }
 
 // JobTimingBreakdown aggregates the 5-segment timing breakdown across a job's runs.
+// Note: InferenceCalls sums run.Timing.InferenceCalls only across runs that reported timing
+// (see TimingReportedRuns/TimingMissingRuns and InferenceCallsScope), which may be lower than
+// the job-level inference_budget.calls counter when older agent-cli runtimes omit timing.
 type JobTimingBreakdown struct {
-	TotalDurationMs  int64  `json:"total_duration_ms"`
-	AdmissionQueueMs int64  `json:"admission_queue_ms,omitempty"`
-	StageQueueWaitMs int64  `json:"stage_queue_wait_ms,omitempty"`
-	QueueWaitMs      int64  `json:"queue_wait_ms,omitempty"`
-	PrepMs           int64  `json:"prep_ms,omitempty"`
-	InferenceMs      int64  `json:"inference_ms,omitempty"`
-	ToolMs           int64  `json:"tool_ms,omitempty"`
-	RetryOverheadMs  int64  `json:"retry_overhead_ms,omitempty"`
-	RunCount         int    `json:"run_count"`
-	FailedRunCount   int    `json:"failed_run_count,omitempty"`
-	InferenceCalls   int    `json:"inference_calls,omitempty"`
-	ToolCalls        int    `json:"tool_calls,omitempty"`
-	DominantPhase    string `json:"dominant_phase,omitempty"`
+	TotalDurationMs     int64  `json:"total_duration_ms"`
+	AdmissionQueueMs    int64  `json:"admission_queue_ms,omitempty"`
+	StageQueueWaitMs    int64  `json:"stage_queue_wait_ms,omitempty"`
+	QueueWaitMs         int64  `json:"queue_wait_ms,omitempty"`
+	PrepMs              int64  `json:"prep_ms,omitempty"`
+	InferenceMs         int64  `json:"inference_ms,omitempty"`
+	ToolMs              int64  `json:"tool_ms,omitempty"`
+	RetryOverheadMs     int64  `json:"retry_overhead_ms,omitempty"`
+	RunCount            int    `json:"run_count"`
+	FailedRunCount      int    `json:"failed_run_count,omitempty"`
+	TimingReportedRuns  int    `json:"timing_reported_runs,omitempty"`
+	TimingMissingRuns   int    `json:"timing_missing_runs,omitempty"`
+	InferenceCalls      int    `json:"inference_calls,omitempty"`
+	InferenceCallsScope string `json:"inference_calls_scope,omitempty"` // "all_runs" | "reported_runs_only"
+	ToolCalls           int    `json:"tool_calls,omitempty"`
+	DominantPhase       string `json:"dominant_phase,omitempty"`
 }
 
 type DiagnosisUsage struct {

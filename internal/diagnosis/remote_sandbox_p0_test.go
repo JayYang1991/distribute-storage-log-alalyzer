@@ -94,3 +94,16 @@ func TestRemoteSandboxPromptAvoidsLocalInputsContradiction(t *testing.T) {
 		}
 	}
 }
+
+func TestSquadInstructionsIncludeP1EfficiencyGuidance(t *testing.T) {
+	for _, want := range []string{"已确认事实与阴性结论", "artifact_issue_ids", "批量探针", "items", "ev-..."} {
+		if !strings.Contains(squadLeaderExecutorInstructions, want) {
+			t.Errorf("squadLeaderExecutorInstructions missing %q", want)
+		}
+	}
+	for _, want := range []string{"已确认事实与阴性结论", "批量探针", "register_remote_evidence", "items", "避免大段复述原始日志"} {
+		if !strings.Contains(squadMemberExecutorInstructions, want) {
+			t.Errorf("squadMemberExecutorInstructions missing %q", want)
+		}
+	}
+}

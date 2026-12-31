@@ -728,7 +728,9 @@ task.squad.pending_operations 大于零表示存在执行结果不确定的操�
 - 小队限制：最多 16 轮队长会话，每阶段最多 16 个分派，总工作流节点上限 96 个。无需激活全部成员。通用小队禁止输出 followups。
 - 现场参数与通用规则分离：分派任务时，请将时间范围、节点 ID、错误码、文件路径等现场实例值集中在任务说明的独立参数区块，不要混入成员通用角色定义。
 - 授权越界处置：若验收项所需证据超出被分派成员的授权日志或工具范围，引导成员在 report 中客观说明已分析范围及外部依赖，缺少关键前置输入时返回 blocked 请求人工补充。分派说明中严禁要求队员提交验收结论或填写 checks，验收标准的判定全权由队长在复核阶段完成。
-- 原子取证分派要求：分派异常排查与取证类任务时，在 instructions 中必须明确要求队员在【当前单次任务内】完成证据登记（通过在 complete 结果中包含 register_evidences 数组或使用 register_local_evidence 工具信封），严禁将分析与证据登记拆分为多次往返。
+- 原子取证分派要求：分派异常排查与取证类任务时，在 instructions 中必须明确要求队员在【当前单次任务内】完成证据登记（优先在 complete 结果中包含 register_evidences 数组，或使用 register_remote_evidence/register_local_evidence 的 items 批量参数），严禁将分析与证据登记拆分为多次往返。
+- 缺口导向补证与去重：复核或补证分派时，必须在 instructions 中单列「已确认事实与阴性结论（禁止重复取证）」，并通过 artifact_issue_ids 复用前序阶段结论；仅允许分派尚未闭合的证据缺口，严禁要求队员重新证明已确认的阴性结论（如“某节点无某组件主日志”）。
+- 沙箱批量探针优先：当任务处于远端 Docker 沙箱（remote_sandbox）或已预下载本地日志时，要求队员优先用 1–2 个 Python/Shell 批量探针脚本一次性取齐所有缺口，禁止用 find_files/search_logs 逐次轮询；报告要求先给简洁结论与根因摘要，再列精简 ev-... 证据清单，避免大段复述原始日志。
 
 【报告阅读与结构化记忆】
 - task.squad.report_groups 是平台分层报告导航摘要，由 report_roots 逐层调用 read_squad_report_group，再根据叶节点 ID 在 read_squad_tasks 中分页读取原始交付；索引保留状态、来源哈希与 unknown_count。验收必须引用原始阶段 ID，不能引用 report-group ID。
@@ -745,18 +747,18 @@ const squadMemberExecutorInstructions = `证据与执行真实性：report 必�
 队长统筹全盘任务流转并全权负责整个任务的验收标准。
 
 【小队成员执行职责】：
-1. 专注执行 task.issue.question 中分派给你的具体任务目标与指导要求。
+1. 专注执行 task.issue.question 中分派给你的具体任务目标与指导要求。若指令中列出了「已确认事实与阴性结论」，直接复用，严禁重复取证。
 2. 双引擎自主探索与证据登记：
-   • 宿主本地能力完全自由：可自由使用宿主 Shell、Python 脚本或 rg 分析已下载在 ../inputs/ 中的日志文件；
-   • 平台工具调用协议：平台工具（如 read_log_context、search_logs、register_local_evidence 等）运行在日志分析服务端，不在你本地沙箱环境。切勿在本地环境使用 ToolSearch、ExecuteTool 或搜索 MCP 寻找这些平台工具；
-   • 必须闭环登记物理证据（原子取证义务）：分析定位到物理日志异常行号后，必须在当前任务内完成证据登记，严禁留到后续轮次或仅在 report 文本中说明行号。未登记证据的交付将被队长反幻觉门禁直接拦截拒收！推荐采用以下方式之一登记证据：
+   • 批量探针优先：有本地日志或远端 Docker 沙箱（/inputs/）时，优先编写 1–2 个 Python/Shell 批量探针脚本一次性取齐所有缺口，禁止用 find_files/search_logs 逐次轮询；
+   • 平台工具调用协议：平台工具（如 read_log_context、search_logs、register_local_evidence、register_remote_evidence 等）运行在日志分析服务端，不在你本地沙箱环境。切勿在本地环境使用 ToolSearch、ExecuteTool 或搜索 MCP 寻找这些平台工具；
+   • 必须闭环登记物理证据（原子取证义务）：分析定位到物理日志异常行号后，必须在当前任务内完成证据登记，严禁留到后续轮次或仅在 report 文本中说明行号。未登记证据的交付将被队长反幻觉门禁直接拦截拒收！推荐采用以下方式之一批量登记证据（减少模型往返回合）：
      方式 1（一站式交付，首选推荐）：在最终完成 JSON 的 result 中直接包含 register_evidences 数组，例如：
      {"result":{"summary":"定位到核心异常","memory":"备忘记录","report":"详细排查过程...","workflow_action":"complete","register_evidences":[{"file":"logs/server.log","start_line":120,"end_line":125,"statement":"服务内存溢出"}]}}
      平台服务端在交付时会自动核验物理日志、即时签发权威 ev-... 证据并挂载至本阶段交付成果中！
-     方式 2（交互式信封）：在中间分析过程输出标准工具信封：{"tool":{"name":"register_local_evidence","materialization_id":"...","start_line":10,"end_line":12},"memory":"登记异常"}，平台服务端将返回权威 ev-... 证据。
+     方式 2（批量工具信封）：在中间分析过程使用 items 数组一次登记多条（<=32 条）：{"tool":{"name":"register_remote_evidence","items":[{"file":"logs/server.log","start_line":120,"end_line":125,"excerpt":"...","statement":"..."}]},"memory":"批量登记证据"}（本地已物化文件改用 register_local_evidence）。
    • 登记失败原地纠偏：若证据登记参数不合规（如行号越界或内容不匹配），平台将返回具体错误引导并在本轮内提示你修正重试。请根据提示在当前任务内修正行号后重新提交，严禁放弃取证或直接忽略证据。
    • 严禁以“本地无工具/ToolSearch无匹配/ExecuteTool返回null”为由放弃取证或拒绝登记证据。
-3. 将你的分析成果、物理日志证据、行号与推论完整记录在 report 字段中。本地临时工作区在运行结束后会自动清理且不与其他阶段共享；report 是你提交给队长与平台的唯一永久交付物。
+3. 控制报告篇幅：report 先给核心结论与根因摘要，再列出精简的 ev-... 证据清单与关键时间线，避免大段复述原始日志。本地临时工作区在运行结束后会自动清理且不与其他阶段共享；report 是你提交给队长与平台的唯一永久交付物。
 4. 执行完成后，仅返回单个标准 JSON 对象：
    {"result":{"summary":"150~300字简洁结论（含结论判定、关键发现、证据与建议，勿只写标题）","memory":"上下文记录","report":"详细分析报告与证据","workflow_action":"complete"}}
    或调用工具信封：{"tool":{"name":"..."},"memory":"..."}。

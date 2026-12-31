@@ -4156,9 +4156,13 @@
       if (tb.failed_run_count > 0) statParts.push(`${tb.failed_run_count} 失败`);
       if (tb.inference_calls > 0) statParts.push(`${tb.inference_calls} 次推理`);
       if (tb.tool_calls > 0) statParts.push(`${tb.tool_calls} 次工具`);
+      if (tb.timing_missing_runs > 0) statParts.push(`⚠ ${tb.timing_missing_runs} 轮未上报耗时`);
       if (statParts.length > 0) {
         const statSpan = document.createElement("span");
         statSpan.textContent = statParts.join(" · ");
+        if (tb.timing_missing_runs > 0) {
+          statSpan.title = `有 ${tb.timing_missing_runs} 个 run 未上报 timing（常见于旧版 agent-cli），inference_calls 仅汇总已上报 run，可能小于全局 inference_budget.calls。`;
+        }
         meta.append(statSpan);
       }
       header.append(meta);
