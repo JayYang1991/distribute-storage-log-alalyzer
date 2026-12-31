@@ -99,6 +99,12 @@ type ToolRequest struct {
 	Reason                   string                          `json:"reason,omitempty"`
 	HypothesisID             string                          `json:"hypothesis_id,omitempty"`
 	SuggestedReadOnlyCommand string                          `json:"suggested_read_only_command,omitempty"`
+	Items                    []json.RawMessage               `json:"items,omitempty"`
+	Dest                     string                          `json:"dest,omitempty"`
+	Command                  string                          `json:"command,omitempty"`
+	WorkDir                  string                          `json:"work_dir,omitempty"`
+	TimeoutSec               int                             `json:"timeout_sec,omitempty"`
+	MaxBytes                 int                             `json:"max_bytes,omitempty"`
 }
 
 func UnwrapToolParams(data []byte) []byte {
