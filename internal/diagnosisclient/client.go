@@ -1872,10 +1872,12 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 					}
 					return
 				}
-				switch req.Name {
-				case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
-				default:
-					return
+				if operationKey == "" {
+					switch req.Name {
+					case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "register_remote_evidence", "submit_analysis_artifact":
+					default:
+						return
+					}
 				}
 				var saved struct {
 					Ref string `json:"result_ref"`

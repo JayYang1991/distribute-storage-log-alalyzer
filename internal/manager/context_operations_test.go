@@ -143,3 +143,77 @@ func TestClientOperationProtocolDeterministicRejectionUnwindsJournal(t *testing.
 		t.Fatalf("expected UnverifiedOperations to unwind to 0, got %d", diagnosis.Issue(jobAfter, stage.ID).UnverifiedOperations)
 	}
 }
+
+func TestRegisterRemoteEvidenceJournalClosesUnverifiedOperations(t *testing.T) {
+	tools := []diagnosis.ToolRequest{
+		{Name: "request_log_materialization", File: "synthetic.log"},
+		{Name: "register_local_evidence", MaterializationID: "mat-1", StartLine: 1, EndLine: 2},
+		{Name: "register_remote_evidence", File: "logs/osd.log", StartLine: 10, EndLine: 12, Excerpt: "err", Statement: "observed err"},
+		{Name: "submit_analysis_artifact", Filename: "summary.md"},
+	}
+	for _, tool := range tools {
+		t.Run(tool.Name, func(t *testing.T) {
+			if !diagnosis.LocalToolNeedsJournal(tool.Name) {
+				t.Fatalf("expected LocalToolNeedsJournal(%q) == true", tool.Name)
+			}
+			s, cfg := squadServer(t)
+			j, err := diagnosis.NewSquadJob("admin", "journal-"+tool.Name, "synthetic", "delivery", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			j.Kind = "diagnosis"
+			stage := &j.Issues[1]
+			stage.Status = "in_progress"
+			now := time.Now()
+			runID := "run-" + tool.Name
+			j.Runs = []model.DiagnosisRun{{
+				ID:         runID,
+				IssueID:    stage.ID,
+				RuntimeID:  "squad-runtime",
+				Status:     "running",
+				StartedAt:  now,
+				LeaseUntil: now.Add(time.Minute),
+				Deadline:   now.Add(time.Hour),
+			}}
+			if err := s.store.CreateDiagnosis(j); err != nil {
+				t.Fatal(err)
+			}
+			begin := diagnosisRequest(s, "POST", "client/begin-operation", "squad-runtime-token", map[string]any{
+				"job_id": j.ID,
+				"run_id": runID,
+				"tool":   tool,
+			})
+			var op struct {
+				Key   string `json:"key"`
+				State string `json:"state"`
+			}
+			if begin.Code != 200 || json.Unmarshal(begin.Body.Bytes(), &op) != nil || op.State != "executing" || op.Key == "" {
+				t.Fatalf("begin-operation failed for %s: code=%d body=%s", tool.Name, begin.Code, begin.Body.String())
+			}
+			before, err := s.store.GetDiagnosis(j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := diagnosis.Issue(before, stage.ID).UnverifiedOperations; got != 1 {
+				t.Fatalf("expected UnverifiedOperations=1 after begin-operation for %s, got %d", tool.Name, got)
+			}
+			saved := diagnosisRequest(s, "POST", "client/context-result", "squad-runtime-token", map[string]any{
+				"job_id":        j.ID,
+				"run_id":        runID,
+				"tool":          tool,
+				"operation_key": op.Key,
+				"tool_output":   map[string]any{"ok": true},
+			})
+			if saved.Code != 200 {
+				t.Fatalf("context-result failed for %s: code=%d body=%s", tool.Name, saved.Code, saved.Body.String())
+			}
+			after, err := s.store.GetDiagnosis(j.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := diagnosis.Issue(after, stage.ID).UnverifiedOperations; got != 0 {
+				t.Fatalf("expected UnverifiedOperations=0 after context-result for %s, got %d", tool.Name, got)
+			}
+		})
+	}
+}

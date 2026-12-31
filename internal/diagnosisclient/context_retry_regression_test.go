@@ -323,3 +323,91 @@ func TestEvidenceQuotaExhaustedGuidanceDoesNotSuggestFixingLineNumbers(t *testin
 		t.Fatal("quota exhausted error must not inject line-number-fixing guidance")
 	}
 }
+
+func TestRegisterRemoteEvidenceCommitsContextResultJournal(t *testing.T) {
+	var modelCalls, grants, regCalls, resultWrites, completed atomic.Int32
+	var gotOpKey, gotToolName atomic.Value
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/inference-budget"):
+			fmt.Fprint(w, `{"allowed":true}`)
+		case strings.HasSuffix(r.URL.Path, "/begin-operation"):
+			grants.Add(1)
+			fmt.Fprint(w, `{"key":"op-remote-ev-1","state":"executing"}`)
+		case strings.HasSuffix(r.URL.Path, "/evidence/register-remote"):
+			regCalls.Add(1)
+			fmt.Fprint(w, `{"id":"ev-remote-1","verified":true}`)
+		case strings.HasSuffix(r.URL.Path, "/context-result"):
+			var body struct {
+				OperationKey string `json:"operation_key"`
+				NotExecuted  bool   `json:"not_executed"`
+				Tool         struct {
+					Name string `json:"name"`
+				} `json:"tool"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			if !body.NotExecuted {
+				resultWrites.Add(1)
+				gotOpKey.Store(body.OperationKey)
+				gotToolName.Store(body.Tool.Name)
+			}
+			fmt.Fprint(w, `{"result_ref":"ref-remote-ev-1"}`)
+		case strings.HasSuffix(r.URL.Path, "/complete"):
+			completed.Add(1)
+			fmt.Fprint(w, `{"ok":true,"terminal":true}`)
+		case strings.HasSuffix(r.URL.Path, "/chat/completions"):
+			answer := `{"tool":{"name":"register_remote_evidence","file":"logs/osd.log","start_line":10,"end_line":12,"excerpt":"err","statement":"observed error"},"memory":"registered remote evidence"}`
+			if modelCalls.Add(1) > 1 {
+				answer = `{"result":{"summary":"done","memory":"verified","verdict":"insufficient","unknowns":["synthetic"]}}`
+			}
+			data, _ := json.Marshal(map[string]any{"choices": []any{map[string]any{"delta": map[string]string{"content": answer}, "finish_reason": "stop"}}})
+			w.Header().Set("Content-Type", "text/event-stream")
+			fmt.Fprintf(w, "data: %s\n\ndata: [DONE]\n\n", data)
+		default:
+			fmt.Fprint(w, `{}`)
+		}
+	}))
+	defer srv.Close()
+
+	c := Client{
+		ManagerURL: srv.URL,
+		Token:      "runtime",
+		WorkDir:    t.TempDir(),
+		MaxRetries: 1,
+		Executors: []Executor{
+			{ID: "api", Kind: "api", Model: model.AIConfig{Provider: "openai", BaseURL: srv.URL, Model: "mock", ContextWindow: 65536}},
+		},
+	}
+	task := diagnosis.Task{
+		JobID:                 "job-remote-ev",
+		Issue:                 model.DiagnosisIssue{ID: "stage", Kind: "component"},
+		Run:                   model.DiagnosisRun{ID: "run", Deadline: time.Now().Add(time.Minute)},
+		Agent:                 model.DiagnosisAgent{ID: "agent", Executor: "remote", ExecutorID: "api"},
+		ExecutionCapabilities: diagnosis.TaskExecutionCapabilities{ContextProtocolVersion: diagnosis.ContextProtocolVersion},
+		Tools:                 []diagnosis.ToolDefinition{{Name: "register_remote_evidence", Description: "Register remote evidence"}},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	c.execute(ctx, task)
+
+	if grants.Load() != 1 {
+		t.Fatalf("expected 1 begin-operation call, got %d", grants.Load())
+	}
+	if regCalls.Load() != 1 {
+		t.Fatalf("expected 1 evidence/register-remote call, got %d", regCalls.Load())
+	}
+	if resultWrites.Load() != 1 {
+		t.Fatalf("expected 1 context-result commit, got %d", resultWrites.Load())
+	}
+	if got, _ := gotOpKey.Load().(string); got != "op-remote-ev-1" {
+		t.Fatalf("expected operation_key=op-remote-ev-1, got %q", got)
+	}
+	if got, _ := gotToolName.Load().(string); got != "register_remote_evidence" {
+		t.Fatalf("expected tool.name=register_remote_evidence, got %q", got)
+	}
+	if completed.Load() != 1 {
+		t.Fatalf("expected 1 complete call, got %d", completed.Load())
+	}
+}

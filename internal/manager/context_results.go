@@ -27,9 +27,11 @@ func (s *Server) persistClientToolResult(jobID, runID, runtime string, req diagn
 		return "", err
 	}
 	switch req.Name {
-	case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "submit_analysis_artifact":
+	case "read_local_log_context", "run_log_analysis", "export_match_results", "request_log_materialization", "register_local_evidence", "register_remote_evidence", "submit_analysis_artifact":
 	default:
-		return "", errors.New("unsupported local tool result")
+		if !diagnosis.LocalToolNeedsJournal(req.Name) {
+			return "", errors.New("unsupported local tool result")
+		}
 	}
 	if !json.Valid(output) {
 		return "", errors.New("invalid local tool JSON result")
