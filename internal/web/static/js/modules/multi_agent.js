@@ -3920,9 +3920,21 @@
       if (!options.hideHeader) {
         const header = document.createElement("div");
         header.className = "ma-artifacts-header";
+        header.style.display = "flex";
+        header.style.justifyContent = "space-between";
+        header.style.alignItems = "center";
+        header.style.gap = "8px";
         const title = document.createElement("span");
         title.textContent = `📎 生成文件与产物（共 ${list.length} 个）`;
         header.append(title);
+        if (job?.id && job?.issues?.[0]?.status === "done" && typeof this.reRenderJobReport === "function") {
+          const rerenderBtn = document.createElement("button");
+          rerenderBtn.type = "button";
+          rerenderBtn.className = "btn btn-secondary btn-xs";
+          rerenderBtn.textContent = "🔄 重新渲染报告";
+          rerenderBtn.onclick = () => this.reRenderJobReport(job.id);
+          header.append(rerenderBtn);
+        }
         card.append(header);
       }
 
@@ -3971,6 +3983,16 @@
         dlBtn.title = `下载 ${art.filename}`;
         dlBtn.onclick = () => this.downloadTaskArtifact(job.id, art);
         actions.append(dlBtn);
+
+        if (/\.(html?|HTML?)$/.test(art.filename || "") && typeof this.previewReportArtifactHTML === "function") {
+          const prevBtn = document.createElement("button");
+          prevBtn.type = "button";
+          prevBtn.className = "btn btn-secondary btn-xs";
+          prevBtn.textContent = "👁 预览";
+          prevBtn.title = `沙箱预览 ${art.filename}`;
+          prevBtn.onclick = () => this.previewReportArtifactHTML(job.id, art.id, art.filename);
+          actions.append(prevBtn);
+        }
 
         const shareLink = this.resolveArtifactShareLink(job.id, art);
         if (shareLink) {
@@ -6851,11 +6873,199 @@
         if (squadStyle) rp.squad_leader_style = squadStyle;
         if (squadLeaderTpl) rp.squad_leader_template = squadLeaderTpl;
         if (squadMemberTpl) rp.squad_member_template = squadMemberTpl;
+        if (typeof this.readReportDeliveryPanel === "function") {
+          const soloDeliv = this.readReportDeliveryPanel("ma-rp-solo-deliv");
+          if (soloDeliv) rp.solo_delivery = soloDeliv;
+          const squadDeliv = this.readReportDeliveryPanel("ma-rp-squad-deliv");
+          if (squadDeliv) rp.squad_delivery = squadDeliv;
+        }
         if (Object.keys(rp).length > 0) {
           cfg.report_policy = rp;
         } else {
           delete cfg.report_policy;
         }
+      }
+    },
+
+    getReporterAgentUsage(agentId, cfg) {
+      if (!agentId || !cfg) return [];
+      const used = [];
+      if (cfg.report_policy?.solo_delivery?.enabled && cfg.report_policy.solo_delivery.reporter_agent_id === agentId) {
+        used.push("独立专家默认");
+      }
+      if (cfg.report_policy?.squad_delivery?.enabled && cfg.report_policy.squad_delivery.reporter_agent_id === agentId) {
+        used.push("AI 小队默认");
+      }
+      (cfg.squads || []).forEach(sq => {
+        if (sq.report_delivery_mode === "custom" && sq.report_delivery?.enabled && sq.report_delivery.reporter_agent_id === agentId) {
+          used.push(`小队:${sq.name || sq.id}`);
+        }
+      });
+      return used;
+    },
+
+    applyReporterAgentPreset() {
+      const nameEl = el("ma-agent-name");
+      const instEl = el("ma-agent-instructions");
+      if (nameEl && !String(nameEl.value || "").trim()) {
+        nameEl.value = "报告撰写专家";
+      }
+      if (instEl) {
+        instEl.value = [
+          "你是分布式存储系统的专职诊断报告撰写专家（Reporter）。",
+          "仅基于已完成的诊断结论、成员阶段报告、已校验证据清单和群聊截图清单撰写报告骨架：",
+          "1. 引用日志证据必须单独成行输出 {{evidence:<evidence_id>}}，严禁改写或编造日志原文。",
+          "2. 嵌入群聊截图必须单独成行输出 {{image:<image_id>}}，仅引用清单中存在的 image_id。",
+          "3. 结构清晰、先结论后依据、定量指标附时间戳，区分事实与推断。"
+        ].join("\n");
+      }
+      if (this.toastSuccess) this.toastSuccess("已套用「报告撰写专家」预设职责");
+    },
+
+    renderReportDeliveryPanel(mountEl, prefix, policy, agents, options = {}) {
+      if (!mountEl) return;
+      const p = policy || {};
+      const enabled = Boolean(p.enabled);
+      const repID = p.reporter_agent_id || "";
+      const formats = Array.isArray(p.formats) && p.formats.length ? p.formats : ["docx", "md"];
+      const incEv = p.include_evidence !== false;
+      const maxEv = p.max_evidence_blocks || 40;
+      const maxLines = p.max_lines_per_evidence || 30;
+      const incImg = p.include_chat_images !== false;
+      const maxImg = p.max_images || 10;
+      const imMode = p.im_delivery_mode || "link_only";
+      const maxMB = p.max_im_file_size_mb || 20;
+      const list = Array.isArray(agents) ? agents : (this.multiAgentConfig?.agents || []);
+      const leaderAttr = options.leaderAgentID ? String(options.leaderAgentID) : "";
+      const agentOpts = [`<option value="">— 请选择报告撰写智能体 —</option>`].concat(
+        list.map(a => `<option value="${this.escape ? this.escape(a.id) : a.id}" ${a.id === repID ? "selected" : ""}>${this.escape ? this.escape(a.name || a.id) : (a.name || a.id)} (${this.escape ? this.escape(a.id) : a.id})</option>`)
+      ).join("");
+      const onChange = options.onChange || "app.markMultiAgentConfigDirty()";
+      const esc = (s) => this.escape ? this.escape(s) : String(s || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+      this._reportDeliveryLeaders = this._reportDeliveryLeaders || {};
+      this._reportDeliveryLeaders[prefix] = leaderAttr;
+      if (mountEl.dataset) mountEl.dataset.leaderAgentId = leaderAttr;
+      mountEl.innerHTML = `
+        <div style="border: 1px dashed var(--border-color); border-radius: 8px; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; background: rgba(16,185,129,0.03);">
+          <div style="display:flex; justify-content:space-between; align-items:center; gap:8px;">
+            <strong style="font-size:12.5px;">📝 专职报告撰写与 IM 投递</strong>
+            <label style="display:flex; align-items:center; gap:6px; font-size:12px; cursor:pointer; margin:0;">
+              <input type="checkbox" id="${prefix}-enabled" ${enabled ? "checked" : ""} onchange="app.updateReportDeliveryHints('${prefix}'); ${onChange}">
+              <span>启用（仅 done 时运行一次）</span>
+            </label>
+          </div>
+          <label class="ma-field" style="margin:0;">报告撰写智能体
+            <select id="${prefix}-agent" class="form-control" onchange="app.updateReportDeliveryHints('${prefix}'); ${onChange}">${agentOpts}</select>
+          </label>
+          <label class="ma-field" style="margin:0;">报告员写作要求（可选：语气 / 读者 / 详略）
+            <textarea id="${prefix}-instructions" class="form-control" rows="2" maxlength="4000" placeholder="例如：面向客户运维经理，先给结论和处置建议，再展示证据与截图。" onchange="${onChange}">${esc(p.writer_instructions || "")}</textarea>
+          </label>
+          <div style="display:flex; flex-wrap:wrap; gap:12px; font-size:12px; align-items:center;">
+            <span>输出格式：</span>
+            <label style="margin:0; cursor:pointer;"><input type="checkbox" id="${prefix}-fmt-docx" ${formats.includes("docx") ? "checked" : ""} onchange="${onChange}"> Word(.docx)</label>
+            <label style="margin:0; cursor:pointer;"><input type="checkbox" id="${prefix}-fmt-md" ${formats.includes("md") ? "checked" : ""} onchange="${onChange}"> Markdown(.md)</label>
+            <label style="margin:0; cursor:pointer;"><input type="checkbox" id="${prefix}-fmt-html" ${formats.includes("html") ? "checked" : ""} onchange="${onChange}"> 单文件 HTML</label>
+          </div>
+          <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap:8px; font-size:12px;">
+            <label style="margin:0;"><input type="checkbox" id="${prefix}-inc-ev" ${incEv ? "checked" : ""} onchange="${onChange}"> 内嵌日志证据（最多 <input type="number" id="${prefix}-max-ev" class="form-control" style="width:60px; display:inline-block; padding:2px 6px;" min="1" max="100" value="${maxEv}" onchange="${onChange}"> 条，每条 <input type="number" id="${prefix}-max-lines" class="form-control" style="width:60px; display:inline-block; padding:2px 6px;" min="1" max="200" value="${maxLines}" onchange="${onChange}"> 行）</label>
+            <label style="margin:0;"><input type="checkbox" id="${prefix}-inc-img" ${incImg ? "checked" : ""} onchange="app.updateReportDeliveryHints('${prefix}'); ${onChange}"> 内嵌群聊截图（最多 <input type="number" id="${prefix}-max-img" class="form-control" style="width:60px; display:inline-block; padding:2px 6px;" min="1" max="30" value="${maxImg}" onchange="${onChange}"> 张）</label>
+          </div>
+          <div style="display:grid; grid-template-columns: 1fr 140px; gap:8px; align-items:end;">
+            <label class="ma-field" style="margin:0;">IM 群聊投递方式
+              <select id="${prefix}-im-mode" class="form-control" onchange="${onChange}">
+                <option value="link_only" ${imMode === "link_only" ? "selected" : ""}>仅发送下载链接（默认兼容）</option>
+                <option value="file_attachment" ${imMode === "file_attachment" ? "selected" : ""}>摘要 + 直发报告文件（优先 .docx）</option>
+                <option value="summary_images_file" ${imMode === "summary_images_file" ? "selected" : ""}>摘要 + 关键截图 + 报告文件</option>
+              </select>
+            </label>
+            <label class="ma-field" style="margin:0;">文件上限 (MB)
+              <input type="number" id="${prefix}-max-mb" class="form-control" min="1" max="100" value="${maxMB}" onchange="${onChange}">
+            </label>
+          </div>
+          <div id="${prefix}-hint" class="ma-hint" style="margin:0; color:#d97706; display:none;"></div>
+        </div>
+      `;
+      this.updateReportDeliveryHints(prefix);
+    },
+
+    updateReportDeliveryHints(prefix) {
+      const hintEl = el(`${prefix}-hint`);
+      if (!hintEl) return;
+      const enabledEl = el(`${prefix}-enabled`);
+      const enabled = Boolean(enabledEl?.checked);
+      const agentID = String(el(`${prefix}-agent`)?.value || "").trim();
+      const incImg = Boolean(el(`${prefix}-inc-img`)?.checked);
+      const msgs = [];
+      if (enabled && !agentID) {
+        msgs.push("已启用专职报告员，请选择一个报告撰写智能体。");
+      }
+      const mountEl = enabledEl && typeof enabledEl.closest === "function" ? enabledEl.closest("[data-leader-agent-id]") : null;
+      const leaderID = (mountEl && mountEl.dataset && mountEl.dataset.leaderAgentId) || (this._reportDeliveryLeaders && this._reportDeliveryLeaders[prefix]) || "";
+      if (enabled && agentID && leaderID && agentID === leaderID) {
+        msgs.push("提示：报告员与队长为同一智能体，建议使用独立报告员以保持结论与写作分离。");
+      }
+      if (enabled && incImg) {
+        msgs.push("提示：若报告员模型不支持看图，将仅依据截图文字摘要决定引用位置，原图仍会由平台确定性嵌入。");
+      }
+      if (msgs.length) {
+        hintEl.textContent = msgs.join(" ");
+        hintEl.style.display = "block";
+      } else {
+        hintEl.style.display = "none";
+      }
+    },
+
+    readReportDeliveryPanel(prefix) {
+      const enEl = el(`${prefix}-enabled`);
+      if (!enEl) return null;
+      const formats = [];
+      if (el(`${prefix}-fmt-docx`)?.checked) formats.push("docx");
+      if (el(`${prefix}-fmt-md`)?.checked) formats.push("md");
+      if (el(`${prefix}-fmt-html`)?.checked) formats.push("html");
+      const policy = {
+        enabled: Boolean(enEl.checked),
+        reporter_agent_id: String(el(`${prefix}-agent`)?.value || "").trim(),
+        writer_instructions: String(el(`${prefix}-instructions`)?.value || "").trim(),
+        formats: formats.length ? formats : ["docx", "md"],
+        include_evidence: Boolean(el(`${prefix}-inc-ev`)?.checked),
+        max_evidence_blocks: Math.max(1, Math.min(100, parseInt(el(`${prefix}-max-ev`)?.value || "40", 10) || 40)),
+        max_lines_per_evidence: Math.max(1, Math.min(200, parseInt(el(`${prefix}-max-lines`)?.value || "30", 10) || 30)),
+        include_chat_images: Boolean(el(`${prefix}-inc-img`)?.checked),
+        max_images: Math.max(1, Math.min(30, parseInt(el(`${prefix}-max-img`)?.value || "10", 10) || 10)),
+        im_delivery_mode: String(el(`${prefix}-im-mode`)?.value || "link_only"),
+        max_im_file_size_mb: Math.max(1, Math.min(100, parseInt(el(`${prefix}-max-mb`)?.value || "20", 10) || 20))
+      };
+      if (!policy.enabled && !policy.reporter_agent_id && !policy.writer_instructions && policy.im_delivery_mode === "link_only") {
+        return null;
+      }
+      return policy;
+    },
+
+    async reRenderJobReport(jobID, format = "") {
+      try {
+        const res = await this.api(`/api/diagnosis/${encodeURIComponent(jobID)}/report/render`, "POST", format ? { format } : {});
+        if (this.toastSuccess) this.toastSuccess(`已重新渲染报告（${(res?.artifacts || []).length} 个文件）`);
+        if (typeof this.selectMultiAgentJob === "function") await this.selectMultiAgentJob(jobID);
+      } catch (e) {
+        if (this.toastError) this.toastError(`重新渲染报告失败: ${e.message || e}`);
+      }
+    },
+
+    async previewReportArtifactHTML(jobID, artID, filename) {
+      const titleEl = el("report-html-preview-title");
+      const frameEl = el("report-html-preview-frame");
+      if (titleEl) titleEl.textContent = `👁 报告预览：${filename || artID}`;
+      if (frameEl) frameEl.srcdoc = "<p style='font-family:sans-serif;padding:16px;color:#64748b'>正在加载...</p>";
+      if (typeof this.openModal === "function") this.openModal("modal-report-html-preview");
+      try {
+        const res = await fetch(`/api/diagnosis/${encodeURIComponent(jobID)}/artifacts/${encodeURIComponent(artID)}/download`, {
+          headers: this.token ? { "Authorization": `Bearer ${this.token}` } : {}
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const htmlText = await res.text();
+        if (frameEl) frameEl.srcdoc = htmlText;
+      } catch (e) {
+        if (frameEl) frameEl.srcdoc = `<p style='font-family:sans-serif;padding:16px;color:#dc2626'>加载预览失败：${String(e.message || e).replace(/</g, "&lt;")}</p>`;
       }
     },
 
@@ -7258,6 +7468,10 @@
       if (el("ma-rp-squad-leader-style")) el("ma-rp-squad-leader-style").value = repPol.squad_leader_style || "";
       if (el("ma-rp-squad-leader-template")) el("ma-rp-squad-leader-template").value = repPol.squad_leader_template || "";
       if (el("ma-rp-squad-member-template")) el("ma-rp-squad-member-template").value = repPol.squad_member_template || "";
+      if (typeof this.renderReportDeliveryPanel === "function") {
+        this.renderReportDeliveryPanel(el("ma-rp-solo-delivery-mount"), "ma-rp-solo-deliv", repPol.solo_delivery || null, cfg.agents || []);
+        this.renderReportDeliveryPanel(el("ma-rp-squad-delivery-mount"), "ma-rp-squad-deliv", repPol.squad_delivery || null, cfg.agents || []);
+      }
       if (typeof this.checkReportPolicyWarnings === "function") this.checkReportPolicyWarnings();
       this.renderMultiAgentExpertList();
       this.renderMultiAgentSkills();
@@ -8579,6 +8793,18 @@
           const visBadge = text("span", agent.visibility === "private" ? "🔒 私有" : `🔐 受限 (${Array.isArray(agent.allowed_users) ? agent.allowed_users.length : 0}人)`);
           visBadge.className = `mc-vis-badge ${agent.visibility === "private" ? "is-private" : "is-restricted"}`;
           assignCell.append(visBadge);
+        }
+        if (typeof this.getReporterAgentUsage === "function") {
+          const repUses = this.getReporterAgentUsage(agent.id, cfg);
+          if (repUses.length > 0) {
+            const repBadge = text("span", `📝 报告员`);
+            repBadge.className = "mc-vis-badge";
+            repBadge.style.borderColor = "rgba(16,185,129,0.5)";
+            repBadge.style.background = "rgba(16,185,129,0.1)";
+            repBadge.style.color = "#059669";
+            repBadge.title = `用于：${repUses.join("、")}`;
+            assignCell.append(repBadge);
+          }
         }
         row.append(assignCell);
         const canManageDiag = Boolean(this.currentUser?.role === "admin" || this.hasPermission?.("diagnosis:manage"));

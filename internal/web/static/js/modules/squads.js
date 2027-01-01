@@ -1080,6 +1080,23 @@
             }
             tagCloud.append(pill);
           });
+          const effectiveReporterID = (() => {
+            const mode = squad.report_delivery_mode || "inherit";
+            if (mode === "disabled") return "";
+            if (mode === "custom") return squad.report_delivery?.enabled ? (squad.report_delivery.reporter_agent_id || "") : "";
+            const gDeliv = this.multiAgentConfig?.report_policy?.squad_delivery;
+            return gDeliv?.enabled ? (gDeliv.reporter_agent_id || "") : "";
+          })();
+          if (effectiveReporterID) {
+            const rPill = document.createElement("span");
+            rPill.className = "ma-squad-member-pill";
+            rPill.style.borderStyle = "dashed";
+            rPill.style.borderColor = "rgba(16, 185, 129, 0.5)";
+            rPill.style.background = "rgba(16, 185, 129, 0.08)";
+            rPill.title = "诊断完成后运行一次；不参与取证、不占成员并发";
+            rPill.textContent = "📝 报告员：" + agentName(effectiveReporterID);
+            tagCloud.append(rPill);
+          }
           card.append(tagCloud);
           const policyBadges = [];
           const dp = squad.dispatch_policy || {};
@@ -1548,6 +1565,13 @@
       if (el("ma-squad-workflow-type")) el("ma-squad-workflow-type").value = squad?.workflow_type || "generic";
       if (el("ma-squad-instructions")) el("ma-squad-instructions").value = squad?.instructions || "";
       if (el("ma-squad-report-template")) el("ma-squad-report-template").value = squad?.report_template || "";
+      const delivMode = squad?.report_delivery_mode || "inherit";
+      if (el("ma-squad-report-delivery-mode")) el("ma-squad-report-delivery-mode").value = delivMode;
+      const delivMount = el("ma-squad-delivery-custom-mount");
+      if (delivMount && typeof this.renderReportDeliveryPanel === "function") {
+        this.renderReportDeliveryPanel(delivMount, "ma-sq-deliv", squad?.report_delivery || null, this.multiAgentConfig?.agents || [], { leaderAgentID: squad?.leader_agent_id || "", onChange: "" });
+        delivMount.style.display = delivMode === "custom" ? "block" : "none";
+      }
       const schedPol = squad?.scheduling_policy || {};
       if (el("ma-squad-enable-incremental-review")) el("ma-squad-enable-incremental-review").checked = Boolean(schedPol.enable_incremental_review);
       if (el("ma-squad-enable-early-stop")) el("ma-squad-enable-early-stop").checked = Boolean(schedPol.enable_early_stop);
@@ -1681,6 +1705,19 @@
 
       const prevRes = el("ma-squad-preview-result");
       setBadge("ma-squad-preview-badge", prevRes && !prevRes.hidden ? "已预览" : "Dry-Run", Boolean(prevRes && !prevRes.hidden));
+    },
+
+    onSquadReportDeliveryModeChange() {
+      const mode = String(el("ma-squad-report-delivery-mode")?.value || "inherit");
+      const mount = el("ma-squad-delivery-custom-mount");
+      if (mount) {
+        mount.style.display = mode === "custom" ? "block" : "none";
+        const leaderID = String(el("ma-squad-leader")?.value || "");
+        mount.dataset.leaderAgentId = leaderID;
+        if (typeof this.updateReportDeliveryHints === "function") {
+          this.updateReportDeliveryHints("ma-sq-deliv");
+        }
+      }
     },
 
     onSquadLeaderChange() {
@@ -2577,6 +2614,7 @@
       const dpAllowInvite = allowInviteEl ? Boolean(allowInviteEl.checked) : true;
       const dpReqReview = Boolean(el("ma-squad-require-independent-review")?.checked);
 
+      const reportDelivMode = String(el("ma-squad-report-delivery-mode")?.value || "inherit").trim();
       const squad = {
         id: this.squadEditingID || `squad-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`,
         name,
@@ -2584,6 +2622,7 @@
         workflow_type: workflowType,
         instructions: el("ma-squad-instructions")?.value || "",
         report_template: String(el("ma-squad-report-template")?.value || "").trim(),
+        report_delivery_mode: reportDelivMode,
         member_ids: ids,
         leader_agent_id: leader,
         skill_ids: squadSkillIDs,
@@ -2593,6 +2632,16 @@
         visibility: squadVisibility,
         allowed_users: squadVisibility === "restricted" ? squadAllowedUsers : []
       };
+      if (reportDelivMode === "custom" && typeof this.readReportDeliveryPanel === "function") {
+        const sqDeliv = this.readReportDeliveryPanel("ma-sq-deliv");
+        if (sqDeliv) {
+          if (sqDeliv.enabled && !sqDeliv.reporter_agent_id) {
+            if (el("ma-squad-editor-message")) el("ma-squad-editor-message").textContent = "已启用本小队专职报告员，请选择报告撰写智能体。";
+            return;
+          }
+          squad.report_delivery = sqDeliv;
+        }
+      }
       if (memberProfiles.length) squad.member_profiles = memberProfiles;
       if (routingRules.length) squad.routing_rules = routingRules;
       if (stageBlueprints.length) squad.stage_blueprints = stageBlueprints;
@@ -3657,7 +3706,8 @@
         }
         const card = document.createElement("details"); card.className = "card card-body";
         const injectedTag = issue.injected_by ? ` · 🏷️ SRE 插单 (${issue.injected_by})` : "";
-        card.append(text("summary", `${issue.kind === "squad_leader" ? "队长" : "队员"} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}${injectedTag}`));
+        const roleLabel = issue.kind === "squad_leader" ? "队长" : (issue.kind === "reporter" ? "📝 报告员" : "队员");
+        card.append(text("summary", `${roleLabel} · ${agentName(issue.agent_id)} · ${issue.title} · ${states[issue.status] || issue.status}${injectedTag}`));
         card.append(text("p", issue.question || "复核上一阶段结果并决定下一步"));
         if (issue.dependencies?.length) card.append(text("p", "前置阶段：" + issue.dependencies.join("、")));
         if (issue.error && ["failed", "blocked"].includes(issue.status)) {

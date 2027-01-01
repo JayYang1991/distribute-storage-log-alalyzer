@@ -226,6 +226,20 @@ func TestJavaScript_ArchiveChatMediaUI(t *testing.T) {
 	t.Logf("✔ 归档群聊截图前端看护测试通过:\n%s", string(output))
 }
 
+// TestJavaScript_ReportDeliveryUI 看护专职报告员预设、全局/小队报告投递配置、时间线与沙箱预览
+func TestJavaScript_ReportDeliveryUI(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_report_delivery_ui.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("Report delivery UI test failed: %v\n%s", err, output)
+	}
+	t.Logf("✔ 专职报告员与投递 UI 看护测试通过:\n%s", string(output))
+}
+
 // TestJavaScript_ChatGatewayUI 看护 IM 聊天网关管理界面配置、脱敏回显、管理员权限与环境变量覆盖提示
 func TestJavaScript_ChatGatewayUI(t *testing.T) {
 	node, err := exec.LookPath("node")

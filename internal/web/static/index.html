@@ -1624,6 +1624,7 @@
                         <label class="ma-field" style="margin: 0;">独立专家 Markdown 报告骨架模板（可选）
                           <textarea id="ma-rp-solo-template" class="form-control" rows="4" maxlength="8000" placeholder="例如：\n## 结论摘要\n## 关键证据表\n## 排查与止血建议" onchange="app.markMultiAgentConfigDirty()"></textarea>
                         </label>
+                        <div id="ma-rp-solo-delivery-mount" style="margin-top: 6px;"></div>
                       </div>
                       <div id="ma-rp-pane-squad" style="display: none; flex-direction: column; gap: 8px;">
                         <div class="ma-hint" style="margin: 0; padding: 6px 10px; border-radius: 6px; border: 1px dashed var(--border-color); font-size: 11.5px;">🔒 协议保护：小队外层 JSON 信封（<code>summary</code> / <code>memory</code> / <code>report</code> / <code>workflow_action</code>）与反幻觉证据门禁由系统锁定，此处仅定制 <code>result.report</code> 内部排版与汇总风格。</div>
@@ -1636,6 +1637,7 @@
                         <label class="ma-field" style="margin: 0;">小队成员阶段报告 Markdown 模板（可选）
                           <textarea id="ma-rp-squad-member-template" class="form-control" rows="3" maxlength="8000" placeholder="可选：约束各成员提交给队长的阶段 report 章节结构。" oninput="app.checkReportPolicyWarnings()" onchange="app.markMultiAgentConfigDirty()"></textarea>
                         </label>
+                        <div id="ma-rp-squad-delivery-mount" style="margin-top: 6px;"></div>
                       </div>
                       <div id="ma-report-policy-warn" class="ma-hint" style="color: #d97706; margin-top: 8px; display: none;"></div>
                       <div id="ma-report-policy-preview" style="display: none; margin-top: 10px; border: 1px solid var(--border-color); border-radius: 6px; padding: 10px; background: var(--bg-card);">
@@ -7007,6 +7009,22 @@
     </div>
   </div>
 
+  <!-- 模态框: 报告 HTML 离线沙箱预览 -->
+  <div class="modal-overlay" id="modal-report-html-preview">
+    <div class="modal-content" style="max-width: 1020px; width: 92vw;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="report-html-preview-title">👁 报告预览</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-report-html-preview')">&times;</button>
+      </div>
+      <div class="modal-body" style="padding: 0;">
+        <iframe id="report-html-preview-frame" sandbox="" style="width: 100%; height: 72vh; border: 0; background: #fff;"></iframe>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-report-html-preview')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框: 新增/编辑压缩包定制解压脚本 -->
   <div class="modal-overlay" id="modal-extract-script">
     <div class="modal-content" style="max-width: 760px;">
@@ -9203,6 +9221,16 @@
         <label class="ma-field">小队报告输出模板覆盖（可选，优先级高于全局报告规范）
           <textarea id="ma-squad-report-template" class="form-control" rows="3" maxlength="8000" placeholder="留空则继承全局报告输出模板；仅约束 result.report 内部 Markdown 章节结构。"></textarea>
         </label>
+        <div class="mc-visibility-card" style="margin-bottom: 12px;">
+          <div style="font-size: 12.5px; font-weight: 600; color: var(--text-main); margin-bottom: 6px;">📝 专职报告撰写与 IM 投递</div>
+          <select id="ma-squad-report-delivery-mode" class="form-control" onchange="app.onSquadReportDeliveryModeChange()">
+            <option value="inherit">继承全局 AI 小队报告投递配置</option>
+            <option value="custom">本小队自定义报告员与投递策略</option>
+            <option value="disabled">本小队关闭专职报告员</option>
+          </select>
+          <span class="ma-hint">仅在任务状态为「完成 (done)」时异步触发一次；不参与取证、不占成员并发；失败自动保留队长原报告。</span>
+          <div id="ma-squad-delivery-custom-mount" style="display: none; margin-top: 8px;"></div>
+        </div>
         <label class="ma-field">小队共享技能（可选）
           <div id="ma-squad-skills-checkboxes" class="ma-checkbox-grid"></div>
           <select id="ma-squad-skills" multiple size="3" style="display: none;"></select>
@@ -10004,7 +10032,11 @@
             </div>
           </div>
         </div>
-        <label class="ma-field" style="margin-top: 14px;">角色职责与诊断要求（必填）<textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-top: 14px; margin-bottom: 4px;">
+          <span style="font-size:12.5px; font-weight:600;">角色职责与诊断要求（必填）</span>
+          <button type="button" class="btn btn-secondary btn-xs" id="btn-apply-reporter-preset" onclick="app.applyReporterAgentPreset()">📝 套用报告撰写专家预设</button>
+        </div>
+        <label class="ma-field" style="margin-top: 0;"><textarea id="ma-agent-instructions" class="form-control" rows="4" maxlength="32000" placeholder="说明负责的组件、排查步骤、证据要求及需要向其他专家互证的问题。"></textarea></label>
         <label class="ma-field">专家报告输出模板覆盖（可选，优先级高于全局与小队模板）<textarea id="ma-agent-report-template" class="form-control" rows="3" maxlength="8000" placeholder="留空则继承小队或全局报告输出模板；支持直接填写 Markdown 章节骨架。"></textarea></label>
         <label class="ma-field">专家参考知识<textarea id="ma-agent-knowledge" class="form-control" rows="3" maxlength="64000" placeholder="组件架构、常见故障与已确认的诊断知识（可选）"></textarea></label>
         <label class="ma-field">添加共享技能（勾选装载）
