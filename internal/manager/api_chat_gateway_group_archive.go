@@ -509,6 +509,15 @@ func (s *Server) handleChatArchiveSubroute(w http.ResponseWriter, r *http.Reques
 		s.handleChatArchiveAppend(w, r, archiveID)
 		return
 	}
+	if strings.HasSuffix(rest, "/media") {
+		archiveID := strings.TrimSpace(strings.TrimSuffix(rest, "/media"))
+		if archiveID == "" || strings.Contains(archiveID, "/") {
+			writeAgentJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "error": "invalid archive id"})
+			return
+		}
+		s.handleChatArchiveMedia(w, r, archiveID)
+		return
+	}
 	writeAgentJSON(w, http.StatusNotFound, map[string]string{"code": "not_found", "error": "unknown chat archive endpoint"})
 }
 

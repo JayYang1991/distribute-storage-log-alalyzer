@@ -1529,6 +1529,7 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 					TargetArchiveID: draft.ArchiveID,
 					ArchiveName:     arcName,
 					FileRefs:        draft.FileRefs,
+					ImageRefs:       selectChatImageRefs(req, time.Now().UTC()),
 					Remark:          draft.Remark,
 					SoftwareVersion: draft.SoftwareVersion,
 					IncidentSummary: draft.IncidentSummary,

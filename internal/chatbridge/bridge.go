@@ -588,6 +588,8 @@ func (b *Bridge) executeBridgeActions(ctx context.Context, msg InboundMessage, a
 		switch strings.ToLower(strings.TrimSpace(act.Type)) {
 		case "upload_files":
 			b.executeUploadFilesAction(ctx, msg, act)
+		case "attach_media":
+			b.executeAttachMediaAction(ctx, msg, act)
 		}
 	}
 }
@@ -949,6 +951,14 @@ func (b *Bridge) executeUploadFilesAction(ctx context.Context, msg InboundMessag
 				"sha256":      sha,
 				"archive_id":  arcID,
 			})
+		}
+	}
+
+	if len(act.ImageRefs) > 0 && len(archiveIDs) > 0 {
+		for _, aid := range archiveIDs {
+			if merr := b.uploadChatMedia(uploadCtx, aid, msg, senderID, act.ImageRefs, act.ImageVisionSummaries); merr != nil {
+				fmt.Fprintf(os.Stderr, "[chat-bridge] attach chat media archive=%s warning: %v\n", aid, merr)
+			}
 		}
 	}
 

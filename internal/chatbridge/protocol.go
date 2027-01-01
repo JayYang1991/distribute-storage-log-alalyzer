@@ -86,19 +86,21 @@ type BridgeUploadFollowUp struct {
 
 // BridgeAction is an asynchronous instruction returned by Manager /api/chat/v1/inbound.
 type BridgeAction struct {
-	Type            string                `json:"type"` // upload_files
-	ActionID        string                `json:"action_id"`
-	SenderID        string                `json:"sender_id"`
-	Mode            string                `json:"mode,omitempty"` // create | append
-	TargetArchiveID string                `json:"target_archive_id,omitempty"`
-	ArchiveName     string                `json:"archive_name,omitempty"`
-	FileRefs        []FileRef             `json:"file_refs"`
-	MergeArchives   bool                  `json:"merge_archives,omitempty"`
-	Tags            []string              `json:"tags,omitempty"`
-	Remark          string                `json:"remark,omitempty"`
-	SoftwareVersion string                `json:"software_version,omitempty"`
-	IncidentSummary string                `json:"incident_summary,omitempty"`
-	FollowUp        *BridgeUploadFollowUp `json:"follow_up,omitempty"`
+	Type                 string                `json:"type"` // upload_files
+	ActionID             string                `json:"action_id"`
+	SenderID             string                `json:"sender_id"`
+	Mode                 string                `json:"mode,omitempty"` // create | append
+	TargetArchiveID      string                `json:"target_archive_id,omitempty"`
+	ArchiveName          string                `json:"archive_name,omitempty"`
+	FileRefs             []FileRef             `json:"file_refs"`
+	ImageRefs            []FileRef             `json:"image_refs,omitempty"`
+	ImageVisionSummaries map[string]string     `json:"image_vision_summaries,omitempty"`
+	MergeArchives        bool                  `json:"merge_archives,omitempty"`
+	Tags                 []string              `json:"tags,omitempty"`
+	Remark               string                `json:"remark,omitempty"`
+	SoftwareVersion      string                `json:"software_version,omitempty"`
+	IncidentSummary      string                `json:"incident_summary,omitempty"`
+	FollowUp             *BridgeUploadFollowUp `json:"follow_up,omitempty"`
 }
 
 // FetchFileRequest asks an adapter to resolve an IM file on demand via download_url, stream_url, or local_path.
