@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"sort"
 	"strings"
 	"time"
 
@@ -202,8 +203,9 @@ func (s *Store) SaveChatDraft(draft *model.ChatPendingDraft) error {
 		return errors.New("chat draft id is required")
 	}
 	copyDraft := *draft
+	now := time.Now().UTC()
 	if copyDraft.CreatedAt.IsZero() {
-		copyDraft.CreatedAt = time.Now().UTC()
+		copyDraft.CreatedAt = now
 	}
 	return s.update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(chatDraftsBucket)
@@ -214,8 +216,64 @@ func (s *Store) SaveChatDraft(draft *model.ChatPendingDraft) error {
 		if err != nil {
 			return err
 		}
-		return b.Put([]byte(copyDraft.ID), data)
+		if err := b.Put([]byte(copyDraft.ID), data); err != nil {
+			return err
+		}
+		var expiredKeys [][]byte
+		_ = b.ForEach(func(k, v []byte) error {
+			var d model.ChatPendingDraft
+			if err := json.Unmarshal(v, &d); err == nil && !d.ExpiresAt.IsZero() && now.After(d.ExpiresAt) {
+				keyCopy := append([]byte(nil), k...)
+				expiredKeys = append(expiredKeys, keyCopy)
+			}
+			return nil
+		})
+		for _, k := range expiredKeys {
+			_ = b.Delete(k)
+		}
+		return nil
 	})
+}
+
+// ListPendingChatDrafts returns unexpired pending drafts matching the given channel/group (and optional owner), sorted newest-first.
+func (s *Store) ListPendingChatDrafts(channel, groupID, owner string, now time.Time) ([]model.ChatPendingDraft, error) {
+	ch := strings.TrimSpace(channel)
+	gid := strings.TrimSpace(groupID)
+	own := strings.TrimSpace(owner)
+	if now.IsZero() {
+		now = time.Now().UTC()
+	}
+	out := make([]model.ChatPendingDraft, 0)
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatDraftsBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(_, v []byte) error {
+			var d model.ChatPendingDraft
+			if err := json.Unmarshal(v, &d); err != nil {
+				return nil
+			}
+			if !d.ExpiresAt.IsZero() && now.After(d.ExpiresAt) {
+				return nil
+			}
+			if ch != "" && !strings.EqualFold(strings.TrimSpace(d.Channel), ch) {
+				return nil
+			}
+			if strings.TrimSpace(d.GroupID) != gid {
+				return nil
+			}
+			if own != "" && d.Owner != own {
+				return nil
+			}
+			out = append(out, d)
+			return nil
+		})
+	})
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].CreatedAt.After(out[j].CreatedAt)
+	})
+	return out, err
 }
 
 func (s *Store) GetChatDraft(id string) (*model.ChatPendingDraft, error) {

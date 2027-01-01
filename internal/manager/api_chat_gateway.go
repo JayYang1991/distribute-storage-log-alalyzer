@@ -17,6 +17,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
@@ -1106,24 +1107,63 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 	writeAgentJSON(w, http.StatusOK, resp)
 }
 
-var leadingMentionRe = regexp.MustCompile(`^(?:@[^\s@]+\s+)+`)
+func isChatMentionSpace(r rune) bool {
+	return unicode.IsSpace(r) || r == '\u2005' || r == '\u00a0' || r == '\u3000' || r == '\u200b' || r == '\ufeff'
+}
 
 func stripLeadingMentions(text string) string {
-	t := strings.TrimSpace(text)
-	t = leadingMentionRe.ReplaceAllString(t, "")
-	return strings.TrimSpace(t)
+	t := strings.TrimFunc(text, isChatMentionSpace)
+	for strings.HasPrefix(t, "@") {
+		rest := t[1:]
+		idx := strings.IndexFunc(rest, isChatMentionSpace)
+		if idx <= 0 {
+			break
+		}
+		if strings.ContainsRune(rest[:idx], '@') {
+			break
+		}
+		t = strings.TrimLeftFunc(rest[idx:], isChatMentionSpace)
+	}
+	return strings.TrimFunc(t, isChatMentionSpace)
+}
+
+func trimChatConfirmPunctuation(t string) string {
+	return strings.TrimFunc(t, func(r rune) bool {
+		if isChatMentionSpace(r) {
+			return true
+		}
+		switch r {
+		case '。', '.', '！', '!', '，', ',', '？', '?', '；', ';', '“', '”', '"', '\'', '「', '」':
+			return true
+		}
+		return false
+	})
 }
 
 func isConfirmText(t string) bool {
-	switch strings.ToLower(strings.TrimSpace(t)) {
-	case "确认", "确定", "好", "好的", "是", "开始", "执行", "跑吧", "继续", "ok", "yes", "y", "confirm", "run", "go":
+	norm := strings.ToLower(trimChatConfirmPunctuation(t))
+	if norm == "" {
+		return false
+	}
+	switch norm {
+	case "确认", "确定", "好", "好的", "是", "是的", "同意", "批准", "允许", "开始", "执行", "跑吧", "继续",
+		"ok", "okay", "yes", "y", "confirm", "confirmed", "approve", "run", "go",
+		"确认执行", "确认删除", "确定删除", "确认操作", "确认清理", "确认继续", "确认开始", "好的确认", "是的确认":
+		return true
+	}
+	if len([]rune(norm)) <= 12 && (strings.HasPrefix(norm, "确认") || strings.HasPrefix(norm, "确定")) {
+		for _, neg := range []string{"不", "别", "取消", "暂", "等", "否", "算了", "no", "not", "cancel"} {
+			if strings.Contains(norm, neg) {
+				return false
+			}
+		}
 		return true
 	}
 	return false
 }
 
 func isCancelWord(t string) bool {
-	switch strings.ToLower(strings.TrimSpace(t)) {
+	switch strings.ToLower(trimChatConfirmPunctuation(t)) {
 	case "取消", "算了", "停止", "终止", "放弃", "不跑了", "cancel", "stop", "abort", "no", "n":
 		return true
 	}
@@ -1331,6 +1371,7 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 		}
 		if isCancelWord(text) {
 			_ = s.store.DeleteChatDraft(draft.ID)
+			s.deleteDuplicatePendingDrafts(draft)
 			return model.ChatInboundResponse{OK: true, Action: "draft_cancelled", ReplyText: "已取消本次待发起的任务。", MentionUserIDs: []string{req.SenderID}}
 		}
 		if draft.Kind == "collect_symptom" {
@@ -1384,6 +1425,7 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 		if draft.Kind == "confirm_squad" {
 			if isConfirmText(text) {
 				_ = s.store.DeleteChatDraft(draft.ID)
+				s.deleteDuplicatePendingDrafts(draft)
 				reqCopy := req
 				reqCopy.MessageID = draft.MessageID + ":confirm"
 				return s.createAndBindChatTaskOrDefer(u, reqCopy, "squad", draft.SquadID, "", draft.ArchiveID, draft.Title, draft.Description, draft.WorkflowType)
@@ -1542,6 +1584,7 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 		if draft.Kind == "confirm_action" {
 			if isConfirmText(text) {
 				_ = s.store.DeleteChatDraft(draft.ID)
+				s.deleteDuplicatePendingDrafts(draft)
 				reqCopy := req
 				reqCopy.MessageID = draft.MessageID + ":confirm_action"
 				return s.executeChatMCPToolAction(ctx, u, reqCopy, draft.ToolName, draft.ToolArgs, true)

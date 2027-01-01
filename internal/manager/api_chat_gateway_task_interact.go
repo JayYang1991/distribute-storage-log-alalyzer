@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"regexp"
 	"slices"
@@ -285,7 +286,71 @@ func (s *Server) refreshJobChatOrigin(jobID string, req model.ChatInboundRequest
 	})
 }
 
+func canUserConfirmDraft(u *model.User, d model.ChatPendingDraft) bool {
+	return u != nil && (u.Role == model.RoleAdmin || u.Username == d.Owner)
+}
+
+func confirmDraftTargetKey(d model.ChatPendingDraft) string {
+	switch d.Kind {
+	case "confirm_action":
+		argsJSON, _ := json.Marshal(d.ToolArgs)
+		return d.Kind + "\x00" + strings.ToLower(strings.TrimSpace(d.ToolName)) + "\x00" + string(argsJSON)
+	case "confirm_squad":
+		return d.Kind + "\x00" + strings.TrimSpace(d.SquadID) + "\x00" + strings.TrimSpace(d.ArchiveID) + "\x00" + strings.TrimSpace(d.Title)
+	default:
+		return d.Kind + "\x00" + d.ID
+	}
+}
+
+func draftMatchesQuotedText(d model.ChatPendingDraft, quoted string) bool {
+	q := strings.TrimSpace(quoted)
+	if q == "" {
+		return false
+	}
+	if d.ID != "" && strings.Contains(q, d.ID) {
+		return true
+	}
+	if desc := strings.TrimSpace(d.Description); desc != "" && strings.Contains(q, desc) {
+		return true
+	}
+	if title := strings.TrimSpace(d.Title); title != "" && strings.Contains(q, title) {
+		return true
+	}
+	if d.Kind == "confirm_action" && (strings.Contains(q, "高危操作") || strings.Contains(q, "需你确认") || strings.Contains(q, "需确认")) {
+		for _, k := range []string{"job_id", "archive_id", "runtime_id", "id", "alarm_id", "node_id"} {
+			if id := strings.TrimSpace(mcpArgString(d.ToolArgs, k)); id != "" && strings.Contains(q, id) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (s *Server) deleteDuplicatePendingDrafts(draft *model.ChatPendingDraft) {
+	if s.store == nil || draft == nil {
+		return
+	}
+	if draft.Kind != "confirm_action" && draft.Kind != "confirm_squad" {
+		return
+	}
+	targetKey := confirmDraftTargetKey(*draft)
+	drafts, err := s.store.ListPendingChatDrafts(draft.Channel, draft.GroupID, draft.Owner, time.Now().UTC())
+	if err != nil {
+		return
+	}
+	for _, d := range drafts {
+		if d.ID == draft.ID {
+			continue
+		}
+		if d.Kind == draft.Kind && confirmDraftTargetKey(d) == targetKey {
+			_ = s.store.DeleteChatDraft(d.ID)
+		}
+	}
+}
+
 func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundRequest, text string) (binding *model.ChatBindingRecord, autoMatched bool, disambiguate *model.ChatInboundResponse) {
+	now := time.Now().UTC()
+
 	// Tier 1: exact quote-reply bot message binding.
 	if req.ReplyToMessageID != "" && s.store != nil {
 		if b, err := s.store.GetChatBindingByBotMessage(req.Channel, req.GroupID, req.ReplyToMessageID); err == nil && b != nil {
@@ -293,8 +358,37 @@ func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundReque
 		}
 	}
 
-	// Tier 2: quoted message text contains [task-...] fallback.
+	// Tier 2: quoted message text fallback — check pending drafts BEFORE task IDs so
+	// quoting a delete_task confirmation message (without /ack binding) hits the draft, not the job.
 	if req.ReplyToMessageID != "" && req.QuotedMessage != nil && s.store != nil {
+		quotedTexts := []string{req.QuotedMessage.Text}
+		if req.QuotedMessage.ParentQuote != nil {
+			quotedTexts = append(quotedTexts, req.QuotedMessage.ParentQuote.Text)
+		}
+		if drafts, dErr := s.store.ListPendingChatDrafts(req.Channel, req.GroupID, "", now); dErr == nil && len(drafts) > 0 {
+			for _, d := range drafts {
+				if !canUserConfirmDraft(u, d) {
+					continue
+				}
+				matched := false
+				for _, qt := range quotedTexts {
+					if draftMatchesQuotedText(d, qt) {
+						matched = true
+						break
+					}
+				}
+				if matched {
+					return &model.ChatBindingRecord{
+						Channel:  req.Channel,
+						GroupID:  req.GroupID,
+						ThreadID: req.ThreadID,
+						DraftID:  d.ID,
+						Owner:    d.Owner,
+					}, true, nil
+				}
+			}
+		}
+
 		taskID := extractTaskIDFromText(req.QuotedMessage.Text)
 		if taskID == "" && req.QuotedMessage.ParentQuote != nil {
 			taskID = extractTaskIDFromText(req.QuotedMessage.ParentQuote.Text)
@@ -314,20 +408,91 @@ func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundReque
 
 	// Tier 3: dedicated IM thread binding (when not issuing global shortcuts or uploading files).
 	if req.ThreadID != "" && req.ThreadID != req.GroupID && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
-		if b, err := s.store.GetLatestChatBindingByThread(req.Channel, req.GroupID, req.ThreadID); err == nil && b != nil && b.JobID != "" {
-			if job, gErr := s.store.GetDiagnosis(b.JobID); gErr == nil && job != nil && s.canViewDiagnosis(u, job) {
-				st := ""
-				if len(job.Issues) > 0 {
-					st = job.Issues[0].Status
+		if b, err := s.store.GetLatestChatBindingByThread(req.Channel, req.GroupID, req.ThreadID); err == nil && b != nil {
+			if b.DraftID != "" {
+				if d, dErr := s.store.GetChatDraft(b.DraftID); dErr == nil && d != nil {
+					if (d.ExpiresAt.IsZero() || !now.After(d.ExpiresAt)) && canUserConfirmDraft(u, *d) {
+						if d.Kind == "confirm_action" || d.Kind == "confirm_squad" {
+							if isConfirmText(text) || isCancelWord(text) {
+								return b, true, nil
+							}
+						} else {
+							return b, true, nil
+						}
+					}
 				}
-				if st != "cancelled" {
-					return b, true, nil
+			}
+			if b.JobID != "" {
+				if job, gErr := s.store.GetDiagnosis(b.JobID); gErr == nil && job != nil && s.canViewDiagnosis(u, job) {
+					st := ""
+					if len(job.Issues) > 0 {
+						st = job.Issues[0].Status
+					}
+					if st != "cancelled" {
+						return b, true, nil
+					}
 				}
 			}
 		}
 	}
 
-	// Tier 4: direct @bot message auto-match against user's pending blocked tasks in the same group.
+	// Tier 4a: direct/group confirm or cancel auto-match against unexpired confirmation drafts.
+	if (req.Mentioned || req.IsDirectChat()) && text != "" && (isConfirmText(text) || isCancelWord(text)) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
+		candidates, _ := s.store.ListPendingChatDrafts(req.Channel, req.GroupID, u.Username, now)
+		confirmDrafts := make([]model.ChatPendingDraft, 0, len(candidates))
+		for _, d := range candidates {
+			if d.Kind == "confirm_action" || d.Kind == "confirm_squad" {
+				confirmDrafts = append(confirmDrafts, d)
+			}
+		}
+		if len(confirmDrafts) == 0 && u.Role == model.RoleAdmin {
+			allDrafts, _ := s.store.ListPendingChatDrafts(req.Channel, req.GroupID, "", now)
+			for _, d := range allDrafts {
+				if d.Kind == "confirm_action" || d.Kind == "confirm_squad" {
+					confirmDrafts = append(confirmDrafts, d)
+				}
+			}
+		}
+		seen := make(map[string]bool, len(confirmDrafts))
+		unique := make([]model.ChatPendingDraft, 0, len(confirmDrafts))
+		for _, d := range confirmDrafts {
+			key := confirmDraftTargetKey(d)
+			if seen[key] {
+				continue
+			}
+			seen[key] = true
+			unique = append(unique, d)
+		}
+		if len(unique) == 1 {
+			d := unique[0]
+			return &model.ChatBindingRecord{
+				Channel:  req.Channel,
+				GroupID:  req.GroupID,
+				ThreadID: req.ThreadID,
+				DraftID:  d.ID,
+				Owner:    d.Owner,
+			}, true, nil
+		}
+		if len(unique) >= 2 {
+			lines := []string{fmt.Sprintf("当前会话有 %d 个待确认的高危/任务操作，请直接引用对应确认消息回复“确认”或“取消”：", len(unique))}
+			for idx, d := range unique {
+				if idx >= 5 {
+					break
+				}
+				label := firstNonEmpty(strings.TrimSpace(d.Title), strings.TrimSpace(d.Description), d.ToolName, d.ID)
+				lines = append(lines, fmt.Sprintf("%d. [%s] %s", idx+1, d.ID, truncateChatText(label, 60)))
+			}
+			resp := model.ChatInboundResponse{
+				OK:             true,
+				Action:         "clarify",
+				ReplyText:      strings.Join(lines, "\n"),
+				MentionUserIDs: []string{req.SenderID},
+			}
+			return nil, false, &resp
+		}
+	}
+
+	// Tier 4b: direct @bot message auto-match against user's pending blocked tasks in the same group.
 	if req.Mentioned && req.ReplyToMessageID == "" && text != "" && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
 		if looksLikeNewChatTaskOrQuery(text) {
 			return nil, false, nil

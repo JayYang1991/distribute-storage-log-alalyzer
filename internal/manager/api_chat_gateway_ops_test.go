@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -459,5 +460,231 @@ func TestChatGatewayBuiltinMCPToolSoloTaskCompletionNotification(t *testing.T) {
 	}
 	if doneEv == nil || doneEv.ReplyToMessageID != "msg-ops-solo-1" || !strings.Contains(doneEv.Text, "发现心跳偶发抖动") {
 		t.Fatalf("expected solo done outbound event, got %+v", doneEv)
+	}
+}
+
+func TestChatGatewayAdminDeleteTaskConfirmWithoutQuoteAndUnicodeMention(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-confirm-loop-fix"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:      true,
+		Secret:       gwSecret,
+		PublicWebURL: "https://analyzer.test",
+		RoutingMode:  "builtin",
+		AllowedMCPTools: []string{
+			"delete_task",
+		},
+	}
+	_ = st.SaveUser(&model.User{
+		Username: "admin", Role: model.RoleAdmin, Status: "active",
+	})
+
+	createDoneJob := func(id string) {
+		j := &model.DiagnosisJob{
+			ID:      id,
+			Owner:   "admin",
+			Kind:    "squad",
+			Symptom: "测试任务 " + id,
+			Issues: []model.DiagnosisIssue{
+				{ID: "iss-root-" + id, Kind: "root", Title: "root", Status: "done"},
+			},
+			CreatedAt: time.Now().UTC(),
+			UpdatedAt: time.Now().UTC(),
+		}
+		if err := st.CreateDiagnosis(j); err != nil {
+			t.Fatalf("CreateDiagnosis %s failed: %v", id, err)
+		}
+	}
+
+	var targetJobID string
+	srv.chatIntentCompleter = func(_ context.Context, _, _, _ string) (string, error) {
+		return fmt.Sprintf(`{"action":"mcp_tool","tool_name":"delete_task","tool_args":{"job_id":%q}}`, targetJobID), nil
+	}
+
+	// Verify unit helpers directly for Unicode spaces and natural confirm/cancel phrases.
+	if got := stripLeadingMentions("@BotName\u2005确认删除！"); got != "确认删除！" {
+		t.Fatalf("stripLeadingMentions failed on U+2005: got %q", got)
+	}
+	if got := stripLeadingMentions("@Bot1\u00a0@Bot2\u3000确认。"); got != "确认。" {
+		t.Fatalf("stripLeadingMentions failed on U+00A0/U+3000: got %q", got)
+	}
+	for _, yes := range []string{"确认", "确认。", "确认删除", "确认执行！", "同意", "confirm", "OK."} {
+		if !isConfirmText(yes) {
+			t.Fatalf("expected isConfirmText(%q) == true", yes)
+		}
+	}
+	for _, no := range []string{"等等看", "确认不删", "确认取消", "暂不确认", "取消"} {
+		if isConfirmText(no) {
+			t.Fatalf("expected isConfirmText(%q) == false", no)
+		}
+	}
+	if !isCancelWord("取消。") {
+		t.Fatal("expected isCancelWord('取消。') == true")
+	}
+
+	// 1. DM direct "确认" without ReplyToMessageID and Mentioned=false.
+	targetJobID = "task-del-dm-1"
+	createDoneJob(targetJobID)
+	w1 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "dm:admin", ChatType: "direct", MessageID: "m-dm-1", SenderID: "admin",
+		Text: "删除任务 " + targetJobID, Mentioned: false,
+	})
+	var r1 model.ChatInboundResponse
+	_ = json.Unmarshal(w1.Body.Bytes(), &r1)
+	if r1.Action != "confirm_action" || r1.DraftID == "" {
+		t.Fatalf("case 1: expected confirm_action draft, got %+v", r1)
+	}
+	w1c := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "dm:admin", ChatType: "direct", MessageID: "m-dm-2", SenderID: "admin",
+		Text: "确认", Mentioned: false,
+	})
+	var r1c model.ChatInboundResponse
+	_ = json.Unmarshal(w1c.Body.Bytes(), &r1c)
+	if r1c.Action != "mcp_tool" || !strings.Contains(r1c.ReplyText, targetJobID) {
+		t.Fatalf("case 1: expected task deleted without re-prompting, got %+v", r1c)
+	}
+	if _, err := st.GetDiagnosis(targetJobID); err == nil {
+		t.Fatalf("case 1: expected %s deleted from store", targetJobID)
+	}
+
+	// 2. Group @bot\u2005确认删除 without quote-reply (and without /ack).
+	targetJobID = "task-del-grp-1"
+	createDoneJob(targetJobID)
+	w2 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-uni", MessageID: "m-uni-1", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	var r2 model.ChatInboundResponse
+	_ = json.Unmarshal(w2.Body.Bytes(), &r2)
+	if r2.Action != "confirm_action" {
+		t.Fatalf("case 2: expected confirm_action draft, got %+v", r2)
+	}
+	w2c := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-uni", MessageID: "m-uni-2", SenderID: "admin",
+		Text: "@bot\u2005确认删除！", Mentioned: true,
+	})
+	var r2c model.ChatInboundResponse
+	_ = json.Unmarshal(w2c.Body.Bytes(), &r2c)
+	if r2c.Action != "mcp_tool" {
+		t.Fatalf("case 2: expected task deleted via Unicode mention, got %+v", r2c)
+	}
+	if _, err := st.GetDiagnosis(targetJobID); err == nil {
+		t.Fatalf("case 2: expected %s deleted from store", targetJobID)
+	}
+
+	// 3. Group quote-reply when /ack never bound BotMessageID and QuotedMessage contains task-... ID.
+	targetJobID = "task-del-quote-1"
+	createDoneJob(targetJobID)
+	w3 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-quote", MessageID: "m-q-1", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	var r3 model.ChatInboundResponse
+	_ = json.Unmarshal(w3.Body.Bytes(), &r3)
+	if r3.Action != "confirm_action" {
+		t.Fatalf("case 3: expected confirm_action draft, got %+v", r3)
+	}
+	w3c := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-quote", MessageID: "m-q-2", SenderID: "admin",
+		Text: "确认", ReplyToMessageID: "unbound-bot-msg-1", Mentioned: true,
+		QuotedMessage: &model.ChatQuotedMessage{
+			MessageID: "unbound-bot-msg-1",
+			Text:      r3.ReplyText,
+		},
+	})
+	var r3c model.ChatInboundResponse
+	_ = json.Unmarshal(w3c.Body.Bytes(), &r3c)
+	if r3c.Action != "mcp_tool" {
+		t.Fatalf("case 3: expected Tier 2 quote-text match to hit draft and delete task, got %+v", r3c)
+	}
+	if _, err := st.GetDiagnosis(targetJobID); err == nil {
+		t.Fatalf("case 3: expected %s deleted from store", targetJobID)
+	}
+
+	// 4. Thread reply (ThreadID set, no ReplyToMessageID) resolves DraftID binding in Tier 3.
+	targetJobID = "task-del-thr-1"
+	createDoneJob(targetJobID)
+	w4 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-thr", ThreadID: "thr-del-1", MessageID: "m-t-1", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	var r4 model.ChatInboundResponse
+	_ = json.Unmarshal(w4.Body.Bytes(), &r4)
+	if r4.Action != "confirm_action" {
+		t.Fatalf("case 4: expected confirm_action draft, got %+v", r4)
+	}
+	w4c := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-thr", ThreadID: "thr-del-1", MessageID: "m-t-2", SenderID: "admin",
+		Text: "确认", Mentioned: true,
+	})
+	var r4c model.ChatInboundResponse
+	_ = json.Unmarshal(w4c.Body.Bytes(), &r4c)
+	if r4c.Action != "mcp_tool" {
+		t.Fatalf("case 4: expected Tier 3 thread binding to delete task, got %+v", r4c)
+	}
+	if _, err := st.GetDiagnosis(targetJobID); err == nil {
+		t.Fatalf("case 4: expected %s deleted from store", targetJobID)
+	}
+
+	// 5. Duplicate confirm_action drafts for the same delete_task deduplicate & clean up on confirm.
+	targetJobID = "task-del-dup-1"
+	createDoneJob(targetJobID)
+	w5a := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-dup", MessageID: "m-dup-1", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	w5b := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-dup", MessageID: "m-dup-2", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	var r5a, r5b model.ChatInboundResponse
+	_ = json.Unmarshal(w5a.Body.Bytes(), &r5a)
+	_ = json.Unmarshal(w5b.Body.Bytes(), &r5b)
+	if r5a.Action != "confirm_action" || r5b.Action != "confirm_action" {
+		t.Fatalf("case 5: expected two duplicate confirm_action drafts, got %+v / %+v", r5a, r5b)
+	}
+	w5c := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-dup", MessageID: "m-dup-3", SenderID: "admin",
+		Text: "确认", Mentioned: true,
+	})
+	var r5c model.ChatInboundResponse
+	_ = json.Unmarshal(w5c.Body.Bytes(), &r5c)
+	if r5c.Action != "mcp_tool" {
+		t.Fatalf("case 5: expected duplicate drafts to resolve cleanly and delete task, got %+v", r5c)
+	}
+	if _, err := st.GetDiagnosis(targetJobID); err == nil {
+		t.Fatalf("case 5: expected %s deleted from store", targetJobID)
+	}
+	if rem, _ := st.ListPendingChatDrafts("im", "grp-del-dup", "admin", time.Now().UTC()); len(rem) != 0 {
+		t.Fatalf("case 5: expected duplicate drafts cleaned up, remaining=%+v", rem)
+	}
+
+	// 6. Two distinct pending confirm_action drafts -> ambiguous "确认" returns clarify instead of looping or deleting wrong one.
+	targetJobID = "task-del-amb-1"
+	createDoneJob(targetJobID)
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-amb", MessageID: "m-amb-1", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	targetJobID = "task-del-amb-2"
+	createDoneJob(targetJobID)
+	_ = doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-amb", MessageID: "m-amb-2", SenderID: "admin",
+		Text: "@bot 删除任务 " + targetJobID, Mentioned: true,
+	})
+	w6 := doChatReq(srv, http.MethodPost, "/api/chat/v1/inbound", gwSecret, nil, model.ChatInboundRequest{
+		Channel: "im", GroupID: "grp-del-amb", MessageID: "m-amb-3", SenderID: "admin",
+		Text: "确认", Mentioned: true,
+	})
+	var r6 model.ChatInboundResponse
+	_ = json.Unmarshal(w6.Body.Bytes(), &r6)
+	if r6.Action != "clarify" {
+		t.Fatalf("case 6: expected clarify for 2 distinct pending drafts, got %+v", r6)
+	}
+	if _, err := st.GetDiagnosis("task-del-amb-1"); err != nil {
+		t.Fatal("case 6: task-del-amb-1 must not be deleted on ambiguous confirm")
+	}
+	if _, err := st.GetDiagnosis("task-del-amb-2"); err != nil {
+		t.Fatal("case 6: task-del-amb-2 must not be deleted on ambiguous confirm")
 	}
 }
