@@ -32,6 +32,39 @@ func TestIsInternalIndexFile(t *testing.T) {
 	}
 }
 
+func TestIsChatContextMedia(t *testing.T) {
+	cases := []struct {
+		path     string
+		expected bool
+	}{
+		{"_chat_context/images/img_001_20261231150412.png", true},
+		{"./_chat_context/images/img_002.JPG", true},
+		{"/_chat_context/images/sub/a.webp", true},
+		{"_chat_context\\images\\img_003.bmp", true},
+		{"_chat_context/media_manifest.json", false},
+		{"./_chat_context/media_manifest.json", false},
+		{"logs/_chat_context/images/foo.png", true},
+		{"var/log/storage.log", false},
+		{"var/log/chart.png", false},
+		{"", false},
+	}
+	for _, c := range cases {
+		got := IsChatContextMedia(c.path)
+		if got != c.expected {
+			t.Errorf("IsChatContextMedia(%q) = %v, expected %v", c.path, got, c.expected)
+		}
+	}
+	if !IsChatContextManifest("_chat_context/media_manifest.json") {
+		t.Errorf("expected IsChatContextManifest to match manifest")
+	}
+	if IsChatContextManifest("_chat_context/images/img_001.png") {
+		t.Errorf("expected IsChatContextManifest to reject image")
+	}
+	if !IsChatContextPath("_chat_context") || !IsChatContextPath("_chat_context/media_manifest.json") || !IsChatContextPath("_chat_context/images/a.png") {
+		t.Errorf("expected IsChatContextPath to match _chat_context namespace")
+	}
+}
+
 func TestIsSafeSubpath(t *testing.T) {
 	cases := []struct {
 		base     string

@@ -272,7 +272,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 						break
 					}
 				}
-				if hasDotDot || model.IsInternalIndexFile(cleanFP) {
+				if hasDotDot || model.IsInternalIndexFile(cleanFP) || model.IsChatContextMedia(cleanFP) {
 					continue
 				}
 				fullPath := filepath.Join(extractDir, filepath.FromSlash(cleanFP))
@@ -318,7 +318,7 @@ func SearchLogsContext(ctx context.Context, extractDir string, q *model.SearchQu
 				return nil
 			}
 			rel, _ := filepath.Rel(extractDir, path)
-			if model.IsInternalIndexFile(rel) {
+			if model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 				return nil
 			}
 

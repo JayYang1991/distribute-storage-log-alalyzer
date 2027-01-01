@@ -283,7 +283,7 @@ func (s *Server) detectArchiveChartsFromFiles(archive *model.LogArchive, files [
 	categoryCounts := make(map[string]int)
 
 	for _, f := range files {
-		if f.IsDirectory || f.Size == 0 || model.IsInternalIndexFile(f.RelativePath) {
+		if f.IsDirectory || f.Size == 0 || model.IsInternalIndexFile(f.RelativePath) || model.IsChatContextMedia(f.RelativePath) {
 			continue
 		}
 		fileName := filepath.Base(f.RelativePath)

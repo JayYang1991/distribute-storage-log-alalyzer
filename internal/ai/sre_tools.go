@@ -371,7 +371,7 @@ func SearchArchiveLogsWithQuery(
 		}
 
 		rel, relErr := filepath.Rel(cleanDir, path)
-		if relErr != nil || model.IsInternalIndexFile(rel) {
+		if relErr != nil || model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 			return nil
 		}
 

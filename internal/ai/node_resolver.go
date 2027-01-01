@@ -126,7 +126,7 @@ func BuildArchiveNodeIndexFromFiles(files []*model.LogFileItem) *ArchiveNodeInde
 			continue
 		}
 		rel := filepath.ToSlash(filepath.Clean(file.RelativePath))
-		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") || model.IsInternalIndexFile(rel) {
+		if rel == "." || filepath.IsAbs(rel) || rel == ".." || strings.HasPrefix(rel, "../") || model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 			continue
 		}
 		idx.AllFiles = append(idx.AllFiles, rel)
@@ -202,7 +202,7 @@ func BuildArchiveNodeIndex(archivePath string) (*ArchiveNodeIndex, error) {
 			return nil
 		}
 		rel, rErr := filepath.Rel(cleanBase, p)
-		if rErr != nil || model.IsInternalIndexFile(rel) {
+		if rErr != nil || model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 			return nil
 		}
 

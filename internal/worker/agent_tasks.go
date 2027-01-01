@@ -411,8 +411,12 @@ func (a *Agent) handleVersionIdentify(w http.ResponseWriter, r *http.Request) {
 		if rErr != nil || rel == "." {
 			return nil
 		}
+		relSlash := filepath.ToSlash(rel)
+		if model.IsChatContextMedia(relSlash) {
+			return nil
+		}
 		files = append(files, &model.LogFileItem{
-			RelativePath: filepath.ToSlash(rel),
+			RelativePath: relSlash,
 			IsDirectory:  d.IsDir(),
 		})
 		return nil

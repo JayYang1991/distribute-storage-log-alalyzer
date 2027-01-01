@@ -34,6 +34,9 @@ func snapshotDirFiles(dir string) map[string]fileStatSnapshot {
 		if rErr != nil {
 			return nil
 		}
+		if model.IsChatContextMedia(rel) {
+			return nil
+		}
 		snap[filepath.ToSlash(rel)] = fileStatSnapshot{
 			Size:        info.Size(),
 			ModTimeNano: info.ModTime().UnixNano(),

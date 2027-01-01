@@ -661,7 +661,7 @@ func (e *Engine) diagnoseFileWithPlan(archiveID, relPath, filePath string, limit
 }
 
 func isLogFile(name string) bool {
-	if model.IsInternalIndexFile(name) {
+	if model.IsInternalIndexFile(name) || model.IsChatContextMedia(name) {
 		return false
 	}
 	ext := strings.ToLower(filepath.Ext(name))

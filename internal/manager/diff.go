@@ -108,7 +108,7 @@ func DetectSubArchives(extractPath string, subDir ...string) ([]model.SubArchive
 				return nil
 			}
 			rel, _ := filepath.Rel(subFullPath, path)
-			if model.IsInternalIndexFile(rel) {
+			if model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 				return nil
 			}
 			totalFiles++
@@ -153,7 +153,7 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 
 	var dirEntries []fs.DirEntry
 	for _, e := range entries {
-		if e.IsDir() && !model.IsInternalIndexFile(e.Name()) && !strings.HasPrefix(e.Name(), ".") {
+		if e.IsDir() && !model.IsInternalIndexFile(e.Name()) && !strings.HasPrefix(e.Name(), ".") && e.Name() != model.ChatContextDir {
 			dirEntries = append(dirEntries, e)
 		}
 	}
@@ -168,7 +168,7 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 		if sErr == nil {
 			var subDirs []fs.DirEntry
 			for _, se := range subEntries {
-				if se.IsDir() && !model.IsInternalIndexFile(se.Name()) && !strings.HasPrefix(se.Name(), ".") {
+				if se.IsDir() && !model.IsInternalIndexFile(se.Name()) && !strings.HasPrefix(se.Name(), ".") && se.Name() != model.ChatContextDir {
 					subDirs = append(subDirs, se)
 				}
 			}
@@ -191,7 +191,7 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 		if path == searchBaseDir {
 			return nil
 		}
-		if model.IsInternalIndexFile(d.Name()) || strings.HasPrefix(d.Name(), ".") {
+		if model.IsInternalIndexFile(d.Name()) || strings.HasPrefix(d.Name(), ".") || d.Name() == model.ChatContextDir {
 			return filepath.SkipDir
 		}
 
@@ -219,7 +219,7 @@ func DetectAllSubArchives(extractPath string) ([]model.SubArchiveItem, error) {
 				return nil
 			}
 			subRel, _ := filepath.Rel(path, subP)
-			if model.IsInternalIndexFile(subRel) {
+			if model.IsInternalIndexFile(subRel) || model.IsChatContextMedia(subRel) {
 				return nil
 			}
 			totalFiles++
@@ -685,7 +685,7 @@ func (s *Server) collectScopedFilesContext(ctx context.Context, arc *model.LogAr
 			if ctx.Err() != nil {
 				return normMap, rawMap
 			}
-			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
+			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || model.IsChatContextMedia(f.RelativePath) {
 				continue
 			}
 			fRel := filepath.Clean(filepath.ToSlash(f.RelativePath))
@@ -735,12 +735,12 @@ func (s *Server) collectScopedFilesContext(ctx context.Context, arc *model.LogAr
 		}
 		// 相对 targetDir 的归一化路径
 		normRel, nErr := filepath.Rel(targetDir, path)
-		if nErr != nil || model.IsInternalIndexFile(normRel) {
+		if nErr != nil || model.IsInternalIndexFile(normRel) || model.IsChatContextMedia(normRel) {
 			return nil
 		}
 		// 相对 arc.ExtractPath 的全包相对路径
 		fullRel, fErr := filepath.Rel(arc.ExtractPath, path)
-		if fErr != nil || model.IsInternalIndexFile(fullRel) {
+		if fErr != nil || model.IsInternalIndexFile(fullRel) || model.IsChatContextMedia(fullRel) {
 			return nil
 		}
 
@@ -769,7 +769,7 @@ func mineArchiveSamples(extractDir string, miner *indexer.DrainMiner, maxLinesPe
 			return nil
 		}
 		rel, _ := filepath.Rel(targetDir, path)
-		if model.IsInternalIndexFile(rel) {
+		if model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 			return nil
 		}
 		fileList = append(fileList, path)
@@ -792,7 +792,7 @@ func mineScopedArchiveSamples(extractDir, subPath string, miner *indexer.DrainMi
 			return nil
 		}
 		rel, _ := filepath.Rel(targetDir, path)
-		if model.IsInternalIndexFile(rel) {
+		if model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 			return nil
 		}
 		fileList = append(fileList, path)
@@ -943,7 +943,7 @@ func (s *Server) mineScopedArchiveSamplesContext(ctx context.Context, arc *model
 
 		var targetRemoteFiles []string
 		for _, f := range allFiles {
-			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) {
+			if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || model.IsChatContextMedia(f.RelativePath) {
 				continue
 			}
 			fRel := filepath.Clean(filepath.ToSlash(f.RelativePath))
@@ -981,7 +981,7 @@ func (s *Server) mineScopedArchiveSamplesContext(ctx context.Context, arc *model
 				return nil
 			}
 			rel, _ := filepath.Rel(targetDir, path)
-			if model.IsInternalIndexFile(rel) {
+			if model.IsInternalIndexFile(rel) || model.IsChatContextMedia(rel) {
 				return nil
 			}
 			fileList = append(fileList, path)

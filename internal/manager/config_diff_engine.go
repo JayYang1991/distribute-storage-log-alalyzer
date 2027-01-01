@@ -805,7 +805,7 @@ func (s *Server) CompareScopedConfigsContext(ctx context.Context, extractA, subP
 				return nil
 			}
 			rel, _ := filepath.Rel(dirA, path)
-			if !model.IsInternalIndexFile(rel) {
+			if !model.IsInternalIndexFile(rel) && !model.IsChatContextMedia(rel) {
 				filesA[rel] = path
 			}
 			return nil
@@ -826,7 +826,7 @@ func (s *Server) CompareScopedConfigsContext(ctx context.Context, extractA, subP
 				return nil
 			}
 			rel, _ := filepath.Rel(dirB, path)
-			if !model.IsInternalIndexFile(rel) {
+			if !model.IsInternalIndexFile(rel) && !model.IsChatContextMedia(rel) {
 				filesB[rel] = path
 			}
 			return nil

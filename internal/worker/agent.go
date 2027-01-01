@@ -75,6 +75,7 @@ func (a *Agent) Start(ctx context.Context) error {
 	// 新增：定向存储与日志查看专用接口
 	mux.HandleFunc("/api/worker/storage/upload", a.handleStorageUpload)
 	mux.HandleFunc("/api/worker/storage/append", a.handleStorageAppend)
+	mux.HandleFunc("/api/worker/storage/chat-media", a.handleStorageChatMedia)
 	mux.HandleFunc("/api/worker/storage/file-content", a.handleStorageFileContent)
 	mux.HandleFunc("/api/worker/storage/download-file", a.handleStorageDownloadFile)
 	mux.HandleFunc("/api/worker/storage/scan-file", a.handleStorageScanFile)

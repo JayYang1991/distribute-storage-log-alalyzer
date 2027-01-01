@@ -354,7 +354,7 @@ func (s *Server) diagnosisDiff(ctx context.Context, j *model.DiagnosisJob, i mod
 		for _, dir := range []string{left, right} {
 			found := false
 			for _, f := range files {
-				if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || !underDiagnosisDir(f.RelativePath, dir) {
+				if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || model.IsChatContextMedia(f.RelativePath) || !underDiagnosisDir(f.RelativePath, dir) {
 					continue
 				}
 				if !permitted[f.RelativePath] {
@@ -438,7 +438,7 @@ func (s *Server) diagnosisConfigRoot(ctx context.Context, a *model.LogArchive, f
 	selected := []string{}
 	var total int64
 	for _, f := range files {
-		if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || (!underDiagnosisDir(f.RelativePath, left) && !underDiagnosisDir(f.RelativePath, right)) {
+		if f.IsDirectory || model.IsInternalIndexFile(f.RelativePath) || model.IsChatContextMedia(f.RelativePath) || (!underDiagnosisDir(f.RelativePath, left) && !underDiagnosisDir(f.RelativePath, right)) {
 			continue
 		}
 		if f.Size > 4<<20 {

@@ -752,8 +752,8 @@ func (a *Agent) handleStorageScanFile(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "缺少必要参数 extract_path 或 file_path", http.StatusBadRequest)
 		return
 	}
-	if model.IsInternalIndexFile(req.FilePath) {
-		http.Error(w, "系统内部索引文件禁止直接扫描", http.StatusForbidden)
+	if model.IsInternalIndexFile(req.FilePath) || model.IsChatContextMedia(req.FilePath) {
+		http.Error(w, "系统内部索引或群聊图片文件禁止直接扫描", http.StatusForbidden)
 		return
 	}
 

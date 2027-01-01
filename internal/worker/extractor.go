@@ -1447,7 +1447,13 @@ func unpackNestedArchivesWithRulesAndLogger(targetDir string, lineMap map[string
 		// 1. 扫描当前目录下存在的直接包含压缩包的目录 (包含内置格式及命中自定义规则的非标压缩包)
 		dirArchivesMap := make(map[string][]string)
 		_ = filepath.WalkDir(targetDir, func(path string, d fs.DirEntry, err error) error {
-			if err != nil || d.IsDir() {
+			if err != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if d.Name() == model.ChatContextDir {
+					return filepath.SkipDir
+				}
 				return nil
 			}
 			if model.IsInternalIndexFile(d.Name()) {
@@ -1883,7 +1889,7 @@ func consolidateRotatedLogsRecursivelyWithLogger(targetDir string, lineMap map[s
 			return nil
 		}
 		if d.IsDir() {
-			if model.IsInternalIndexFile(d.Name()) {
+			if model.IsInternalIndexFile(d.Name()) || d.Name() == model.ChatContextDir {
 				return filepath.SkipDir
 			}
 			allDirs = append(allDirs, path)
@@ -2106,8 +2112,8 @@ func scanExtractedFiles(targetDir string, lineMap map[string]int64) ([]*model.Lo
 			return nil
 		}
 		cleanRel := filepath.ToSlash(rel)
-		// 隐藏系统内部生成的索引文件
-		if model.IsInternalIndexFile(cleanRel) || model.IsInternalIndexFile(info.Name()) {
+		// 隐藏系统内部生成的索引文件及跳过群聊二进制图片（避免按文本计数行数）
+		if model.IsInternalIndexFile(cleanRel) || model.IsInternalIndexFile(info.Name()) || model.IsChatContextMedia(cleanRel) {
 			return nil
 		}
 
