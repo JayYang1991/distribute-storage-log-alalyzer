@@ -36,33 +36,41 @@ type stdioFetchHistoryResult struct {
 	err   error
 }
 
+type stdioSendFileResult struct {
+	botMessageID string
+	err          error
+}
+
 // StdioAdapter runs any private local IM adapter script/binary over stdin/stdout NDJSON.
 type StdioAdapter struct {
 	Command string
 	Args    []string
 
-	mu           sync.Mutex
-	stdin        io.WriteCloser
-	cmd          *exec.Cmd
-	closed       bool
-	readyCh      chan struct{}
-	reqSeq       atomic.Int64
-	pendingMu    sync.Mutex
-	pending      map[string]chan stdioAckResult
-	pendingFiles map[string]chan stdioFetchFileResult
-	pendingMsgs  map[string]chan stdioFetchMessageResult
-	pendingHist  map[string]chan stdioFetchHistoryResult
+	mu                  sync.Mutex
+	stdin               io.WriteCloser
+	cmd                 *exec.Cmd
+	closed              bool
+	readyCh             chan struct{}
+	reqSeq              atomic.Int64
+	fileSendUnsupported atomic.Bool
+	pendingMu           sync.Mutex
+	pending             map[string]chan stdioAckResult
+	pendingFiles        map[string]chan stdioFetchFileResult
+	pendingMsgs         map[string]chan stdioFetchMessageResult
+	pendingHist         map[string]chan stdioFetchHistoryResult
+	pendingSendFiles    map[string]chan stdioSendFileResult
 }
 
 func NewStdioAdapter(command string, args []string) *StdioAdapter {
 	return &StdioAdapter{
-		Command:      command,
-		Args:         append([]string(nil), args...),
-		readyCh:      make(chan struct{}),
-		pending:      make(map[string]chan stdioAckResult),
-		pendingFiles: make(map[string]chan stdioFetchFileResult),
-		pendingMsgs:  make(map[string]chan stdioFetchMessageResult),
-		pendingHist:  make(map[string]chan stdioFetchHistoryResult),
+		Command:          command,
+		Args:             append([]string(nil), args...),
+		readyCh:          make(chan struct{}),
+		pending:          make(map[string]chan stdioAckResult),
+		pendingFiles:     make(map[string]chan stdioFetchFileResult),
+		pendingMsgs:      make(map[string]chan stdioFetchMessageResult),
+		pendingHist:      make(map[string]chan stdioFetchHistoryResult),
+		pendingSendFiles: make(map[string]chan stdioSendFileResult),
 	}
 }
 
@@ -283,6 +291,27 @@ func (a *StdioAdapter) runOnce(ctx context.Context, onInbound func(InboundMessag
 					err:   fetchErr,
 				}
 			}
+		case "send_file_result":
+			a.pendingMu.Lock()
+			ch, ok := a.pendingSendFiles[env.ReqID]
+			if ok {
+				delete(a.pendingSendFiles, env.ReqID)
+			}
+			a.pendingMu.Unlock()
+			if ok {
+				var sfErr error
+				if rawErr := strings.TrimSpace(env.Error); rawErr != "" {
+					if strings.EqualFold(rawErr, "unsupported") {
+						sfErr = ErrFileSendUnsupported
+					} else {
+						sfErr = errors.New(rawErr)
+					}
+				}
+				ch <- stdioSendFileResult{
+					botMessageID: strings.TrimSpace(env.BotMessageID),
+					err:          sfErr,
+				}
+			}
 		}
 	}
 	waitErr := cmd.Wait()
@@ -471,6 +500,61 @@ func (a *StdioAdapter) FetchHistory(ctx context.Context, groupID string, windowM
 	}
 }
 
+// SendFile implements FileSender over stdin/stdout NDJSON.
+// When the adapter reports "unsupported" or times out after 10s, the unsupported
+// capability is cached so subsequent sends degrade immediately to download links.
+func (a *StdioAdapter) SendFile(ctx context.Context, file OutboundFile) (string, error) {
+	if a.fileSendUnsupported.Load() {
+		return "", ErrFileSendUnsupported
+	}
+	reqID := fmt.Sprintf("sf-%d", a.reqSeq.Add(1))
+	ch := make(chan stdioSendFileResult, 1)
+	a.pendingMu.Lock()
+	if a.pendingSendFiles == nil {
+		a.pendingSendFiles = make(map[string]chan stdioSendFileResult)
+	}
+	a.pendingSendFiles[reqID] = ch
+	a.pendingMu.Unlock()
+	defer func() {
+		a.pendingMu.Lock()
+		delete(a.pendingSendFiles, reqID)
+		a.pendingMu.Unlock()
+	}()
+
+	payload := map[string]interface{}{
+		"type":                "send_file",
+		"req_id":              reqID,
+		"delivery_id":         file.DeliveryID,
+		"group_id":            file.GroupID,
+		"thread_id":           file.ThreadID,
+		"reply_to_message_id": file.ReplyToMessageID,
+		"media_kind":          file.MediaKind,
+		"filename":            file.Filename,
+		"local_path":          file.LocalPath,
+		"size_bytes":          file.SizeBytes,
+		"caption":             file.Caption,
+	}
+	if err := a.writeFrame(ctx, payload); err != nil {
+		return "", err
+	}
+
+	timer := time.NewTimer(10 * time.Second)
+	defer timer.Stop()
+	select {
+	case out := <-ch:
+		if errors.Is(out.err, ErrFileSendUnsupported) {
+			a.fileSendUnsupported.Store(true)
+			return "", ErrFileSendUnsupported
+		}
+		return out.botMessageID, out.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		a.fileSendUnsupported.Store(true)
+		return "", ErrFileSendUnsupported
+	}
+}
+
 func (a *StdioAdapter) failAllPending(err error) {
 	a.pendingMu.Lock()
 	defer a.pendingMu.Unlock()
@@ -501,6 +585,13 @@ func (a *StdioAdapter) failAllPending(err error) {
 		default:
 		}
 		delete(a.pendingHist, id)
+	}
+	for id, ch := range a.pendingSendFiles {
+		select {
+		case ch <- stdioSendFileResult{err: err}:
+		default:
+		}
+		delete(a.pendingSendFiles, id)
 	}
 }
 

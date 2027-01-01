@@ -1271,21 +1271,22 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			return nil
 		}
 		var ev struct {
-			Seq              uint64         `json:"seq"`
-			Channel          string         `json:"channel"`
-			GroupID          string         `json:"group_id"`
-			ThreadID         string         `json:"thread_id"`
-			ReplyToMessageID string         `json:"reply_to_message_id"`
-			MentionUserIDs   []string       `json:"mention_user_ids"`
-			JobID            string         `json:"job_id"`
-			BindingID        string         `json:"binding_id"`
-			DraftID          string         `json:"draft_id"`
-			Owner            string         `json:"owner"`
-			Status           string         `json:"status"`
-			Title            string         `json:"title"`
-			Text             string         `json:"text"`
-			WebURL           string         `json:"web_url"`
-			BridgeActions    []BridgeAction `json:"bridge_actions"`
+			Seq              uint64             `json:"seq"`
+			Channel          string             `json:"channel"`
+			GroupID          string             `json:"group_id"`
+			ThreadID         string             `json:"thread_id"`
+			ReplyToMessageID string             `json:"reply_to_message_id"`
+			MentionUserIDs   []string           `json:"mention_user_ids"`
+			JobID            string             `json:"job_id"`
+			BindingID        string             `json:"binding_id"`
+			DraftID          string             `json:"draft_id"`
+			Owner            string             `json:"owner"`
+			Status           string             `json:"status"`
+			Title            string             `json:"title"`
+			Text             string             `json:"text"`
+			WebURL           string             `json:"web_url"`
+			Artifacts        []OutboundArtifact `json:"artifacts"`
+			BridgeActions    []BridgeAction     `json:"bridge_actions"`
 		}
 		if err := json.Unmarshal([]byte(raw), &ev); err != nil {
 			return nil
@@ -1336,6 +1337,22 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			if botMsgID != "" && (ev.BindingID != "" || ev.JobID != "" || ev.DraftID != "") {
 				b.sendAck(ctx, ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.BindingID, ev.JobID, ev.DraftID, ev.Owner)
 			}
+		}
+		if len(ev.Artifacts) > 0 {
+			b.deliverOutboundArtifacts(ctx, outboundDeliveryMeta{
+				Seq:              seq,
+				Channel:          ev.Channel,
+				GroupID:          ev.GroupID,
+				ThreadID:         ev.ThreadID,
+				ReplyToMessageID: ev.ReplyToMessageID,
+				MentionUserIDs:   ev.MentionUserIDs,
+				JobID:            ev.JobID,
+				BindingID:        ev.BindingID,
+				DraftID:          ev.DraftID,
+				Owner:            ev.Owner,
+				Title:            ev.Title,
+				Artifacts:        ev.Artifacts,
+			})
 		}
 		if len(ev.BridgeActions) > 0 {
 			sender := strings.TrimSpace(ev.Owner)

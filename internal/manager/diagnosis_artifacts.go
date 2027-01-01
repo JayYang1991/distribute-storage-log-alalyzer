@@ -458,6 +458,19 @@ func (s *Server) cleanupDiagnosisArtifactFiles(j *model.DiagnosisJob) {
 	}
 }
 
+func reportFormatPreferenceRank(filename string) int {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(filename))) {
+	case ".docx":
+		return 1
+	case ".html", ".htm":
+		return 2
+	case ".md":
+		return 3
+	default:
+		return 99
+	}
+}
+
 func (s *Server) buildChatArtifactLinks(job *model.DiagnosisJob) []model.ChatArtifactLink {
 	if job == nil || len(job.Artifacts) == 0 {
 		return nil
@@ -489,10 +502,37 @@ func (s *Server) buildChatArtifactLinks(job *model.DiagnosisJob) []model.ChatArt
 			Description: strings.TrimSpace(art.Description),
 			SizeBytes:   art.SizeBytes,
 			DownloadURL: dlURL,
+			GatewayPath: fmt.Sprintf("/api/chat/v1/jobs/%s/artifacts/%s", url.PathEscape(job.ID), url.PathEscape(art.ID)),
+			SHA256:      art.SHA256,
 		})
 	}
 	if len(out) == 0 {
 		return nil
+	}
+	if policy := job.Config.ResolvedReportDelivery; policy != nil {
+		mode := policy.EffectiveIMDeliveryMode()
+		if mode == "file_attachment" || mode == "summary_images_file" {
+			maxBytes := int64(policy.EffectiveMaxIMFileSizeMB()) * 1024 * 1024
+			bestIdx := -1
+			bestRank := 100
+			for i := range out {
+				if !strings.EqualFold(out[i].FileType, "report") {
+					continue
+				}
+				if maxBytes > 0 && out[i].SizeBytes > maxBytes {
+					continue
+				}
+				rank := reportFormatPreferenceRank(out[i].Filename)
+				if rank < bestRank {
+					bestRank = rank
+					bestIdx = i
+				}
+			}
+			if bestIdx >= 0 {
+				out[bestIdx].DeliverToIM = true
+				out[bestIdx].MediaKind = "file"
+			}
+		}
 	}
 	return out
 }

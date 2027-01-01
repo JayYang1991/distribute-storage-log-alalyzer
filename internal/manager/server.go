@@ -447,6 +447,7 @@ func (s *Server) buildMux() *http.ServeMux {
 	mux.HandleFunc("/api/chat/v1/ack", s.handleChatAck)
 	mux.HandleFunc("/api/chat/v1/archives/upload", s.handleChatArchiveUpload)
 	mux.HandleFunc("/api/chat/v1/archives/", s.handleChatArchiveSubroute)
+	mux.HandleFunc("/api/chat/v1/jobs/", s.handleChatJobSubroute)
 	mux.HandleFunc("/api/chat/v1/uploads/complete", s.handleChatUploadComplete)
 	mux.HandleFunc("/api/chat/v1/rpc/reply", s.handleChatBridgeRPCReply)
 

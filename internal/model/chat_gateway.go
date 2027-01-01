@@ -456,6 +456,10 @@ type ChatArtifactLink struct {
 	Description string `json:"description,omitempty"`
 	SizeBytes   int64  `json:"size_bytes,omitempty"`
 	DownloadURL string `json:"download_url"`
+	DeliverToIM bool   `json:"deliver_to_im,omitempty"`
+	MediaKind   string `json:"media_kind,omitempty"`   // "file" | "image"
+	GatewayPath string `json:"gateway_path,omitempty"` // e.g. /api/chat/v1/jobs/{job_id}/artifacts/{artifact_id}
+	SHA256      string `json:"sha256,omitempty"`
 }
 
 // ChatBridgeRPCRequest asks a connected chat-bridge instance to perform a lightweight synchronous

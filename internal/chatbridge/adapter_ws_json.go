@@ -283,6 +283,62 @@ func (a *WSJSONAdapter) Send(ctx context.Context, msg OutboundMessage) (string, 
 	}
 }
 
+func renderFileJSONTemplate(tpl string, file OutboundFile) string {
+	esc := func(s string) string {
+		b, _ := json.Marshal(s)
+		if len(b) >= 2 && b[0] == '"' && b[len(b)-1] == '"' {
+			return string(b[1 : len(b)-1])
+		}
+		return s
+	}
+	return strings.NewReplacer(
+		"{{delivery_id}}", esc(file.DeliveryID),
+		"{{channel}}", esc(file.Channel),
+		"{{group_id}}", esc(file.GroupID),
+		"{{thread_id}}", esc(file.ThreadID),
+		"{{reply_to_message_id}}", esc(file.ReplyToMessageID),
+		"{{media_kind}}", esc(file.MediaKind),
+		"{{filename}}", esc(file.Filename),
+		"{{local_path}}", esc(file.LocalPath),
+		"{{caption}}", esc(file.Caption),
+	).Replace(tpl)
+}
+
+// SendFile implements FileSender optionally via WSJSONConfig.SendFileFrame.
+func (a *WSJSONAdapter) SendFile(ctx context.Context, file OutboundFile) (string, error) {
+	if strings.TrimSpace(a.cfg.SendFileFrame) == "" {
+		return "", ErrFileSendUnsupported
+	}
+	out := renderFileJSONTemplate(a.cfg.SendFileFrame, file)
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	for {
+		a.mu.Lock()
+		if a.closed {
+			a.mu.Unlock()
+			return "", errAdapterClosed
+		}
+		conn := a.conn
+		if conn != nil {
+			a.mu.Unlock()
+			return "", conn.WriteText(out)
+		}
+		if a.readyCh == nil {
+			a.readyCh = make(chan struct{})
+		}
+		waitCh := a.readyCh
+		a.mu.Unlock()
+
+		select {
+		case <-waitCh:
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-timer.C:
+			return "", errors.New("ws-json adapter is not connected")
+		}
+	}
+}
+
 func (a *WSJSONAdapter) isClosed() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()

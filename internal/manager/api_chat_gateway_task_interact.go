@@ -699,6 +699,11 @@ func (s *Server) handleBoundJobReply(ctx context.Context, u *model.User, req mod
 		return model.ChatInboundResponse{OK: true, Action: "task_cancelled", ReplyText: fmt.Sprintf("[%s] 任务已取消。", job.ID), JobID: job.ID, MentionUserIDs: []string{req.SenderID}}
 	}
 
+	// On-demand report delivery to IM group chat.
+	if reqFmt, ok := parseSendReportCommand(text); ok {
+		return s.handleSendReportReply(ctx, req, job, binding, rootStatus, reqFmt, prefix, webURL)
+	}
+
 	// Cancel only the active Solo turn.
 	if job.IsSolo() && rootStatus == "in_progress" && isCancelTurnWord(text) {
 		if !canManageSquadTask(u, job) {

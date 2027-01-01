@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -186,7 +187,8 @@ func (s *Server) executeReporterIssue(ctx context.Context, jobID, issueID string
 }
 
 // notifyChatReportReady emits a follow-up IM notification when hydrated report artifacts
-// are ready. Full IM file-attachment flagging is completed in Batch 8.
+// are ready, flagging the primary report (and up to 3 referenced images in
+// summary_images_file mode) for native IM delivery when policy permits.
 func (s *Server) notifyChatReportReady(job *model.DiagnosisJob, artifacts []model.AnalysisArtifact, warnings []string, refImageIDs []string) {
 	if job == nil || len(artifacts) == 0 || s.store == nil {
 		return
@@ -194,8 +196,135 @@ func (s *Server) notifyChatReportReady(job *model.DiagnosisJob, artifacts []mode
 	if strings.TrimSpace(job.ExternalChannel) == "" || strings.TrimSpace(job.ExternalGroupID) == "" {
 		return
 	}
-	_ = warnings
-	_ = refImageIDs
+	policy := job.Config.ResolvedReportDelivery
+	imMode := "link_only"
+	maxBytes := int64(20) * 1024 * 1024
+	if policy != nil {
+		imMode = policy.EffectiveIMDeliveryMode()
+		maxBytes = int64(policy.EffectiveMaxIMFileSizeMB()) * 1024 * 1024
+	}
+
+	newIDs := make(map[string]struct{}, len(artifacts))
+	for _, a := range artifacts {
+		newIDs[a.ID] = struct{}{}
+	}
+	allLinks := s.buildChatArtifactLinks(job)
+	reportLinks := make([]model.ChatArtifactLink, 0, len(artifacts))
+	bestIdx := -1
+	bestRank := 100
+	for _, l := range allLinks {
+		if _, ok := newIDs[l.ArtifactID]; !ok {
+			continue
+		}
+		l.DeliverToIM = false
+		l.MediaKind = ""
+		if imMode == "file_attachment" || imMode == "summary_images_file" {
+			if maxBytes <= 0 || l.SizeBytes <= maxBytes {
+				if rank := reportFormatPreferenceRank(l.Filename); rank < bestRank {
+					bestRank = rank
+					bestIdx = len(reportLinks)
+				}
+			}
+		}
+		reportLinks = append(reportLinks, l)
+	}
+	if bestIdx >= 0 {
+		reportLinks[bestIdx].DeliverToIM = true
+		reportLinks[bestIdx].MediaKind = "file"
+	}
+
+	// Optionally attach up to 3 referenced chat images in summary_images_file mode.
+	var imgLinks []model.ChatArtifactLink
+	if imMode == "summary_images_file" && len(refImageIDs) > 0 && strings.TrimSpace(job.ArchiveID) != "" {
+		if arc, err := s.store.GetArchive(job.ArchiveID); err == nil && arc != nil {
+			if manifest, mErr := s.loadArchiveChatMediaManifest(context.Background(), arc); mErr == nil && manifest != nil {
+				byID := make(map[string]model.ChatMediaItem, len(manifest.Items))
+				for _, it := range manifest.Items {
+					byID[it.ImageID] = it
+				}
+				seen := make(map[string]struct{})
+				for _, imgID := range refImageIDs {
+					if len(imgLinks) >= 3 {
+						break
+					}
+					if _, dup := seen[imgID]; dup {
+						continue
+					}
+					seen[imgID] = struct{}{}
+					it, ok := byID[imgID]
+					if !ok || (maxBytes > 0 && it.SizeBytes > maxBytes) {
+						continue
+					}
+					fname := strings.TrimSpace(it.OriginalName)
+					if fname == "" {
+						parts := strings.Split(it.RelPath, "/")
+						fname = parts[len(parts)-1]
+					}
+					imgLinks = append(imgLinks, model.ChatArtifactLink{
+						ArtifactID:  it.ImageID,
+						Filename:    fname,
+						FileType:    "image",
+						SizeBytes:   it.SizeBytes,
+						DownloadURL: s.chatWebURL("job", job.ID),
+						DeliverToIM: true,
+						MediaKind:   "image",
+						GatewayPath: fmt.Sprintf("/api/chat/v1/jobs/%s/media/%s", url.PathEscape(job.ID), url.PathEscape(it.ImageID)),
+						SHA256:      it.SHA256,
+					})
+				}
+			}
+		}
+	}
+
+	outArtifacts := append(append([]model.ChatArtifactLink(nil), reportLinks...), imgLinks...)
+	title := strings.TrimSpace(job.Symptom)
+	if title == "" {
+		title = job.ID
+	}
+	webURL := s.chatWebURL("job", job.ID)
+	lines := []string{fmt.Sprintf("📝 [%s] 完整诊断报告已生成：%s", job.ID, title)}
+	if len(warnings) > 0 {
+		lines = append(lines, fmt.Sprintf("注：报告水合含 %d 条提示（可在详情中查看）", len(warnings)))
+	}
+	if sec := formatChatArtifactSection(reportLinks); sec != "" {
+		lines = append(lines, sec)
+	}
+	if webURL != "" {
+		lines = append(lines, "详情："+webURL)
+	}
+
+	bindingID := diagnosis.ID("cbind-")
+	_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
+		ID:        bindingID,
+		Channel:   job.ExternalChannel,
+		GroupID:   job.ExternalGroupID,
+		ThreadID:  job.ExternalThreadID,
+		JobID:     job.ID,
+		Owner:     job.Owner,
+		CreatedAt: time.Now().UTC(),
+	})
+
+	ev := &model.ChatOutboundEvent{
+		EventID:          diagnosis.ID("cev-"),
+		Channel:          job.ExternalChannel,
+		GroupID:          job.ExternalGroupID,
+		ThreadID:         job.ExternalThreadID,
+		ReplyToMessageID: job.ExternalMessageID,
+		MentionUserIDs:   []string{job.Owner},
+		JobID:            job.ID,
+		BindingID:        bindingID,
+		Status:           "report_ready",
+		Title:            title,
+		Text:             truncateChatText(strings.Join(lines, "\n"), 3200),
+		WebURL:           webURL,
+		Artifacts:        outArtifacts,
+		CreatedAt:        time.Now().UTC(),
+	}
+	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
+		s.notifyChatOutbound()
+	} else {
+		log.Printf("[Reporter] append report_ready outbound event failed job=%s: %v", job.ID, err)
+	}
 }
 
 func (s *Server) handleDiagnosisReportRender(w http.ResponseWriter, r *http.Request, j *model.DiagnosisJob, u *model.User) {

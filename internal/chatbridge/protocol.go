@@ -180,6 +180,42 @@ type MessageFetcher interface {
 	FetchMessage(ctx context.Context, groupID, messageID string) (*QuotedMessage, error)
 }
 
+// ErrFileSendUnsupported indicates the IM adapter cannot send native files/images.
+var ErrFileSendUnsupported = errors.New("adapter does not support send_file")
+
+// OutboundArtifact describes a downloadable generated file or chat image carried on an SSE outbound event.
+type OutboundArtifact struct {
+	ArtifactID  string `json:"artifact_id"`
+	Filename    string `json:"filename"`
+	FileType    string `json:"file_type,omitempty"`
+	Description string `json:"description,omitempty"`
+	SizeBytes   int64  `json:"size_bytes,omitempty"`
+	DownloadURL string `json:"download_url"`
+	DeliverToIM bool   `json:"deliver_to_im,omitempty"`
+	MediaKind   string `json:"media_kind,omitempty"` // "file" | "image"
+	GatewayPath string `json:"gateway_path,omitempty"`
+	SHA256      string `json:"sha256,omitempty"`
+}
+
+// OutboundFile is delivered from chat-bridge to a FileSender-capable IM adapter.
+type OutboundFile struct {
+	DeliveryID       string `json:"delivery_id"`
+	Channel          string `json:"channel,omitempty"`
+	GroupID          string `json:"group_id"`
+	ThreadID         string `json:"thread_id,omitempty"`
+	ReplyToMessageID string `json:"reply_to_message_id,omitempty"`
+	MediaKind        string `json:"media_kind,omitempty"` // "file" | "image"
+	Filename         string `json:"filename"`
+	LocalPath        string `json:"local_path"`
+	SizeBytes        int64  `json:"size_bytes,omitempty"`
+	Caption          string `json:"caption,omitempty"`
+}
+
+// FileSender is an optional adapter capability for native IM file/image delivery.
+type FileSender interface {
+	SendFile(ctx context.Context, file OutboundFile) (botMessageID string, err error)
+}
+
 // HistoryFetcher is an optional adapter capability for backfilling group chat history on demand.
 type HistoryFetcher interface {
 	FetchHistory(ctx context.Context, groupID string, windowMinutes, limit int) ([]ContextMessage, []FileRef, error)
@@ -211,6 +247,7 @@ type WSJSONConfig struct {
 	MentionedPath           string            `json:"mentioned_path,omitempty"`
 	MentionContains         string            `json:"mention_contains,omitempty"`
 	OutboundWSTemplate      string            `json:"outbound_ws_template,omitempty"`
+	SendFileFrame           string            `json:"send_file_frame,omitempty"`
 	OutboundHTTPURL         string            `json:"outbound_http_url,omitempty"`
 	OutboundHTTPHeaders     map[string]string `json:"outbound_http_headers,omitempty"`
 	OutboundHTTPTemplate    string            `json:"outbound_http_template,omitempty"`
