@@ -84,6 +84,7 @@ type Server struct {
 	chatOutboundCh           chan struct{}
 	chatIntentCompleter      func(ctx context.Context, username, system, prompt string) (string, error)
 	chatVisionCompleter      func(ctx context.Context, username, system, prompt string, images []ai.VisionImage) (string, error)
+	reporterCompleter        func(ctx context.Context, username string, agent *model.DiagnosisAgent, system, prompt string) (string, model.DiagnosisUsage, error)
 	chatExecutorCompleter    func(ctx context.Context, cfg model.AIConfig, req model.ExecutionModelRequest) (string, error)
 	chatGatewayLLMCompleter  func(ctx context.Context, username string, selector ai.ModelSelector, system, prompt string) (string, model.AIConfig, ai.TokenUsage, error)
 	chatGatewayToolCompleter func(ctx context.Context, username string, selector ai.ModelSelector, messages []ai.ChatMessage, tools []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error)

@@ -443,6 +443,9 @@ func ClaimWithOptions(j *model.DiagnosisJob, runtime string, runtimeGroups []str
 	}
 	for i := range j.Issues {
 		issue := &j.Issues[i]
+		if issue.Kind == model.IssueKindReporter {
+			continue
+		}
 		if !Ready(j, issue) {
 			continue
 		}
