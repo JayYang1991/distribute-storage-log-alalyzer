@@ -118,6 +118,8 @@ type AgentSquad struct {
 	Description          string                 `json:"description,omitempty"`
 	Instructions         string                 `json:"instructions,omitempty"`
 	ReportTemplate       string                 `json:"report_template,omitempty"`
+	ReportDeliveryMode   string                 `json:"report_delivery_mode,omitempty"` // "", "inherit", "custom", "disabled"
+	ReportDelivery       *ReportDeliveryPolicy  `json:"report_delivery,omitempty"`
 	MemberIDs            []string               `json:"member_ids"`
 	LeaderAgentID        string                 `json:"leader_agent_id"`
 	SkillIDs             []string               `json:"skill_ids,omitempty"`

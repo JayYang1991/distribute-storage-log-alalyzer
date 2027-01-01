@@ -77,6 +77,14 @@ func ValidateConfig(cfg model.DiagnosisConfig) error {
 	if err := ValidateSquads(cfg); err != nil {
 		return err
 	}
+	if cfg.ReportPolicy != nil {
+		if err := ValidateReportDeliveryAgent(cfg.ReportPolicy.SoloDelivery, agents, "report_policy.solo_delivery"); err != nil {
+			return err
+		}
+		if err := ValidateReportDeliveryAgent(cfg.ReportPolicy.SquadDelivery, agents, "report_policy.squad_delivery"); err != nil {
+			return err
+		}
+	}
 	if cfg.SREAgentID != "" && !agents[cfg.SREAgentID] {
 		return errors.New("SRE expert must reference an administrator-defined expert")
 	}

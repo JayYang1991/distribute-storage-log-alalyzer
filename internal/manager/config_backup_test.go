@@ -572,15 +572,43 @@ func TestFullConfigBackup_CompleteCoverageAndSafetyGuards(t *testing.T) {
 		t.Fatalf("GetDiagnosisConfig failed: %v", err)
 	}
 	diagCfg.GlobalMaxRunningJobs = 12
+	soloReporterID := ""
+	if len(diagCfg.Agents) > 0 {
+		soloReporterID = diagCfg.Agents[0].ID
+	}
 	diagCfg.ReportPolicy = &model.ReportOutputPolicy{
 		StyleInstructions:   "简洁直接、先结论后证据",
 		SoloReportTemplate:  "## 结论摘要\n## 关键证据",
 		SquadLeaderTemplate: "## 根因与因果链",
 		SummaryGuidance:     "150~300 字",
 		SummaryMaxChars:     360,
+		SoloDelivery: &model.ReportDeliveryPolicy{
+			Enabled:         soloReporterID != "",
+			ReporterAgentID: soloReporterID,
+			Formats:         []string{"docx", "md"},
+			IMDeliveryMode:  model.IMDeliveryFileAttachment,
+			MaxIMFileSizeMB: 15,
+		},
+		SquadDelivery: &model.ReportDeliveryPolicy{
+			Enabled:         true,
+			ReporterAgentID: "missing-reporter-agent",
+			Formats:         []string{"html"},
+		},
 	}
 	if len(diagCfg.Agents) > 0 {
 		diagCfg.Agents[0].ReportTemplate = "## 专家定制模板"
+		diagCfg.Squads = append(diagCfg.Squads, model.AgentSquad{
+			ID:                 "sq-backup-rep",
+			Name:               "Backup Reporter Squad",
+			MemberIDs:          []string{diagCfg.Agents[0].ID},
+			LeaderAgentID:      diagCfg.Agents[0].ID,
+			ReportDeliveryMode: model.SquadReportDeliveryCustom,
+			ReportDelivery: &model.ReportDeliveryPolicy{
+				Enabled:         true,
+				ReporterAgentID: diagCfg.Agents[0].ID,
+				Formats:         []string{"docx", "html"},
+			},
+		})
 	}
 	diagCfg.Skills = []model.DiagnosisSkill{{
 		ID:          "skill-net-drop",
@@ -686,6 +714,23 @@ func TestFullConfigBackup_CompleteCoverageAndSafetyGuards(t *testing.T) {
 	}
 	if restoredDiag.ReportPolicy == nil || restoredDiag.ReportPolicy.SummaryMaxChars != 360 || restoredDiag.ReportPolicy.SoloReportTemplate != "## 结论摘要\n## 关键证据" {
 		t.Fatalf("ReportPolicy failed to restore: %+v", restoredDiag.ReportPolicy)
+	}
+	if restoredDiag.ReportPolicy.SquadDelivery == nil || restoredDiag.ReportPolicy.SquadDelivery.Enabled {
+		t.Fatalf("expected dangling SquadDelivery.ReporterAgentID to be auto-disabled on restore, got %+v", restoredDiag.ReportPolicy.SquadDelivery)
+	}
+	if len(diagCfg.Agents) > 0 {
+		if restoredDiag.ReportPolicy.SoloDelivery == nil || !restoredDiag.ReportPolicy.SoloDelivery.Enabled || restoredDiag.ReportPolicy.SoloDelivery.IMDeliveryMode != model.IMDeliveryFileAttachment {
+			t.Fatalf("SoloDelivery failed to restore: %+v", restoredDiag.ReportPolicy.SoloDelivery)
+		}
+		foundSq := false
+		for _, sq := range restoredDiag.Squads {
+			if sq.ID == "sq-backup-rep" && sq.ReportDeliveryMode == model.SquadReportDeliveryCustom && sq.ReportDelivery != nil && sq.ReportDelivery.Enabled {
+				foundSq = true
+			}
+		}
+		if !foundSq {
+			t.Fatalf("AgentSquad ReportDelivery failed to restore: %+v", restoredDiag.Squads)
+		}
 	}
 	if len(restoredDiag.Agents) > 0 && len(diagCfg.Agents) > 0 && restoredDiag.Agents[0].ReportTemplate != "## 专家定制模板" {
 		t.Fatalf("Agent ReportTemplate failed to restore: %+v", restoredDiag.Agents[0])

@@ -12,6 +12,7 @@ type DiagnosisConfig struct {
 	InferenceBudget            *InferenceBudgetPolicy `json:"inference_budget,omitempty"`
 	ReActPolicy                *ReActEnginePolicy     `json:"react_policy,omitempty"`
 	ReportPolicy               *ReportOutputPolicy    `json:"report_policy,omitempty"`
+	ResolvedReportDelivery     *ReportDeliveryPolicy  `json:"resolved_report_delivery,omitempty"`
 	Squads                     []AgentSquad           `json:"squads,omitempty"`
 	Skills                     []DiagnosisSkill       `json:"skills,omitempty"`
 	Revision                   int                    `json:"revision"`
@@ -49,14 +50,16 @@ const (
 // ReportOutputPolicy defines administrator-owned global report style, prompt overrides,
 // Markdown templates, and IM summary limits while keeping protocol/safety gates locked.
 type ReportOutputPolicy struct {
-	StyleInstructions   string `json:"style_instructions,omitempty"`
-	SoloPromptOverride  string `json:"solo_prompt_override,omitempty"`
-	SoloReportTemplate  string `json:"solo_report_template,omitempty"`
-	SquadLeaderTemplate string `json:"squad_leader_template,omitempty"`
-	SquadLeaderStyle    string `json:"squad_leader_style,omitempty"`
-	SquadMemberTemplate string `json:"squad_member_template,omitempty"`
-	SummaryGuidance     string `json:"summary_guidance,omitempty"`
-	SummaryMaxChars     int    `json:"summary_max_chars,omitempty"`
+	StyleInstructions   string                `json:"style_instructions,omitempty"`
+	SoloPromptOverride  string                `json:"solo_prompt_override,omitempty"`
+	SoloReportTemplate  string                `json:"solo_report_template,omitempty"`
+	SquadLeaderTemplate string                `json:"squad_leader_template,omitempty"`
+	SquadLeaderStyle    string                `json:"squad_leader_style,omitempty"`
+	SquadMemberTemplate string                `json:"squad_member_template,omitempty"`
+	SummaryGuidance     string                `json:"summary_guidance,omitempty"`
+	SummaryMaxChars     int                   `json:"summary_max_chars,omitempty"`
+	SoloDelivery        *ReportDeliveryPolicy `json:"solo_delivery,omitempty"`
+	SquadDelivery       *ReportDeliveryPolicy `json:"squad_delivery,omitempty"`
 }
 
 // EffectiveSummaryMaxChars returns the configured IM summary character cap, clamped

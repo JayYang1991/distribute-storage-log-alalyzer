@@ -56,6 +56,20 @@ func ValidateSquads(cfg model.DiagnosisConfig) error {
 		if s.MaxConcurrentJobs < 0 || s.MaxConcurrentJobs > 128 {
 			return fmt.Errorf("小队 %s max_concurrent_jobs 必须在 0..128 之间", s.ID)
 		}
+		switch strings.ToLower(strings.TrimSpace(s.ReportDeliveryMode)) {
+		case "", model.SquadReportDeliveryInherit, model.SquadReportDeliveryDisabled:
+		case model.SquadReportDeliveryCustom:
+			if err := ValidateReportDeliveryAgent(s.ReportDelivery, agents, fmt.Sprintf("squad.%s.report_delivery", s.ID)); err != nil {
+				return err
+			}
+		default:
+			return fmt.Errorf("小队 %s 的 report_delivery_mode 只能为 inherit / custom / disabled", s.ID)
+		}
+		if s.ReportDelivery != nil && s.ReportDeliveryMode != model.SquadReportDeliveryCustom {
+			if err := s.ReportDelivery.Validate(fmt.Sprintf("squad.%s.report_delivery", s.ID)); err != nil {
+				return err
+			}
+		}
 		if _, err := NormalizeVisibility(s.Visibility); err != nil {
 			return fmt.Errorf("小队 %s: %w", s.ID, err)
 		}
@@ -163,6 +177,7 @@ func NewSquadJobWithOptions(owner, title, description, squadID, archiveID string
 		}
 		squad.DispatchPolicy.Mode = strings.TrimSpace(opts.DispatchOverrides.DispatchMode)
 	}
+	snapshot.ResolvedReportDelivery = ResolveReportDelivery(&snapshot, squad, false)
 	members := []model.DiagnosisAgent{}
 	for _, a := range snapshot.Agents {
 		if !containsString(squad.MemberIDs, a.ID) {

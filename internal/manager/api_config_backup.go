@@ -671,6 +671,35 @@ func (s *Server) applyFullConfigurations(pkg *model.FullConfigBackupPackage, opt
 		} else {
 			toSave.Revision = 0
 		}
+		agentSet := make(map[string]bool, len(toSave.Agents))
+		for _, a := range toSave.Agents {
+			agentSet[a.ID] = true
+		}
+		sanitizeDelivery := func(p *model.ReportDeliveryPolicy, label string) *model.ReportDeliveryPolicy {
+			if p == nil {
+				return nil
+			}
+			cp := p.Clone()
+			if cp.Enabled && !agentSet[strings.TrimSpace(cp.ReporterAgentID)] {
+				warnings = append(warnings, fmt.Sprintf("报告投递配置 %s 引用的报告员智能体 %q 不存在，已自动置为未启用", label, cp.ReporterAgentID))
+				cp.Enabled = false
+			}
+			return cp
+		}
+		if toSave.ReportPolicy != nil {
+			rp := *toSave.ReportPolicy
+			rp.SoloDelivery = sanitizeDelivery(rp.SoloDelivery, "report_policy.solo_delivery")
+			rp.SquadDelivery = sanitizeDelivery(rp.SquadDelivery, "report_policy.squad_delivery")
+			toSave.ReportPolicy = &rp
+		}
+		if len(toSave.Squads) > 0 {
+			squads := make([]model.AgentSquad, len(toSave.Squads))
+			copy(squads, toSave.Squads)
+			for idx := range squads {
+				squads[idx].ReportDelivery = sanitizeDelivery(squads[idx].ReportDelivery, fmt.Sprintf("squad.%s.report_delivery", squads[idx].ID))
+			}
+			toSave.Squads = squads
+		}
 		if err := s.store.SaveDiagnosisConfig(toSave); err != nil {
 			recordErr("diagnosis_config", err)
 		} else {

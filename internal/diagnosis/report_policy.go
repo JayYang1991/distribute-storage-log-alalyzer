@@ -58,7 +58,61 @@ func ValidateReportOutputPolicy(p *model.ReportOutputPolicy) error {
 	if p.SummaryMaxChars != 0 && (p.SummaryMaxChars < model.MinReportSummaryMaxChars || p.SummaryMaxChars > model.MaxReportSummaryMaxChars) {
 		return fmt.Errorf("report_policy.summary_max_chars must be 0 or between %d and %d", model.MinReportSummaryMaxChars, model.MaxReportSummaryMaxChars)
 	}
+	if err := p.SoloDelivery.Validate("report_policy.solo_delivery"); err != nil {
+		return err
+	}
+	if err := p.SquadDelivery.Validate("report_policy.squad_delivery"); err != nil {
+		return err
+	}
 	return nil
+}
+
+// ValidateReportDeliveryAgent ensures an enabled delivery policy references an existing agent ID.
+func ValidateReportDeliveryAgent(p *model.ReportDeliveryPolicy, agents map[string]bool, label string) error {
+	if p == nil {
+		return nil
+	}
+	if err := p.Validate(label); err != nil {
+		return err
+	}
+	if p.Enabled && !agents[strings.TrimSpace(p.ReporterAgentID)] {
+		return fmt.Errorf("%s references unknown reporter_agent_id %q", label, p.ReporterAgentID)
+	}
+	return nil
+}
+
+// ResolveReportDelivery returns a detached snapshot of the effective ReportDeliveryPolicy
+// for a Solo or Squad job, or nil when disabled / unconfigured.
+func ResolveReportDelivery(cfg *model.DiagnosisConfig, squad *model.AgentSquad, isSolo bool) *model.ReportDeliveryPolicy {
+	if cfg == nil {
+		return nil
+	}
+	if isSolo {
+		if cfg.ReportPolicy == nil || cfg.ReportPolicy.SoloDelivery == nil || !cfg.ReportPolicy.SoloDelivery.Enabled {
+			return nil
+		}
+		return cfg.ReportPolicy.SoloDelivery.Clone()
+	}
+	mode := model.SquadReportDeliveryInherit
+	if squad != nil {
+		if m := strings.ToLower(strings.TrimSpace(squad.ReportDeliveryMode)); m != "" {
+			mode = m
+		}
+	}
+	switch mode {
+	case model.SquadReportDeliveryDisabled:
+		return nil
+	case model.SquadReportDeliveryCustom:
+		if squad == nil || squad.ReportDelivery == nil || !squad.ReportDelivery.Enabled {
+			return nil
+		}
+		return squad.ReportDelivery.Clone()
+	default: // inherit
+		if cfg.ReportPolicy == nil || cfg.ReportPolicy.SquadDelivery == nil || !cfg.ReportPolicy.SquadDelivery.Enabled {
+			return nil
+		}
+		return cfg.ReportPolicy.SquadDelivery.Clone()
+	}
 }
 
 // BuildRoleInstructions composes the final role instructions using three layers:

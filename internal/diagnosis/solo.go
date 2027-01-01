@@ -63,6 +63,7 @@ func NewSoloJob(owner, title, description, agentID, archiveID string, cfg model.
 	}
 	snapshot.GeneralAgentID = ""
 	snapshot.SREAgentID = ""
+	snapshot.ResolvedReportDelivery = ResolveReportDelivery(&cfg, nil, true)
 
 	var comp string
 	for _, b := range snapshot.Bindings {
