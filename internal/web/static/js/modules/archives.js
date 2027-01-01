@@ -252,6 +252,7 @@
                         <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.viewFiles('${a.id}')">📁 在线文件浏览</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 查看解压日志</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.openArchiveChatMediaModal('${a.id}')">🖼 群聊截图</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 生成分享链接</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.openAppendArchiveModal('${a.id}')">➕ 追加日志包</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原压缩包</button>
@@ -354,6 +355,7 @@
                         <button type="button" class="archive-dropdown-item archive-dropdown-desktop-item" onclick="app.viewFiles('${a.id}')">📁 在线文件浏览</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewFiles('${a.id}', '__search__')">🔍 全包检索与分析</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.viewExtractLogs('${a.id}')">📋 解压流水线日志</button>
+                        <button type="button" class="archive-dropdown-item" onclick="app.openArchiveChatMediaModal('${a.id}')">🖼 群聊截图</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.shareArchive('${a.id}')">🔗 一键生成分享链接</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.openAppendArchiveModal('${a.id}')">➕ 追加日志包</button>
                         <button type="button" class="archive-dropdown-item" onclick="app.downloadArchive('${a.id}')">📥 下载原日志压缩包</button>
@@ -2155,6 +2157,70 @@
       if (this.toastError) this.toastError(`追加合并失败: ${e.message}`);
     } finally {
       if (btn) btn.disabled = false;
+    }
+  },
+
+  formatChatMediaSize(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  },
+
+  renderArchiveChatMedia(bodyEl, archiveID, manifest) {
+    if (!bodyEl) return;
+    const items = Array.isArray(manifest?.items) ? manifest.items : [];
+    if (items.length === 0) {
+      bodyEl.innerHTML = `<div style="color: var(--text-dim); padding: 28px; text-align: center;">该归档暂未沉淀群聊截图（<code>_chat_context/media_manifest.json</code> 为空或不存在）。</div>`;
+      return;
+    }
+    const tokenQ = this.token ? `&token=${encodeURIComponent(this.token)}` : "";
+    const cards = items.map(it => {
+      const imgURL = `/api/archives/${encodeURIComponent(archiveID)}/download-file?path=${encodeURIComponent(it.rel_path || "")}${tokenQ}`;
+      const sender = this.escape(it.sender_name || it.sender_id || "未知发送人");
+      const sentAt = this.escape(it.sent_at ? String(it.sent_at).replace("T", " ").slice(0, 19) : "");
+      const ctxText = it.context_text ? `<div style="font-size:12px; color:var(--text-main); margin-top:6px; white-space:pre-wrap;">${this.escape(it.context_text)}</div>` : "";
+      const vision = it.vision_summary ? `<div style="font-size:11.5px; color:var(--text-dim); margin-top:6px; padding:6px 8px; border-radius:6px; background:rgba(59,130,246,0.08);"><strong>视觉摘要：</strong>${this.escape(it.vision_summary)}</div>` : "";
+      const meta = [sender, sentAt, this.formatChatMediaSize(it.size_bytes), it.width && it.height ? `${it.width}×${it.height}` : ""].filter(Boolean).join(" · ");
+      return `
+        <div style="border:1px solid var(--border-color); border-radius:10px; padding:10px; background:var(--surface-card, rgba(255,255,255,0.03)); display:flex; flex-direction:column; gap:6px;">
+          <a href="${imgURL}" target="_blank" rel="noopener noreferrer" style="display:block; text-align:center; background:rgba(0,0,0,0.06); border-radius:6px; overflow:hidden;">
+            <img src="${imgURL}" alt="${this.escape(it.image_id)}" style="max-width:100%; max-height:220px; object-fit:contain; display:block; margin:0 auto;" loading="lazy">
+          </a>
+          <div style="font-size:12px; font-weight:600; color:var(--text-main);"><code>${this.escape(it.image_id)}</code></div>
+          <div style="font-size:11px; color:var(--text-dim);">${meta}</div>
+          ${ctxText}
+          ${vision}
+        </div>
+      `;
+    }).join("");
+    bodyEl.innerHTML = `<div style="display:grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap:12px;">${cards}</div>`;
+  },
+
+  async openArchiveChatMediaModal(archiveID) {
+    const titleEl = document.getElementById("archive-chat-media-title");
+    const bodyEl = document.getElementById("archive-chat-media-body");
+    if (titleEl) titleEl.textContent = `🖼 归档群聊截图 (${archiveID})`;
+    if (bodyEl) bodyEl.innerHTML = `<div style="color: var(--text-dim); padding: 24px; text-align: center;">正在加载群聊截图...</div>`;
+    if (typeof this.openModal === "function") this.openModal("modal-archive-chat-media");
+    try {
+      const url = `/api/archives/${encodeURIComponent(archiveID)}/download-file?path=${encodeURIComponent("_chat_context/media_manifest.json")}`;
+      const res = await fetch(url, {
+        headers: this.token ? { "Authorization": `Bearer ${this.token}` } : {}
+      });
+      if (res.status === 404) {
+        this.renderArchiveChatMedia(bodyEl, archiveID, { items: [] });
+        return;
+      }
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+      const manifest = await res.json();
+      this.renderArchiveChatMedia(bodyEl, archiveID, manifest);
+    } catch (e) {
+      if (bodyEl) {
+        bodyEl.innerHTML = `<div style="color: var(--danger-color, #ef4444); padding: 24px; text-align: center;">加载群聊截图失败：${this.escape(e.message || String(e))}</div>`;
+      }
     }
   },
 

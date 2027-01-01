@@ -85,6 +85,8 @@ func ToolCatalog() []ToolDefinition {
 		{"submit_analysis_artifact", "生成或上传分析产物文件（脚本、报告、CSV/JSON、图表等）并绑定到当前任务，返回下载链接与免登录分享下载链接。远程执行器优先读取 outputs/ 或 workspace/ 文件，也支持直接传入 content（UTF-8 或 base64）。", map[string]string{"filename": "必填产物文件名（如 report.md、analysis.py、metrics.csv）", "description": "推荐填写文件作用说明（将随下载链接展示在界面与 IM 聊天中）", "file_type": "可选类型：report, script, chart, data, table, json, csv, log, archive（留空按扩展名推断）", "content": "可选文件正文（UTF-8 文本或 base64 编码，内置执行器与无本地文件场景直接传入）", "content_encoding": "可选内容编码：utf-8（默认）或 base64", "source_path": "可选远程执行器相对路径（相对于 outputs/ 或 workspace/）", "source_materializations": "可选关联的物化 ID 清单", "script": "可选复现脚本或内容（兼容旧参数，未传 content 时也可作为正文）"}, &ToolRequest{Name: "submit_analysis_artifact", Filename: "analysis.py", FileType: "script", Description: "日志延迟统计分析脚本"}},
 		{"read_skill", "按技能 ID 读取当前任务已授权共享技能的完整 SKILL.md 正文与附属文件列表（渐进式按需加载）。", map[string]string{"skill_id": "必填共享技能 ID"}, &ToolRequest{Name: "read_skill", SkillID: "storage-review"}},
 		{"read_skill_file", "按技能 ID 与相对路径读取共享技能的附属参考文档或脚本内容（渐进式按需加载）。", map[string]string{"skill_id": "必填共享技能 ID", "path": "必填附属文件相对路径，如 references/checklist.md"}, &ToolRequest{Name: "read_skill_file", SkillID: "storage-review", Path: "references/checklist.md"}},
+		{"list_chat_media", "列出当前归档中随群聊沉淀的截图清单（_chat_context/media_manifest.json），包含 image_id、发送人、时间、上下文文本与 Vision 摘要。不接受任何参数。", map[string]string{}, &ToolRequest{Name: "list_chat_media"}},
+		{"read_chat_image", "按 image_id 读取当前归档中的群聊截图元数据与 base64 内容（单张上限 2 MiB，供支持视觉的模型直接分析）。", map[string]string{"image_id": "必填图片 ID（来自 list_chat_media，如 img_001）"}, &ToolRequest{Name: "read_chat_image", ImageID: "img_001"}},
 	}
 }
 

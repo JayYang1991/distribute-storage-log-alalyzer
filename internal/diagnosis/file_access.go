@@ -226,6 +226,9 @@ func MatchComponentFileAccess(component string, access *model.ComponentFileAcces
 	if !IsBaseSecurityAllowed(relPath) {
 		return false, "base_security_violation"
 	}
+	if model.IsChatContextPath(relPath) {
+		return true, "chat_context_shared"
+	}
 
 	if access == nil || access.Mode == "legacy" {
 		if MatchLegacyComponentFile(component, relPath) {

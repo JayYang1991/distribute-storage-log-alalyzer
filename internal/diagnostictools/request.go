@@ -105,6 +105,7 @@ type ToolRequest struct {
 	WorkDir                  string                          `json:"work_dir,omitempty"`
 	TimeoutSec               int                             `json:"timeout_sec,omitempty"`
 	MaxBytes                 int                             `json:"max_bytes,omitempty"`
+	ImageID                  string                          `json:"image_id,omitempty"`
 }
 
 func UnwrapToolParams(data []byte) []byte {

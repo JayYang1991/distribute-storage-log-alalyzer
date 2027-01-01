@@ -583,6 +583,9 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 	if FindTool(t.Tools, "submit_analysis_artifact") != nil {
 		instructions += "\n\n【生成文件与下载链接交付】\n若本次分析或执行产出了供用户下载的文件（如脚本、报表、CSV/JSON、图表等），请调用 submit_analysis_artifact 上传并绑定到当前任务（推荐填写 description 说明文件作用；远程执行器优先写入 outputs/ 并传 filename/source_path，内置网关直接传 content），或在最终 result.output_files 中声明 [{\"filename\",\"description\",\"file_type\",\"content\",\"content_encoding\":\"utf-8|base64\"}]。平台会自动生成下载链接并同步推送至关联聊天。"
 	}
+	if FindTool(t.Tools, "list_chat_media") != nil {
+		instructions += "\n\n【群聊截图（_chat_context/）】\n若归档包含随群聊沉淀的故障截图，可调用 list_chat_media 查看清单与上下文摘要，需要原图时调用 read_chat_image(image_id)（或在沙箱中直接读取 /inputs/_chat_context/images/ 与 media_manifest.json）。"
+	}
 	if len(t.Tools) > 0 {
 		instructions += "\n\n恢复执行时先检查 task.issue.tool_receipts；已完成的平台查询可读取其结果，截断结果需重新按页查询。不要声称失败或未完成的调用已经成功。"
 	}

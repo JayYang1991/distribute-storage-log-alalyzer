@@ -654,7 +654,7 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 		if model.IsInternalIndexFile(relSlash) {
 			return nil
 		}
-		if !isFileAllowedByAccess(fa, relSlash) {
+		if !model.IsChatContextPath(relSlash) && !isFileAllowedByAccess(fa, relSlash) {
 			return nil
 		}
 		dst := filepath.Join(viewDir, rel)

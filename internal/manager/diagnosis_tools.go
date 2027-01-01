@@ -217,6 +217,10 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 		return s.runFullLogTool(ctx, j, *i, runID, runtime, req)
 	case "get_archive_version":
 		return s.diagnosisToolGetArchiveVersion(j)
+	case "list_chat_media":
+		return s.diagnosisToolListChatMedia(ctx, archive, budgetWarning)
+	case "read_chat_image":
+		return s.diagnosisToolReadChatImage(ctx, archive, req.ImageID, budgetWarning)
 	case "list_directory", "find_files":
 		return diagnosisFileCatalog(req, allowed, files)
 	case "find_evidence":

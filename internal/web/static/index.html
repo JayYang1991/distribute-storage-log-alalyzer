@@ -6991,6 +6991,22 @@
     </div>
   </div>
 
+  <!-- 模态框: 归档关联群聊截图 (_chat_context/) -->
+  <div class="modal-overlay" id="modal-archive-chat-media">
+    <div class="modal-content" style="max-width: 920px;">
+      <div class="modal-header">
+        <h3 class="modal-title" id="archive-chat-media-title">🖼 归档群聊截图</h3>
+        <button class="modal-close" onclick="app.closeModal('modal-archive-chat-media')">&times;</button>
+      </div>
+      <div class="modal-body" id="archive-chat-media-body" style="max-height: 70vh; overflow-y: auto;">
+        <div style="color: var(--text-dim); padding: 24px; text-align: center;">正在加载群聊截图...</div>
+      </div>
+      <div class="modal-footer" style="display: flex; justify-content: flex-end; gap: 8px;">
+        <button type="button" class="btn btn-secondary" onclick="app.closeModal('modal-archive-chat-media')">关闭</button>
+      </div>
+    </div>
+  </div>
+
   <!-- 模态框: 新增/编辑压缩包定制解压脚本 -->
   <div class="modal-overlay" id="modal-extract-script">
     <div class="modal-content" style="max-width: 760px;">
