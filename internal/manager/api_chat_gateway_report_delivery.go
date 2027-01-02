@@ -18,8 +18,8 @@ import (
 )
 
 var (
-	sendReportWordRe       = regexp.MustCompile(`(?i)(?:发|发送|传|推送|把).{0,6}(?:报告|docx|html|md)|send\s+report`)
-	regenerateReportWordRe = regexp.MustCompile(`(?i)(?:重新生成|重生成|重写|重新撰写|重新编写|重跑)[^\n]{0,64}(?:报告|报告员|报告专家)|调用报告(?:专家|员)|生成正式报告|regenerate\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report|rerun\s+reporter|rewrite\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report`)
+	sendReportWordRe       = regexp.MustCompile(`(?i)(?:发|发送|传|推送|把)[^\n]{0,24}(?:报告|docx|html|md)|(?:报告|docx|html|md)[^\n]{0,8}(?:发给我|发群里|发出来|发一下)|send\s+report`)
+	regenerateReportWordRe = regexp.MustCompile(`(?i)(?:重新生成|重生成|重写|重新撰写|重新编写|重跑)[^\n]{0,64}(?:报告|报告员|报告专家)|调用报告(?:专家|员)|(?:生成|撰写|编写|制作|出一份|出份|出一篇)[^\n]{0,16}(?:正式|完整|诊断|分析|docx|word|html|md|markdown)?[^\n]{0,8}报告|regenerate\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report|generate\s+(?:a\s+|the\s+)?(?:formal\s+|docx\s+|html\s+|md\s+)?report|rerun\s+reporter|rewrite\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report`)
 	reportFormatMDWordRe   = regexp.MustCompile(`(?i)(?:^|[^a-z])md(?:[^a-z]|$)`)
 )
 
@@ -57,6 +57,30 @@ func parseRegenerateReportCommand(text string) (format string, ok bool) {
 		return "", false
 	}
 	return extractRequestedReportFormat(t), true
+}
+
+// isUnboundHistoricalTaskReportRequest guards unbound natural-language report shortcuts so
+// messages referring to uploads, archives, or new analysis/diagnosis tasks are never hijacked.
+func isUnboundHistoricalTaskReportRequest(text string) bool {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return false
+	}
+	low := strings.ToLower(t)
+	for _, block := range []string{"arc_", "arc-", "上传", "排查", "分析日志", "归档", "upload", "diagnose", "analyze", "triage", "/squad", "/solo"} {
+		if strings.Contains(low, block) {
+			return false
+		}
+	}
+	if strings.Contains(low, "分析") && !strings.Contains(low, "分析报告") && !strings.Contains(low, "历史任务") && !strings.Contains(low, "最近任务") {
+		return false
+	}
+	for _, hint := range []string{"历史", "最近", "最新", "上次", "刚才", "已完成", "任务", "recent", "latest", "last"} {
+		if strings.Contains(low, hint) {
+			return true
+		}
+	}
+	return len([]rune(t)) <= 36
 }
 
 func (s *Server) handleChatJobSubroute(w http.ResponseWriter, r *http.Request) {

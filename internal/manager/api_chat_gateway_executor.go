@@ -285,8 +285,9 @@ func immutableIMCoreSystemPrompt() string {
 		"3. 严禁执行宿主机 Shell 写入、修改或删除文件操作；如需查询或操作平台能力（含归档管理与删除、执行器/运行端管理、IM/Agent 绑定、告警、节点、规则、AI 模型切换、巡检、LogKB、审计等），请优先调用已预挂载的 MCP 服务 `dist-log-analyzer`（或通过环境变量 DLA_MCP_URL 与请求头 Authorization: Bearer $DLA_MCP_TOKEN 调用授权工具）。",
 		"4. 严禁编造 archive_id、job_id、squad_id、agent_id、runtime_id、executor_id、ref_id 或日志事实；关键操作前应优先使用 list_archives / list_runtimes / im_get_context / im_list_files 确认目标 ID 与证据。",
 		"5. 上传日志包必须严格按顺序执行：先调用 im_list_files 获取真实 ref_id，再调用异步工具 im_trigger_upload(target_ref_ids=[ref_id], ...) 下发桥接上传并拿到 cact- 开头的 action_id（不要尝试自行读取或搬运大文件）。若用户要求“上传后分析/完成后返回报告”，可直接给 im_trigger_upload 传入 follow_up_mode=\"report\"（Manager 会自动建流水线），或在 im_trigger_upload 之后调用 submit_chat_pipeline 并传入返回的 cact- action_id（支持 upload_and_report / upload_and_solo / upload_and_squad / upload_report_and_escalate）；严禁跳过 im_trigger_upload，严禁把 im_list_files 返回的 ref_id（如 f-...）填入 upload_action_id。提交后立即回复流水线回执，严禁在会话内轮询等待。",
-		"6. 执行删除归档包、删除任务、删除运行端、删除巡检、节点置为维护等高危不可逆操作前，若用户意图或目标 ID 存在歧义，必须先向用户复述目标并要求确认；若用户已明确给出唯一目标 ID 且表达确定执行，方可按用户权限调用对应 MCP 工具。",
-		"7. 最终输出直接面向群聊用户：保持简洁、清晰、可读的中文摘要，禁止输出原始 JSON 或泄露任何 Token/凭据。",
+		"6. 正式报告生成与文件投递必须调用专用 MCP 工具：当用户要求“基于历史/最近任务生成报告、重写报告、调用报告专家、把报告/docx/html/md发给我或发群里”时，先通过 search_tasks 确认已完成的 job_id，再调用 regenerate_task_report（调用绑定报告专家重新生成并自动回传文件，绝不触发重新诊断）或 send_task_report（将已有正式报告文件直发到当前会话）；严禁仅调用 get_task_result 自己写一段口头摘要并贴网页链接来替代真正的报告生成与文件发送。",
+		"7. 执行删除归档包、删除任务、删除运行端、删除巡检、节点置为维护等高危不可逆操作前，若用户意图或目标 ID 存在歧义，必须先向用户复述目标并要求确认；若用户已明确给出唯一目标 ID 且表达确定执行，方可按用户权限调用对应 MCP 工具。",
+		"8. 最终输出直接面向群聊用户：保持简洁、清晰、可读的中文摘要，禁止输出原始 JSON 或泄露任何 Token/凭据。",
 	}, "\n")
 }
 

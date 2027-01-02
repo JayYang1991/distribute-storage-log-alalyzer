@@ -1812,17 +1812,40 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		}
 	}
 
-	// Deterministic unbound shortcut for regenerating a historical task's report by explicit task ID.
-	if _, ok := parseRegenerateReportCommand(text); ok {
-		if m := regexp.MustCompile(`task-[a-zA-Z0-9_-]+`).FindString(text); m != "" {
-			binding := &model.ChatBindingRecord{
-				Channel:  req.Channel,
-				GroupID:  req.GroupID,
-				ThreadID: req.ThreadID,
-				JobID:    m,
-				Owner:    u.Username,
+	// Deterministic unbound shortcuts for generating/sending a historical task's formal report.
+	// Never intercept messages that attach or reference uploads/archives for new analysis.
+	if attachedArchiveID == "" && len(directUploadable) == 0 && len(directRefs) == 0 {
+		if reqFmt, ok := parseRegenerateReportCommand(text); ok {
+			if m := regexp.MustCompile(`task-[a-zA-Z0-9_-]+`).FindString(text); m != "" {
+				binding := &model.ChatBindingRecord{
+					Channel:  req.Channel,
+					GroupID:  req.GroupID,
+					ThreadID: req.ThreadID,
+					JobID:    m,
+					Owner:    u.Username,
+				}
+				return s.handleBoundJobReply(ctx, u, req, binding, text, false)
 			}
-			return s.handleBoundJobReply(ctx, u, req, binding, text, false)
+			if isUnboundHistoricalTaskReportRequest(text) {
+				return s.handleChatJobSlashCommand(ctx, u, req, "report", reqFmt)
+			}
+		}
+		if reqFmt, ok := parseSendReportCommand(text); ok {
+			if m := regexp.MustCompile(`task-[a-zA-Z0-9_-]+`).FindString(text); m != "" {
+				binding := &model.ChatBindingRecord{
+					Channel:  req.Channel,
+					GroupID:  req.GroupID,
+					ThreadID: req.ThreadID,
+					JobID:    m,
+					Owner:    u.Username,
+				}
+				return s.handleBoundJobReply(ctx, u, req, binding, text, false)
+			}
+			lowText := strings.ToLower(text)
+			if isUnboundHistoricalTaskReportRequest(text) &&
+				(strings.Contains(lowText, "任务") || strings.Contains(lowText, "历史") || strings.Contains(lowText, "最近") || strings.Contains(lowText, "最新") || strings.Contains(lowText, "上次")) {
+				return s.handleChatJobSlashCommand(ctx, u, req, "send_report", reqFmt)
+			}
 		}
 	}
 
@@ -2032,7 +2055,7 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 
 	systemPrompt := `你是分布式存储日志分析平台的群聊意图路由器。请严格只输出一个 JSON 对象，不要包含 markdown 代码块或多余文字。
 可选 action：
-1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "task_result" | "search_logs" | "logkb"），填 archive_id / query。查询“最近 AI 分析报告/诊断报告/小队报告”请用 "task_result"（query 或 job_id 留空可自动取最新）；查询归档规则预检报告请用 "report"（archive_id 留空会自动返回最新报告并给出编号选项）。
+1. "quick_query": 轻量只读直查（query_kind: "health" | "list_archives" | "report" | "task_result" | "search_logs" | "logkb"），填 archive_id / query。查询“最近 AI 分析报告/诊断报告/小队报告”的**现有结论摘要**请用 "task_result"（query 或 job_id 留空可自动取最新）；查询归档规则预检报告请用 "report"（archive_id 留空会自动返回最新报告并给出编号选项）。注意：若用户要求**生成/重写正式报告**或**发送报告文件（docx/html/md）**，严禁用 quick_query 代替，必须用下方 mcp_tool（regenerate_task_report / send_task_report）。
 2. "upload_archive": 仅上传日志包（不分析/不诊断），填 target_ref_ids(来自 available_files[].ref_id), merge_archives(bool)。
 3. "upload_and_diagnose": 先上传日志包再发起小队或专家诊断，填 target_ref_ids, merge_archives, squad_id 或 agent_id, title, description。
 4. "create_squad_task": 创建多 Agent 专家小队排查任务，填 squad_id, archive_id(可空), title, description, workflow_type(可选 generic|diagnostic)。
@@ -2043,7 +2066,8 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 9. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队或文件），填 question 和最多 5 个 options[{label,kind(squad|solo|archive|file),value,archive_id,file_ref_id}]。
 10. "help": 闲聊或无法识别。
 11. "mcp_tool": 调用平台全量运维/管理能力，填 tool_name 和 tool_args 对象。可用 tool_name 包括：
-- 归档管理：delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)
+- 归档与媒体管理：delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)、list_archive_chat_media(archive_id, limit?)
+- 正式报告生成与投递：regenerate_task_report(job_id, format?, reporter_agent_id?, mode?)（调用绑定报告专家重新生成正式报告并回传文件，不触发重诊断）、send_task_report(job_id, format?)（发送已有正式报告文件到当前会话）、get_report_policy()、update_report_policy(...)
 - 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, gateway_model_id?, gateway_model_group?, gateway_max_steps?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
 - 任务/技能/小队/分析：delete_task(job_id)、list_skills()、upsert_squad(...)、get_analytics(days?)
 - 告警/节点/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、list_audit_logs(limit?, action?, username?)
@@ -2259,6 +2283,14 @@ func formatChatFallbackHeader(reason string, cause error) string {
 
 func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent, reason string, cause error) model.ChatInboundResponse {
 	low := strings.ToLower(text)
+	if attachedArchiveID == "" {
+		if reqFmt, ok := parseRegenerateReportCommand(text); ok && isUnboundHistoricalTaskReportRequest(text) {
+			return s.handleChatJobSlashCommand(ctx, u, req, "report", reqFmt)
+		}
+		if reqFmt, ok := parseSendReportCommand(text); ok && isUnboundHistoricalTaskReportRequest(text) {
+			return s.handleChatJobSlashCommand(ctx, u, req, "send_report", reqFmt)
+		}
+	}
 	if strings.Contains(low, "报告") {
 		if strings.Contains(low, "ai") || strings.Contains(low, "诊断") || strings.Contains(low, "分析") || strings.Contains(low, "任务") || strings.Contains(low, "小队") || strings.Contains(low, "专家") {
 			return s.executeChatQuickQuery(ctx, u, req, "task_result", attachedArchiveID, "")

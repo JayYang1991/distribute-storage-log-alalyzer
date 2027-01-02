@@ -231,10 +231,15 @@ func TestParseRegenerateReportCommand(t *testing.T) {
 		{"帮我重写 html 报告", "html", true},
 		{"调用报告专家重写 md 报告", "md", true},
 		{"重跑报告员", "", true},
+		{"基于最近的历史任务生成报告发送给我", "", true},
+		{"帮我基于最近任务生成一份 docx 报告", "docx", true},
+		{"generate a formal report", "", true},
 		{"请重新生成 task-add0f6d74952e99c01c89a6ee8bd7867 的 html 报告", "html", true},
 		{"regenerate task-add0f6d74952e99c01c89a6ee8bd7867 report word", "docx", true},
 		{"regenerate report word", "docx", true},
 		{"rerun reporter", "", true},
+		{"查看最近报告", "", false},
+		{"帮我分析日志并排查根因", "", false},
 		{"把docx报告发群里", "", false},
 		{"状态", "", false},
 	}
@@ -243,6 +248,12 @@ func TestParseRegenerateReportCommand(t *testing.T) {
 		if gotOK != tc.wantOK || gotFmt != tc.wantFmt {
 			t.Errorf("parseRegenerateReportCommand(%q) = (%q, %v), want (%q, %v)", tc.text, gotFmt, gotOK, tc.wantFmt, tc.wantOK)
 		}
+	}
+	if isUnboundHistoricalTaskReportRequest("基于 arc_123 分析并生成报告") {
+		t.Fatal("archive analysis request must not be treated as historical report shortcut")
+	}
+	if !isUnboundHistoricalTaskReportRequest("基于最近的历史任务生成报告发送给我") {
+		t.Fatal("expected historical task report request guard to return true")
 	}
 }
 
@@ -562,4 +573,164 @@ func stringContains(s, sub string) bool {
 		}
 	}
 	return false
+}
+
+func TestIMNaturalLanguageGenerateAndSendLatestReport(t *testing.T) {
+	// Prompt guard: immutableIMCoreSystemPrompt must instruct IM LLM/executor modes to call report tools.
+	sysPrompt := immutableIMCoreSystemPrompt()
+	if !stringContains(sysPrompt, "regenerate_task_report") || !stringContains(sysPrompt, "send_task_report") {
+		t.Fatalf("immutableIMCoreSystemPrompt must instruct calling regenerate_task_report and send_task_report: %s", sysPrompt)
+	}
+
+	srv, _, _ := newGroupArchiveTestServer(t, "im-nl-report-secret")
+	extractDir := filepath.Join(srv.cfg.DataDir, "users", "alice", "extracted", "arc-im-nl-1")
+	_ = os.MkdirAll(extractDir, 0755)
+	_ = srv.store.SaveArchive(&model.LogArchive{
+		ID:            "arc-im-nl-1",
+		Username:      "alice",
+		Filename:      "nl.tar.gz",
+		ExtractPath:   extractDir,
+		StorageNodeID: "manager_primary",
+		Status:        "ready",
+	})
+	existingCfg, err := srv.store.GetDiagnosisConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.SaveDiagnosisConfig(model.DiagnosisConfig{
+		Revision: existingCfg.Revision,
+		Agents: []model.DiagnosisAgent{
+			{ID: "ag-lead", Name: "Lead", Executor: "builtin"},
+			{ID: "ag-rep", Name: "ReportBot", Executor: "builtin"},
+		},
+		ReportPolicy: &model.ReportOutputPolicy{
+			SoloDelivery: &model.ReportDeliveryPolicy{
+				Enabled:         true,
+				ReporterAgentID: "ag-rep",
+				IMDeliveryMode:  "link_only",
+				Formats:         []string{"docx", "md"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	job := &model.DiagnosisJob{
+		ID:        "task-im-nl-1",
+		Owner:     "alice",
+		Kind:      "solo",
+		ArchiveID: "arc-im-nl-1",
+		Symptom:   "Latest historical OSD stall",
+		Config: model.DiagnosisConfig{
+			Agents: []model.DiagnosisAgent{
+				{ID: "ag-lead", Name: "Lead", Executor: "builtin"},
+			},
+			ResolvedReportDelivery: &model.ReportDeliveryPolicy{
+				Enabled:         true,
+				ReporterAgentID: "ag-rep",
+				IMDeliveryMode:  "link_only",
+				Formats:         []string{"docx", "md"},
+			},
+		},
+		Issues: []model.DiagnosisIssue{{
+			ID:     "i-solo",
+			Status: "done",
+			Result: &model.DiagnosisFinding{Summary: "orig summary", Report: "## 原诊断报告\n根因已确认"},
+		}},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := srv.store.CreateDiagnosis(job); err != nil {
+		t.Fatal(err)
+	}
+	srv.reporterCompleter = func(ctx context.Context, username string, agent *model.DiagnosisAgent, system, prompt string) (string, model.DiagnosisUsage, error) {
+		return "# 正式诊断报告\n\n基于历史任务生成。", model.DiagnosisUsage{TotalTokens: 12}, nil
+	}
+
+	user := &model.User{Username: "alice", Role: "user", Status: "active"}
+	nlReq := model.ChatInboundRequest{
+		Channel:   "welink",
+		GroupID:   "grp-nl-1",
+		MessageID: "m-nl-1",
+		SenderID:  "alice",
+		Text:      "基于最近的历史任务生成报告发送给我",
+	}
+	resp := srv.handleNewChatRequest(context.Background(), user, nlReq, nlReq.Text)
+	if resp.Action != "report_regenerating" || resp.JobID != job.ID {
+		t.Fatalf("expected report_regenerating for %s, got %+v", job.ID, resp)
+	}
+
+	var readyEv *model.ChatOutboundEvent
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, _ := srv.store.ListChatOutboundEventsAfter(0, "welink", 20)
+		for i := range evs {
+			if evs[i].JobID == job.ID && evs[i].Status == "report_ready" {
+				readyEv = &evs[i]
+				break
+			}
+		}
+		if readyEv != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if readyEv == nil {
+		t.Fatal("timed out waiting for report_ready event after natural-language generate report request")
+	}
+	hasFile := false
+	for _, art := range readyEv.Artifacts {
+		if art.DeliverToIM && art.MediaKind == "file" {
+			hasFile = true
+			break
+		}
+	}
+	if !hasFile {
+		t.Fatalf("expected explicit IM request to upgrade link_only and deliver file attachment, got %+v", readyEv.Artifacts)
+	}
+
+	// Verify root diagnosis status & report remain untouched.
+	fresh, _ := srv.store.GetDiagnosis(job.ID)
+	if fresh.Issues[0].Status != "done" || fresh.Issues[0].Result.Report != "## 原诊断报告\n根因已确认" {
+		t.Fatalf("root diagnosis mutated: %+v", fresh.Issues[0])
+	}
+
+	// Also verify unbound natural-language send-report request hits send_report deterministically.
+	sendReq := model.ChatInboundRequest{
+		Channel:   "welink",
+		GroupID:   "grp-nl-1",
+		MessageID: "m-nl-2",
+		SenderID:  "alice",
+		Text:      "把最近任务的 md 报告发给我",
+	}
+	sendResp := srv.handleNewChatRequest(context.Background(), user, sendReq, sendReq.Text)
+	if sendResp.Action != "send_report" || sendResp.JobID != job.ID {
+		t.Fatalf("expected send_report for %s, got %+v", job.ID, sendResp)
+	}
+
+	// Verify fallbackChatRoute routes natural-language generate report before task_result summary.
+	fbResp := srv.fallbackChatRoute(context.Background(), user, model.ChatInboundRequest{
+		Channel:   "welink",
+		GroupID:   "grp-nl-fb",
+		MessageID: "m-nl-3",
+		SenderID:  "alice",
+		Text:      "基于最近的历史任务生成报告发送给我",
+	}, "基于最近的历史任务生成报告发送给我", "", nil, nil, "ai_unavailable", nil)
+	if fbResp.Action != "report_regenerating" {
+		t.Fatalf("expected fallbackChatRoute to route to report_regenerating, got %+v", fbResp)
+	}
+	waitDone := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitDone) {
+		evs, _ := srv.store.ListChatOutboundEventsAfter(0, "welink", 50)
+		found := false
+		for i := range evs {
+			if evs[i].JobID == job.ID && evs[i].GroupID == "grp-nl-fb" && evs[i].Status == "report_ready" {
+				found = true
+				break
+			}
+		}
+		if found {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

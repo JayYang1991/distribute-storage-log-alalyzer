@@ -994,14 +994,31 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 			rest = "重新生成报告"
 		}
 	}
+	if op == "send_report" {
+		reqFmt := extractRequestedReportFormat(rest)
+		if reqFmt != "" {
+			rest = "把 " + reqFmt + " 报告发群里"
+		} else {
+			rest = "把报告发群里"
+		}
+	}
 	if jobID == "" && s.store != nil {
 		jobs, _ := s.store.ListDiagnoses()
 		sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
-		// Prefer done jobs in this group (then any viewable/manageable done job) for report regeneration.
-		if op == "report" {
+		// Prefer done jobs in this group (then any viewable/manageable done job) for report regeneration/delivery.
+		if op == "report" || op == "send_report" {
+			allow := func(j *model.DiagnosisJob) bool {
+				if !s.canViewDiagnosis(u, j) {
+					return false
+				}
+				if op == "report" {
+					return canManageSquadTask(u, j)
+				}
+				return true
+			}
 			for i := range jobs {
 				j := &jobs[i]
-				if j.ExternalChannel == req.Channel && j.ExternalGroupID == req.GroupID && len(j.Issues) > 0 && j.Issues[0].Status == "done" && s.canViewDiagnosis(u, j) && canManageSquadTask(u, j) {
+				if j.ExternalChannel == req.Channel && j.ExternalGroupID == req.GroupID && len(j.Issues) > 0 && j.Issues[0].Status == "done" && allow(j) {
 					jobID = j.ID
 					break
 				}
@@ -1009,7 +1026,7 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 			if jobID == "" {
 				for i := range jobs {
 					j := &jobs[i]
-					if len(j.Issues) > 0 && j.Issues[0].Status == "done" && s.canViewDiagnosis(u, j) && canManageSquadTask(u, j) {
+					if len(j.Issues) > 0 && j.Issues[0].Status == "done" && allow(j) {
 						jobID = j.ID
 						break
 					}
@@ -1025,7 +1042,7 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 				}
 			}
 		}
-		if jobID == "" && op != "report" {
+		if jobID == "" && op != "report" && op != "send_report" {
 			for _, j := range jobs {
 				if j.Owner == u.Username && j.ExternalChannel == req.Channel && j.ExternalGroupID == req.GroupID && len(j.Issues) > 0 && j.Issues[0].Status != "cancelled" {
 					jobID = j.ID
@@ -1033,7 +1050,7 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 				}
 			}
 		}
-		if jobID == "" && op != "report" {
+		if jobID == "" && op != "report" && op != "send_report" {
 			for _, j := range jobs {
 				if j.Owner == u.Username && len(j.Issues) > 0 && j.Issues[0].Status != "cancelled" {
 					jobID = j.ID
@@ -1044,7 +1061,7 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 	}
 	if jobID == "" {
 		msg := "没有找到可交互的诊断任务，请显式指定任务 ID，例如：/reply task-xxx <内容>。"
-		if op == "report" {
+		if op == "report" || op == "send_report" {
 			msg = "没有找到已完成（done）的可操作诊断任务，请显式指定任务 ID，例如：/report task-xxx [docx|html|md]。"
 		}
 		return model.ChatInboundResponse{

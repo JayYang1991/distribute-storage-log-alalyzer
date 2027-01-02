@@ -466,8 +466,8 @@ func (s *Server) notifyChatReportReadyTo(job *model.DiagnosisJob, artifacts []mo
 		imMode = policy.EffectiveIMDeliveryMode()
 		maxBytes = int64(policy.EffectiveMaxIMFileSizeMB()) * 1024 * 1024
 	}
-	// Explicit IM report rerun requests deliver the primary file attachment when no explicit IM mode was configured.
-	if overrideOrigin != nil && (policy == nil || strings.TrimSpace(policy.IMDeliveryMode) == "") {
+	// Explicit IM report generation/rerun requests deliver the primary file attachment even when default policy is link_only.
+	if overrideOrigin != nil && imMode == "link_only" {
 		imMode = "file_attachment"
 	}
 
