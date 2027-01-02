@@ -21,6 +21,7 @@ var (
 	chatOutboundBucket      = []byte("chat_outbound_v1")
 	chatFileUploadsBucket   = []byte("chat_file_uploads_v1")
 	chatGroupArchivesBucket = []byte("chat_group_archives_v1")
+	chatSessionsBucket      = []byte("chat_sessions_v1")
 )
 
 const (
@@ -862,4 +863,90 @@ func (s *Store) ListChatGroupArchives() ([]*model.ChatGroupArchiveRecord, error)
 		})
 	})
 	return out, err
+}
+
+// ChatSessionKey builds a normalized composite key isolating chat sessions by (channel, group_id, thread_id).
+func ChatSessionKey(channel, groupID, threadID string) string {
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	return ch + "\x00" + strings.TrimSpace(groupID) + "\x00" + strings.TrimSpace(threadID)
+}
+
+// GetChatSession loads persisted session memory for (channel, groupID, threadID). Returns (nil, nil) if absent.
+func (s *Store) GetChatSession(channel, groupID, threadID string) (*model.ChatSessionState, error) {
+	if strings.TrimSpace(groupID) == "" {
+		return nil, nil
+	}
+	key := []byte(ChatSessionKey(channel, groupID, threadID))
+	var out *model.ChatSessionState
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatSessionsBucket)
+		if b == nil {
+			return nil
+		}
+		raw := b.Get(key)
+		if len(raw) == 0 {
+			return nil
+		}
+		var rec model.ChatSessionState
+		if err := json.Unmarshal(raw, &rec); err != nil {
+			return err
+		}
+		out = &rec
+		return nil
+	})
+	return out, err
+}
+
+// SaveChatSession persists the given chat session state in bbolt (replicated via bbolt HA snapshots).
+func (s *Store) SaveChatSession(sess *model.ChatSessionState) error {
+	if sess == nil || strings.TrimSpace(sess.GroupID) == "" {
+		return errors.New("chat session group_id is required")
+	}
+	cp := *sess
+	cp.Channel = strings.TrimSpace(cp.Channel)
+	if cp.Channel == "" {
+		cp.Channel = "internal"
+	}
+	cp.GroupID = strings.TrimSpace(cp.GroupID)
+	cp.ThreadID = strings.TrimSpace(cp.ThreadID)
+	cp.SessionKey = ChatSessionKey(cp.Channel, cp.GroupID, cp.ThreadID)
+	cp.UpdatedAt = time.Now().UTC()
+	return s.update(func(tx *bolt.Tx) error {
+		b, err := tx.CreateBucketIfNotExists(chatSessionsBucket)
+		if err != nil {
+			return err
+		}
+		data, err := json.Marshal(&cp)
+		if err != nil {
+			return err
+		}
+		return b.Put([]byte(cp.SessionKey), data)
+	})
+}
+
+// ResetChatSession clears active pointers, summaries, and hot turns for a session and stamps ResetAt.
+func (s *Store) ResetChatSession(channel, groupID, threadID string) (*model.ChatSessionState, error) {
+	if strings.TrimSpace(groupID) == "" {
+		return nil, errors.New("chat session group_id is required")
+	}
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	now := time.Now().UTC()
+	cleared := &model.ChatSessionState{
+		SessionKey: ChatSessionKey(ch, groupID, threadID),
+		Channel:    ch,
+		GroupID:    strings.TrimSpace(groupID),
+		ThreadID:   strings.TrimSpace(threadID),
+		UpdatedAt:  now,
+		ResetAt:    now,
+	}
+	if err := s.SaveChatSession(cleared); err != nil {
+		return nil, err
+	}
+	return cleared, nil
 }

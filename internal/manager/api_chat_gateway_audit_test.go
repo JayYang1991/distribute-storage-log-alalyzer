@@ -35,6 +35,9 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 			t.Errorf("classifyIMInboundAction(%q) = (%q, %v), want (%q, true)", act, cat, ok, wantCat)
 		}
 	}
+	if cat, status, ok := classifyIMInboundAction("session_reset"); !ok || cat != "control" || status != "success" {
+		t.Errorf("classifyIMInboundAction(session_reset) = (%q, %q, %v), want (control, success, true)", cat, status, ok)
+	}
 
 	readOnlyTools := []string{"im_get_context", "im_list_files", "list_archives", "get_archive_report", "search_logs", "get_chat_pipeline", "wait_for_task", "list_archive_chat_media", "get_report_policy", "get_ha_status", "query_system_logs", "list_noise_proposals"}
 	for _, tool := range readOnlyTools {
@@ -51,6 +54,7 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 		"escalate_solo_task":     "diagnosis",
 		"steer_task":             "diagnosis",
 		"cancel_task":            "control",
+		"reset_chat_session":     "control",
 		"delete_archive":         "mcp_write",
 		"upsert_agent":           "mcp_write",
 		"update_report_policy":   "mcp_write",

@@ -99,6 +99,10 @@ type Server struct {
 	chatRPCSubs              map[string]map[chan model.ChatBridgeRPCRequest]struct{}
 	chatGroupSlotMu          sync.Mutex
 	chatPipelineMu           fsutil.KeyedMutex
+	chatSessionMu            fsutil.KeyedMutex
+	chatSessionCompactor     func(ctx context.Context, username, prevSummary string, evicted []model.ChatSessionTurn) (string, error)
+	chatSessionCompactingMu  sync.Mutex
+	chatSessionCompacting    map[string]bool
 	chatActiveUploads        map[string][]chatActiveUploadEntry
 	clientReleaseCacheMu     sync.RWMutex
 	clientReleaseCache       map[string]cachedClientRelease

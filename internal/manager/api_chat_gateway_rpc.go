@@ -216,6 +216,17 @@ func (s *Server) mcpIMGetContext(ctx context.Context, _ *model.User, args map[st
 		}, nil
 	}
 
+	threadID := strings.TrimSpace(mcpArgString(args, "thread_id"))
+	if threadID == "" && sess != nil {
+		threadID = strings.TrimSpace(sess.InboundReq.ThreadID)
+	}
+	var sessionMem map[string]interface{}
+	if s.store != nil {
+		if chatSess, err := s.store.GetChatSession(channel, groupID, threadID); err == nil && chatSess != nil {
+			sessionMem = compactChatSessionMemoryData(chatSess)
+		}
+	}
+
 	if refresh || len(msgs) == 0 {
 		rep, err := s.callChatBridgeRPC(ctx, model.ChatBridgeRPCRequest{
 			Channel:       channel,
@@ -226,10 +237,14 @@ func (s *Server) mcpIMGetContext(ctx context.Context, _ *model.User, args map[st
 			Keyword:       keyword,
 		})
 		if err != nil {
-			if len(msgs) == 0 {
+			if len(msgs) == 0 && sessionMem == nil {
 				return nil, err
 			}
-			source = "session_fallback"
+			if len(msgs) == 0 && sessionMem != nil {
+				source = "session_memory"
+			} else {
+				source = "session_fallback"
+			}
 		} else {
 			msgs = rep.Messages
 			source = "bridge_rpc"
@@ -267,6 +282,9 @@ func (s *Server) mcpIMGetContext(ctx context.Context, _ *model.User, args map[st
 		"source":   source,
 		"count":    len(filtered),
 		"messages": filtered,
+	}
+	if sessionMem != nil {
+		res["session_memory"] = sessionMem
 	}
 	if quoted != nil {
 		qc := *quoted

@@ -28,6 +28,7 @@ var chatGatewayCoreTools = []string{
 	"im_get_context",
 	"im_list_files",
 	"im_trigger_upload",
+	"reset_chat_session",
 	"submit_chat_pipeline",
 	"get_chat_pipeline",
 	"list_chat_pipelines",

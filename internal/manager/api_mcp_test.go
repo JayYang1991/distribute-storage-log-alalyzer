@@ -157,8 +157,8 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 			Tools []struct{ Name string } `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 79 {
-		t.Fatalf("expected 79 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 80 {
+		t.Fatalf("expected 80 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
 	}
 	present := make(map[string]bool, len(listResp.Result.Tools))
 	for _, tool := range listResp.Result.Tools {
@@ -178,6 +178,7 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 		"query_system_logs",
 		"list_noise_proposals",
 		"review_noise_proposal",
+		"reset_chat_session",
 	} {
 		if !present[reqName] {
 			t.Fatalf("expected %s in MCP tools/list", reqName)

@@ -602,6 +602,9 @@ func (s *Server) emitChatPipelineEventWithArtifacts(p *model.ChatPipelineRun, st
 	if _, err := s.store.AppendChatOutboundEvent(ev); err == nil {
 		s.notifyChatOutbound()
 	}
+	if status == "pipeline_done" || status == "pipeline_failed" {
+		s.recordChatSessionOutbound(p.Channel, p.GroupID, p.ThreadID, title, text, p.JobID, p.ID, arcID)
+	}
 }
 
 func (s *Server) renderChatPipelineReportText(p *model.ChatPipelineRun, rep *model.DiagnosisReport) (string, string, []model.ChatArtifactLink) {

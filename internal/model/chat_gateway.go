@@ -601,3 +601,37 @@ type IMActionAuditStats struct {
 	Cancelled int `json:"cancelled"`
 	Pending   int `json:"pending"`
 }
+
+// ChatSessionTurn stores one persisted conversational turn for an IM (channel, group_id, thread_id) session.
+type ChatSessionTurn struct {
+	TurnID           string    `json:"turn_id"`
+	MessageID        string    `json:"message_id,omitempty"`
+	ReplyToMessageID string    `json:"reply_to_message_id,omitempty"`
+	SenderID         string    `json:"sender_id,omitempty"`
+	SenderName       string    `json:"sender_name,omitempty"`
+	UserText         string    `json:"user_text,omitempty"`
+	AssistantText    string    `json:"assistant_text,omitempty"`
+	Action           string    `json:"action,omitempty"`
+	ToolsUsed        []string  `json:"tools_used,omitempty"`
+	ArchiveID        string    `json:"archive_id,omitempty"`
+	JobID            string    `json:"job_id,omitempty"`
+	PipelineID       string    `json:"pipeline_id,omitempty"`
+	CreatedAt        time.Time `json:"created_at"`
+}
+
+// ChatSessionState persists per-session IM working state, rolling summary, and recent hot turns in bbolt.
+type ChatSessionState struct {
+	SessionKey       string            `json:"session_key"`
+	Channel          string            `json:"channel"`
+	GroupID          string            `json:"group_id"`
+	ThreadID         string            `json:"thread_id,omitempty"`
+	ActiveArchiveID  string            `json:"active_archive_id,omitempty"`
+	ActiveJobID      string            `json:"active_job_id,omitempty"`
+	ActivePipelineID string            `json:"active_pipeline_id,omitempty"`
+	IncidentSummary  string            `json:"incident_summary,omitempty"`
+	RollingSummary   string            `json:"rolling_summary,omitempty"`
+	CompactedTurns   int               `json:"compacted_turns,omitempty"`
+	Turns            []ChatSessionTurn `json:"turns,omitempty"`
+	UpdatedAt        time.Time         `json:"updated_at"`
+	ResetAt          time.Time         `json:"reset_at,omitempty"`
+}

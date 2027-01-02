@@ -1087,6 +1087,7 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 			routeTag = "auto_bound_reply"
 		}
 		s.auditIMInboundResponse(req, u, routeTag, resp, time.Since(startTime).Milliseconds())
+		s.recordChatSessionTurn(req, text, resp, nil)
 		if r.Context().Err() == nil {
 			_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
 		}
@@ -1101,6 +1102,7 @@ func (s *Server) handleChatInbound(w http.ResponseWriter, r *http.Request) {
 	}
 	resp = s.handleNewChatRequest(r.Context(), u, req, text)
 	s.auditIMInboundResponse(req, u, routingMode, resp, time.Since(startTime).Milliseconds())
+	s.recordChatSessionTurn(req, text, resp, nil)
 	if r.Context().Err() == nil {
 		_ = s.store.SaveChatInboundDedup(req.Channel, req.MessageID, &resp)
 	}
@@ -1717,6 +1719,8 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	low := strings.ToLower(text)
 	// Fast deterministic shortcuts (zero LLM cost).
 	switch {
+	case low == "/new" || low == "/reset" || text == "/新话题" || text == "/清空记忆" || text == "开启新话题" || text == "重置上下文" || text == "清空记忆":
+		return s.handleChatSessionReset(u, req)
 	case low == "/archive rotate" || low == "/archive new" || low == "/archive reset" || text == "/新归档" || text == "/重置归档" || text == "开启新归档":
 		return s.handleChatArchiveRotate(u, req)
 	case low == "/help" || low == "help" || text == "帮助":
@@ -2085,7 +2089,7 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 - 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, gateway_model_id?, gateway_model_group?, gateway_max_steps?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
 - 任务/智能体/小队/技能/分析/流水线：search_tasks(q?, status?, kind?, limit?)、list_task_runs(job_id)、get_run_messages(job_id, issue_id?, run_id?, limit?)、list_agents_and_squads()、escalate_solo_task(job_id, squad_id?, guidance?)、steer_task(job_id, guidance, stage_id?, preempt?, target_agent_id?)、upsert_agent(id, name, ...) 、upsert_squad(...)、delete_task(job_id)、list_skills()、get_analytics(range?, scope?)、list_chat_pipelines(status?, limit?)、cancel_chat_pipeline(pipeline_id)
 - 告警/节点/HA/日志/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、get_ha_status()、query_system_logs(level?, component?, q?, limit?)、list_audit_logs(limit?, action?, username?)
-- AI/规则/消噪/LogKB/巡检/收件箱/配置/用户：get_ai_config()、switch_ai_config(model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_noise_proposals(status?, limit?)、review_noise_proposal(id, action, comment?)、list_logkb_bundles()、list_autopilots()、trigger_autopilot(id, payload?)、manage_autopilot(action, id?)、list_inbox(status?, limit?)、mark_inbox_read(id, read?)、export_system_config(mode?)、list_users()
+- AI/规则/消噪/LogKB/巡检/收件箱/配置/用户：get_ai_config()、switch_ai_config(model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_noise_proposals(status?, limit?)、review_noise_proposal(id, action, comment?)、list_logkb_bundles()、list_autopilots()、trigger_autopilot(id, payload?)、manage_autopilot(action, id?)、list_inbox(status?, limit?)、mark_inbox_read(id, read?)、export_system_config(mode?)、list_users()、reset_chat_session(channel?, group_id?, thread_id?)（清空当前会话记忆/开启新话题，不删归档和任务）
 约束：squad_id / agent_id / archive_id / runtime_id / target_ref_ids 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。涉及高危操作（如 delete_archive、delete_task、delete_runtime、set_node_maintenance(true)、manage_autopilot(delete)、manage_alarm(delete/clear_resolved)）且目标明确时直接返回 mcp_tool（系统会自动弹出二次确认草稿）；若目标不明确则选 clarify。注意识别否定语气（如“不用分析，只上传”必须选 upload_archive）。也可额外输出 intents[], need_summary, need_upload, need_diagnose, confidence(0~1)。`
 
 	var raw string
@@ -2296,6 +2300,9 @@ func formatChatFallbackHeader(reason string, cause error) string {
 }
 
 func (s *Server) fallbackChatRoute(ctx context.Context, u *model.User, req model.ChatInboundRequest, text, attachedArchiveID string, squads []model.AgentSquad, agents []model.DiagnosisAgent, reason string, cause error) model.ChatInboundResponse {
+	if isChatSessionResetIntent(text) {
+		return s.handleChatSessionReset(u, req)
+	}
 	low := strings.ToLower(text)
 	if attachedArchiveID == "" {
 		if reqFmt, ok := parseRegenerateReportCommand(text); ok && isUnboundHistoricalTaskReportRequest(text) {
@@ -3031,6 +3038,9 @@ func (s *Server) publishChatJobEvent(job *model.DiagnosisJob, status string, com
 	} else {
 		log.Printf("[ChatGateway] append outbound event failed job=%s status=%s channel=%s group=%s: %v", job.ID, status, job.ExternalChannel, job.ExternalGroupID, err)
 	}
+	if status == "done" || status == "failed" {
+		s.recordChatSessionOutbound(job.ExternalChannel, job.ExternalGroupID, job.ExternalThreadID, title, ev.Text, job.ID, "", "")
+	}
 }
 
 func (s *Server) listCompactArchivesForRouter(u *model.User, limit int) []map[string]interface{} {
@@ -3286,7 +3296,7 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/health、/ha、/logs [关键词]、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/autopilots、/inbox、/noise、/delete <archive_id>。\n" +
+		"也支持快捷指令：/new（开启新话题并清空当前会话记忆）、/health、/ha、/logs [关键词]、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/autopilots、/inbox、/noise、/delete <archive_id>。\n" +
 		"群聊附件默认持续追加到同一归档包（以 群名_群ID 命名）；私聊无需 @我 且不会自动生成标签（可随消息附带 `标签:xxx`、`tag:xxx` 或 `#xxx`）。\n" +
 		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }

@@ -59,7 +59,7 @@ func classifyIMInboundAction(action string) (category, status string, shouldAudi
 		return "diagnosis", "success", true
 	case "task_cancelled", "solo_turn_cancelled":
 		return "control", "cancelled", true
-	case "archive_rotated":
+	case "archive_rotated", "session_reset":
 		return "control", "success", true
 	case "pipeline_started":
 		return "pipeline", "pending", true
@@ -86,7 +86,7 @@ func classifyIMNonQueryMCPTool(name string) (string, bool) {
 		return "pipeline", true
 	case "create_squad_task", "create_solo_task", "send_solo_turn", "upload_task_artifact", "post_task_comment", "rerun_task", "regenerate_task_report", "send_task_report", "escalate_solo_task", "steer_task", "answer_blocking_question":
 		return "diagnosis", true
-	case "cancel_task", "delete_task":
+	case "cancel_task", "delete_task", "reset_chat_session":
 		return "control", true
 	case "delete_archive", "update_archive_meta", "pin_archive", "rediagnose_archive", "reextract_archive", "create_share_link",
 		"update_runtime", "delete_runtime", "bind_agent_executor", "clean_runtime_storage", "bind_chat_gateway_executor",

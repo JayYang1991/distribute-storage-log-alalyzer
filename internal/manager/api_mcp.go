@@ -13,6 +13,7 @@ import (
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/diagnosis"
 	"dist-log-analyzer/internal/model"
+	"dist-log-analyzer/internal/store"
 )
 
 const mcpProtocolVersion = "2025-03-26"
@@ -508,6 +509,18 @@ func mcpToolDefinitions() []mcpToolDef {
 					"limit":               map[string]interface{}{"type": "integer"},
 					"keyword":             map[string]interface{}{"type": "string"},
 					"refresh_from_bridge": map[string]interface{}{"type": "boolean"},
+				},
+			},
+		},
+		{
+			Name:        "reset_chat_session",
+			Description: "Reset persisted conversation memory, rolling summary, and active context pointers for the current IM group/direct chat or topic thread (does NOT delete archives or diagnosis jobs).",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"channel":   map[string]interface{}{"type": "string", "description": "Optional IM channel (defaults to current IM session channel; admin only outside IM)."},
+					"group_id":  map[string]interface{}{"type": "string", "description": "Optional group or direct chat ID (defaults to current IM session group_id; non-admin cannot target another session)."},
+					"thread_id": map[string]interface{}{"type": "string", "description": "Optional topic thread ID (defaults to current IM session thread_id)."},
 				},
 			},
 		},
@@ -1845,6 +1858,54 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		return map[string]interface{}{"ok": true, "job_id": jobID}, nil
 	case "im_get_context":
 		return s.mcpIMGetContext(ctx, u, args)
+	case "reset_chat_session":
+		sess := chatMCPSessionFromContext(ctx)
+		channel := strings.TrimSpace(mcpArgString(args, "channel"))
+		groupID := strings.TrimSpace(mcpArgString(args, "group_id"))
+		threadID := strings.TrimSpace(mcpArgString(args, "thread_id"))
+		if sess != nil {
+			reqCh := normalizeChatChannel(sess.InboundReq.Channel)
+			reqGrp := strings.TrimSpace(sess.InboundReq.GroupID)
+			reqThr := strings.TrimSpace(sess.InboundReq.ThreadID)
+			if channel == "" {
+				channel = reqCh
+			}
+			if groupID == "" {
+				groupID = reqGrp
+			}
+			if _, hasThr := args["thread_id"]; !hasThr {
+				threadID = reqThr
+			}
+			if u.Role != "admin" && (normalizeChatChannel(channel) != reqCh || groupID != reqGrp || threadID != reqThr) {
+				return nil, errors.New("无权清空其他群聊或话题的会话记忆")
+			}
+		} else {
+			if u.Role != "admin" {
+				return nil, errors.New("非管理员仅可在 IM 会话内重置当前会话记忆")
+			}
+			if groupID == "" {
+				return nil, errors.New("group_id is required when outside an IM session")
+			}
+			channel = normalizeChatChannel(channel)
+		}
+		if s.store == nil {
+			return nil, errors.New("store unavailable")
+		}
+		sessKey := store.ChatSessionKey(channel, groupID, threadID)
+		unlock := s.chatSessionMu.Lock(sessKey)
+		cleared, err := s.store.ResetChatSession(channel, groupID, threadID)
+		unlock()
+		if err != nil {
+			return nil, err
+		}
+		return map[string]interface{}{
+			"ok":        true,
+			"channel":   cleared.Channel,
+			"group_id":  cleared.GroupID,
+			"thread_id": cleared.ThreadID,
+			"reset_at":  cleared.ResetAt,
+			"message":   "已开启新话题并清空当前会话记忆与活跃上下文指针（历史归档与诊断任务已保留）。",
+		}, nil
 	case "im_list_files":
 		return s.mcpIMListFiles(ctx, u, args)
 	case "im_trigger_upload":
