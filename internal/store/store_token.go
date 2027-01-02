@@ -20,7 +20,10 @@ func (s *Store) SaveAPIToken(token *model.APIToken) error {
 		return fmt.Errorf("序列化 API Token 失败: %w", err)
 	}
 	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketAPITokens)
+		b, err := tx.CreateBucketIfNotExists(bucketAPITokens)
+		if err != nil {
+			return err
+		}
 		return b.Put([]byte(token.ID), data)
 	})
 }
@@ -30,6 +33,9 @@ func (s *Store) GetAPITokenByID(id string) (*model.APIToken, error) {
 	var tok *model.APIToken
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAPITokens)
+		if b == nil {
+			return errors.New("api token not found")
+		}
 		data := b.Get([]byte(id))
 		if data == nil {
 			return errors.New("api token not found")
@@ -44,6 +50,9 @@ func (s *Store) GetAPITokenByName(name string) (*model.APIToken, error) {
 	var matched *model.APIToken
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAPITokens)
+		if b == nil {
+			return nil
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var tok model.APIToken
 			if err := json.Unmarshal(v, &tok); err == nil {
@@ -69,6 +78,9 @@ func (s *Store) GetAPITokenByHash(hash string) (*model.APIToken, error) {
 	var matched *model.APIToken
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAPITokens)
+		if b == nil {
+			return nil
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var tok model.APIToken
 			if err := json.Unmarshal(v, &tok); err == nil {
@@ -94,6 +106,9 @@ func (s *Store) ListAPITokens() ([]*model.APIToken, error) {
 	var list []*model.APIToken
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketAPITokens)
+		if b == nil {
+			return nil
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var tok model.APIToken
 			if err := json.Unmarshal(v, &tok); err == nil {

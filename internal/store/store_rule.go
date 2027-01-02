@@ -22,7 +22,10 @@ func (s *Store) SaveRule(r *model.Rule) error {
 		return err
 	}
 	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketRules)
+		b, err := tx.CreateBucketIfNotExists(bucketRules)
+		if err != nil {
+			return err
+		}
 		return b.Put([]byte(r.ID), data)
 	})
 }
@@ -31,6 +34,9 @@ func (s *Store) GetRule(id string) (*model.Rule, error) {
 	var r *model.Rule
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
+		if b == nil {
+			return errors.New("rule not found")
+		}
 		data := b.Get([]byte(id))
 		if data == nil {
 			return errors.New("rule not found")
@@ -44,6 +50,9 @@ func (s *Store) ListRules() ([]*model.Rule, error) {
 	var list []*model.Rule
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
+		if b == nil {
+			return nil
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var r model.Rule
 			if err := json.Unmarshal(v, &r); err == nil {
@@ -58,6 +67,9 @@ func (s *Store) ListRules() ([]*model.Rule, error) {
 func (s *Store) DeleteRule(id string) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketRules)
+		if b == nil {
+			return nil
+		}
 		return b.Delete([]byte(id))
 	})
 }
@@ -74,7 +86,10 @@ func (s *Store) SavePreprocessRule(r *model.PreprocessRule) error {
 		return err
 	}
 	return s.update(func(tx *bolt.Tx) error {
-		b := tx.Bucket(bucketPreprocessRules)
+		b, err := tx.CreateBucketIfNotExists(bucketPreprocessRules)
+		if err != nil {
+			return err
+		}
 		return b.Put([]byte(r.ID), data)
 	})
 }
@@ -83,6 +98,9 @@ func (s *Store) GetPreprocessRule(id string) (*model.PreprocessRule, error) {
 	var r *model.PreprocessRule
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
+		if b == nil {
+			return errors.New("preprocess rule not found")
+		}
 		data := b.Get([]byte(id))
 		if data == nil {
 			return errors.New("preprocess rule not found")
@@ -96,6 +114,9 @@ func (s *Store) ListPreprocessRules() ([]*model.PreprocessRule, error) {
 	var list []*model.PreprocessRule
 	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
+		if b == nil {
+			return nil
+		}
 		return b.ForEach(func(k, v []byte) error {
 			var r model.PreprocessRule
 			if err := json.Unmarshal(v, &r); err == nil {
@@ -120,6 +141,9 @@ func (s *Store) ListPreprocessRules() ([]*model.PreprocessRule, error) {
 func (s *Store) DeletePreprocessRule(id string) error {
 	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketPreprocessRules)
+		if b == nil {
+			return nil
+		}
 		return b.Delete([]byte(id))
 	})
 }

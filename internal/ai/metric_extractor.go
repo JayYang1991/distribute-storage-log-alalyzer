@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
 	"dist-log-analyzer/internal/model"
@@ -20,10 +21,19 @@ func ExtractCriticalSpikesFromFile(filePath string, maxSpikes int) ([]model.Metr
 	return ExtractCriticalSpikesFromReader(f, maxSpikes)
 }
 
-// ExtractCriticalSpikesFromReader 从输入流中提炼物理指标异常突变
+// ExtractCriticalSpikesFromReader 从输入流中提炼物理指标异常突变（按突变倍率降序截断）
 func ExtractCriticalSpikesFromReader(r io.Reader, maxSpikes int) ([]model.MetricAnomaly, error) {
+	return ExtractCriticalSpikesFromReaderWithMatcher(r, maxSpikes, isDeviceName)
+}
+
+// ExtractCriticalSpikesFromReaderWithMatcher allows callers to supply a custom device-name predicate
+// while sharing the full-scan, scanner.Err, and PeakValue/Baseline sorting pipeline.
+func ExtractCriticalSpikesFromReaderWithMatcher(r io.Reader, maxSpikes int, matchDevice func(string) bool) ([]model.MetricAnomaly, error) {
 	if maxSpikes <= 0 {
 		maxSpikes = 6
+	}
+	if matchDevice == nil {
+		matchDevice = isDeviceName
 	}
 
 	scanner := bufio.NewScanner(r)
@@ -44,7 +54,7 @@ func ExtractCriticalSpikesFromReader(r io.Reader, maxSpikes int) ([]model.Metric
 		}
 		if len(line) >= 8 && (strings.Contains(line, ":") || strings.Contains(line, "-") || strings.Contains(line, "/")) {
 			fields := strings.Fields(line)
-			if len(fields) <= 3 && !strings.HasPrefix(fields[0], "Device") && !isDeviceName(fields[0]) {
+			if len(fields) <= 3 && !strings.HasPrefix(fields[0], "Device") && !matchDevice(fields[0]) {
 				currentTimestamp = line
 				continue
 			}
@@ -72,7 +82,7 @@ func ExtractCriticalSpikesFromReader(r io.Reader, maxSpikes int) ([]model.Metric
 			continue
 		}
 		devName := fields[devIdx]
-		if !isDeviceName(devName) {
+		if !matchDevice(devName) {
 			continue
 		}
 
@@ -120,10 +130,17 @@ func ExtractCriticalSpikesFromReader(r io.Reader, maxSpikes int) ([]model.Metric
 				})
 			}
 		}
+	}
 
-		if len(anomalies) >= maxSpikes {
-			break
-		}
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+
+	sort.Slice(anomalies, func(i, j int) bool {
+		return anomalies[i].PeakValue/anomalies[i].Baseline > anomalies[j].PeakValue/anomalies[j].Baseline
+	})
+	if len(anomalies) > maxSpikes {
+		anomalies = anomalies[:maxSpikes]
 	}
 
 	return anomalies, nil
