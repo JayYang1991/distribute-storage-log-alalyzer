@@ -195,6 +195,16 @@ func TestRemoteReporter_HappyPathClaimUploadAndIMNotify(t *testing.T) {
 	if claimed.ReporterContext == nil || claimed.ReporterContext.JobID != job.ID || len(claimed.ReporterContext.Evidence) != 1 || claimed.ReporterContext.Evidence[0].ID != "ev-101" {
 		t.Fatalf("unexpected ReporterContext: %+v", claimed.ReporterContext)
 	}
+	foundWordSkill := false
+	for _, sk := range claimed.Skills {
+		if sk.ID == diagnosis.BuiltinWordReportSkillID && sk.Files["scripts/render_report.py"] != "" {
+			foundWordSkill = true
+			break
+		}
+	}
+	if !foundWordSkill {
+		t.Fatalf("expected claimed remote reporter task to include %s with scripts/render_report.py", diagnosis.BuiltinWordReportSkillID)
+	}
 	if _, err := srv.diagnosisTool(context.Background(), job.ID, claimed.Run.ID, rt.ID, diagnosis.ToolRequest{Name: "append_memory"}); err == nil {
 		t.Fatal("expected reporter stage to forbid write tool append_memory")
 	}

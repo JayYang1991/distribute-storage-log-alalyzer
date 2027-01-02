@@ -256,6 +256,16 @@ func (s *Server) runReporterViaRemoteExecutor(
 		deadline = dl
 	}
 	skills := diagnosis.ResolveTaskSkills(job, issue, *agent)
+	hasBuiltinWordSkill := false
+	for _, sk := range skills {
+		if sk.ID == diagnosis.BuiltinWordReportSkillID {
+			hasBuiltinWordSkill = true
+			break
+		}
+	}
+	if !hasBuiltinWordSkill {
+		skills = append(skills, diagnosis.BuiltinWordReportSkill())
+	}
 	repCtx := diagnosis.BuildReporterContextPayload(job, issue, mediaItems, policy, baseFilename)
 	task := diagnosis.Task{
 		Kind:            "reporter",
