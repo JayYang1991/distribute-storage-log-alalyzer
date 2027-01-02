@@ -305,6 +305,7 @@ func buildIMExecutorPrompts(
 	runtimes []model.DiagnosisRuntime,
 	archives []map[string]interface{},
 	recentJobs []map[string]interface{},
+	chatSess *model.ChatSessionState,
 ) (systemPrompt, userPrompt string) {
 	systemPrompt = immutableIMCoreSystemPrompt()
 	overlay := strings.TrimSpace(cfg.CustomSystemPrompt)
@@ -323,6 +324,9 @@ func buildIMExecutorPrompts(
 		"attached_archive_id": attachedArchiveID,
 		"squads":              compactSquadsForRouter(squads),
 		"agents":              compactAgentsForRouter(agents),
+	}
+	if mem := compactChatSessionMemoryData(chatSess); mem != nil {
+		ctxPayload["session_memory"] = mem
 	}
 	if len(archives) > 0 {
 		ctxPayload["recent_archives"] = archives
@@ -632,7 +636,13 @@ func (s *Server) routeViaBoundExecutor(
 	if s.store != nil {
 		runtimes, _ = s.store.ListDiagnosisRuntimes()
 	}
-	filteredMsgs := filterAndMergeContextMessages(req.RecentMessages, cfg.ContextWindowMinutes, 40)
+	var chatSess *model.ChatSessionState
+	if s.store != nil {
+		chatSess, _ = s.store.GetChatSession(req.Channel, req.GroupID, req.ThreadID)
+	}
+	_, coveredMsgIDs := buildChatSessionHistoryMessages(chatSess)
+	dedupedRecent := filterOutCoveredContextMessages(req.RecentMessages, coveredMsgIDs)
+	filteredMsgs := filterAndMergeContextMessages(dedupedRecent, cfg.ContextWindowMinutes, 40)
 	var squads []model.AgentSquad
 	var agents []model.DiagnosisAgent
 	if filtered != nil {
@@ -641,7 +651,7 @@ func (s *Server) routeViaBoundExecutor(
 	}
 	archives := s.listCompactGroupArchivesForRouter(u, req.Channel, req.GroupID, 10)
 	recentJobs := s.listCompactGroupJobsForRouter(u, req.Channel, req.GroupID, 5)
-	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes, archives, recentJobs)
+	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes, archives, recentJobs, chatSess)
 
 	execReq := model.ExecutionModelRequest{
 		System: sysPrompt,
@@ -1080,15 +1090,20 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 		}
 		runtimes, _ = s.store.ListDiagnosisRuntimes()
 	}
-	filteredMsgs := filterAndMergeContextMessages(inbound.RecentMessages, simCfg.ContextWindowMinutes, 40)
+	var chatSess *model.ChatSessionState
+	if s.store != nil {
+		chatSess, _ = s.store.GetChatSession(inbound.Channel, inbound.GroupID, inbound.ThreadID)
+	}
+	_, coveredMsgIDs := buildChatSessionHistoryMessages(chatSess)
+	filteredMsgs := filterAndMergeContextMessages(filterOutCoveredContextMessages(inbound.RecentMessages, coveredMsgIDs), simCfg.ContextWindowMinutes, 40)
 	var sysPrompt, usrPrompt string
 	archives := s.listCompactGroupArchivesForRouter(simUser, inbound.Channel, inbound.GroupID, 10)
 	recentJobs := s.listCompactGroupJobsForRouter(simUser, inbound.Channel, inbound.GroupID, 5)
 	if simCfg.RoutingMode == "llm_gateway_mcp" {
 		initialTools, includeDiscover := selectInitialChatGatewayTools(allAllowedDefs, simCfg)
-		sysPrompt, usrPrompt = buildIMLLMGatewayPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs, initialTools, includeDiscover)
+		sysPrompt, usrPrompt = buildIMLLMGatewayPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs, initialTools, includeDiscover, chatSess)
 	} else {
-		sysPrompt, usrPrompt = buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs)
+		sysPrompt, usrPrompt = buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs, chatSess)
 	}
 
 	stage := "l1_builtin_router"

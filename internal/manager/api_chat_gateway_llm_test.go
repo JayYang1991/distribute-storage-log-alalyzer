@@ -865,3 +865,92 @@ func TestChatGatewayGroupScopedArchivesAndJobsIsolation(t *testing.T) {
 		t.Fatalf("expected assistant role preserved in recent_messages, got: %s", got)
 	}
 }
+
+func TestChatGatewayNativeToolsMultiTurnSessionMemoryAndDedup(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-multiturn-secret"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:             true,
+		Secret:              gwSecret,
+		RoutingMode:         "llm_gateway_mcp",
+		GatewayToolProtocol: "native_tools",
+		GatewayMaxSteps:     3,
+	}
+
+	_ = st.SaveUser(&model.User{
+		Username: "bob", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+	_ = st.SaveChatSession(&model.ChatSessionState{
+		Channel:         "wecom",
+		GroupID:         "grp-mt",
+		ActiveArchiveID: "arc-mt-1",
+		ActiveJobID:     "job-mt-1",
+		RollingSummary:  "- 早期排查确认 osd.9 心跳超时",
+		Turns: []model.ChatSessionTurn{
+			{
+				TurnID:        "t1",
+				MessageID:     "m-covered-1",
+				SenderID:      "bob",
+				SenderName:    "Bob",
+				UserText:      "先看看 osd.9 的日志",
+				AssistantText: "发现 2 条 slow ops 告警，位于 nvme0n1。",
+				ArchiveID:     "arc-mt-1",
+			},
+		},
+	})
+
+	var mu sync.Mutex
+	var capturedMsgs []ai.ChatMessage
+	srv.chatGatewayToolCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, msgs []ai.ChatMessage, _ []ai.ChatToolDefinition) (*ai.ChatToolTurnResponse, model.AIConfig, error) {
+		mu.Lock()
+		capturedMsgs = append([]ai.ChatMessage(nil), msgs...)
+		mu.Unlock()
+		return &ai.ChatToolTurnResponse{Content: "nvme0n1 存在队列打满现象。"}, model.AIConfig{}, nil
+	}
+
+	reqBody, _ := json.Marshal(map[string]interface{}{
+		"channel":    "wecom",
+		"group_id":   "grp-mt",
+		"message_id": "m-mt-2",
+		"sender_id":  "bob",
+		"text":       "@bot 展开讲讲那个慢盘问题",
+		"mentioned":  true,
+		"recent_messages": []map[string]interface{}{
+			{"message_id": "m-covered-1", "sender_id": "bob", "text": "先看看 osd.9 的日志"},
+			{"message_id": "m-fresh-1", "sender_id": "carol", "text": "我也看到 I/O wait 飙高"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/v1/inbound", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", w.Code, w.Body.String())
+	}
+
+	mu.Lock()
+	msgs := capturedMsgs
+	mu.Unlock()
+	if len(msgs) != 4 {
+		t.Fatalf("expected [system, user(history), assistant(history), user(current)], got %d: %+v", len(msgs), msgs)
+	}
+	// Static system prefix comes first, followed by dynamic working memory & rolling summary.
+	if msgs[0].Role != "system" || !strings.HasPrefix(msgs[0].Content, "你是分布式存储日志分析平台的 IM 智能助理") {
+		t.Fatalf("expected static immutable prefix at start of system prompt, got: %s", msgs[0].Content)
+	}
+	if !strings.Contains(msgs[0].Content, "arc-mt-1") || !strings.Contains(msgs[0].Content, "job-mt-1") || !strings.Contains(msgs[0].Content, "osd.9 心跳超时") {
+		t.Fatalf("expected working memory & rolling summary in system prompt, got: %s", msgs[0].Content)
+	}
+	if msgs[1].Role != "user" || !strings.Contains(msgs[1].Content, "[Bob] 先看看 osd.9 的日志") {
+		t.Fatalf("unexpected history user msg: %+v", msgs[1])
+	}
+	if msgs[2].Role != "assistant" || !strings.Contains(msgs[2].Content, "nvme0n1") {
+		t.Fatalf("unexpected history assistant msg: %+v", msgs[2])
+	}
+	// m-covered-1 must be deduplicated from current user recent_messages; m-fresh-1 must stay.
+	if msgs[3].Role != "user" || strings.Contains(msgs[3].Content, "m-covered-1") || !strings.Contains(msgs[3].Content, "m-fresh-1") {
+		t.Fatalf("expected m-covered-1 deduplicated and m-fresh-1 retained in current user prompt, got: %s", msgs[3].Content)
+	}
+}

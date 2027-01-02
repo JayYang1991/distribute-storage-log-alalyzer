@@ -357,6 +357,7 @@ func buildIMLLMGatewayPrompts(
 	recentJobs []map[string]interface{},
 	initialTools []mcpToolDef,
 	includeDiscover bool,
+	chatSess *model.ChatSessionState,
 ) (systemPrompt, userPrompt string) {
 	systemPrompt = immutableIMCoreSystemPrompt()
 	overlay := strings.TrimSpace(cfg.CustomSystemPrompt)
@@ -397,6 +398,9 @@ func buildIMLLMGatewayPrompts(
 		"attached_archive_id": attachedArchiveID,
 		"squads":              compactSquadsForRouter(squads),
 		"agents":              compactAgentsForRouter(agents),
+	}
+	if mem := compactChatSessionMemoryData(chatSess); mem != nil {
+		ctxPayload["session_memory"] = mem
 	}
 	if len(archives) > 0 {
 		ctxPayload["recent_archives"] = archives
@@ -737,14 +741,21 @@ func (s *Server) runChatNativeToolsLoop(
 	allAllowed []mcpToolDef,
 	initialTools []mcpToolDef,
 	includeDiscover bool,
+	chatSess *model.ChatSessionState,
 	userPrompt string,
 	maxSteps int,
 ) (replyText string, confirmTool string, confirmArgs map[string]interface{}, err error) {
 	sysPrompt := buildIMNativeToolsSystemPrompt(cfg, includeDiscover)
+	if memBlock := formatChatSessionMemoryBlock(chatSess); memBlock != "" {
+		sysPrompt += memBlock
+	}
 	messages := []ai.ChatMessage{
 		{Role: "system", Content: sysPrompt},
-		{Role: "user", Content: userPrompt},
 	}
+	if historyMsgs, _ := buildChatSessionHistoryMessages(chatSess); len(historyMsgs) > 0 {
+		messages = append(messages, historyMsgs...)
+	}
+	messages = append(messages, ai.ChatMessage{Role: "user", Content: userPrompt})
 
 	activeOrder := make([]string, 0, len(initialTools)+1)
 	activeMap := make(map[string]ai.ChatToolDefinition, len(initialTools)+1)
@@ -990,13 +1001,19 @@ func (s *Server) routeViaLLMGateway(
 	if s.store != nil {
 		runtimes, _ = s.store.ListDiagnosisRuntimes()
 	}
+	var chatSess *model.ChatSessionState
+	if s.store != nil {
+		chatSess, _ = s.store.GetChatSession(req.Channel, req.GroupID, req.ThreadID)
+	}
+	_, coveredMsgIDs := buildChatSessionHistoryMessages(chatSess)
+	dedupedRecent := filterOutCoveredContextMessages(req.RecentMessages, coveredMsgIDs)
 	archives := s.listCompactGroupArchivesForRouter(&userCopy, req.Channel, req.GroupID, 10)
 	recentJobs := s.listCompactGroupJobsForRouter(&userCopy, req.Channel, req.GroupID, 5)
-	filteredMsgs := filterAndMergeContextMessages(req.RecentMessages, cfg.ContextWindowMinutes, 40)
+	filteredMsgs := filterAndMergeContextMessages(dedupedRecent, cfg.ContextWindowMinutes, 40)
 	sysPrompt, usrPrompt := buildIMLLMGatewayPrompts(
 		&userCopy, cfg, req, text, attachedArchiveID,
 		sess.FilePool, filteredMsgs, squads, agents, runtimes, archives, recentJobs,
-		initialTools, includeDiscover,
+		initialTools, includeDiscover, chatSess,
 	)
 
 	bgCtx, bgCancel := context.WithTimeout(s.ServerContext(), time.Duration(timeoutSec)*time.Second)
@@ -1046,9 +1063,14 @@ func (s *Server) routeViaLLMGateway(
 		var runErr error
 		nativeHandled := false
 		if s.shouldTryChatNativeTools(cfg, candidates) {
+			_, nativeUsrPrompt := buildIMLLMGatewayPrompts(
+				&userCopy, cfg, req, text, attachedArchiveID,
+				sess.FilePool, filteredMsgs, squads, agents, runtimes, archives, recentJobs,
+				initialTools, includeDiscover, nil,
+			)
 			nReply, nConfirmTool, nConfirmArgs, nErr := s.runChatNativeToolsLoop(
 				loopCtx, &userCopy, cfg, lookupUser, selector, sess,
-				allAllowed, initialTools, includeDiscover, usrPrompt, maxSteps,
+				allAllowed, initialTools, includeDiscover, chatSess, nativeUsrPrompt, maxSteps,
 			)
 			if nErr != nil && errors.Is(nErr, ai.ErrNativeToolsUnsupported) && len(sess.ToolsInvoked) == 0 && normalizeChatGatewayToolProtocol(cfg.GatewayToolProtocol) != "native_tools" {
 				log.Printf("[ChatGateway] llm_gateway_mcp native tools unsupported, auto-falling back to react_json user=%s msg=%s", userCopy.Username, req.MessageID)
