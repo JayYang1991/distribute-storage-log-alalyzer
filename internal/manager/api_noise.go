@@ -692,13 +692,17 @@ func (s *Server) handleAINoiseImport(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+var (
+	noiseFilterModuleRe = regexp.MustCompile(`\\?\[([A-Za-z0-9_]+)\\?\]`)
+	noiseFuncNameRe     = regexp.MustCompile(`^([a-zA-Z0-9_]{3,})`)
+)
+
 // inferNoiseStorageTypeFromFilter 从初筛正则中推断所属存储分类
 func inferNoiseStorageTypeFromFilter(filterPattern string) string {
 	if filterPattern == "" {
 		return "ALL"
 	}
-	filterModuleRegex := regexp.MustCompile(`\\?\[([A-Za-z0-9_]+)\\?\]`)
-	matches := filterModuleRegex.FindAllStringSubmatch(filterPattern, -1)
+	matches := noiseFilterModuleRe.FindAllStringSubmatch(filterPattern, -1)
 	for _, m := range matches {
 		if len(m) > 1 {
 			tag := strings.ToUpper(m[1])
@@ -771,14 +775,13 @@ func parseAINoiseRulesFromJSON(rawBytes []byte) ([]model.AINoiseRule, error) {
 	if len(excludePatterns) > 0 {
 		storageType := inferNoiseStorageTypeFromFilter(filterPat)
 		now := time.Now()
-		funcNameRe := regexp.MustCompile(`^([a-zA-Z0-9_]{3,})`)
 		for _, p := range excludePatterns {
 			cleanP := strings.TrimSpace(p)
 			if cleanP == "" {
 				continue
 			}
 			reason := fmt.Sprintf("[%s] 未匹配日志排除模式 (假告警/误报过滤)", storageType)
-			if m := funcNameRe.FindStringSubmatch(cleanP); len(m) > 1 {
+			if m := noiseFuncNameRe.FindStringSubmatch(cleanP); len(m) > 1 {
 				reason = fmt.Sprintf("[%s] 过滤已知良性误报与抑制打印日志: %s", storageType, m[1])
 			}
 			rules = append(rules, model.AINoiseRule{

@@ -20,6 +20,7 @@ var (
 	chatHybridChoiceRe = regexp.MustCompile(`^(?:选|选择|第)?\s*(\d+(?:\s*[,，、/\s]\s*\d+)*)\s*(?:个|项|号)?(?:\s*[:：,，。.!！;；-]\s*(.*)|\s+(.*))?$`)
 	chatMultiQLineRe   = regexp.MustCompile(`^(?:[Qq]?\s*(\d+))\s*[:：.、)\]]\s*(.+)$`)
 	chatMentionHeadRe  = regexp.MustCompile(`^@([a-zA-Z0-9_.-]+)\s+([\s\S]+)$`)
+	chatOptionSplitRe  = regexp.MustCompile(`[,，、/\s]+`)
 )
 
 func extractTaskIDFromText(s string) string {
@@ -135,7 +136,7 @@ func parseOptionIndicesFromList(raw string, maxOpt int) ([]int, bool) {
 	if maxOpt <= 0 {
 		return nil, false
 	}
-	parts := regexp.MustCompile(`[,，、/\s]+`).Split(strings.TrimSpace(raw), -1)
+	parts := chatOptionSplitRe.Split(strings.TrimSpace(raw), -1)
 	if len(parts) == 0 {
 		return nil, false
 	}

@@ -225,7 +225,8 @@ func summarizeBindingsForDesign(bindings []model.DiagnosisBinding) []map[string]
 	return out
 }
 
-func extractFirstJSONObject(raw string) (string, bool) {
+// ExtractFirstJSONObject returns the first balanced JSON object in raw, respecting strings and escapes.
+func ExtractFirstJSONObject(raw string) (string, bool) {
 	start := strings.IndexByte(raw, '{')
 	if start < 0 {
 		return "", false
@@ -291,7 +292,7 @@ func decodeAgentDesignJSON(raw string, out interface{}) error {
 				}
 			}
 		}
-		if obj, ok := extractFirstJSONObject(raw); ok {
+		if obj, ok := ExtractFirstJSONObject(raw); ok {
 			if json.Unmarshal([]byte(obj), out) == nil {
 				return nil
 			}

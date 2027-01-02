@@ -1111,6 +1111,8 @@ func (c *chatUploadResponseCapture) Header() http.Header         { return c.head
 func (c *chatUploadResponseCapture) WriteHeader(code int)        { c.status = code }
 func (c *chatUploadResponseCapture) Write(p []byte) (int, error) { return c.buf.Write(p) }
 
+var negatedAnalysisRe = regexp.MustCompile(`(?:不用|不需要|无需|先别|别|不要|不)\s*(?:分析|排查|诊断|看报告|查报错)`)
+
 // isShortQuotedUploadIntent matches concise upload requests (including colloquial synonyms and
 // negated-analysis upload phrases like "不用分析，只上传这个报错包").
 func isShortQuotedUploadIntent(text string) bool {
@@ -1119,8 +1121,7 @@ func isShortQuotedUploadIntent(text string) bool {
 		return false
 	}
 	// Strip negated analysis clauses before checking for analysis keywords.
-	negatedRe := regexp.MustCompile(`(?:不用|不需要|无需|先别|别|不要|不)\s*(?:分析|排查|诊断|看报告|查报错)`)
-	stripped := negatedRe.ReplaceAllString(low, "")
+	stripped := negatedAnalysisRe.ReplaceAllString(low, "")
 
 	hasUpload := false
 	for _, kw := range []string{"上传", "传一下", "传上去", "传平台", "传到平台", "入库", "归档", "收一下", "存一下", "存平台", "保存", "upload"} {

@@ -80,11 +80,12 @@ func (s *Server) executeChartForFile(ctx context.Context, archive *model.LogArch
 	return engine.ExecuteScriptWithOptions(ctx, rule, fullPath, opts)
 }
 
+var meaningfulNodeNameRe = regexp.MustCompile(`(?i)(?:^|/)(node[-_]?\d+|host[-_]?\d+|osd[._]?\d+|server[-_]?\d+|\d{1,3}(?:\.\d{1,3}){3}[^/]*)`)
+
 // extractMeaningfulNodeName 从单个相对路径中推断有意义的节点名称
 func extractMeaningfulNodeName(relPath string) string {
 	norm := filepath.ToSlash(relPath)
-	reNode := regexp.MustCompile(`(?i)(?:^|/)(node[-_]?\d+|host[-_]?\d+|osd[._]?\d+|server[-_]?\d+|\d{1,3}(?:\.\d{1,3}){3}[^/]*)`)
-	if m := reNode.FindStringSubmatch(norm); len(m) > 1 {
+	if m := meaningfulNodeNameRe.FindStringSubmatch(norm); len(m) > 1 {
 		return m[1]
 	}
 	dir := filepath.Dir(norm)

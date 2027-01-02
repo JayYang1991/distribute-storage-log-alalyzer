@@ -22,6 +22,8 @@ import (
 // 1. 通用解析原语 (Universal Extraction Primitives)
 // =========================================================================
 
+var configSectionRe = regexp.MustCompile(`^\[([a-zA-Z0-9_\.\-]+)\]$`)
+
 // ParseGenericKV 解析通用键值对文本 (支持 INI、Conf、Properties、Sysctl 等)
 // delimiter: 分隔符 (默认为 "=", 也可为 ":" 或空格)
 // commentPrefixes: 注释前缀 (默认为 "#", ";", "//")
@@ -44,7 +46,7 @@ func ParseGenericKV(content string, delimiter string, commentPrefixes []string, 
 	buf := make([]byte, 64*1024)
 	scanner.Buffer(buf, 10*1024*1024)
 
-	sectionRegex := regexp.MustCompile(`^\[([a-zA-Z0-9_\.\-]+)\]$`)
+	sectionRegex := configSectionRe
 
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())

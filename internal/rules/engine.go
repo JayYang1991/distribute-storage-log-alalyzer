@@ -1077,40 +1077,33 @@ func detectPatternMutations(events []model.DiagnosisEvent, arcMin, arcMax time.T
 				dur2Min = 0.1
 			}
 
+			appendMutation := func(mutType, firstSeenLabel, peakLabel string, baseFreq, surgeFreq, ratio float64, desc string) {
+				mutations = append(mutations, model.LogPatternMutation{
+					Pattern:      tr.ruleName,
+					Level:        tr.severity,
+					SampleLog:    tr.sampleLog,
+					SampleFile:   tr.sampleFile,
+					SampleLine:   tr.sampleLine,
+					FirstSeen:    firstSeenLabel,
+					PeakTime:     peakLabel,
+					BaselineFreq: baseFreq,
+					SurgeFreq:    surgeFreq,
+					SurgeRatio:   ratio,
+					MutationType: mutType,
+					Description:  desc,
+				})
+			}
+
 			freq1 := float64(c1) / dur1Min
 			freq2 := float64(c2) / dur2Min
 
 			if c1 == 0 && c2 >= 2 {
-				mutations = append(mutations, model.LogPatternMutation{
-					Pattern:      tr.ruleName,
-					Level:        tr.severity,
-					SampleLog:    tr.sampleLog,
-					SampleFile:   tr.sampleFile,
-					SampleLine:   tr.sampleLine,
-					FirstSeen:    firstSeen,
-					PeakTime:     peakTime,
-					BaselineFreq: 0,
-					SurgeFreq:    freq2,
-					SurgeRatio:   float64(c2),
-					MutationType: "EMERGING",
-					Description:  fmt.Sprintf("前期正常基线阶段未曾发生该异常（频次为 0），在故障期突发涌现 %d 次，为首发突发故障模式", c2),
-				})
+				appendMutation("EMERGING", firstSeen, peakTime, 0, freq2, float64(c2),
+					fmt.Sprintf("前期正常基线阶段未曾发生该异常（频次为 0），在故障期突发涌现 %d 次，为首发突发故障模式", c2))
 			} else if c1 > 0 && freq2/freq1 >= 3.0 && c2 >= 3 {
 				ratio := freq2 / freq1
-				mutations = append(mutations, model.LogPatternMutation{
-					Pattern:      tr.ruleName,
-					Level:        tr.severity,
-					SampleLog:    tr.sampleLog,
-					SampleFile:   tr.sampleFile,
-					SampleLine:   tr.sampleLine,
-					FirstSeen:    firstSeen,
-					PeakTime:     peakTime,
-					BaselineFreq: freq1,
-					SurgeFreq:    freq2,
-					SurgeRatio:   ratio,
-					MutationType: "SURGING",
-					Description:  fmt.Sprintf("故障期频次较前期基线暴增 %.1f 倍（前程基线 %.1f 次/分 -> 故障期突增至 %.1f 次/分）", ratio, freq1, freq2),
-				})
+				appendMutation("SURGING", firstSeen, peakTime, freq1, freq2, ratio,
+					fmt.Sprintf("故障期频次较前期基线暴增 %.1f 倍（前程基线 %.1f 次/分 -> 故障期突增至 %.1f 次/分）", ratio, freq1, freq2))
 			}
 		}
 	} else {
@@ -1131,37 +1124,30 @@ func detectPatternMutations(events []model.DiagnosisEvent, arcMin, arcMax time.T
 				}
 			}
 
-			if c1 == 0 && c2 >= 2 {
+			appendMutation := func(mutType, firstSeenLabel string, baseFreq, surgeFreq, ratio float64, desc string) {
 				mutations = append(mutations, model.LogPatternMutation{
 					Pattern:      tr.ruleName,
 					Level:        tr.severity,
 					SampleLog:    tr.sampleLog,
 					SampleFile:   tr.sampleFile,
 					SampleLine:   tr.sampleLine,
-					FirstSeen:    "后半程突发",
+					FirstSeen:    firstSeenLabel,
 					PeakTime:     "故障期",
-					BaselineFreq: 0,
-					SurgeFreq:    float64(c2),
-					SurgeRatio:   float64(c2),
-					MutationType: "EMERGING",
-					Description:  fmt.Sprintf("前程日志序列中该模式频次为 0，后程突发涌现 %d 次，为后程突增故障", c2),
+					BaselineFreq: baseFreq,
+					SurgeFreq:    surgeFreq,
+					SurgeRatio:   ratio,
+					MutationType: mutType,
+					Description:  desc,
 				})
+			}
+
+			if c1 == 0 && c2 >= 2 {
+				appendMutation("EMERGING", "后半程突发", 0, float64(c2), float64(c2),
+					fmt.Sprintf("前程日志序列中该模式频次为 0，后程突发涌现 %d 次，为后程突增故障", c2))
 			} else if c1 > 0 && float64(c2)/float64(c1) >= 3.0 && c2 >= 3 {
 				ratio := float64(c2) / float64(c1)
-				mutations = append(mutations, model.LogPatternMutation{
-					Pattern:      tr.ruleName,
-					Level:        tr.severity,
-					SampleLog:    tr.sampleLog,
-					SampleFile:   tr.sampleFile,
-					SampleLine:   tr.sampleLine,
-					FirstSeen:    "中后程突增",
-					PeakTime:     "故障期",
-					BaselineFreq: float64(c1),
-					SurgeFreq:    float64(c2),
-					SurgeRatio:   ratio,
-					MutationType: "SURGING",
-					Description:  fmt.Sprintf("后程日志序列中该模式出现频次剧烈阶跃（前半程 %d 次，后半程突增至 %d 次，倍率 %.1f 倍）", c1, c2, ratio),
-				})
+				appendMutation("SURGING", "中后程突增", float64(c1), float64(c2), ratio,
+					fmt.Sprintf("后程日志序列中该模式出现频次剧烈阶跃（前半程 %d 次，后半程突增至 %d 次，倍率 %.1f 倍）", c1, c2, ratio))
 			}
 		}
 	}

@@ -3120,10 +3120,8 @@ func extractFirstJSONObject(raw string) string {
 		s = strings.TrimSuffix(s, "```")
 		s = strings.TrimSpace(s)
 	}
-	start := strings.IndexByte(s, '{')
-	end := strings.LastIndexByte(s, '}')
-	if start >= 0 && end > start {
-		return s[start : end+1]
+	if obj, ok := diagnosis.ExtractFirstJSONObject(s); ok {
+		return obj
 	}
 	return s
 }
