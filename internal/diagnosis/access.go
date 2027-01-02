@@ -105,7 +105,7 @@ func SanitizeBlockingQuestions(qs []model.DiagnosisBlockingQuestion) []model.Dia
 	if len(qs) == 0 {
 		return nil
 	}
-	out := make([]model.DiagnosisBlockingQuestion, 0, minInt(len(qs), 8))
+	out := make([]model.DiagnosisBlockingQuestion, 0, min(len(qs), 8))
 	seen := make(map[string]bool, 8)
 	for _, q := range qs {
 		if len(out) >= 8 {

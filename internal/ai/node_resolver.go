@@ -372,13 +372,13 @@ func (idx *ArchiveNodeIndex) ResolveTargetToFile(target string, preferredCompone
 		// Level 1: 直接全路径或文件名完全包含目标标识
 		for key := range expandedKeys {
 			if strings.Contains(lowerFile, "/"+key+"/") || strings.HasPrefix(lowerFile, key+"/") {
-				curScore = maxInt(curScore, 90) // 命中父目录
+				curScore = max(curScore, 90) // 命中父目录
 			}
 			baseName := filepath.Base(lowerFile)
 			if strings.Contains(baseName, key) {
-				curScore = maxInt(curScore, 100) // 直接命中文件名
+				curScore = max(curScore, 100) // 直接命中文件名
 			} else if strings.Contains(lowerFile, key) {
-				curScore = maxInt(curScore, 80) // 路径片段命中
+				curScore = max(curScore, 80) // 路径片段命中
 			}
 		}
 
@@ -387,7 +387,7 @@ func (idx *ArchiveNodeIndex) ResolveTargetToFile(target string, preferredCompone
 			if files, ok := idx.NodeFiles[key]; ok {
 				for _, f := range files {
 					if f == file {
-						curScore = maxInt(curScore, 85)
+						curScore = max(curScore, 85)
 					}
 				}
 			}
@@ -469,11 +469,4 @@ func uniqueStrings(in []string) []string {
 		}
 	}
 	return out
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }

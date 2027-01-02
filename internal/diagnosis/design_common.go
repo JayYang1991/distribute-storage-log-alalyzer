@@ -312,7 +312,7 @@ func containsPlaceholderMarker(s string) (string, bool) {
 		if marker == "TODO" || marker == "FIXME" || marker == "TBD" {
 			prefix := ""
 			if idx > 0 {
-				prefix = upper[maxInt(0, idx-12):idx]
+				prefix = upper[max(0, idx-12):idx]
 			}
 			if strings.Contains(prefix, "无") || strings.Contains(prefix, "禁止") || strings.Contains(prefix, "不含") || strings.Contains(prefix, "NO ") {
 				continue
@@ -321,13 +321,6 @@ func containsPlaceholderMarker(s string) (string, bool) {
 		return marker, true
 	}
 	return "", false
-}
-
-func maxInt(a, b int) int {
-	if a > b {
-		return a
-	}
-	return b
 }
 
 func lintSkillDesignDraft(draft SkillDesignDraft, editingID string, cfg model.DiagnosisConfig) (hardErrors []string, warnings []string) {
@@ -450,7 +443,7 @@ func sanitizeSuggestedNewSkills(specs []SuggestedSkillSpec) []SuggestedSkillSpec
 	if len(specs) == 0 {
 		return nil
 	}
-	out := make([]SuggestedSkillSpec, 0, minInt(len(specs), 5))
+	out := make([]SuggestedSkillSpec, 0, min(len(specs), 5))
 	seen := map[string]bool{}
 	for _, spec := range specs {
 		name := strings.TrimSpace(spec.Name)
@@ -473,13 +466,6 @@ func sanitizeSuggestedNewSkills(specs []SuggestedSkillSpec) []SuggestedSkillSpec
 		}
 	}
 	return out
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 func compactDesignReviewHistory(rounds []AgentDesignRound, maxRounds int) []AgentDesignRound {
@@ -529,7 +515,7 @@ func sanitizeArchiveFilesForDesign(files []string) []string {
 	if len(files) == 0 {
 		return nil
 	}
-	out := make([]string, 0, minInt(len(files), 60))
+	out := make([]string, 0, min(len(files), 60))
 	for _, f := range files {
 		f = strings.TrimSpace(f)
 		if f == "" || utf8.RuneCountInString(f) > 240 {

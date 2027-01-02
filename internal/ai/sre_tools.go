@@ -575,14 +575,14 @@ func AnalyzeLogClusters(
 
 	var sb strings.Builder
 	sb.WriteString(fmt.Sprintf("=== 聚类模式分析: %s (扫描 %d 行, 匹配 %d 行, 提取 %d 个模板模式, 展示 Top %d) ===\n",
-		filepath.Base(relPath), scannedLines, matchedLines, len(templates), minInt(topK, len(templates))))
+		filepath.Base(relPath), scannedLines, matchedLines, len(templates), min(topK, len(templates))))
 
 	denom := matchedLines
 	if denom == 0 {
 		denom = scannedLines
 	}
 
-	displayCount := minInt(topK, len(templates))
+	displayCount := min(topK, len(templates))
 	for i := 0; i < displayCount; i++ {
 		t := templates[i]
 		ratio := 0.0
@@ -753,13 +753,6 @@ func GetLogTimeSeries(
 	}
 
 	return strings.TrimSpace(sb.String()), nil
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }
 
 // RenderSREToolsPrompt 构建注入给大模型的 SRE 工具箱说明

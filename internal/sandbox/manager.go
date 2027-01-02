@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -304,7 +305,7 @@ func (m *Manager) ImportImage(ctx context.Context, archivePath, expectedSHA256 s
 	if err != nil {
 		return nil, err
 	}
-	actualSHA, err := fileSHA256(archivePath)
+	actualSHA, err := fsutil.FileSHA256(archivePath)
 	if err != nil {
 		return nil, err
 	}
@@ -670,7 +671,7 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 		}
 		if linkErr := os.Link(p, dst); linkErr != nil {
 			// Fallback copy only when cross-device linking is not possible.
-			if err := copyFile(p, dst); err != nil {
+			if err := fsutil.CopyFile(p, dst, 0444); err != nil {
 				return err
 			}
 		}
@@ -682,24 +683,6 @@ func prepareInputsMount(extractDir, runDir string, fa *model.ComponentFileAccess
 		return "", "", err
 	}
 	return viewDir, viewDir, nil
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0444)
-	if err != nil {
-		return err
-	}
-	_, cpErr := io.Copy(out, in)
-	clErr := out.Close()
-	if cpErr != nil {
-		return cpErr
-	}
-	return clErr
 }
 
 // Exec lazily creates the run's isolated Docker container and executes req.Command inside it.
@@ -1053,19 +1036,6 @@ func dirSize(dir string) int64 {
 		return nil
 	})
 	return total
-}
-
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func truncateString(s string, max int) string {

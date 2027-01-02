@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -360,42 +361,7 @@ func (d *Downloader) DownloadBundle(ctx context.Context, ws *TaskWorkspace, req 
 	return bundleManifest, nil
 }
 
-type keyedMutex struct {
-	mu    sync.Mutex
-	locks map[string]*keyedLock
-}
-
-type keyedLock struct {
-	mu  sync.Mutex
-	ref int
-}
-
-func (m *keyedMutex) Lock(key string) func() {
-	m.mu.Lock()
-	if m.locks == nil {
-		m.locks = make(map[string]*keyedLock)
-	}
-	l, ok := m.locks[key]
-	if !ok {
-		l = &keyedLock{}
-		m.locks[key] = l
-	}
-	l.ref++
-	m.mu.Unlock()
-
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
-		m.mu.Lock()
-		l.ref--
-		if l.ref <= 0 {
-			delete(m.locks, key)
-		}
-		m.mu.Unlock()
-	}
-}
-
-var logDownloadKeyedMu keyedMutex
+var logDownloadKeyedMu fsutil.KeyedMutex
 
 type verifiedCacheEntry struct {
 	size    int64

@@ -293,7 +293,7 @@ func (h *Hub) Query(f Filter) ([]Entry, Stats, error) {
 	stats := h.statsLocked()
 	var matched []Entry
 	if cf.afterSeq > 0 {
-		matched = make([]Entry, 0, minInt(limit, h.count))
+		matched = make([]Entry, 0, min(limit, h.count))
 		for i := 0; i < h.count; i++ {
 			e := h.entries[(h.head+i)%h.capacity]
 			if cf.match(e) {
@@ -307,7 +307,7 @@ func (h *Hub) Query(f Filter) ([]Entry, Stats, error) {
 	}
 
 	// Collect newest matching entries first, then reverse for chronological display.
-	rev := make([]Entry, 0, minInt(limit, h.count))
+	rev := make([]Entry, 0, min(limit, h.count))
 	for i := h.count - 1; i >= 0; i-- {
 		e := h.entries[(h.head+i)%h.capacity]
 		if cf.match(e) {
@@ -567,11 +567,4 @@ func truncateUTF8(s string, maxBytes int) string {
 		return s[:maxBytes]
 	}
 	return s[:cut] + "…[truncated]"
-}
-
-func minInt(a, b int) int {
-	if a < b {
-		return a
-	}
-	return b
 }

@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -159,7 +160,7 @@ func TestPromoteManagedScriptsSafeFingerprintPolicy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	oldStartHash, err := fileSHA256(filepath.Join(installDir, "start.sh"))
+	oldStartHash, err := fsutil.FileSHA256(filepath.Join(installDir, "start.sh"))
 	if err != nil {
 		t.Fatal(err)
 	}

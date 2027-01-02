@@ -349,7 +349,7 @@ func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error)
 				return DesignReviewFinding{}, "", errors.New("审核问题不能为空且不得超过4000字节")
 			}
 			return DesignReviewFinding{
-				ID:       fmt.Sprintf("ISS-R%d-%d", maxInt(round, 1), idx+1),
+				ID:       fmt.Sprintf("ISS-R%d-%d", max(round, 1), idx+1),
 				Severity: defaultSeverity,
 				Issue:    note,
 			}, note, nil
@@ -370,7 +370,7 @@ func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error)
 		}
 		id := strings.TrimSpace(finding.ID)
 		if id == "" {
-			id = fmt.Sprintf("ISS-R%d-%d", maxInt(round, 1), idx+1)
+			id = fmt.Sprintf("ISS-R%d-%d", max(round, 1), idx+1)
 		}
 		f := DesignReviewFinding{
 			ID:         id,
@@ -441,7 +441,7 @@ func parseDesignReviewForRound(raw string, round int) (AgentDesignReview, error)
 		}
 	}
 
-	dryRuns := make([]DesignDryRunCheck, 0, minInt(len(review.DryRunChecks), 10))
+	dryRuns := make([]DesignDryRunCheck, 0, min(len(review.DryRunChecks), 10))
 	for _, check := range review.DryRunChecks {
 		sc := strings.TrimSpace(check.Scenario)
 		nt := strings.TrimSpace(check.Note)

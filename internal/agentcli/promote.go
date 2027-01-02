@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 	bolt "go.etcd.io/bbolt"
 )
@@ -103,19 +104,6 @@ func writeReaderAtomic(r io.Reader, dst string, perm os.FileMode) error {
 	return renameErr
 }
 
-func fileSHA256(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer f.Close()
-	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(h.Sum(nil)), nil
-}
-
 // promoteActiveBinary promotes a verified candidate binary from state/versions/<sha256>
 // back to the installation directory executable once trial health checks succeed.
 // If the installation directory is not writable, it logs and degrades gracefully.
@@ -194,7 +182,7 @@ func promoteManagedScripts(stateDir, versionDir, installDir string) {
 
 		targetPath := filepath.Join(installDir, name)
 		sidecarPath := targetPath + ".new"
-		curHash, curErr := fileSHA256(targetPath)
+		curHash, curErr := fsutil.FileSHA256(targetPath)
 
 		switch {
 		case os.IsNotExist(curErr):
@@ -275,8 +263,8 @@ func reconcileWorkerUpgradeState(stateDir, selfExe string) bool {
 	versionsRoot := filepath.Join(stateDir, "versions")
 	if versionDirEntryName(versionsRoot, selfExe) != "" {
 		if installExe := resolveWorkerInstallExe(stateDir); installExe != "" {
-			selfHash, selfErr := fileSHA256(selfExe)
-			installHash, installErr := fileSHA256(installExe)
+			selfHash, selfErr := fsutil.FileSHA256(selfExe)
+			installHash, installErr := fsutil.FileSHA256(installExe)
 			if selfErr == nil && (installErr != nil || selfHash != installHash) {
 				promoted, backupPath, pErr := promoteActiveBinary(stateDir, selfExe, installExe)
 				if pErr != nil {

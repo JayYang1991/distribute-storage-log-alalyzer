@@ -3,6 +3,7 @@ package manager
 import (
 	"context"
 	"crypto/sha256"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"encoding/hex"
@@ -14,45 +15,9 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"sync"
 )
 
-type keyedMutex struct {
-	mu    sync.Mutex
-	locks map[string]*keyedLock
-}
-
-type keyedLock struct {
-	mu  sync.Mutex
-	ref int
-}
-
-func (m *keyedMutex) Lock(key string) func() {
-	m.mu.Lock()
-	if m.locks == nil {
-		m.locks = make(map[string]*keyedLock)
-	}
-	l, ok := m.locks[key]
-	if !ok {
-		l = &keyedLock{}
-		m.locks[key] = l
-	}
-	l.ref++
-	m.mu.Unlock()
-
-	l.mu.Lock()
-	return func() {
-		l.mu.Unlock()
-		m.mu.Lock()
-		l.ref--
-		if l.ref <= 0 {
-			delete(m.locks, key)
-		}
-		m.mu.Unlock()
-	}
-}
-
-var largeLogPreparationKeyedMu keyedMutex
+var largeLogPreparationKeyedMu fsutil.KeyedMutex
 
 type largeLogCache struct {
 	Hash        string `json:"hash"`

@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/logdata"
 	"dist-log-analyzer/internal/model"
 	"encoding/hex"
@@ -170,7 +171,7 @@ func (s *Server) recordLogAnalysis(jobID, runID, runtime string, record *model.L
 	})
 }
 
-var analysisDatasetKeyedMu keyedMutex
+var analysisDatasetKeyedMu fsutil.KeyedMutex
 
 func (s *Server) saveAnalysisDataset(ctx context.Context, key string, input io.Reader, result logdata.ScanResult) error {
 	path, e := logdata.ResultPath(s.logAnalysisDir(), key)
