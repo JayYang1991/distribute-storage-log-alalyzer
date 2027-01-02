@@ -195,6 +195,7 @@ type ChatContextMessage struct {
 	ReplyToMessageID string        `json:"reply_to_message_id,omitempty"`
 	SenderID         string        `json:"sender_id,omitempty"`
 	SenderName       string        `json:"sender_name,omitempty"`
+	Role             string        `json:"role,omitempty"`
 	Text             string        `json:"text,omitempty"`
 	Timestamp        time.Time     `json:"timestamp,omitempty"`
 	FileRefs         []ChatFileRef `json:"file_refs,omitempty"`

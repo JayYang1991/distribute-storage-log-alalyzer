@@ -59,6 +59,7 @@ type ContextMessage struct {
 	ReplyToMessageID string    `json:"reply_to_message_id,omitempty"`
 	SenderID         string    `json:"sender_id,omitempty"`
 	SenderName       string    `json:"sender_name,omitempty"`
+	Role             string    `json:"role,omitempty"`
 	Text             string    `json:"text,omitempty"`
 	Timestamp        time.Time `json:"timestamp,omitempty"`
 	FileRefs         []FileRef `json:"file_refs,omitempty"`
@@ -136,6 +137,7 @@ type InboundMessage struct {
 	ReplyToMessageID string              `json:"reply_to_message_id,omitempty"`
 	SenderID         string              `json:"sender_id"`
 	SenderName       string              `json:"sender_name,omitempty"`
+	Role             string              `json:"role,omitempty"`
 	Text             string              `json:"text"`
 	Timestamp        time.Time           `json:"timestamp,omitempty"`
 	Mentioned        bool                `json:"mentioned"`

@@ -303,6 +303,8 @@ func buildIMExecutorPrompts(
 	squads []model.AgentSquad,
 	agents []model.DiagnosisAgent,
 	runtimes []model.DiagnosisRuntime,
+	archives []map[string]interface{},
+	recentJobs []map[string]interface{},
 ) (systemPrompt, userPrompt string) {
 	systemPrompt = immutableIMCoreSystemPrompt()
 	overlay := strings.TrimSpace(cfg.CustomSystemPrompt)
@@ -321,6 +323,12 @@ func buildIMExecutorPrompts(
 		"attached_archive_id": attachedArchiveID,
 		"squads":              compactSquadsForRouter(squads),
 		"agents":              compactAgentsForRouter(agents),
+	}
+	if len(archives) > 0 {
+		ctxPayload["recent_archives"] = archives
+	}
+	if len(recentJobs) > 0 {
+		ctxPayload["recent_jobs"] = recentJobs
 	}
 	if rtCompact := compactRuntimesForRouter(runtimes); len(rtCompact) > 0 {
 		ctxPayload["runtimes"] = rtCompact
@@ -342,6 +350,7 @@ func buildIMExecutorPrompts(
 			items = append(items, map[string]interface{}{
 				"msg_id": m.MessageID,
 				"sender": firstNonEmpty(m.SenderName, m.SenderID),
+				"role":   firstNonEmpty(strings.TrimSpace(m.Role), "user"),
 				"text":   m.Text,
 			})
 		}
@@ -623,7 +632,9 @@ func (s *Server) routeViaBoundExecutor(
 		squads = filtered.Squads
 		agents = filtered.Agents
 	}
-	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes)
+	archives := s.listCompactGroupArchivesForRouter(u, req.Channel, req.GroupID, 10)
+	recentJobs := s.listCompactGroupJobsForRouter(u, req.Channel, req.GroupID, 5)
+	sysPrompt, usrPrompt := buildIMExecutorPrompts(u, cfg, req, text, attachedArchiveID, sess.FilePool, filteredMsgs, squads, agents, runtimes, archives, recentJobs)
 
 	execReq := model.ExecutionModelRequest{
 		System: sysPrompt,
@@ -1064,13 +1075,13 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 	}
 	filteredMsgs := filterAndMergeContextMessages(inbound.RecentMessages, simCfg.ContextWindowMinutes, 40)
 	var sysPrompt, usrPrompt string
+	archives := s.listCompactGroupArchivesForRouter(simUser, inbound.Channel, inbound.GroupID, 10)
+	recentJobs := s.listCompactGroupJobsForRouter(simUser, inbound.Channel, inbound.GroupID, 5)
 	if simCfg.RoutingMode == "llm_gateway_mcp" {
 		initialTools, includeDiscover := selectInitialChatGatewayTools(allAllowedDefs, simCfg)
-		archives := s.listCompactArchivesForRouter(simUser, 10)
-		recentJobs := s.listCompactJobsForRouter(simUser, 5)
 		sysPrompt, usrPrompt = buildIMLLMGatewayPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs, initialTools, includeDiscover)
 	} else {
-		sysPrompt, usrPrompt = buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes)
+		sysPrompt, usrPrompt = buildIMExecutorPrompts(simUser, simCfg, inbound, cleanText, "", fileRefs, filteredMsgs, squads, agents, runtimes, archives, recentJobs)
 	}
 
 	stage := "l1_builtin_router"

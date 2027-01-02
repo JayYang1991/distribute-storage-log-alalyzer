@@ -423,6 +423,7 @@ func buildIMLLMGatewayPrompts(
 			items = append(items, map[string]interface{}{
 				"msg_id": m.MessageID,
 				"sender": firstNonEmpty(m.SenderName, m.SenderID),
+				"role":   firstNonEmpty(strings.TrimSpace(m.Role), "user"),
 				"text":   m.Text,
 			})
 		}
@@ -988,8 +989,8 @@ func (s *Server) routeViaLLMGateway(
 	if s.store != nil {
 		runtimes, _ = s.store.ListDiagnosisRuntimes()
 	}
-	archives := s.listCompactArchivesForRouter(&userCopy, 10)
-	recentJobs := s.listCompactJobsForRouter(&userCopy, 5)
+	archives := s.listCompactGroupArchivesForRouter(&userCopy, req.Channel, req.GroupID, 10)
+	recentJobs := s.listCompactGroupJobsForRouter(&userCopy, req.Channel, req.GroupID, 5)
 	filteredMsgs := filterAndMergeContextMessages(req.RecentMessages, cfg.ContextWindowMinutes, 40)
 	sysPrompt, usrPrompt := buildIMLLMGatewayPrompts(
 		&userCopy, cfg, req, text, attachedArchiveID,

@@ -20,6 +20,7 @@ type cachedMessage struct {
 	ThreadID         string
 	SenderID         string
 	SenderName       string
+	Role             string
 	Text             string
 	Timestamp        time.Time
 	FileRefs         []FileRef
@@ -197,12 +198,17 @@ func (c *GroupContextCache) Record(msg InboundMessage) {
 	}
 	snippet := clampRunes(strings.Join(snippetParts, " | "), 140)
 
+	role := strings.ToLower(strings.TrimSpace(msg.Role))
+	if role == "" {
+		role = "user"
+	}
 	cm := cachedMessage{
 		MessageID:        strings.TrimSpace(msg.MessageID),
 		ReplyToMessageID: strings.TrimSpace(msg.ReplyToMessageID),
 		ThreadID:         strings.TrimSpace(msg.ThreadID),
 		SenderID:         strings.TrimSpace(msg.SenderID),
 		SenderName:       strings.TrimSpace(msg.SenderName),
+		Role:             role,
 		Text:             clampRunes(strings.TrimSpace(msg.Text), c.maxTextRunes),
 		Timestamp:        ts,
 		FileRefs:         refs,
@@ -230,6 +236,26 @@ func (c *GroupContextCache) Record(msg InboundMessage) {
 	}
 
 	c.pruneLocked(b, cutoff)
+}
+
+// RecordBotReply writes a sent assistant reply into the group's rolling context cache.
+// Upsert by messageID ensures IM platforms that echo bot messages back do not duplicate turns.
+func (c *GroupContextCache) RecordBotReply(channel, groupID, threadID, messageID, replyToID, text string) {
+	if strings.TrimSpace(groupID) == "" || strings.TrimSpace(text) == "" {
+		return
+	}
+	c.Record(InboundMessage{
+		Channel:          channel,
+		GroupID:          groupID,
+		ThreadID:         threadID,
+		MessageID:        messageID,
+		ReplyToMessageID: replyToID,
+		SenderID:         "assistant",
+		SenderName:       "AI助理",
+		Role:             "assistant",
+		Text:             text,
+		Timestamp:        c.now(),
+	})
 }
 
 func sanitizeRefToken(s string) string {
@@ -352,6 +378,7 @@ func (c *GroupContextCache) Snapshot(channel, groupID, threadID, excludeMsgID st
 			ReplyToMessageID: m.ReplyToMessageID,
 			SenderID:         m.SenderID,
 			SenderName:       m.SenderName,
+			Role:             m.Role,
 			Text:             m.Text,
 			Timestamp:        m.Timestamp,
 			FileRefs:         refs,

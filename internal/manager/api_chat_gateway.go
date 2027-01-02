@@ -3087,6 +3087,150 @@ func (s *Server) listCompactJobsForRouter(u *model.User, limit int) []map[string
 	return out
 }
 
+func normalizeChatChannel(ch string) string {
+	ch = strings.TrimSpace(ch)
+	if ch == "" {
+		return "internal"
+	}
+	return ch
+}
+
+// listCompactGroupArchivesForRouter returns only archives associated with (channel, groupID)
+// that the initiating user can access. Falls back to user-global listing when groupID is empty.
+func (s *Server) listCompactGroupArchivesForRouter(u *model.User, channel, groupID string, limit int) []map[string]interface{} {
+	if s.store == nil {
+		return nil
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return s.listCompactArchivesForRouter(u, limit)
+	}
+	if limit <= 0 {
+		limit = 10
+	}
+	ch := normalizeChatChannel(channel)
+	seen := make(map[string]struct{})
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	if grpArc, err := s.store.GetChatGroupArchive(ch, gid); err == nil && grpArc != nil {
+		addID(grpArc.ArchiveID)
+	}
+	if bindings, err := s.store.ListChatBindingsByGroup(ch, gid, 50); err == nil {
+		for _, b := range bindings {
+			addID(b.ArchiveID)
+		}
+	}
+	if uploads, err := s.store.ListChatFileUploadsByGroup(ch, gid, 50); err == nil {
+		for _, up := range uploads {
+			addID(up.ArchiveID)
+		}
+	}
+	if pipes, err := s.store.ListChatPipelines("", "", 50); err == nil {
+		for _, p := range pipes {
+			if normalizeChatChannel(p.Channel) == ch && strings.TrimSpace(p.GroupID) == gid {
+				for _, aid := range p.ArchiveIDs {
+					addID(aid)
+				}
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	var archives []model.LogArchive
+	for id := range seen {
+		arc, err := s.store.GetArchive(id)
+		if err != nil || arc == nil || arc.Status != "ready" || !s.canUserAccessArchive(u, arc.ID) {
+			continue
+		}
+		archives = append(archives, *arc)
+	}
+	sort.Slice(archives, func(i, j int) bool { return archives[i].UploadTime.After(archives[j].UploadTime) })
+	out := make([]map[string]interface{}, 0, limit)
+	for _, a := range archives {
+		out = append(out, map[string]interface{}{
+			"id":          a.ID,
+			"filename":    a.Filename,
+			"tags":        a.Tags,
+			"has_report":  a.HasReport,
+			"upload_time": a.UploadTime.Format("2006-01-02 15:04"),
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
+// listCompactGroupJobsForRouter returns only diagnosis jobs associated with (channel, groupID)
+// that the initiating user can view. Falls back to user-global listing when groupID is empty.
+func (s *Server) listCompactGroupJobsForRouter(u *model.User, channel, groupID string, limit int) []map[string]interface{} {
+	if s.store == nil {
+		return nil
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return s.listCompactJobsForRouter(u, limit)
+	}
+	if limit <= 0 {
+		limit = 5
+	}
+	ch := normalizeChatChannel(channel)
+	seen := make(map[string]struct{})
+	addID := func(id string) {
+		id = strings.TrimSpace(id)
+		if id != "" {
+			seen[id] = struct{}{}
+		}
+	}
+	if bindings, err := s.store.ListChatBindingsByGroup(ch, gid, 50); err == nil {
+		for _, b := range bindings {
+			addID(b.JobID)
+		}
+	}
+	if pipes, err := s.store.ListChatPipelines("", "", 50); err == nil {
+		for _, p := range pipes {
+			if normalizeChatChannel(p.Channel) == ch && strings.TrimSpace(p.GroupID) == gid {
+				addID(p.JobID)
+			}
+		}
+	}
+	if len(seen) == 0 {
+		return nil
+	}
+	var jobs []model.DiagnosisJob
+	for id := range seen {
+		j, err := s.store.GetDiagnosis(id)
+		if err != nil || j == nil || !s.canViewDiagnosis(u, j) {
+			continue
+		}
+		jobs = append(jobs, *j)
+	}
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
+	out := make([]map[string]interface{}, 0, limit)
+	for _, j := range jobs {
+		st := ""
+		if len(j.Issues) > 0 {
+			st = j.Issues[0].Status
+		}
+		out = append(out, map[string]interface{}{
+			"id":     j.ID,
+			"title":  truncateChatText(j.Symptom, 60),
+			"kind":   j.Kind,
+			"status": st,
+			"owner":  j.Owner,
+		})
+		if len(out) >= limit {
+			break
+		}
+	}
+	return out
+}
+
 func compactSquadsForRouter(squads []model.AgentSquad) []map[string]string {
 	out := make([]map[string]string, 0, len(squads))
 	for _, sq := range squads {

@@ -228,6 +228,56 @@ func (s *Store) HasChatBindingForJob(channel, groupID, jobID string) bool {
 	return found
 }
 
+// ListChatBindingsByGroup returns chat bindings belonging to (channel, groupID), sorted newest-first.
+func (s *Store) ListChatBindingsByGroup(channel, groupID string, limit int) ([]model.ChatBindingRecord, error) {
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var list []model.ChatBindingRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatBindingsBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			ks := string(k)
+			if strings.HasPrefix(ks, "msg\x00") || strings.HasPrefix(ks, "thr\x00") {
+				return nil
+			}
+			var rec model.ChatBindingRecord
+			if err := json.Unmarshal(v, &rec); err != nil {
+				return nil
+			}
+			recCh := strings.TrimSpace(rec.Channel)
+			if recCh == "" {
+				recCh = "internal"
+			}
+			if recCh == ch && strings.TrimSpace(rec.GroupID) == gid {
+				list = append(list, rec)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
+}
+
 func (s *Store) SaveChatDraft(draft *model.ChatPendingDraft) error {
 	if draft == nil || strings.TrimSpace(draft.ID) == "" {
 		return errors.New("chat draft id is required")
@@ -633,6 +683,55 @@ func (s *Store) GetChatFileUploadByArchive(archiveID string) (*model.ChatFileUpl
 		return nil
 	})
 	return out, err
+}
+
+// ListChatFileUploadsByGroup returns IM file upload records belonging to (channel, groupID), sorted newest-first.
+func (s *Store) ListChatFileUploadsByGroup(channel, groupID string, limit int) ([]model.ChatFileUploadRecord, error) {
+	ch := strings.TrimSpace(channel)
+	if ch == "" {
+		ch = "internal"
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 50
+	}
+	var list []model.ChatFileUploadRecord
+	err := s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatFileUploadsBucket)
+		if b == nil {
+			return nil
+		}
+		return b.ForEach(func(k, v []byte) error {
+			if !strings.HasPrefix(string(k), "arc\x00") {
+				return nil
+			}
+			var rec model.ChatFileUploadRecord
+			if err := json.Unmarshal(v, &rec); err != nil {
+				return nil
+			}
+			recCh := strings.TrimSpace(rec.Channel)
+			if recCh == "" {
+				recCh = "internal"
+			}
+			if recCh == ch && strings.TrimSpace(rec.GroupID) == gid {
+				list = append(list, rec)
+			}
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.Slice(list, func(i, j int) bool {
+		return list[i].CreatedAt.After(list[j].CreatedAt)
+	})
+	if len(list) > limit {
+		list = list[:limit]
+	}
+	return list, nil
 }
 
 // MarkChatFilePrecheckNotified atomically records that a precheck alert has been sent for archiveID.

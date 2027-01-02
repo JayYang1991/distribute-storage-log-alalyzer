@@ -573,8 +573,13 @@ func (b *Bridge) handleInbound(ctx context.Context, msg InboundMessage) {
 		})
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "[chat-bridge] reply send failed: %v\n", err)
-		} else if botMsgID != "" && (inResp.BindingID != "" || inResp.JobID != "" || inResp.DraftID != "") {
-			b.sendAck(ctx, msg.Channel, msg.GroupID, msg.ThreadID, botMsgID, inResp.BindingID, inResp.JobID, inResp.DraftID, msg.SenderID)
+		} else {
+			if b.contextCache != nil {
+				b.contextCache.RecordBotReply(msg.Channel, msg.GroupID, msg.ThreadID, botMsgID, msg.MessageID, inResp.ReplyText)
+			}
+			if botMsgID != "" && (inResp.BindingID != "" || inResp.JobID != "" || inResp.DraftID != "") {
+				b.sendAck(ctx, msg.Channel, msg.GroupID, msg.ThreadID, botMsgID, inResp.BindingID, inResp.JobID, inResp.DraftID, msg.SenderID)
+			}
 		}
 	}
 
@@ -1321,6 +1326,9 @@ func (b *Bridge) consumeOutboundOnce(ctx context.Context) error {
 			if sendErr != nil {
 				fmt.Fprintf(os.Stderr, "[chat-bridge] outbound send seq=%d failed: %v\n", seq, sendErr)
 				return sendErr
+			}
+			if b.contextCache != nil {
+				b.contextCache.RecordBotReply(ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.ReplyToMessageID, ev.Text)
 			}
 			if botMsgID != "" && (ev.BindingID != "" || ev.JobID != "" || ev.DraftID != "") {
 				b.sendAck(ctx, ev.Channel, ev.GroupID, ev.ThreadID, botMsgID, ev.BindingID, ev.JobID, ev.DraftID, ev.Owner)

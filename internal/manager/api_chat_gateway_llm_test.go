@@ -776,3 +776,92 @@ func TestChatGatewayLLMGatewaySoloTaskCompletionNotification(t *testing.T) {
 		t.Fatalf("expected solo completion outbound event with summary and web_url, got %+v", doneEv)
 	}
 }
+
+func TestChatGatewayGroupScopedArchivesAndJobsIsolation(t *testing.T) {
+	srv, st, _, _, _ := newAgentGatewayTestServer(t)
+	gwSecret := "gw-group-iso-secret"
+	srv.cfg.ChatGateway = model.ChatGatewayConfig{
+		Enabled:         true,
+		Secret:          gwSecret,
+		RoutingMode:     "llm_gateway_mcp",
+		GatewayMaxSteps: 3,
+	}
+
+	_ = st.SaveUser(&model.User{
+		Username: "bob", Role: model.RoleUser, Status: "active",
+		Permissions: []string{model.PermArchiveView, model.PermSearchQuery},
+	})
+	// Two archives owned by bob: one bound to grp-a, one bound to grp-b.
+	_ = st.SaveArchive(&model.LogArchive{
+		ID: "arc-grp-a", UserID: "bob", Username: "bob",
+		Filename: "ceph-a.tar.gz", Status: "ready", UploadTime: time.Now().UTC().Add(-2 * time.Minute),
+	})
+	_ = st.SaveArchive(&model.LogArchive{
+		ID: "arc-grp-b", UserID: "bob", Username: "bob",
+		Filename: "minio-b.tar.gz", Status: "ready", UploadTime: time.Now().UTC().Add(-1 * time.Minute),
+	})
+	_ = st.SaveChatGroupArchive(&model.ChatGroupArchiveRecord{
+		Channel: "im", GroupID: "grp-a", ArchiveID: "arc-grp-a", Owner: "bob",
+	})
+	_ = st.SaveChatFileUpload(&model.ChatFileUploadRecord{
+		Channel: "im", GroupID: "grp-b", ArchiveID: "arc-grp-b", Owner: "bob", Filename: "minio-b.tar.gz",
+	})
+
+	// Two jobs owned by bob: one bound to grp-a, one bound to grp-b.
+	_ = st.CreateDiagnosis(&model.DiagnosisJob{
+		ID: "job-grp-a", Owner: "bob", Symptom: "Ceph A OSD hang", Kind: "solo",
+		Issues: []model.DiagnosisIssue{{Status: "done"}}, UpdatedAt: time.Now().UTC().Add(-2 * time.Minute),
+	})
+	_ = st.CreateDiagnosis(&model.DiagnosisJob{
+		ID: "job-grp-b", Owner: "bob", Symptom: "MinIO B timeout", Kind: "solo",
+		Issues: []model.DiagnosisIssue{{Status: "done"}}, UpdatedAt: time.Now().UTC().Add(-1 * time.Minute),
+	})
+	_ = st.SaveChatBinding(&model.ChatBindingRecord{
+		ID: "bind-a", Channel: "im", GroupID: "grp-a", JobID: "job-grp-a", Owner: "bob",
+	})
+	_ = st.SaveChatBinding(&model.ChatBindingRecord{
+		ID: "bind-b", Channel: "im", GroupID: "grp-b", JobID: "job-grp-b", Owner: "bob",
+	})
+
+	var mu sync.Mutex
+	var capturedPrompt string
+	srv.chatGatewayLLMCompleter = func(_ context.Context, _ string, _ ai.ModelSelector, _, usrPrompt string) (string, model.AIConfig, ai.TokenUsage, error) {
+		mu.Lock()
+		capturedPrompt = usrPrompt
+		mu.Unlock()
+		return `{"reply":"ok"}`, model.AIConfig{}, ai.TokenUsage{}, nil
+	}
+
+	reqBody, _ := json.Marshal(map[string]interface{}{
+		"channel":    "im",
+		"group_id":   "grp-b",
+		"message_id": "msg-iso-b1",
+		"sender_id":  "bob",
+		"text":       "@bot 刚才的包情况如何",
+		"mentioned":  true,
+		"recent_messages": []map[string]interface{}{
+			{"message_id": "prev-a1", "sender_id": "assistant", "role": "assistant", "text": "上一轮发现 MinIO 连接池耗尽"},
+		},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/chat/v1/inbound", bytes.NewReader(reqBody))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Chat-Gateway-Secret", gwSecret)
+	w := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(w, req)
+	if w.Code != http.StatusOK {
+		t.Fatalf("unexpected status %d: %s", w.Code, w.Body.String())
+	}
+
+	mu.Lock()
+	got := capturedPrompt
+	mu.Unlock()
+	if strings.Contains(got, "arc-grp-a") || strings.Contains(got, "job-grp-a") || strings.Contains(got, "Ceph A OSD hang") {
+		t.Fatalf("grp-a asset leaked into grp-b prompt: %s", got)
+	}
+	if !strings.Contains(got, "arc-grp-b") || !strings.Contains(got, "job-grp-b") {
+		t.Fatalf("expected grp-b archive and job in prompt, got: %s", got)
+	}
+	if !strings.Contains(got, `"role":"assistant"`) || !strings.Contains(got, "MinIO 连接池耗尽") {
+		t.Fatalf("expected assistant role preserved in recent_messages, got: %s", got)
+	}
+}

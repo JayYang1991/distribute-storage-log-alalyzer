@@ -944,3 +944,74 @@ func TestBridgeOutboundSSESupportsDraftAndBridgeActions(t *testing.T) {
 		t.Fatalf("expected DraftID/Owner/BindingID forwarded in ack, got %+v", ackBody)
 	}
 }
+
+type seqBotIDAdapter struct {
+	inboundErrTestAdapter
+	seq atomic.Int32
+}
+
+func (a *seqBotIDAdapter) Send(ctx context.Context, msg OutboundMessage) (string, error) {
+	_, err := a.inboundErrTestAdapter.Send(ctx, msg)
+	return fmt.Sprintf("bot-seq-%d", a.seq.Add(1)), err
+}
+
+func TestBridgeRecordsSyncAndAsyncBotReplies(t *testing.T) {
+	mgr := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/chat/v1/inbound":
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{
+				"ok":         true,
+				"reply_text": "同步回复：已发现 2 个关键错误",
+			})
+		case "/api/chat/v1/outbound/stream":
+			w.Header().Set("Content-Type", "text/event-stream")
+			flusher, _ := w.(http.Flusher)
+			_, _ = w.Write([]byte("id: 1\nevent: chat_event\ndata: {\"seq\":1,\"channel\":\"im\",\"group_id\":\"grp-mem\",\"reply_to_message_id\":\"m1\",\"text\":\"异步完成：根因是 OSD 心跳超时\"}\n\n"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			<-r.Context().Done()
+		default:
+			_ = json.NewEncoder(w).Encode(map[string]interface{}{"ok": true})
+		}
+	}))
+	defer mgr.Close()
+
+	ad := &seqBotIDAdapter{}
+	br, err := NewBridge(mgr.URL, "gw-sec", "im", "", ad)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	br.handleInbound(context.Background(), InboundMessage{
+		Channel:   "im",
+		GroupID:   "grp-mem",
+		MessageID: "m1",
+		SenderID:  "alice",
+		Text:      "@bot 帮我看下",
+		Mentioned: true,
+	})
+
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	go func() { _ = br.consumeOutboundOnce(ctx) }()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		msgs, _ := br.contextCache.Snapshot("im", "grp-mem", "", "", 60, 20, 10)
+		if len(msgs) >= 3 {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+
+	msgs, _ := br.contextCache.Snapshot("im", "grp-mem", "", "", 60, 20, 10)
+	if len(msgs) != 3 {
+		t.Fatalf("expected 3 messages (user + sync bot + async bot), got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Role != "user" || msgs[1].Role != "assistant" || msgs[2].Role != "assistant" {
+		t.Fatalf("expected roles [user, assistant, assistant], got [%q, %q, %q]", msgs[0].Role, msgs[1].Role, msgs[2].Role)
+	}
+	if !strings.Contains(msgs[1].Text, "同步回复") || !strings.Contains(msgs[2].Text, "异步完成") {
+		t.Fatalf("unexpected cached bot replies: %+v", msgs)
+	}
+}

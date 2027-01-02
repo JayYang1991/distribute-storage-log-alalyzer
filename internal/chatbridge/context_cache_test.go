@@ -157,3 +157,36 @@ func indexStr(s, sub string) int {
 	}
 	return -1
 }
+
+func TestGroupContextCacheRecordBotReplyAndDedup(t *testing.T) {
+	now := time.Date(2026, 12, 26, 11, 0, 0, 0, time.UTC)
+	cache := NewGroupContextCache()
+	cache.nowFn = func() time.Time { return now }
+
+	cache.Record(InboundMessage{
+		Channel: "im", GroupID: "g-bot", MessageID: "u1", SenderID: "alice",
+		Text: "帮我查 osd.5 超时原因", Timestamp: now.Add(-2 * time.Minute),
+	})
+	cache.RecordBotReply("im", "g-bot", "", "bot-msg-1", "u1", "第 1 个根因是网络抖动，第 2 个根因是磁盘队列打满。")
+	// Echo of the same bot message ID must deduplicate instead of duplicating turns.
+	cache.Record(InboundMessage{
+		Channel: "im", GroupID: "g-bot", MessageID: "bot-msg-1", SenderID: "bot", Role: "assistant",
+		Text: "第 1 个根因是网络抖动，第 2 个根因是磁盘队列打满。", Timestamp: now.Add(-1 * time.Minute),
+	})
+	// Different group must stay strictly isolated.
+	cache.Record(InboundMessage{
+		Channel: "im", GroupID: "g-other", MessageID: "u-other", SenderID: "alice",
+		Text: "other group msg", Timestamp: now,
+	})
+
+	msgs, _ := cache.Snapshot("im", "g-bot", "", "", 60, 20, 10)
+	if len(msgs) != 2 {
+		t.Fatalf("expected 2 deduplicated messages in g-bot, got %d: %+v", len(msgs), msgs)
+	}
+	if msgs[0].Role != "user" || msgs[1].Role != "assistant" {
+		t.Fatalf("expected roles [user, assistant], got [%q, %q]", msgs[0].Role, msgs[1].Role)
+	}
+	if msgs[1].MessageID != "bot-msg-1" {
+		t.Fatalf("expected bot-msg-1 preserved, got %+v", msgs[1])
+	}
+}

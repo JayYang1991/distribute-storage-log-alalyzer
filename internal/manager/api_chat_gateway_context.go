@@ -49,6 +49,9 @@ var fillerChatExact = map[string]struct{}{
 var fillerOnlyPunctRe = regexp.MustCompile(`^[\p{P}\p{S}\s]+$`)
 
 func isLowSignalChatter(m model.ChatContextMessage, citedIDs map[string]struct{}) bool {
+	if strings.EqualFold(strings.TrimSpace(m.Role), "assistant") {
+		return false
+	}
 	if len(m.FileRefs) > 0 {
 		return false
 	}
@@ -97,13 +100,17 @@ func filterAndMergeContextMessages(msgs []model.ChatContextMessage, windowMinute
 			continue
 		}
 		clean := m
+		clean.Role = strings.ToLower(strings.TrimSpace(m.Role))
+		if clean.Role == "" {
+			clean.Role = "user"
+		}
 		clean.Text = sanitizeChatTextForLLM(m.Text)
 		if len(merged) > 0 {
 			prev := &merged[len(merged)-1]
 			within30s := !prev.Timestamp.IsZero() && !clean.Timestamp.IsZero() &&
 				clean.Timestamp.Sub(prev.Timestamp) >= 0 && clean.Timestamp.Sub(prev.Timestamp) <= 30*time.Second
 			sameSender := strings.TrimSpace(prev.SenderID) != "" && prev.SenderID == clean.SenderID
-			if sameSender && within30s && clean.ReplyToMessageID == "" {
+			if sameSender && prev.Role == clean.Role && within30s && clean.ReplyToMessageID == "" {
 				if clean.Text != "" {
 					if prev.Text != "" {
 						prev.Text += "\n" + clean.Text
