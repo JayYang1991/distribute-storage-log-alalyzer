@@ -19,14 +19,15 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 		}
 	}
 	nonQueryInbound := map[string]string{
-		"upload_pending":     "upload",
-		"upload_ack":         "upload",
-		"task_created":       "diagnosis",
-		"task_cancelled":     "control",
-		"pipeline_started":   "pipeline",
-		"pipeline_cancelled": "pipeline",
-		"confirm_squad":      "confirm",
-		"forbidden":          "control",
+		"upload_pending":      "upload",
+		"upload_ack":          "upload",
+		"task_created":        "diagnosis",
+		"report_regenerating": "diagnosis",
+		"task_cancelled":      "control",
+		"pipeline_started":    "pipeline",
+		"pipeline_cancelled":  "pipeline",
+		"confirm_squad":       "confirm",
+		"forbidden":           "control",
 	}
 	for act, wantCat := range nonQueryInbound {
 		cat, _, ok := classifyIMInboundAction(act)
@@ -42,12 +43,13 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 		}
 	}
 	nonQueryTools := map[string]string{
-		"im_trigger_upload":    "upload",
-		"submit_chat_pipeline": "pipeline",
-		"create_squad_task":    "diagnosis",
-		"cancel_task":          "control",
-		"delete_archive":       "mcp_write",
-		"set_node_maintenance": "mcp_write",
+		"im_trigger_upload":      "upload",
+		"submit_chat_pipeline":   "pipeline",
+		"create_squad_task":      "diagnosis",
+		"regenerate_task_report": "diagnosis",
+		"cancel_task":            "control",
+		"delete_archive":         "mcp_write",
+		"set_node_maintenance":   "mcp_write",
 	}
 	for tool, wantCat := range nonQueryTools {
 		cat, ok := classifyIMNonQueryMCPTool(tool)

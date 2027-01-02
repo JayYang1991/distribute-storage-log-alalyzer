@@ -218,6 +218,20 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "regenerate_task_report",
+			Description: "Regenerate the formal report for a completed (done) diagnosis job by invoking its bound reporter agent (or deterministic rerender). Strictly read-only on diagnosis conclusions; never triggers re-diagnosis.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id"},
+				"properties": map[string]interface{}{
+					"job_id":            map[string]interface{}{"type": "string"},
+					"format":            map[string]interface{}{"type": "string", "enum": []string{"docx", "md", "html"}},
+					"reporter_agent_id": map[string]interface{}{"type": "string", "description": "Optional explicit reporter agent ID override"},
+					"mode":              map[string]interface{}{"type": "string", "enum": []string{"reporter", "rerender"}, "description": "reporter (default) re-invokes reporter agent; rerender deterministically re-renders existing markdown"},
+				},
+			},
+		},
+		{
 			Name:        "list_agents_and_squads",
 			Description: "List agents and squads visible to the authenticated user (including A2A policies).",
 			InputSchema: map[string]interface{}{"type": "object"},
@@ -1277,6 +1291,102 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}
 		s.notifyTaskAvailable()
 		return map[string]interface{}{"ok": true, "job_id": jobID}, nil
+	case "regenerate_task_report":
+		jobID := mcpArgString(args, "job_id")
+		format := mcpArgString(args, "format")
+		reporterAgentID := mcpArgString(args, "reporter_agent_id")
+		mode := strings.ToLower(strings.TrimSpace(mcpArgString(args, "mode")))
+		if mode == "" {
+			mode = "reporter"
+		}
+		job, err := s.store.GetDiagnosis(jobID)
+		if err != nil || job == nil {
+			if err == nil {
+				err = errors.New("任务不存在")
+			}
+			return nil, err
+		}
+		if !s.canViewDiagnosis(u, job) || !canManageSquadTask(u, job) {
+			return nil, errors.New("无权重新生成此任务报告")
+		}
+		if len(job.Issues) == 0 || job.Issues[0].Status != "done" {
+			return nil, errors.New("仅诊断完成的任务支持重新生成报告（不会触发重新诊断）")
+		}
+		if mode == "rerender" {
+			normFmt, fErr := normalizeReportFormat(format)
+			if fErr != nil {
+				return nil, fErr
+			}
+			skeleton := ""
+			repIssueID := job.Issues[0].ID
+			for idx := range job.Issues {
+				if job.Issues[idx].Kind == model.IssueKindReporter && job.Issues[idx].Result != nil && strings.TrimSpace(job.Issues[idx].Result.Report) != "" {
+					skeleton = job.Issues[idx].Result.Report
+					repIssueID = job.Issues[idx].ID
+					break
+				}
+			}
+			if skeleton == "" && job.Issues[0].Result != nil {
+				skeleton = strings.TrimSpace(job.Issues[0].Result.Report)
+				if skeleton == "" {
+					skeleton = strings.TrimSpace(job.Issues[0].Result.Summary)
+				}
+			}
+			if skeleton == "" {
+				return nil, errors.New("任务尚无可用于渲染的报告内容")
+			}
+			pol := job.Config.ResolvedReportDelivery.Clone()
+			if pol == nil {
+				pol = &model.ReportDeliveryPolicy{}
+			}
+			if normFmt != "" {
+				pol.Formats = []string{normFmt}
+			}
+			created, warnings, _, hErr := s.hydrateAndPersistJobReports(ctx, job, repIssueID, skeleton, pol)
+			if hErr != nil {
+				return nil, hErr
+			}
+			return map[string]interface{}{
+				"ok":        true,
+				"job_id":    job.ID,
+				"mode":      "rerender",
+				"artifacts": created,
+				"warnings":  warnings,
+			}, nil
+		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			agent, rErr := s.startReporterRerunAsync(job.ID, reporterAgentID, format, &sess.InboundReq)
+			if rErr != nil {
+				return nil, rErr
+			}
+			s.bindChatJobToMCPSession(sess, u, job)
+			return map[string]interface{}{
+				"ok":                  true,
+				"async":               true,
+				"job_id":              job.ID,
+				"reporter_agent_id":   agent.ID,
+				"reporter_agent_name": agent.Name,
+				"message":             "已触发专职报告员基于既有诊断结论异步重新生成报告（不会触发重新诊断），完成后自动推送至群聊。",
+			}, nil
+		}
+		repIssueID, pol, agent, pErr := s.prepareReporterRerun(job.ID, reporterAgentID, format)
+		if pErr != nil {
+			return nil, pErr
+		}
+		rCtx, cancel := context.WithTimeout(ctx, reporterStageTimeout)
+		defer cancel()
+		created, warnings, runErr := s.runReporterIssue(rCtx, job.ID, repIssueID, pol, nil)
+		if runErr != nil {
+			return nil, runErr
+		}
+		return map[string]interface{}{
+			"ok":                  true,
+			"job_id":              job.ID,
+			"reporter_agent_id":   agent.ID,
+			"reporter_agent_name": agent.Name,
+			"artifacts":           created,
+			"warnings":            warnings,
+		}, nil
 	case "list_agents_and_squads":
 		cfg, err := s.store.GetDiagnosisConfig()
 		if err != nil {

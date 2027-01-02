@@ -198,6 +198,36 @@ func (s *Store) GetLatestChatBindingByThread(channel, groupID, threadID string) 
 	return out, err
 }
 
+// HasChatBindingForJob reports whether a chat binding exists for the given (channel, groupID, jobID).
+func (s *Store) HasChatBindingForJob(channel, groupID, jobID string) bool {
+	ch := strings.TrimSpace(channel)
+	gid := strings.TrimSpace(groupID)
+	jid := strings.TrimSpace(jobID)
+	if ch == "" || gid == "" || jid == "" {
+		return false
+	}
+	found := false
+	_ = s.view(func(tx *bolt.Tx) error {
+		b := tx.Bucket(chatBindingsBucket)
+		if b == nil {
+			return nil
+		}
+		c := b.Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var rec model.ChatBindingRecord
+			if err := json.Unmarshal(v, &rec); err != nil {
+				continue
+			}
+			if rec.JobID == jid && strings.EqualFold(strings.TrimSpace(rec.Channel), ch) && strings.TrimSpace(rec.GroupID) == gid {
+				found = true
+				return nil
+			}
+		}
+		return nil
+	})
+	return found
+}
+
 func (s *Store) SaveChatDraft(draft *model.ChatPendingDraft) error {
 	if draft == nil || strings.TrimSpace(draft.ID) == "" {
 		return errors.New("chat draft id is required")

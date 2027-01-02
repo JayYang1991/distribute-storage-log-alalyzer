@@ -115,6 +115,12 @@
         cancelBtn.disabled = !canStop;
         cancelBtn.style.display = canStop ? "inline-block" : "none";
       }
+      const rerunReporterBtn = el("btn-ma-rerun-reporter");
+      if (rerunReporterBtn) {
+        const canRerunReporter = canManage && status === "done";
+        rerunReporterBtn.disabled = !canRerunReporter;
+        rerunReporterBtn.style.display = canRerunReporter ? "inline-flex" : "none";
+      }
       const deleteBtn = el("btn-ma-delete-job");
       if (deleteBtn) { deleteBtn.disabled = !canManage; deleteBtn.hidden = !canManage; }
     },
@@ -3910,10 +3916,59 @@
     renderTaskArtifactsCard(container, job, options = {}) {
       if (!container) return false;
       const list = (job?.artifacts || []).filter(a => a && (a.status === "finalized" || a.status === "verified"));
+      const isDone = job?.issues?.[0]?.status === "done";
+      const canManage = typeof this.canManageMultiAgentJob === "function"
+        ? this.canManageMultiAgentJob(job)
+        : (typeof this.canManageSquadTask === "function" ? this.canManageSquadTask(job) : true);
+      const canShowRerun = Boolean(job?.id && isDone && canManage && typeof this.rerunJobReporter === "function");
+      const canShowRerender = Boolean(job?.id && isDone && typeof this.reRenderJobReport === "function");
+
       if (list.length === 0) {
-        if (typeof container.replaceChildren === "function") container.replaceChildren();
-        container.hidden = true;
-        return false;
+        if (!canShowRerun) {
+          if (typeof container.replaceChildren === "function") container.replaceChildren();
+          container.hidden = true;
+          return false;
+        }
+        container.hidden = false;
+        const card = document.createElement("div");
+        card.className = "ma-artifacts-card";
+        const header = document.createElement("div");
+        header.className = "ma-artifacts-header";
+        header.style.display = "flex";
+        header.style.justifyContent = "space-between";
+        header.style.alignItems = "center";
+        header.style.gap = "8px";
+        header.style.flexWrap = "wrap";
+        const title = document.createElement("span");
+        title.textContent = "📎 正式报告与产物（尚未生成）";
+        header.append(title);
+        const actionsWrap = document.createElement("div");
+        actionsWrap.style.display = "inline-flex";
+        actionsWrap.style.gap = "6px";
+        actionsWrap.style.alignItems = "center";
+        actionsWrap.style.flexWrap = "wrap";
+        const rerunBtn = document.createElement("button");
+        rerunBtn.type = "button";
+        rerunBtn.className = "btn btn-primary btn-xs";
+        rerunBtn.textContent = "📝 重新生成报告";
+        if (typeof rerunBtn.setAttribute === "function") {
+          rerunBtn.setAttribute("title", "调用绑定的报告专家基于既有诊断结论重新生成报告（不会触发重新诊断）");
+        }
+        rerunBtn.onclick = () => this.rerunJobReporter(job.id, "", rerunBtn);
+        actionsWrap.append(rerunBtn);
+        if (canShowRerender) {
+          const rerenderBtn = document.createElement("button");
+          rerenderBtn.type = "button";
+          rerenderBtn.className = "btn btn-secondary btn-xs";
+          rerenderBtn.textContent = "🔄 重新渲染报告";
+          rerenderBtn.onclick = () => this.reRenderJobReport(job.id, "", rerenderBtn);
+          actionsWrap.append(rerenderBtn);
+        }
+        header.append(actionsWrap);
+        card.append(header);
+        if (typeof container.replaceChildren === "function") container.replaceChildren(card);
+        else { container.innerHTML = ""; container.append(card); }
+        return true;
       }
       container.hidden = false;
       const card = document.createElement("div");
@@ -3926,16 +3981,36 @@
         header.style.justifyContent = "space-between";
         header.style.alignItems = "center";
         header.style.gap = "8px";
+        header.style.flexWrap = "wrap";
         const title = document.createElement("span");
         title.textContent = `📎 生成文件与产物（共 ${list.length} 个）`;
         header.append(title);
-        if (job?.id && job?.issues?.[0]?.status === "done" && typeof this.reRenderJobReport === "function") {
-          const rerenderBtn = document.createElement("button");
-          rerenderBtn.type = "button";
-          rerenderBtn.className = "btn btn-secondary btn-xs";
-          rerenderBtn.textContent = "🔄 重新渲染报告";
-          rerenderBtn.onclick = () => this.reRenderJobReport(job.id);
-          header.append(rerenderBtn);
+        if (canShowRerun || canShowRerender) {
+          const actionsWrap = document.createElement("div");
+          actionsWrap.style.display = "inline-flex";
+          actionsWrap.style.gap = "6px";
+          actionsWrap.style.alignItems = "center";
+          actionsWrap.style.flexWrap = "wrap";
+          if (canShowRerun) {
+            const rerunBtn = document.createElement("button");
+            rerunBtn.type = "button";
+            rerunBtn.className = "btn btn-primary btn-xs";
+            rerunBtn.textContent = "📝 重新生成报告";
+            if (typeof rerunBtn.setAttribute === "function") {
+              rerunBtn.setAttribute("title", "调用绑定的报告专家基于既有诊断结论重新生成报告（不会触发重新诊断）");
+            }
+            rerunBtn.onclick = () => this.rerunJobReporter(job.id, "", rerunBtn);
+            actionsWrap.append(rerunBtn);
+          }
+          if (canShowRerender) {
+            const rerenderBtn = document.createElement("button");
+            rerenderBtn.type = "button";
+            rerenderBtn.className = "btn btn-secondary btn-xs";
+            rerenderBtn.textContent = "🔄 重新渲染报告";
+            rerenderBtn.onclick = () => this.reRenderJobReport(job.id, "", rerenderBtn);
+            actionsWrap.append(rerenderBtn);
+          }
+          header.append(actionsWrap);
         }
         card.append(header);
       }
@@ -7046,14 +7121,88 @@
       return policy;
     },
 
-    async reRenderJobReport(jobID, format = "") {
+    async reRenderJobReport(jobID, format = "", triggerBtn = null) {
+      if (!jobID) return;
+      const origText = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "⏳ 渲染中...";
+      }
       try {
         const res = await this.api(`/api/diagnosis/${encodeURIComponent(jobID)}/report/render`, "POST", format ? { format } : {});
-        if (this.toastSuccess) this.toastSuccess(`已重新渲染报告（${(res?.artifacts || []).length} 个文件）`);
-        if (typeof this.selectMultiAgentJob === "function") await this.selectMultiAgentJob(jobID);
+        if (!res.ok) {
+          const errText = typeof res.text === "function" ? await res.text() : `HTTP ${res.status}`;
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+        const data = typeof res.json === "function" ? await res.json() : {};
+        const count = (data?.artifacts || []).length;
+        if (typeof this.toastSuccess === "function") this.toastSuccess(`已重新渲染报告（${count} 个文件）`);
+        else if (typeof this.showToast === "function") this.showToast(`已重新渲染报告（${count} 个文件）`, "success");
+        if (this.multiAgentJob?.id === jobID && typeof this.selectMultiAgentJob === "function") await this.selectMultiAgentJob(jobID);
+        if (this.squadTaskID === jobID && typeof this.selectSquadTask === "function") await this.selectSquadTask(jobID);
+        else if (typeof this.loadSquadTasks === "function" && this.squadTaskID === jobID) await this.loadSquadTasks();
       } catch (e) {
-        if (this.toastError) this.toastError(`重新渲染报告失败: ${e.message || e}`);
+        const msg = `重新渲染报告失败: ${e?.message || e}`;
+        if (typeof this.toastError === "function") this.toastError(msg);
+        else if (typeof this.showToast === "function") this.showToast(msg, "error");
+      } finally {
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origText;
+        }
       }
+    },
+
+    async rerunJobReporter(jobID, format = "", triggerBtn = null) {
+      if (!jobID) return;
+      if (!this._rerunningReporterJobs) this._rerunningReporterJobs = new Set();
+      if (this._rerunningReporterJobs.has(jobID)) {
+        if (typeof this.showToast === "function") this.showToast("报告专家正在生成中，请稍候...", "info");
+        return;
+      }
+      this._rerunningReporterJobs.add(jobID);
+      const origText = triggerBtn ? triggerBtn.textContent : "";
+      if (triggerBtn) {
+        triggerBtn.disabled = true;
+        triggerBtn.textContent = "⏳ 生成报告中...";
+      }
+      if (typeof this.showToast === "function") {
+        this.showToast("正在调用专职报告员基于既有结论重新生成报告（不会重新诊断）...", "info");
+      }
+      try {
+        const payload = { rerun_reporter: true };
+        if (format) payload.format = format;
+        const res = await this.api(`/api/diagnosis/${encodeURIComponent(jobID)}/report/render`, "POST", payload);
+        if (!res.ok) {
+          const errText = typeof res.text === "function" ? await res.text() : `HTTP ${res.status}`;
+          throw new Error(errText || `HTTP ${res.status}`);
+        }
+        const data = typeof res.json === "function" ? await res.json() : {};
+        const count = (data?.artifacts || []).length;
+        const namePart = data?.reporter_agent_name ? `【${data.reporter_agent_name}】` : "";
+        const msg = `已由报告专家${namePart}重新生成报告（${count} 个文件，未重新诊断）`;
+        if (typeof this.toastSuccess === "function") this.toastSuccess(msg);
+        else if (typeof this.showToast === "function") this.showToast(msg, "success");
+        if (this.multiAgentJob?.id === jobID && typeof this.selectMultiAgentJob === "function") await this.selectMultiAgentJob(jobID);
+        if (this.squadTaskID === jobID && typeof this.selectSquadTask === "function") await this.selectSquadTask(jobID);
+        else if (typeof this.loadSquadTasks === "function" && this.squadTaskID === jobID) await this.loadSquadTasks();
+      } catch (e) {
+        const msg = `重新生成报告失败: ${e?.message || e}`;
+        if (typeof this.toastError === "function") this.toastError(msg);
+        else if (typeof this.showToast === "function") this.showToast(msg, "error");
+      } finally {
+        this._rerunningReporterJobs.delete(jobID);
+        if (triggerBtn) {
+          triggerBtn.disabled = false;
+          triggerBtn.textContent = origText;
+        }
+      }
+    },
+
+    async rerunCurrentWorkbenchReporter() {
+      const jobID = this.multiAgentJob?.id;
+      if (!jobID) return;
+      await this.rerunJobReporter(jobID, "", el("btn-ma-rerun-reporter"));
     },
 
     async previewReportArtifactHTML(jobID, artID, filename) {

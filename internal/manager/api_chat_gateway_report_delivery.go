@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -17,8 +18,24 @@ import (
 )
 
 var (
-	sendReportWordRe = regexp.MustCompile(`(?i)(?:发|发送|传|推送|把).{0,6}(?:报告|docx|html|md)|send\s+report`)
+	sendReportWordRe       = regexp.MustCompile(`(?i)(?:发|发送|传|推送|把).{0,6}(?:报告|docx|html|md)|send\s+report`)
+	regenerateReportWordRe = regexp.MustCompile(`(?i)(?:重新生成|重生成|重写|重新撰写|重新编写|重跑)[^\n]{0,64}(?:报告|报告员|报告专家)|调用报告(?:专家|员)|生成正式报告|regenerate\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report|rerun\s+reporter|rewrite\s+(?:the\s+)?(?:[^\n]{0,48}\s+)?report`)
+	reportFormatMDWordRe   = regexp.MustCompile(`(?i)(?:^|[^a-z])md(?:[^a-z]|$)`)
 )
+
+func extractRequestedReportFormat(t string) string {
+	low := strings.ToLower(t)
+	switch {
+	case strings.Contains(low, "docx") || strings.Contains(low, "word"):
+		return "docx"
+	case strings.Contains(low, "html"):
+		return "html"
+	case strings.Contains(low, "markdown") || reportFormatMDWordRe.MatchString(low):
+		return "md"
+	default:
+		return ""
+	}
+}
 
 func parseSendReportCommand(text string) (format string, ok bool) {
 	t := strings.TrimSpace(text)
@@ -28,17 +45,18 @@ func parseSendReportCommand(text string) (format string, ok bool) {
 	if !sendReportWordRe.MatchString(t) {
 		return "", false
 	}
-	low := strings.ToLower(t)
-	switch {
-	case strings.Contains(low, "docx") || strings.Contains(low, "word"):
-		return "docx", true
-	case strings.Contains(low, "html"):
-		return "html", true
-	case strings.Contains(low, "markdown") || regexp.MustCompile(`(?i)(?:^|[^a-z])md(?:[^a-z]|$)`).MatchString(low):
-		return "md", true
-	default:
-		return "", true
+	return extractRequestedReportFormat(t), true
+}
+
+func parseRegenerateReportCommand(text string) (format string, ok bool) {
+	t := strings.TrimSpace(text)
+	if t == "" {
+		return "", false
 	}
+	if !regenerateReportWordRe.MatchString(t) {
+		return "", false
+	}
+	return extractRequestedReportFormat(t), true
 }
 
 func (s *Server) handleChatJobSubroute(w http.ResponseWriter, r *http.Request) {
@@ -71,10 +89,12 @@ func (s *Server) handleChatJobSubroute(w http.ResponseWriter, r *http.Request) {
 	}
 	reqCh := strings.TrimSpace(r.Header.Get("X-Chat-Channel"))
 	reqGroup := strings.TrimSpace(r.Header.Get("X-Chat-Group-ID"))
-	if strings.TrimSpace(job.ExternalGroupID) == "" ||
-		reqCh == "" || reqGroup == "" ||
-		!strings.EqualFold(reqCh, strings.TrimSpace(job.ExternalChannel)) ||
-		reqGroup != strings.TrimSpace(job.ExternalGroupID) {
+	originMatch := strings.TrimSpace(job.ExternalGroupID) != "" &&
+		reqCh != "" && reqGroup != "" &&
+		strings.EqualFold(reqCh, strings.TrimSpace(job.ExternalChannel)) &&
+		reqGroup == strings.TrimSpace(job.ExternalGroupID)
+	bindingMatch := reqCh != "" && reqGroup != "" && s.store.HasChatBindingForJob(reqCh, reqGroup, job.ID)
+	if !originMatch && !bindingMatch {
 		http.Error(w, "Forbidden: channel or group mismatch", http.StatusForbidden)
 		return
 	}
@@ -322,6 +342,74 @@ func (s *Server) handleSendReportReply(ctx context.Context, req model.ChatInboun
 		OK:             true,
 		Action:         "send_report",
 		ReplyText:      prefix + fmt.Sprintf("[%s] 已提交报告文件 %s 发送至群聊。", job.ID, chosen.Filename),
+		JobID:          job.ID,
+		BindingID:      firstNonEmpty(newBind, binding.ID),
+		WebURL:         webURL,
+		MentionUserIDs: []string{req.SenderID},
+	}
+}
+
+func (s *Server) handleRegenerateReportReply(ctx context.Context, u *model.User, req model.ChatInboundRequest, job *model.DiagnosisJob, binding *model.ChatBindingRecord, rootStatus, format, prefix, webURL string) model.ChatInboundResponse {
+	_ = ctx
+	if !canManageSquadTask(u, job) {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "forbidden",
+			ReplyText:      prefix + fmt.Sprintf("该任务由 @%s 发起，仅管理员或任务创建者可重新生成报告。", job.Owner),
+			JobID:          job.ID,
+			BindingID:      binding.ID,
+			WebURL:         webURL,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	if rootStatus != "done" {
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "regenerate_report_not_ready",
+			ReplyText:      prefix + fmt.Sprintf("[%s] 任务当前状态为 %s，仅诊断完成（done）后支持调用报告专家重新生成报告（不会触发重新诊断）。", job.ID, rootStatus),
+			JobID:          job.ID,
+			BindingID:      binding.ID,
+			WebURL:         webURL,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	agent, err := s.startReporterRerunAsync(job.ID, "", format, &req)
+	if err != nil {
+		if errors.Is(err, errReporterAlreadyRunning) {
+			newBind := s.saveChatJobReplyBinding(req, job)
+			return model.ChatInboundResponse{
+				OK:             true,
+				Action:         "report_regenerating",
+				ReplyText:      prefix + fmt.Sprintf("[%s] 报告专家正在生成中，请稍候完成后自动推送至群聊。", job.ID),
+				JobID:          job.ID,
+				BindingID:      firstNonEmpty(newBind, binding.ID),
+				WebURL:         webURL,
+				MentionUserIDs: []string{req.SenderID},
+			}
+		}
+		return model.ChatInboundResponse{
+			OK:             true,
+			Action:         "error",
+			ReplyText:      prefix + fmt.Sprintf("[%s] 重新生成报告失败：%v", job.ID, err),
+			JobID:          job.ID,
+			BindingID:      binding.ID,
+			WebURL:         webURL,
+			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+	newBind := s.saveChatJobReplyBinding(req, job)
+	agentLabel := "专职报告员"
+	if agent != nil && strings.TrimSpace(agent.Name) != "" {
+		agentLabel = fmt.Sprintf("专职报告员【%s】", strings.TrimSpace(agent.Name))
+	}
+	fmtLabel := ""
+	if format != "" {
+		fmtLabel = fmt.Sprintf("（格式：%s）", strings.ToUpper(format))
+	}
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         "report_regenerating",
+		ReplyText:      prefix + fmt.Sprintf("📝 [%s] 已开始调用%s基于既有诊断结论重新生成报告%s，不会触发重新诊断，完成后将自动推送至群聊。", job.ID, agentLabel, fmtLabel),
 		JobID:          job.ID,
 		BindingID:      firstNonEmpty(newBind, binding.ID),
 		WebURL:         webURL,

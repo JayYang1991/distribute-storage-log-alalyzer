@@ -45,6 +45,7 @@ var chatGatewayCoreTools = []string{
 	"answer_blocking_question",
 	"send_solo_turn",
 	"rerun_task",
+	"regenerate_task_report",
 	"get_system_health",
 	"search_logkb",
 }
@@ -70,6 +71,7 @@ var chatGatewayToolDomains = map[string][]string{
 		"upload_task_artifact",
 		"post_task_comment",
 		"rerun_task",
+		"regenerate_task_report",
 		"delete_task",
 		"list_agents_and_squads",
 		"list_skills",

@@ -218,3 +218,186 @@ func TestParseAndHandleSendReportCommandAndNotifyReady(t *testing.T) {
 		t.Fatalf("expected forbidden for ungranted guest user, got %+v", deniedResp)
 	}
 }
+
+func TestParseRegenerateReportCommand(t *testing.T) {
+	cases := []struct {
+		text    string
+		wantFmt string
+		wantOK  bool
+	}{
+		{"重新生成报告", "", true},
+		{"重新生成 docx 报告", "docx", true},
+		{"帮我重写 html 报告", "html", true},
+		{"调用报告专家重写 md 报告", "md", true},
+		{"重跑报告员", "", true},
+		{"请重新生成 task-add0f6d74952e99c01c89a6ee8bd7867 的 html 报告", "html", true},
+		{"regenerate task-add0f6d74952e99c01c89a6ee8bd7867 report word", "docx", true},
+		{"regenerate report word", "docx", true},
+		{"rerun reporter", "", true},
+		{"把docx报告发群里", "", false},
+		{"状态", "", false},
+	}
+	for _, tc := range cases {
+		gotFmt, gotOK := parseRegenerateReportCommand(tc.text)
+		if gotOK != tc.wantOK || gotFmt != tc.wantFmt {
+			t.Errorf("parseRegenerateReportCommand(%q) = (%q, %v), want (%q, %v)", tc.text, gotFmt, gotOK, tc.wantFmt, tc.wantOK)
+		}
+	}
+}
+
+func TestIMRegenerateReport_BoundSlashAndExplicitTask(t *testing.T) {
+	srv, _, _ := newGroupArchiveTestServer(t, "im-regen-secret")
+	extractDir := filepath.Join(srv.cfg.DataDir, "users", "alice", "extracted", "arc-im-regen")
+	_ = os.MkdirAll(extractDir, 0755)
+	_ = srv.store.SaveArchive(&model.LogArchive{
+		ID:            "arc-im-regen",
+		Username:      "alice",
+		Filename:      "im-regen.tar.gz",
+		ExtractPath:   extractDir,
+		StorageNodeID: "manager_primary",
+		Status:        "ready",
+	})
+	existingCfg, err := srv.store.GetDiagnosisConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.SaveDiagnosisConfig(model.DiagnosisConfig{
+		Revision: existingCfg.Revision,
+		Agents: []model.DiagnosisAgent{
+			{ID: "ag-lead", Name: "Lead", Executor: "builtin"},
+			{ID: "ag-rep", Name: "ReportBot", Executor: "builtin"},
+		},
+		ReportPolicy: &model.ReportOutputPolicy{
+			SoloDelivery: &model.ReportDeliveryPolicy{
+				Enabled:         true,
+				ReporterAgentID: "ag-rep",
+				Formats:         []string{"docx", "md", "html"},
+			},
+		},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	// Historical Web-created done job (empty ExternalChannel/ExternalGroupID and nil ResolvedReportDelivery).
+	job := &model.DiagnosisJob{
+		ID:        "task-im-regen-1",
+		Owner:     "alice",
+		Kind:      "solo",
+		ArchiveID: "arc-im-regen",
+		Symptom:   "Historical Web task",
+		Issues: []model.DiagnosisIssue{{
+			ID:     "i-solo",
+			Status: "done",
+			Result: &model.DiagnosisFinding{Summary: "ok", Report: "## 原Web结论"},
+		}},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := srv.store.CreateDiagnosis(job); err != nil {
+		t.Fatal(err)
+	}
+	srv.reporterCompleter = func(ctx context.Context, username string, agent *model.DiagnosisAgent, system, prompt string) (string, model.DiagnosisUsage, error) {
+		return "# IM 重写报告\n\n基于既有结论生成。", model.DiagnosisUsage{TotalTokens: 15}, nil
+	}
+
+	user := &model.User{Username: "alice", Role: "user", Status: "active"}
+	binding := &model.ChatBindingRecord{ID: "bind-im-r", Channel: "welink", GroupID: "grp-im-r", JobID: job.ID, Owner: "alice"}
+	req := model.ChatInboundRequest{Channel: "welink", GroupID: "grp-im-r", MessageID: "m-regen-1", SenderID: "alice", Text: "重新生成 docx 报告"}
+
+	// 1. Unauthorized user denied.
+	otherUser := &model.User{Username: "bob", Role: "user", Status: "active"}
+	if denyResp := srv.handleBoundJobReply(context.Background(), otherUser, req, binding, req.Text, false); denyResp.Action != "forbidden" {
+		t.Fatalf("expected forbidden for non-owner, got %+v", denyResp)
+	}
+
+	// 2. Bound reply triggers async reporter rerun and delivers report_ready to requesting group.
+	resp := srv.handleBoundJobReply(context.Background(), user, req, binding, req.Text, false)
+	if resp.Action != "report_regenerating" || resp.JobID != job.ID {
+		t.Fatalf("expected report_regenerating for %s, got %+v", job.ID, resp)
+	}
+	var readyEv *model.ChatOutboundEvent
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		evs, _ := srv.store.ListChatOutboundEventsAfter(0, "welink", 20)
+		for i := range evs {
+			if evs[i].JobID == job.ID && evs[i].Status == "report_ready" {
+				readyEv = &evs[i]
+				break
+			}
+		}
+		if readyEv != nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if readyEv == nil {
+		t.Fatalf("timed out waiting for async report_ready outbound event")
+	}
+	if readyEv.GroupID != "grp-im-r" || len(readyEv.Artifacts) != 1 || !readyEv.Artifacts[0].DeliverToIM || readyEv.Artifacts[0].MediaKind != "file" {
+		t.Fatalf("unexpected report_ready outbound event: %+v", readyEv)
+	}
+	// Artifact download with requesting group headers must succeed (200).
+	artID := readyEv.Artifacts[0].ArtifactID
+	dlReq := httptest.NewRequest(http.MethodGet, "/api/chat/v1/jobs/"+job.ID+"/artifacts/"+artID, nil)
+	dlReq.Header.Set("X-Chat-Gateway-Secret", "im-regen-secret")
+	dlReq.Header.Set("X-Chat-Channel", "welink")
+	dlReq.Header.Set("X-Chat-Group-ID", "grp-im-r")
+	dlRec := httptest.NewRecorder()
+	srv.handleChatJobSubroute(dlRec, dlReq)
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 downloading regenerated artifact, got %d: %s", dlRec.Code, dlRec.Body.String())
+	}
+
+	// Verify root diagnosis status and report were NOT mutated.
+	fresh, _ := srv.store.GetDiagnosis(job.ID)
+	if fresh.Issues[0].Status != "done" || fresh.Issues[0].Result.Report != "## 原Web结论" {
+		t.Fatalf("root diagnosis mutated by IM report rerun: %+v", fresh.Issues[0])
+	}
+
+	// 3. Slash command /report task-xxx md triggers report_regenerating (wait for previous run done first).
+	waitIdle := time.Now().Add(3 * time.Second)
+	for time.Now().Before(waitIdle) {
+		f, _ := srv.store.GetDiagnosis(job.ID)
+		if len(f.Issues) > 1 && f.Issues[1].Status != "in_progress" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	slashReq := model.ChatInboundRequest{Channel: "welink", GroupID: "grp-im-r", MessageID: "m-regen-2", SenderID: "alice", Text: "/report " + job.ID + " md"}
+	slashResp := srv.handleNewChatRequest(context.Background(), user, slashReq, slashReq.Text)
+	if slashResp.Action != "report_regenerating" {
+		t.Fatalf("expected slash /report to return report_regenerating, got %+v", slashResp)
+	}
+
+	// 4. Unbound explicit task-xxx natural language message hits deterministic shortcut.
+	waitIdle2 := time.Now().Add(5 * time.Second)
+	for time.Now().Before(waitIdle2) {
+		f, _ := srv.store.GetDiagnosis(job.ID)
+		if len(f.Issues) > 1 && f.Issues[1].Status == "done" {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	nlReq := model.ChatInboundRequest{Channel: "welink", GroupID: "grp-im-other", MessageID: "m-regen-3", SenderID: "alice", Text: "请重新生成 " + job.ID + " 的 html 报告"}
+	nlResp := srv.handleNewChatRequest(context.Background(), user, nlReq, nlReq.Text)
+	if nlResp.Action != "report_regenerating" {
+		t.Fatalf("expected unbound explicit task-xxx message to return report_regenerating, got %+v", nlResp)
+	}
+	waitDone := time.Now().Add(5 * time.Second)
+	foundOther := false
+	for time.Now().Before(waitDone) {
+		evs, _ := srv.store.ListChatOutboundEventsAfter(0, "welink", 50)
+		for i := range evs {
+			if evs[i].JobID == job.ID && evs[i].GroupID == "grp-im-other" && evs[i].Status == "report_ready" {
+				foundOther = true
+				break
+			}
+		}
+		if foundOther {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !foundOther {
+		t.Fatalf("timed out waiting for cross-group report_ready outbound event")
+	}
+}

@@ -150,25 +150,31 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 		t.Fatalf("ping failed: %d", w.Code)
 	}
 
-	// 4. tools/list contains 67 tools (including upload_task_artifact, IM gateway tools, and full-platform operational tools).
+	// 4. tools/list contains 68 tools (including upload_task_artifact, regenerate_task_report, IM gateway tools, and full-platform operational tools).
 	listW := callMCP(adminTok, map[string]interface{}{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
 	var listResp struct {
 		Result struct {
 			Tools []struct{ Name string } `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 67 {
-		t.Fatalf("expected 67 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 68 {
+		t.Fatalf("expected 68 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
 	}
 	hasUploadArtifact := false
+	hasRegenReport := false
 	for _, tool := range listResp.Result.Tools {
 		if tool.Name == "upload_task_artifact" {
 			hasUploadArtifact = true
-			break
+		}
+		if tool.Name == "regenerate_task_report" {
+			hasRegenReport = true
 		}
 	}
 	if !hasUploadArtifact {
 		t.Fatalf("expected upload_task_artifact in MCP tools/list")
+	}
+	if !hasRegenReport {
+		t.Fatalf("expected regenerate_task_report in MCP tools/list")
 	}
 
 	// 5. Create squad task (with idempotency_key) and verify replay + search_tasks + get_task_result.

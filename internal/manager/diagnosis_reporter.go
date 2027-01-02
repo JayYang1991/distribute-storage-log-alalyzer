@@ -18,6 +18,235 @@ import (
 
 const reporterStageTimeout = 10 * time.Minute
 
+var errReporterAlreadyRunning = errors.New("报告专家正在生成中，请稍候")
+
+func normalizeReportFormat(raw string) (string, error) {
+	f := strings.ToLower(strings.TrimSpace(raw))
+	switch f {
+	case "", "docx", "md", "html":
+		return f, nil
+	default:
+		return "", errors.New("不支持的报告格式，仅支持 docx / md / html")
+	}
+}
+
+func findDiagnosisAgentForReporter(latestCfg *model.DiagnosisConfig, j *model.DiagnosisJob, agentID string) (model.DiagnosisAgent, bool) {
+	id := strings.TrimSpace(agentID)
+	if id == "" {
+		return model.DiagnosisAgent{}, false
+	}
+	if latestCfg != nil {
+		for _, ag := range latestCfg.Agents {
+			if ag.ID == id {
+				return ag, true
+			}
+		}
+	}
+	if j != nil {
+		for _, ag := range j.Config.Agents {
+			if ag.ID == id {
+				return ag, true
+			}
+		}
+	}
+	return model.DiagnosisAgent{}, false
+}
+
+func resolveLatestSquadPolicy(latestCfg *model.DiagnosisConfig, j *model.DiagnosisJob) *model.ReportDeliveryPolicy {
+	if latestCfg == nil || j == nil {
+		return nil
+	}
+	var latestSquad *model.AgentSquad
+	if !j.IsSolo() && j.Squad != nil {
+		for i := range latestCfg.Squads {
+			if latestCfg.Squads[i].ID == j.Squad.ID {
+				latestSquad = &latestCfg.Squads[i]
+				break
+			}
+		}
+		if latestSquad == nil {
+			latestSquad = j.Squad
+		}
+	}
+	return diagnosis.ResolveReportDelivery(latestCfg, latestSquad, j.IsSolo())
+}
+
+// resolveReporterForRerun resolves the effective ReportDeliveryPolicy and reporter agent
+// for rerunning the reporter stage on a historical done job without altering diagnosis state.
+// Priority: explicit overrideAgentID -> job snapshot (agent refreshed from latestCfg) -> latest squad/global config.
+func resolveReporterForRerun(latestCfg *model.DiagnosisConfig, j *model.DiagnosisJob, overrideAgentID, format string) (*model.ReportDeliveryPolicy, *model.DiagnosisAgent, error) {
+	if j == nil {
+		return nil, nil, errors.New("任务不存在")
+	}
+	var policy *model.ReportDeliveryPolicy
+	overrideID := strings.TrimSpace(overrideAgentID)
+
+	if overrideID != "" {
+		if j.Config.ResolvedReportDelivery != nil {
+			policy = j.Config.ResolvedReportDelivery.Clone()
+		} else if latestPol := resolveLatestSquadPolicy(latestCfg, j); latestPol != nil {
+			policy = latestPol.Clone()
+		} else {
+			policy = &model.ReportDeliveryPolicy{Formats: []string{"docx", "md"}}
+		}
+		policy.Enabled = true
+		policy.ReporterAgentID = overrideID
+	} else if j.Config.ResolvedReportDelivery != nil && j.Config.ResolvedReportDelivery.Enabled && strings.TrimSpace(j.Config.ResolvedReportDelivery.ReporterAgentID) != "" {
+		policy = j.Config.ResolvedReportDelivery.Clone()
+	} else {
+		latestPol := resolveLatestSquadPolicy(latestCfg, j)
+		if latestPol == nil || !latestPol.Enabled || strings.TrimSpace(latestPol.ReporterAgentID) == "" {
+			return nil, nil, errors.New("当前任务及其所属小队/全局默认策略未绑定专职报告员，请先在【报告策略】或小队设置中启用并绑定报告专家")
+		}
+		policy = latestPol.Clone()
+	}
+
+	ag, ok := findDiagnosisAgentForReporter(latestCfg, j, policy.ReporterAgentID)
+	if !ok {
+		return nil, nil, fmt.Errorf("未找到已绑定的专职报告员（%s），请检查智能体配置", policy.ReporterAgentID)
+	}
+
+	if f := strings.ToLower(strings.TrimSpace(format)); f != "" {
+		policy.Formats = []string{f}
+	} else {
+		policy.Formats = policy.EffectiveFormats()
+	}
+	return policy, &ag, nil
+}
+
+// prepareReporterRerun resolves the reporter policy/agent and prepares (or reuses) the
+// single reporter issue on a done job. It strictly never modifies root diagnosis state,
+// findings, evidence, or leader/member issues.
+func (s *Server) prepareReporterRerun(jobID, overrideAgentID, format string) (repIssueID string, policy *model.ReportDeliveryPolicy, agent *model.DiagnosisAgent, err error) {
+	if s.store == nil {
+		return "", nil, nil, errors.New("存储服务不可用")
+	}
+	normFmt, fErr := normalizeReportFormat(format)
+	if fErr != nil {
+		return "", nil, nil, fErr
+	}
+	// Load global config BEFORE UpdateDiagnosis to avoid nested bbolt transactions.
+	latestCfg, cfgErr := s.store.GetDiagnosisConfig()
+	var latestCfgPtr *model.DiagnosisConfig
+	if cfgErr == nil {
+		latestCfgPtr = &latestCfg
+	}
+
+	var basePolicy *model.ReportDeliveryPolicy
+	uErr := s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+		if j == nil || len(j.Issues) == 0 {
+			return errors.New("任务不存在")
+		}
+		if j.Issues[0].Status != "done" {
+			return errors.New("仅诊断完成的任务支持调用专职报告员重新生成报告")
+		}
+		now := time.Now().UTC()
+		var existingIdx = -1
+		for idx := range j.Issues {
+			if j.Issues[idx].Kind == model.IssueKindReporter {
+				existingIdx = idx
+				if j.Issues[idx].Status == "in_progress" && !j.Issues[idx].StartedAt.IsZero() && now.Sub(j.Issues[idx].StartedAt) < reporterStageTimeout {
+					return errReporterAlreadyRunning
+				}
+				break
+			}
+		}
+
+		resPol, resAgent, rErr := resolveReporterForRerun(latestCfgPtr, j, overrideAgentID, normFmt)
+		if rErr != nil {
+			return rErr
+		}
+		policy = resPol
+		agent = resAgent
+
+		// Preserve job default formats when caller only overrode a single format for this run.
+		basePolicy = resPol.Clone()
+		if normFmt != "" && j.Config.ResolvedReportDelivery != nil && len(j.Config.ResolvedReportDelivery.Formats) > 0 {
+			basePolicy.Formats = append([]string(nil), j.Config.ResolvedReportDelivery.Formats...)
+		} else if normFmt != "" {
+			if lp := resolveLatestSquadPolicy(latestCfgPtr, j); lp != nil && len(lp.Formats) > 0 {
+				basePolicy.Formats = append([]string(nil), lp.Formats...)
+			}
+		}
+		basePolicy.Enabled = true
+		basePolicy.ReporterAgentID = resAgent.ID
+		j.Config.ResolvedReportDelivery = basePolicy
+
+		// Upsert resolved reporter agent without touching any other historical agents.
+		foundAgent := false
+		for i := range j.Config.Agents {
+			if j.Config.Agents[i].ID == resAgent.ID {
+				j.Config.Agents[i] = *resAgent
+				foundAgent = true
+				break
+			}
+		}
+		if !foundAgent {
+			j.Config.Agents = append(j.Config.Agents, *resAgent)
+		}
+
+		if existingIdx >= 0 {
+			iss := &j.Issues[existingIdx]
+			iss.AgentID = resAgent.ID
+			iss.Status = "todo"
+			iss.Phase = "reporting"
+			iss.Error = ""
+			iss.QueuedAt = now
+			repIssueID = iss.ID
+			diagnosis.Event(j, iss.ID, "reporter.queued", fmt.Sprintf("已重新触发专职报告撰写阶段（agent=%s）", iss.AgentID))
+		} else if iss, ok := diagnosis.SpawnReporterIssue(j, now); ok && iss != nil {
+			repIssueID = iss.ID
+		} else {
+			return errors.New("无法创建报告撰写阶段")
+		}
+		return nil
+	})
+	if uErr != nil {
+		return "", nil, nil, uErr
+	}
+	return repIssueID, policy, agent, nil
+}
+
+func (s *Server) startReporterRerunAsync(jobID, overrideAgentID, format string, notifyOrigin *model.ChatInboundRequest) (*model.DiagnosisAgent, error) {
+	repIssueID, policy, agent, err := s.prepareReporterRerun(jobID, overrideAgentID, format)
+	if err != nil {
+		return nil, err
+	}
+	var originCopy *model.ChatInboundRequest
+	if notifyOrigin != nil {
+		cp := *notifyOrigin
+		originCopy = &cp
+		s.refreshJobChatOrigin(jobID, cp)
+	}
+	model.SafeGo("reporter_rerun_"+jobID, func() {
+		ctx, cancel := context.WithTimeout(context.Background(), reporterStageTimeout)
+		defer cancel()
+		_, _, runErr := s.runReporterIssue(ctx, jobID, repIssueID, policy, originCopy)
+		if runErr != nil && originCopy != nil && strings.TrimSpace(originCopy.Channel) != "" && strings.TrimSpace(originCopy.GroupID) != "" {
+			ev := &model.ChatOutboundEvent{
+				EventID:          diagnosis.ID("cev-"),
+				Channel:          strings.TrimSpace(originCopy.Channel),
+				GroupID:          strings.TrimSpace(originCopy.GroupID),
+				ThreadID:         strings.TrimSpace(originCopy.ThreadID),
+				ReplyToMessageID: strings.TrimSpace(originCopy.MessageID),
+				MentionUserIDs:   []string{strings.TrimSpace(originCopy.SenderID)},
+				JobID:            jobID,
+				Status:           "report_failed",
+				Title:            "报告重新生成失败",
+				Text:             fmt.Sprintf("⚠️ [%s] 报告专家重新生成报告失败：%v（原诊断结论未受影响）", jobID, runErr),
+				WebURL:           s.chatWebURL("job", jobID),
+				CreatedAt:        time.Now().UTC(),
+			}
+			if _, aErr := s.store.AppendChatOutboundEvent(ev); aErr == nil {
+				s.notifyChatOutbound()
+			} else {
+				log.Printf("[Reporter] append report_failed outbound event failed job=%s: %v", jobID, aErr)
+			}
+		}
+	})
+	return agent, nil
+}
+
 func (s *Server) maybeStartReporterAsync(job *model.DiagnosisJob) {
 	if job == nil || s.store == nil || len(job.Issues) == 0 || job.Issues[0].Status != "done" {
 		return
@@ -46,25 +275,36 @@ func (s *Server) maybeStartReporterAsync(job *model.DiagnosisJob) {
 }
 
 func (s *Server) executeReporterIssue(ctx context.Context, jobID, issueID string) {
+	_, _, _ = s.runReporterIssue(ctx, jobID, issueID, nil, nil)
+}
+
+func (s *Server) runReporterIssue(ctx context.Context, jobID, issueID string, policyOverride *model.ReportDeliveryPolicy, notifyOrigin *model.ChatInboundRequest) ([]model.AnalysisArtifact, []string, error) {
 	job, err := s.store.GetDiagnosis(jobID)
 	if err != nil || job == nil {
-		return
+		if err == nil {
+			err = errors.New("任务不存在")
+		}
+		return nil, nil, err
 	}
 	issue := diagnosis.Issue(job, issueID)
 	if issue == nil || !diagnosis.IsReporterIssue(issue) {
-		return
+		return nil, nil, errors.New("报告阶段不存在")
 	}
-	policy := job.Config.ResolvedReportDelivery
+	policy := policyOverride
+	if policy == nil {
+		policy = job.Config.ResolvedReportDelivery
+	}
 	if policy == nil || !policy.Enabled {
-		return
+		return nil, nil, errors.New("报告投递策略未启用")
 	}
 	agent := diagnosis.Agent(job, issue.AgentID)
 	if agent.ID == "" {
+		reason := fmt.Sprintf("reporter agent %q not found", issue.AgentID)
 		_ = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
-			diagnosis.FailReporterIssue(j, issueID, fmt.Sprintf("reporter agent %q not found", issue.AgentID), time.Now().UTC())
+			diagnosis.FailReporterIssue(j, issueID, reason, time.Now().UTC())
 			return nil
 		})
-		return
+		return nil, nil, errors.New(reason)
 	}
 
 	startTime := time.Now().UTC()
@@ -140,12 +380,15 @@ func (s *Server) executeReporterIssue(ctx context.Context, jobID, issueID string
 			diagnosis.FailReporterIssue(j, issueID, reason, now)
 			return nil
 		})
-		return
+		return nil, nil, errors.New(reason)
 	}
 
 	freshJob, gErr := s.store.GetDiagnosis(jobID)
 	if gErr != nil || freshJob == nil {
-		return
+		if gErr == nil {
+			gErr = errors.New("任务不存在")
+		}
+		return nil, nil, gErr
 	}
 	created, warnings, refImageIDs, hErr := s.hydrateAndPersistJobReports(ctx, freshJob, issueID, skeletonMD, policy)
 	if hErr != nil {
@@ -164,7 +407,7 @@ func (s *Server) executeReporterIssue(ctx context.Context, jobID, issueID string
 			diagnosis.FailReporterIssue(j, issueID, hErr.Error(), now)
 			return nil
 		})
-		return
+		return nil, nil, hErr
 	}
 
 	_ = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
@@ -182,26 +425,50 @@ func (s *Server) executeReporterIssue(ctx context.Context, jobID, issueID string
 	})
 
 	if updatedJob, e := s.store.GetDiagnosis(jobID); e == nil && updatedJob != nil {
-		s.notifyChatReportReady(updatedJob, created, warnings, refImageIDs)
+		s.notifyChatReportReadyTo(updatedJob, created, warnings, refImageIDs, notifyOrigin)
 	}
+	return created, warnings, nil
 }
 
 // notifyChatReportReady emits a follow-up IM notification when hydrated report artifacts
 // are ready, flagging the primary report (and up to 3 referenced images in
 // summary_images_file mode) for native IM delivery when policy permits.
 func (s *Server) notifyChatReportReady(job *model.DiagnosisJob, artifacts []model.AnalysisArtifact, warnings []string, refImageIDs []string) {
+	s.notifyChatReportReadyTo(job, artifacts, warnings, refImageIDs, nil)
+}
+
+func (s *Server) notifyChatReportReadyTo(job *model.DiagnosisJob, artifacts []model.AnalysisArtifact, warnings []string, refImageIDs []string, overrideOrigin *model.ChatInboundRequest) {
 	if job == nil || len(artifacts) == 0 || s.store == nil {
 		return
 	}
-	if strings.TrimSpace(job.ExternalChannel) == "" || strings.TrimSpace(job.ExternalGroupID) == "" {
+	ch := strings.TrimSpace(job.ExternalChannel)
+	gid := strings.TrimSpace(job.ExternalGroupID)
+	tid := strings.TrimSpace(job.ExternalThreadID)
+	replyToMsgID := strings.TrimSpace(job.ExternalMessageID)
+	mentionUsers := []string{job.Owner}
+	if overrideOrigin != nil && strings.TrimSpace(overrideOrigin.Channel) != "" && strings.TrimSpace(overrideOrigin.GroupID) != "" {
+		ch = strings.TrimSpace(overrideOrigin.Channel)
+		gid = strings.TrimSpace(overrideOrigin.GroupID)
+		tid = strings.TrimSpace(overrideOrigin.ThreadID)
+		replyToMsgID = strings.TrimSpace(overrideOrigin.MessageID)
+		if strings.TrimSpace(overrideOrigin.SenderID) != "" {
+			mentionUsers = []string{strings.TrimSpace(overrideOrigin.SenderID)}
+		}
+	}
+	if ch == "" || gid == "" {
 		return
 	}
+
 	policy := job.Config.ResolvedReportDelivery
 	imMode := "link_only"
 	maxBytes := int64(20) * 1024 * 1024
 	if policy != nil {
 		imMode = policy.EffectiveIMDeliveryMode()
 		maxBytes = int64(policy.EffectiveMaxIMFileSizeMB()) * 1024 * 1024
+	}
+	// Explicit IM report rerun requests deliver the primary file attachment when no explicit IM mode was configured.
+	if overrideOrigin != nil && (policy == nil || strings.TrimSpace(policy.IMDeliveryMode) == "") {
+		imMode = "file_attachment"
 	}
 
 	newIDs := make(map[string]struct{}, len(artifacts))
@@ -296,9 +563,9 @@ func (s *Server) notifyChatReportReady(job *model.DiagnosisJob, artifacts []mode
 	bindingID := diagnosis.ID("cbind-")
 	_ = s.store.SaveChatBinding(&model.ChatBindingRecord{
 		ID:        bindingID,
-		Channel:   job.ExternalChannel,
-		GroupID:   job.ExternalGroupID,
-		ThreadID:  job.ExternalThreadID,
+		Channel:   ch,
+		GroupID:   gid,
+		ThreadID:  tid,
 		JobID:     job.ID,
 		Owner:     job.Owner,
 		CreatedAt: time.Now().UTC(),
@@ -306,11 +573,11 @@ func (s *Server) notifyChatReportReady(job *model.DiagnosisJob, artifacts []mode
 
 	ev := &model.ChatOutboundEvent{
 		EventID:          diagnosis.ID("cev-"),
-		Channel:          job.ExternalChannel,
-		GroupID:          job.ExternalGroupID,
-		ThreadID:         job.ExternalThreadID,
-		ReplyToMessageID: job.ExternalMessageID,
-		MentionUserIDs:   []string{job.Owner},
+		Channel:          ch,
+		GroupID:          gid,
+		ThreadID:         tid,
+		ReplyToMessageID: replyToMsgID,
+		MentionUserIDs:   mentionUsers,
 		JobID:            job.ID,
 		BindingID:        bindingID,
 		Status:           "report_ready",
@@ -337,14 +604,18 @@ func (s *Server) handleDiagnosisReportRender(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	var body struct {
-		Format        string `json:"format,omitempty"`
-		RerunReporter bool   `json:"rerun_reporter,omitempty"`
+		Format          string `json:"format,omitempty"`
+		RerunReporter   bool   `json:"rerun_reporter,omitempty"`
+		ReporterAgentID string `json:"reporter_agent_id,omitempty"`
 	}
 	if r.Body != nil {
 		_ = json.NewDecoder(r.Body).Decode(&body)
 	}
 	if qf := strings.TrimSpace(r.URL.Query().Get("format")); qf != "" && body.Format == "" {
 		body.Format = qf
+	}
+	if qa := strings.TrimSpace(r.URL.Query().Get("reporter_agent_id")); qa != "" && body.ReporterAgentID == "" {
+		body.ReporterAgentID = qa
 	}
 	if strings.EqualFold(r.URL.Query().Get("rerun_reporter"), "true") {
 		body.RerunReporter = true
@@ -359,38 +630,32 @@ func (s *Server) handleDiagnosisReportRender(w http.ResponseWriter, r *http.Requ
 			http.Error(w, "仅诊断完成的任务支持生成专职报告", http.StatusBadRequest)
 			return
 		}
-		policy := j.Config.ResolvedReportDelivery
-		if policy == nil || !policy.Enabled {
-			http.Error(w, "该任务未启用专职报告员", http.StatusBadRequest)
-			return
-		}
-		var repIssueID string
-		for idx := range j.Issues {
-			if j.Issues[idx].Kind == model.IssueKindReporter {
-				repIssueID = j.Issues[idx].ID
-				break
+		repIssueID, policy, agent, err := s.prepareReporterRerun(j.ID, body.ReporterAgentID, body.Format)
+		if err != nil {
+			status := http.StatusBadRequest
+			if errors.Is(err, errReporterAlreadyRunning) {
+				status = http.StatusConflict
 			}
-		}
-		if repIssueID == "" {
-			_ = s.store.UpdateDiagnosis(j.ID, func(job *model.DiagnosisJob) error {
-				if iss, ok := diagnosis.SpawnReporterIssue(job, time.Now().UTC()); ok && iss != nil {
-					repIssueID = iss.ID
-				}
-				return nil
-			})
-		}
-		if repIssueID != "" {
-			ctx, cancel := context.WithTimeout(r.Context(), reporterStageTimeout)
-			defer cancel()
-			s.executeReporterIssue(ctx, j.ID, repIssueID)
-			fresh, _ := s.store.GetDiagnosis(j.ID)
-			diagnosisJSON(w, http.StatusOK, map[string]interface{}{
-				"ok":        true,
-				"job_id":    j.ID,
-				"artifacts": fresh.Artifacts,
-			})
+			http.Error(w, err.Error(), status)
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), reporterStageTimeout)
+		defer cancel()
+		created, warnings, runErr := s.runReporterIssue(ctx, j.ID, repIssueID, policy, nil)
+		if runErr != nil {
+			http.Error(w, "报告专家重新生成失败: "+runErr.Error(), http.StatusBadGateway)
+			return
+		}
+		diagnosisJSON(w, http.StatusOK, map[string]interface{}{
+			"ok":                  true,
+			"job_id":              j.ID,
+			"rerun_reporter":      true,
+			"reporter_agent_id":   agent.ID,
+			"reporter_agent_name": agent.Name,
+			"artifacts":           created,
+			"warnings":            warnings,
+		})
+		return
 	}
 
 	// Deterministic re-render from existing reporter skeleton (if any), falling back to root report.
@@ -418,14 +683,13 @@ func (s *Server) handleDiagnosisReportRender(w http.ResponseWriter, r *http.Requ
 	if policy == nil {
 		policy = &model.ReportDeliveryPolicy{}
 	}
-	if f := strings.ToLower(strings.TrimSpace(body.Format)); f != "" {
-		switch f {
-		case "docx", "md", "html":
-			policy.Formats = []string{f}
-		default:
-			http.Error(w, "不支持的报告格式，仅支持 docx / md / html", http.StatusBadRequest)
-			return
-		}
+	normFmt, fErr := normalizeReportFormat(body.Format)
+	if fErr != nil {
+		http.Error(w, fErr.Error(), http.StatusBadRequest)
+		return
+	}
+	if normFmt != "" {
+		policy.Formats = []string{normFmt}
 	}
 	created, warnings, _, err := s.hydrateAndPersistJobReports(r.Context(), j, repIssueID, skeleton, policy)
 	if err != nil {

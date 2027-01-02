@@ -3644,6 +3644,7 @@
         toggleBtn.textContent = "折叠收起 ▴";
       }
       el("ma-squad-task-cancel").hidden = !this.canManageSquadTask(job) || !["in_progress", "blocked"].includes(root.status);
+      if (el("ma-squad-task-rerun-reporter")) el("ma-squad-task-rerun-reporter").hidden = !(root.status === "done" && this.canManageSquadTask(job));
       if (el("ma-squad-task-retry")) el("ma-squad-task-retry").hidden = !["failed", "blocked"].includes(root.status);
       if (el("ma-squad-task-escalate")) el("ma-squad-task-escalate").hidden = !(isSolo && this.canManageSquadTask(job));
       el("ma-squad-resume").hidden = isSolo || !["failed", "blocked"].includes(root.status);
@@ -4412,6 +4413,12 @@
         if (el("ma-squad-resume-guidance")) el("ma-squad-resume-guidance").value = "";
         await this.loadSquadTasks();
       } catch (error) { el("ma-squad-task-message").textContent = error.message; }
+    },
+
+    async rerunSquadTaskReporter() {
+      const taskID = this.squadTaskID || this.multiAgentJob?.id;
+      if (!taskID || typeof this.rerunJobReporter !== "function") return;
+      await this.rerunJobReporter(taskID, "", el("ma-squad-task-rerun-reporter"));
     },
 
     async escalateSquadTask(jobId = "") {

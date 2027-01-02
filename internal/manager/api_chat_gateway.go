@@ -1753,6 +1753,14 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleChatJobSlashCommand(ctx, u, req, "retry", strings.TrimSpace(text[len("/retry"):]))
 	case text == "/重试" || strings.HasPrefix(text, "/重试 "):
 		return s.handleChatJobSlashCommand(ctx, u, req, "retry", strings.TrimSpace(strings.TrimPrefix(text, "/重试")))
+	case low == "/report" || strings.HasPrefix(low, "/report "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "report", strings.TrimSpace(text[len("/report"):]))
+	case low == "/regen-report" || strings.HasPrefix(low, "/regen-report "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "report", strings.TrimSpace(text[len("/regen-report"):]))
+	case text == "/生成报告" || strings.HasPrefix(text, "/生成报告 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "report", strings.TrimSpace(strings.TrimPrefix(text, "/生成报告")))
+	case text == "/重写报告" || strings.HasPrefix(text, "/重写报告 "):
+		return s.handleChatJobSlashCommand(ctx, u, req, "report", strings.TrimSpace(strings.TrimPrefix(text, "/重写报告")))
 	case low == "/summary" || strings.HasPrefix(low, "/summary "):
 		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
 	case low == "/runtimes" || text == "运行端列表" || text == "执行器列表":
@@ -1801,6 +1809,20 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			Action:         "missing_attachment",
 			ReplyText:      "未检测到可上传的日志包附件。请确认桥接端 Adapter 已将附件（或引用消息中的文件）上报，或引用包含日志包的消息后再试。",
 			MentionUserIDs: []string{req.SenderID},
+		}
+	}
+
+	// Deterministic unbound shortcut for regenerating a historical task's report by explicit task ID.
+	if _, ok := parseRegenerateReportCommand(text); ok {
+		if m := regexp.MustCompile(`task-[a-zA-Z0-9_-]+`).FindString(text); m != "" {
+			binding := &model.ChatBindingRecord{
+				Channel:  req.Channel,
+				GroupID:  req.GroupID,
+				ThreadID: req.ThreadID,
+				JobID:    m,
+				Owner:    u.Username,
+			}
+			return s.handleBoundJobReply(ctx, u, req, binding, text, false)
 		}
 	}
 
@@ -3076,7 +3098,7 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
+		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
 		"群聊附件默认持续追加到同一归档包（以 群名_群ID 命名）；私聊无需 @我 且不会自动生成标签（可随消息附带 `标签:xxx`、`tag:xxx` 或 `#xxx`）。\n" +
 		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }
