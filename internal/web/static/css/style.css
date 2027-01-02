@@ -2295,6 +2295,7 @@ tr:hover td {
 
 #modal-file-browser.maximized .modal-content,
 #modal-diagnosis.maximized .modal-content,
+#modal-diagnosis.ma-modal-report-mode .modal-workbench-xl,
 #modal-chart-view.maximized .modal-content,
 #modal-single-file-ai.maximized .modal-content,
 #modal-archive-extract-log.maximized .modal-content,
@@ -2348,14 +2349,6 @@ tr:hover td {
 
 /* 诊断交付报告查阅模式：全屏铺满整屏，纵向高度链条完整贯通无坍塌 */
 #modal-diagnosis.ma-modal-report-mode .modal-workbench-xl {
-  width: 100vw !important;
-  max-width: 100vw !important;
-  height: 100vh !important;
-  max-height: 100vh !important;
-  border-radius: 0 !important;
-  border: none !important;
-  box-shadow: none !important;
-  margin: 0 !important;
   display: flex !important;
   flex-direction: column !important;
   overflow: hidden !important;

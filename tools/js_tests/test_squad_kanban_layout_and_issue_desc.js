@@ -79,6 +79,7 @@ const app = {
   multiAgentJob: null,
   multiAgentDetailID: null,
   escape(s) { return String(s || ''); },
+  formatTaskDuration() { return { text: '-', rawText: '-', isRunning: false, ms: 0 }; },
   getAgentAvatar() { return '🤖'; },
   getDiagnosisContextStatus() { return ''; },
   setMultiAgentWorkbenchMode() {},

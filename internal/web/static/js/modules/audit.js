@@ -9,37 +9,6 @@ Object.assign(window.app, {
   upgradeLogs: [],
   activeAuditSubTab: 'audit',
 
-  // 日期时间格式化工具 (YYYY-MM-DD HH:mm:ss)
-  formatDateTime(val) {
-    if (!val) return '-';
-    try {
-      const d = new Date(val);
-      if (isNaN(d.getTime())) return String(val);
-      const pad = n => String(n).padStart(2, '0');
-      const year = d.getFullYear();
-      const month = pad(d.getMonth() + 1);
-      const day = pad(d.getDate());
-      const hours = pad(d.getHours());
-      const minutes = pad(d.getMinutes());
-      const seconds = pad(d.getSeconds());
-      return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
-    } catch {
-      return String(val);
-    }
-  },
-
-  // HTML字符转义工具 (防 XSS 及异常防御)
-  escapeHtml(str) {
-    if (str === null || str === undefined) return '';
-    return String(str).replace(/[&<>"']/g, m => ({
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#39;',
-    }[m]));
-  },
-
   // 切换审计中心子标签页 (操作审计 vs 系统升级历史 vs IM 动作审计)
   switchAuditSubTab(subTab) {
     if (subTab === "upgrade" && !this.hasPermission("upgrade:view")) subTab = "audit";

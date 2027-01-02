@@ -62,6 +62,7 @@ async function run() {
   const app = context.window.app;
   app.currentUser = { username: 'alice', role: 'user' };
   app.activeTab = 'squad-tasks';
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
 
   const jobs = Array.from({ length: 105 }, (_, n) => ({
     id: 'job-' + n,

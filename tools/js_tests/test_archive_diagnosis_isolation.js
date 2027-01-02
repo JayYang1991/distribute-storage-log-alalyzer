@@ -128,6 +128,7 @@ function setupTestEnvironment() {
   app.currentUser = { username: 'admin', role: 'admin' };
   app.openModal = () => {};
   app.closeModal = () => {};
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
   app.updateNewDiagnosisArchiveBanner = () => {};
   app.toggleNewDiagnosisForm = (show) => { app.newDiagnosisFormVisible = show; };
   app.updateMultiAgentJobControls = () => {};

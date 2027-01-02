@@ -2224,6 +2224,108 @@ const app = {
     };
   },
 
+  async api(url, method = "GET", body = null, options = {}) {
+    // 兼容调用方以 options 对象形式传参: api(url, { method, headers, body, ... })
+    if (typeof method === "object" && method !== null) {
+      const opt = method;
+      method = opt.method || "GET";
+      body = opt.body !== undefined ? opt.body : null;
+      options = { ...opt };
+      delete options.method;
+      delete options.body;
+    }
+    const permission = this.configurationWritePermission?.(url, method, body);
+    if (permission && !this.hasConfigurationPermission(permission)) throw new Error("无此配置的变更权限，请联系管理员单独授权。");
+    const headers = { ...(options.headers || {}) };
+    if (this.token) {
+      headers["Authorization"] = `Bearer ${this.token}`;
+    }
+    if (this.shareToken) {
+      headers["X-Share-Token"] = this.shareToken;
+    }
+    if (body && !(body instanceof FormData)) {
+      if (typeof body !== "string") {
+        headers["Content-Type"] = "application/json";
+        body = JSON.stringify(body);
+      } else if (!headers["Content-Type"]) {
+        headers["Content-Type"] = "application/json";
+      }
+    }
+    return fetch(url, { ...options, method, headers, body });
+  },
+
+  formatDateTime(val) {
+    if (!val) return "-";
+    try {
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return String(val);
+      const pad = n => String(n).padStart(2, "0");
+      return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+    } catch {
+      return String(val);
+    }
+  },
+
+  formatTaskDuration(job) {
+    if (!job) return { text: "-", rawText: "-", isRunning: false, ms: 0 };
+    const root = job.issues && job.issues[0];
+    const status = job.status || root?.status || "";
+    const isRunning = ["in_progress", "running"].includes(status);
+
+    let durationMs = 0;
+    if (typeof job.duration_ms === "number" && job.duration_ms > 0) {
+      durationMs = job.duration_ms;
+    }
+
+    const createdTime = job.created_at ? new Date(job.created_at).getTime() : 0;
+    const updatedTime = job.updated_at ? new Date(job.updated_at).getTime() : 0;
+
+    if (isRunning && createdTime > 0) {
+      const elapsed = Date.now() - createdTime;
+      durationMs = elapsed > 0 ? elapsed : 1;
+    } else if (!durationMs && createdTime > 0 && updatedTime >= createdTime) {
+      durationMs = updatedTime - createdTime;
+    }
+
+    if (durationMs <= 0) {
+      return { text: "-", rawText: "-", isRunning, ms: 0 };
+    }
+
+    const secTotal = Math.floor(durationMs / 1000);
+    let formatted = "";
+    if (secTotal < 1) {
+      formatted = "< 1秒";
+    } else if (secTotal < 60) {
+      formatted = `${secTotal}秒`;
+    } else if (secTotal < 3600) {
+      const min = Math.floor(secTotal / 60);
+      const sec = secTotal % 60;
+      formatted = sec > 0 ? `${min}分${sec}秒` : `${min}分钟`;
+    } else {
+      const hr = Math.floor(secTotal / 3600);
+      const min = Math.floor((secTotal % 3600) / 60);
+      formatted = min > 0 ? `${hr}小时${min}分` : `${hr}小时`;
+    }
+
+    return {
+      text: isRunning ? `${formatted} (执行中)` : formatted,
+      rawText: formatted,
+      isRunning,
+      ms: durationMs
+    };
+  },
+
+  escapeHtml(str) {
+    if (str === null || str === undefined) return "";
+    return String(str).replace(/[&<>"']/g, m => ({
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    }[m]));
+  },
+
   escape(str) {
     if (!str) return "";
     return String(str).replace(/[&<>"']/g, m => ({

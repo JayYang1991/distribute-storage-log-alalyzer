@@ -224,36 +224,6 @@
     }
   },
 
-  async api(url, method = "GET", body = null, options = {}) {
-    // 兼容调用方以 options 对象形式传参: api(url, { method, headers, body, ... })
-    if (typeof method === "object" && method !== null) {
-      const opt = method;
-      method = opt.method || "GET";
-      body = opt.body !== undefined ? opt.body : null;
-      options = { ...opt };
-      delete options.method;
-      delete options.body;
-    }
-    const permission = this.configurationWritePermission?.(url, method, body);
-    if (permission && !this.hasConfigurationPermission(permission)) throw new Error("无此配置的变更权限，请联系管理员单独授权。");
-    const headers = options.headers || {};
-    if (this.token) {
-      headers["Authorization"] = `Bearer ${this.token}`;
-    }
-    if (this.shareToken) {
-      headers["X-Share-Token"] = this.shareToken;
-    }
-    if (body && !(body instanceof FormData)) {
-      if (typeof body !== "string") {
-        headers["Content-Type"] = "application/json";
-        body = JSON.stringify(body);
-      } else if (!headers["Content-Type"]) {
-        headers["Content-Type"] = "application/json";
-      }
-    }
-    return fetch(url, { method, headers, body, ...options });
-  },
-
   // ================= 节点管理 =================
 
   async loadNodes(silent = false) {

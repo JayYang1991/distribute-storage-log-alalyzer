@@ -1337,3 +1337,17 @@ func TestJavaScript_UIMentalModelRound3(t *testing.T) {
 	}
 	t.Logf("✔ 多层导航心智模型 Round 3 回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_CoreUtilsAndGuards 看护 core.js 公共工具上移、请求头不可变性、引号安全转义与去重守卫
+func TestJavaScript_CoreUtilsAndGuards(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_core_utils_and_guards.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 核心前端公共工具与去重回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 核心前端公共工具与去重回归测试通过:\n%s", string(output))
+}

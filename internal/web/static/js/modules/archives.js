@@ -1798,7 +1798,7 @@
     if (!text) return "";
     const safe = this.escape(text);
     if (!keyword) return safe;
-    const escapedKw = keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedKw = typeof this.escapeRegex === "function" ? this.escapeRegex(keyword) : keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const regex = new RegExp(`(${escapedKw})`, 'gi');
     return safe.replace(regex, '<span class="highlight">$1</span>');
   },

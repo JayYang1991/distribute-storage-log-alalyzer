@@ -227,6 +227,7 @@ function createHarness() {
   app.currentUser = { username: 'alice', role: 'admin' };
   app.escape = v => String(v || '');
   app.escapeHtml = v => String(v || '');
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
   app.formatMarkdown = md => `<p>${md}</p>`;
   app.getAgentAvatar = () => '🤖';
   app.showNotification = (msg, type) => notifications.push({ msg, type });

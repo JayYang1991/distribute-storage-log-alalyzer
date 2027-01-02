@@ -187,6 +187,7 @@ function buildContext() {
     setMultiAgentWorkbenchMode: () => {},
     renderSquadAcceptance: () => {},
     renderSquadStatusStrip: () => {},
+    formatTaskDuration: () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 }),
   };
 
   const maCode = fs.readFileSync(path.resolve(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8');

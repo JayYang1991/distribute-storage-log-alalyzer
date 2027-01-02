@@ -30,55 +30,6 @@
       return false;
     },
 
-    formatTaskDuration(job) {
-      if (!job) return { text: "-", rawText: "-", isRunning: false, ms: 0 };
-      const root = job.issues && job.issues[0];
-      const status = job.status || root?.status || "";
-      const isRunning = ["in_progress", "running"].includes(status);
-
-      let durationMs = 0;
-      if (typeof job.duration_ms === "number" && job.duration_ms > 0) {
-        durationMs = job.duration_ms;
-      }
-
-      const createdTime = job.created_at ? new Date(job.created_at).getTime() : 0;
-      const updatedTime = job.updated_at ? new Date(job.updated_at).getTime() : 0;
-
-      if (isRunning && createdTime > 0) {
-        const elapsed = Date.now() - createdTime;
-        durationMs = elapsed > 0 ? elapsed : 1;
-      } else if (!durationMs && createdTime > 0 && updatedTime >= createdTime) {
-        durationMs = updatedTime - createdTime;
-      }
-
-      if (durationMs <= 0) {
-        return { text: "-", rawText: "-", isRunning, ms: 0 };
-      }
-
-      const secTotal = Math.floor(durationMs / 1000);
-      let formatted = "";
-      if (secTotal < 1) {
-        formatted = "< 1秒";
-      } else if (secTotal < 60) {
-        formatted = `${secTotal}秒`;
-      } else if (secTotal < 3600) {
-        const min = Math.floor(secTotal / 60);
-        const sec = secTotal % 60;
-        formatted = sec > 0 ? `${min}分${sec}秒` : `${min}分钟`;
-      } else {
-        const hr = Math.floor(secTotal / 3600);
-        const min = Math.floor((secTotal % 3600) / 60);
-        formatted = min > 0 ? `${hr}小时${min}分` : `${hr}小时`;
-      }
-
-      return {
-        text: isRunning ? `${formatted} (执行中)` : formatted,
-        rawText: formatted,
-        isRunning,
-        ms: durationMs
-      };
-    },
-
     async manageSquadTask(job, action) {
       if (!this.canManageSquadTask(job)) return;
       const label = action === "delete" ? "删除" : "停止";
@@ -3899,7 +3850,7 @@
       if (historyBox && list) {
         historyBox.hidden = directives.length === 0;
         list.replaceChildren();
-        const escapeHTML = str => (typeof this.escapeHtml === "function" ? this.escapeHtml(str) : String(str || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"));
+        const escapeHTML = str => (typeof this.escapeHtml === "function" ? this.escapeHtml(str) : String(str ?? "").replace(/[&<>"']/g, m => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[m])));
         directives.forEach(d => {
           const item = document.createElement("div");
           item.style.cssText = "font-size: 11.5px; padding: 4px 8px; border-radius: 4px; background: rgba(15, 23, 42, 0.4); display: flex; justify-content: space-between; align-items: center;";

@@ -85,6 +85,7 @@ function createFixture() {
   const rootDir = path.resolve(__dirname, '../..');
   vm.runInContext(fs.readFileSync(path.join(rootDir, 'internal/web/static/js/modules/multi_agent.js'), 'utf8'), context);
   vm.runInContext(fs.readFileSync(path.join(rootDir, 'internal/web/static/js/modules/squads.js'), 'utf8'), context);
+  context.window.app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
 
   return { app: context.window.app, get: id => getOrCreate(id), rootDir };
 }

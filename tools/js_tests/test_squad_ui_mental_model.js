@@ -126,6 +126,7 @@ function createHarness() {
   app.closeModal = id => getEl(id).classList.remove('active');
   app.showNotification = () => {};
   app.api = async () => ({ ok: true, json: async () => [] });
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
 
   return {
     app,

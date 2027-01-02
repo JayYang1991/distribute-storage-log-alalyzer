@@ -94,14 +94,17 @@ function createDOMFixture() {
     window: { app: {} },
     document,
     console,
+    localStorage: { getItem: () => '', setItem: () => {}, removeItem: () => {} },
     setTimeout,
     clearTimeout,
     Date
   });
 
   // Load modules
+  const corePath = path.join(__dirname, '../../internal/web/static/js/modules/core.js');
   const multiAgentPath = path.join(__dirname, '../../internal/web/static/js/modules/multi_agent.js');
   const squadsPath = path.join(__dirname, '../../internal/web/static/js/modules/squads.js');
+  vm.runInContext(fs.readFileSync(corePath, 'utf8'), context);
   vm.runInContext(fs.readFileSync(multiAgentPath, 'utf8'), context);
   vm.runInContext(fs.readFileSync(squadsPath, 'utf8'), context);
 

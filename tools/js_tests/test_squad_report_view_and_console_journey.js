@@ -161,6 +161,7 @@ function fixture() {
 
   const app = context.window.app;
   app.escape = val => String(val || '');
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
   app.getAgentAvatar = () => '🤖';
   app.formatMarkdown = text => `<div class="rendered-markdown">${text}</div>`;
   app.showNotification = () => {};

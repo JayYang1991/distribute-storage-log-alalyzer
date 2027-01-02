@@ -12,6 +12,7 @@ async function run() {
   const context = vm.createContext({window: {app: {}}, document: {getElementById: id => nodes.get(id), createElement: element}, console, confirm: () => { confirmations++; return true; }, clearTimeout, setTimeout});
   vm.runInContext(fs.readFileSync(path.join(__dirname, '../../internal/web/static/js/modules/multi_agent.js'), 'utf8'), context);
   const app = context.window.app;
+  app.formatTaskDuration = () => ({ text: '-', rawText: '-', isRunning: false, ms: 0 });
   const creator = {username: 'creator', role: 'user'};
   const viewer = {username: 'viewer', role: 'user'};
   const admin = {username: 'admin', role: 'admin'};

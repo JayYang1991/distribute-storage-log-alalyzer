@@ -4798,22 +4798,11 @@
       return;
     }
 
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
+    const ok = await this.copyToClipboard(text);
+    if (ok) {
       alert("AI 单文件诊断推演最终结论已成功复制到剪贴板！");
-    } catch (e) {
-      alert("复制失败: " + e.message);
+    } else {
+      alert("复制失败: 浏览器拒绝或不支持剪贴板写入");
     }
   },
 
@@ -4881,22 +4870,11 @@
       return;
     }
 
-    try {
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        ta.style.position = "fixed";
-        ta.style.opacity = "0";
-        document.body.appendChild(ta);
-        ta.select();
-        document.execCommand("copy");
-        document.body.removeChild(ta);
-      }
+    const ok = await this.copyToClipboard(text);
+    if (ok) {
       this.toastSuccess("报告已成功复制到剪贴板！");
-    } catch (e) {
-      alert("复制失败: " + e.message);
+    } else {
+      alert("复制失败: 浏览器拒绝或不支持剪贴板写入");
     }
   },
 
