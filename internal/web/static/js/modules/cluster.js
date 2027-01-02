@@ -1211,10 +1211,6 @@
     }
   },
 
-  async deleteNode(id) {
-    this.openRemoveNodeModal(id);
-  },
-
   openAgentScriptModal() {
     const host = window.location.host;
     const proto = window.location.protocol;

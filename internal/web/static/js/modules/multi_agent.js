@@ -3370,17 +3370,6 @@
       }
     },
 
-    async loadMultiAgentJobs() {
-      try {
-        const jobs = await this.multiAgentRequest("jobs");
-        const selected = this.multiAgentJob?.id || "";
-        const select = el("ma-job-select"); select.replaceChildren(text("option", "选择诊断任务")); select.firstChild.value = "";
-        jobs.forEach(job => { const option = text("option", `${job.title} · ${states[job.status] || job.status}${job.problem_count ? " · 异常 " + job.problem_count + " / 未验证 " + (job.unverified_count || 0) : ""} · ${job.id}`); option.value = job.id; select.append(option); });
-        if (jobs.some(job => job.id === selected)) { select.value = selected; await this.selectMultiAgentJob(selected); }
-        el("ma-message").textContent = jobs.length ? "切换页签后后台任务继续执行；可从任务列表恢复查看。" : "暂无诊断任务。请从日志包的业务流窗口发起多 Agent 后台诊断。";
-      } catch (error) { el("ma-message").textContent = error.message; }
-    },
-
     async selectMultiAgentJob(id, isPoll = false) {
       clearTimeout(this.multiAgentTimer);
       const user = this.currentUser;

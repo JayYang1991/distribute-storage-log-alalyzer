@@ -882,13 +882,6 @@
     });
   },
 
-  showMoreDiagSubEvents(groupId) {
-    const extra = document.getElementById(`${groupId}-extra`);
-    const btn = document.getElementById(`${groupId}-more-btn`);
-    if (extra) extra.style.display = "block";
-    if (btn) btn.style.display = "none";
-  },
-
   async loadArchiveTemplates(archiveID) {
     const box = document.getElementById("diag-templates-content");
     if (!box) return;

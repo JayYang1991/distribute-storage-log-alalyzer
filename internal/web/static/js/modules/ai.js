@@ -570,35 +570,6 @@
     }
   },
 
-  async markLogAsNoise(content, ruleName) {
-    const preview = content.length > 80 ? content.substring(0, 80) + "..." : content;
-    const ok = await this.confirmModal({
-      title: "标记误报白名单",
-      message: `确定要将以下日志特征标记为【非致命误报】并加入白名单吗？<br><code style="color: #38bdf8; display: block; margin-top: 6px; padding: 6px; background: rgba(0,0,0,0.3); border-radius: 4px; font-size: 11px;">${this.escape(preview)}</code>`,
-      description: "标记后，后续 AI 大模型分析将自动对此类日志进行消噪免疫，绝不会将其误判为故障根因！",
-      type: "info",
-      confirmText: "加入白名单",
-      cancelText: "取消"
-    });
-    if (!ok) return;
-
-    try {
-      const res = await this.api("/api/ai/noise", "POST", {
-        pattern: content,
-        reason: `由工程师针对规则【${ruleName || '未知'}】手动标记为误报`,
-        storage_type: "ALL"
-      });
-      if (!res.ok) {
-        alert("标记失败: " + (await res.text()));
-        return;
-      }
-      const ret = await res.json();
-      alert("✔ " + ret.message);
-    } catch (e) {
-      alert("网络异常: " + e.message);
-    }
-  },
-
   _currentAIScope: "user",
   _aiConfigData: null,
   _effectiveAIConfigData: null,
@@ -1715,11 +1686,6 @@
 
   _currentKnowledgeData: null,
 
-  async openAIKnowledgeModal() {
-    this.switchTab("ai-center");
-    this.switchAICenterSubTab("ai-knowledge");
-  },
-
   async loadAIKnowledgeInline() {
     try {
       if (!this.categories || this.categories.length === 0) {
@@ -2013,34 +1979,6 @@
     }
   },
 
-  async deleteNoiseRule(id, index) {
-    if (!id) return;
-    const ok = await this.confirmModal({
-      title: "删除误报抑制规则",
-      message: `确定要彻底删除该误报抑制规则吗？<br><code style="color: #f87171; font-weight: 600;">ID: ${this.escape(id)}</code>`,
-      description: "⚠️ 警告：删除后此特征将立即重新参与系统故障诊断与突变告警！",
-      type: "danger",
-      confirmText: "确定删除",
-      cancelText: "取消"
-    });
-    if (!ok) return;
-
-    try {
-      const res = await this.api(`/api/ai/noise?id=${encodeURIComponent(id)}`, "DELETE");
-      if (!res.ok) throw new Error(await res.text());
-      
-      if (this._currentKnowledgeData && this._currentKnowledgeData.noise_rules) {
-        this._currentKnowledgeData.noise_rules.splice(index, 1);
-      }
-      this.toastSuccess("误报抑制规则已彻底删除！");
-      if (typeof this.loadNoiseRules === 'function') {
-        this.loadNoiseRules();
-      }
-    } catch (e) {
-      alert("删除失败: " + e.message);
-    }
-  },
-
   async exportNoiseRules() {
     try {
       const res = await this.api("/api/ai/noise/export");
@@ -2074,18 +2012,6 @@
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
-    }
-  },
-
-  downloadNoiseTemplate() {
-    return this.exportNoiseRules();
-  },
-
-  triggerNoiseFileImport() {
-    const input = document.getElementById("input-noise-import-file");
-    if (input) {
-      input.value = "";
-      input.click();
     }
   },
 
@@ -2395,16 +2321,6 @@
       }
     } catch (e) {
       alert("保存专有术语异常: " + e.message);
-      throw e;
-    }
-  },
-
-  async saveCurrentKnowledge() {
-    try {
-      const res = await this.api("/api/ai/knowledge", "POST", this._currentKnowledgeData);
-      if (!res.ok) throw new Error(await res.text());
-    } catch (e) {
-      alert("保存知识库异常: " + e.message);
       throw e;
     }
   },
@@ -2865,10 +2781,6 @@
       sessionStorage.removeItem(storageKey);
       this.detectAndFillSingleFileTimerange(archiveID, filePath);
     }
-  },
-
-  triggerSingleFileAIDiagnosis(archiveID, filePath, levels = "WARN,ERROR", options = null) {
-    this.openSingleFileAIModal(archiveID, filePath, levels, options);
   },
 
   async openSingleFileAIModal(archiveID, filePath, levels = "WARN,ERROR", options = null) {
@@ -4135,10 +4047,6 @@
     this.executeSingleFileAIAnalysis(true);
   },
 
-  applySingleFileFilters() {
-    this.executeSingleFileAIAnalysis();
-  },
-
   renderSingleFileEvents(events, isFiltered = false) {
     const cardEl = document.getElementById("single-ai-events-card");
     const countEl = document.getElementById("single-ai-events-count");
@@ -4857,10 +4765,6 @@
     } catch (e) {
       if (categoryBadge) categoryBadge.innerText = "服务: 通用";
     }
-  },
-
-  openWorkflowAIDialog(archiveID) {
-    return this.openSREDiagnosisDialog(archiveID);
   },
 
   async copyWorkflowAIReport() {

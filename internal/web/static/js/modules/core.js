@@ -1552,15 +1552,6 @@ const app = {
     }
   },
 
-  fillLoginForm(username, password) {
-    const uInput = document.getElementById("login-username");
-    const pInput = document.getElementById("login-password");
-    if (uInput) uInput.value = username;
-    if (pInput) pInput.value = password;
-    const errBox = document.getElementById("login-error");
-    if (errBox) errBox.style.display = "none";
-  },
-
   async fetchMe() {
     try {
       const res = await this.api("/api/auth/me");

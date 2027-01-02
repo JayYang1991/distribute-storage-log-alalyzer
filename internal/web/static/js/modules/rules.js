@@ -350,11 +350,6 @@
     dropdown.innerHTML = html;
   },
 
-  openCategoryManagementModal() {
-    this.switchTab("rules");
-    this.switchRulesSubTab("service-categories");
-  },
-
   renderCategoriesTable() {
     const countEl = document.getElementById("subtab-services-count");
     if (countEl) countEl.innerText = (this.categories || []).length;
@@ -1023,10 +1018,6 @@
   closeRuleExportMenu() {
     const menu = document.getElementById("rule-export-menu");
     if (menu) menu.style.display = "none";
-  },
-
-  exportRulesTemplate() {
-    this.exportRules('csv');
   },
 
   triggerImportRules() {

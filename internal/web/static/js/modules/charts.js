@@ -1946,7 +1946,7 @@ print(json.dumps(result))
 
     const availablePoints = this._pumpAdjustAvailablePoints || [];
     const selectedPointsSet = new Set();
-    const escapeRegex = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapeRegex = (s) => (typeof this.escapeRegex === "function" ? this.escapeRegex(s) : s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
     // 若传入了初始 pattern，匹配识别已包含的点位
     if (pattern) {
@@ -3591,10 +3591,6 @@ print(json.dumps(result))
 
   },
 
-  switchPumpMetricDimension(dim) {
-    // 兼容旧调用：指标透视栏已移除，指标由用户自定义分组与全部点位细分选择控制
-  },
-
   switchChartViewMode(mode) {
     const curGroup = this.activeChartState.currentGroup || "";
     if (mode === "heatmap" && curGroup.includes("过滤")) {
@@ -3633,51 +3629,6 @@ print(json.dumps(result))
         }
       }
     });
-  },
-
-  switchMetricDimension(dim) {
-    if (!dim) return;
-    this.activeChartState.metricDimension = dim;
-    const isDiskMode = (this.activeChartState.ruleID === "chart_script_iostat_default" || (this.activeChartState.filePath && this.activeChartState.filePath.includes("iostat")));
-    const groupNameMap = {
-      "util": isDiskMode ? "磁盘利用率" : "CPU综合利用率",
-      "user": "用户态与应用负载",
-      "kernel": "内核系统态与中断",
-      "io": "I/O等待与虚拟化窃取",
-      "iops": "IOPS（读+写）",
-      "throughput": "带宽（读+写）",
-      "read_latency": "读时延",
-      "write_latency": "写时延",
-      "read_iops": "IOPS（读+写）",
-      "write_iops": "IOPS（读+写）",
-      "queue": "队列深度",
-    };
-    if (groupNameMap[dim]) {
-      this.activeChartState.currentGroup = groupNameMap[dim];
-      const container = document.getElementById("chart-group-tabs");
-      if (container) {
-        container.querySelectorAll(".chart-group-pill").forEach(p => {
-          const targetName = p.dataset.groupName || p.innerText.trim();
-          p.classList.toggle("active", targetName === groupNameMap[dim]);
-        });
-      }
-    }
-    this.unpinChartTooltip();
-
-    // ⚡ 核心提速：若当前内存已预置多维度矩阵字典 (hm.dimensions[dim])，纯本地 0ms 秒切重绘！
-    const hm = this.activeChartData?.heatmap;
-    if (hm && hm.dimensions && hm.dimensions[dim]) {
-      const dimPayload = hm.dimensions[dim];
-      hm.matrix = dimPayload.matrix;
-      hm.quantiles = dimPayload.quantiles;
-      hm.metric = dimPayload.metric;
-      hm.metric_dimension = dim;
-      this.updateMetricDimButtons(dim);
-      this.drawChart();
-      return;
-    }
-
-    this.fetchAndRenderChart();
   },
 
   switchCoreBatch(batchKey) {

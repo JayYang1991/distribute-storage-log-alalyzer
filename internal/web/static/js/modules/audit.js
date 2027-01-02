@@ -726,10 +726,4 @@ Object.assign(window.app, {
     alert(JSON.stringify(rec, null, 2));
   },
 
-  openIMAuditView() {
-    if (typeof this.switchTab === 'function') {
-      this.switchTab('audit');
-    }
-    this.switchAuditSubTab('im');
-  },
 });

@@ -64,10 +64,6 @@
       return this.loadSquadTasks();
     },
 
-    renderGlobalSquadTasks(keepPage = false) {
-      return this.filterSquadTasksTable(keepPage);
-    },
-
     changeGlobalSquadPage(delta) {
       return this.changeSquadTasksPage(delta);
     },
@@ -1226,10 +1222,6 @@
       setTimeout(() => {
         if (titleEl) titleEl.focus();
       }, 100);
-    },
-
-    closeCreateSoloTaskModal() {
-      this.closeModal("modal-create-solo-task");
     },
 
     updateSquadTaskOverridesBadge() {

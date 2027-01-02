@@ -199,12 +199,6 @@
     }
   },
 
-  switchBrowserTab(tab) {
-    if (tab === "search") {
-      this.switchToArchiveSearchTab();
-    }
-  },
-
   getFileTreeCollator() {
     if (!this._fileTreeCollator && typeof Intl !== "undefined" && typeof Intl.Collator === "function") {
       this._fileTreeCollator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
@@ -3386,11 +3380,6 @@
     menu.style.display = menu.style.display === "none" ? "flex" : "none";
   },
 
-  closeViewerViewSettings() {
-    const menu = document.getElementById("viewer-view-settings-menu");
-    if (menu) menu.style.display = "none";
-  },
-
   initSidebarResizer() {
     const sidebar = document.getElementById("file-browser-sidebar");
     const resizer = document.getElementById("file-browser-resizer");
@@ -3783,60 +3772,6 @@
     // 核心优化：关闭全部文件标签后，自动聚焦至常驻的「🔍 全包检索与分析」标签页
     this.currentViewingFile = null;
     this.switchToArchiveSearchTab();
-  },
-
-  // 清空主查看器内容（所有标签关闭时调用）
-  clearViewerContent() {
-    this.currentViewingFile = null;
-    this._viewerLoadEpoch = (this._viewerLoadEpoch || 0) + 1;
-    if (this._viewerLoadAbortCtrl) {
-      try {
-        this._viewerLoadAbortCtrl.abort();
-      } catch (_) {}
-      this._viewerLoadAbortCtrl = null;
-    }
-    this.viewerMatches = [];
-    this.viewerMatchIndex = -1;
-
-    const pathEl = document.getElementById("viewer-filepath");
-    if (pathEl) pathEl.innerText = "请从左侧选择文件查看";
-    const metaEl = document.getElementById("viewer-meta");
-    if (metaEl) metaEl.innerText = "";
-
-    const panesContainer = document.getElementById("viewer-panes-container");
-    if (panesContainer) panesContainer.style.display = "flex";
-    const txtViewer = document.getElementById("viewer-content");
-    if (txtViewer) {
-      txtViewer.innerHTML = `<div style="text-align: center; color: var(--text-dim); padding: 80px 20px; font-size: 13px;">请从左侧文件树选择文件或点击已打开的标签</div>`;
-      txtViewer.style.display = "flex";
-    }
-
-    const csvWrapper = document.getElementById("csv-viewer-wrapper");
-    if (csvWrapper) csvWrapper.style.display = "none";
-    const txtSearch = document.getElementById("viewer-search-bar");
-    if (txtSearch) txtSearch.style.display = "none";
-    const floatNav = document.getElementById("viewer-floating-nav");
-    if (floatNav) floatNav.style.display = "none";
-    const splitBtn = document.getElementById("btn-viewer-split");
-    if (splitBtn) splitBtn.style.display = "none";
-    if (this.viewerSplitActive && this.toggleViewerSplitMode) this.toggleViewerSplitMode(false);
-    const filterBanner = document.getElementById("viewer-filter-status-banner");
-    if (filterBanner) filterBanner.style.display = "none";
-
-    const btnToggleCsv = document.getElementById("btn-toggle-csv-view");
-    if (btnToggleCsv) btnToggleCsv.style.display = "none";
-    const btnChart = document.getElementById("btn-view-file-chart");
-    if (btnChart) btnChart.style.display = "none";
-    const dlBtn = document.getElementById("btn-download-current-file");
-    if (dlBtn) dlBtn.style.display = "none";
-    const statusBadge = document.getElementById("viewer-scroll-status");
-    if (statusBadge) statusBadge.style.display = "none";
-
-    // 取消左侧目录树激活高亮
-    const treeContainer = document.getElementById("file-tree-container");
-    if (treeContainer && typeof treeContainer.querySelectorAll === "function") {
-      treeContainer.querySelectorAll(".file-tree-file.active").forEach(el => el.classList.remove("active"));
-    }
   },
 
   // 切换日志查看器左侧文件目录树的收起与展开

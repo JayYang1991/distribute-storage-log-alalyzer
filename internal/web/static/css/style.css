@@ -3237,133 +3237,6 @@ tr:hover td {
   background: rgba(56, 189, 248, 0.2);
 }
 
-.archive-search-box {
-  padding: 10px;
-  border-bottom: 1px solid var(--border-color);
-  background: var(--bg-subtle);
-  flex-shrink: 0;
-}
-
-.archive-search-hits {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 4px 0;
-}
-
-.archive-hit-item {
-  padding: 8px 12px;
-  border-bottom: 1px solid var(--surface-tint);
-  cursor: pointer;
-  transition: background 0.15s;
-  font-size: 12px;
-}
-
-.archive-hit-item:hover {
-  background: rgba(56, 189, 248, 0.12);
-}
-
-.archive-hit-header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 4px;
-}
-
-.archive-hit-snippet {
-  font-family: monospace;
-  font-size: 11px;
-  color: var(--text-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-/* 压缩包内搜索结果 - 按文件分组手风琴样式 */
-.archive-file-group {
-  margin: 6px 8px 10px 8px;
-  border: 1px solid var(--border-color);
-  border-radius: 6px;
-  overflow: hidden;
-  background: var(--bg-subtle);
-}
-
-.archive-file-group-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 8px 10px;
-  background: var(--bg-card);
-  border-bottom: 1px solid transparent;
-  cursor: pointer;
-  user-select: none;
-  transition: all 0.15s ease;
-  font-size: 12px;
-}
-
-.archive-file-group-header:hover {
-  background: rgba(51, 65, 85, 0.9);
-  color: var(--primary);
-}
-
-.archive-file-group.expanded .archive-file-group-header {
-  border-bottom-color: var(--border-color);
-  background: var(--bg-card);
-}
-
-.archive-file-group-title {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-
-.archive-file-group-toggle {
-  display: inline-block;
-  font-size: 10px;
-  color: var(--text-dim);
-  transition: transform 0.2s ease;
-  width: 12px;
-}
-
-.archive-file-group.expanded .archive-file-group-toggle {
-  transform: rotate(90deg);
-}
-
-.archive-file-group-badges {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.archive-file-group-body {
-  display: none;
-}
-
-.archive-file-group.expanded .archive-file-group-body {
-  display: block;
-}
-
-.archive-file-group-loadmore {
-  padding: 8px 12px;
-  text-align: center;
-  font-size: 11px;
-  color: var(--primary);
-  background: var(--bg-subtle);
-  border-top: 1px dashed var(--border-color);
-  cursor: pointer;
-  transition: background 0.15s;
-}
-
-.archive-file-group-loadmore:hover {
-  background: rgba(56, 189, 248, 0.15);
-}
-
 .file-viewer {
   flex: 1;
   background: var(--bg-log-viewport);
@@ -3881,30 +3754,6 @@ mark.v-filter-match {
   gap: 6px;
 }
 
-.csv-sort-icon {
-  font-size: 11px;
-  opacity: 0.45;
-  transition: opacity 0.15s;
-}
-
-.csv-table th:hover .csv-sort-icon,
-.csv-table th.sorted-asc .csv-sort-icon,
-.csv-table th.sorted-desc .csv-sort-icon {
-  opacity: 1;
-}
-
-.csv-th-index,
-.csv-td-index {
-  width: 48px;
-  min-width: 48px;
-  max-width: 48px;
-  text-align: center !important;
-  color: #64748b;
-  cursor: default !important;
-  background: rgba(15, 23, 42, 0.9) !important;
-  border-right: 1px solid rgba(255, 255, 255, 0.1) !important;
-}
-
 .csv-table td {
   padding: 6px 12px;
   height: 34px;
@@ -3980,12 +3829,6 @@ mark.csv-match {
 .csv-table tr:hover td {
   background: rgba(56, 189, 248, 0.07) !important;
   color: var(--text-main);
-}
-
-.csv-cell-num {
-  font-family: "JetBrains Mono", "Courier New", monospace;
-  text-align: right;
-  color: #a5f3fc;
 }
 
 .csv-tag {
@@ -5053,59 +4896,6 @@ mark.csv-match {
 .btn-ai-sparkle:hover {
   filter: brightness(1.15);
   box-shadow: 0 0 12px rgba(56, 189, 248, 0.5);
-}
-
-/* ================= 专有知识库控制台全新美化 ================= */
-.kb-tab-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  background: var(--bg-subtle);
-  padding: 6px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-}
-
-.kb-tab-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 14px;
-  border-radius: 6px;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: transparent;
-  border: 1px solid transparent;
-  cursor: pointer;
-  transition: all 0.2s ease;
-}
-
-.kb-tab-btn:hover {
-  color: var(--text-main);
-  background: var(--surface-tint);
-}
-
-.kb-tab-btn.active {
-  color: #38bdf8;
-  background: rgba(56, 189, 248, 0.12);
-  border-color: rgba(56, 189, 248, 0.35);
-  box-shadow: 0 0 10px rgba(56, 189, 248, 0.15);
-}
-
-.kb-badge {
-  display: inline-block;
-  padding: 1px 7px;
-  border-radius: 10px;
-  font-size: 11px;
-  background: rgba(255, 255, 255, 0.1);
-  color: var(--text-muted);
-  font-family: monospace;
-}
-
-.kb-tab-btn.active .kb-badge {
-  background: rgba(56, 189, 248, 0.25);
-  color: #e0f2fe;
 }
 
 .kb-tag-chip {

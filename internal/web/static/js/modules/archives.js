@@ -945,14 +945,6 @@
     }
   },
 
-  uploadFile(fileOrFiles) {
-    if (!fileOrFiles) return;
-    if (Array.isArray(fileOrFiles) || (typeof FileList !== "undefined" && fileOrFiles instanceof FileList)) {
-      return this.uploadFiles(Array.from(fileOrFiles));
-    }
-    return this.uploadFiles([fileOrFiles]);
-  },
-
   async uploadFiles(fileList) {
     const rawFiles = Array.isArray(fileList) ? fileList : (fileList ? Array.from(fileList) : []);
     const files = rawFiles.filter(f => f && f.name);
