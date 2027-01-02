@@ -102,7 +102,6 @@ func buildPresetPipelineSteps(preset string, cfg model.ChatGatewayConfig, p chat
 			}
 			st.Type = stType
 			st.Status = "pending"
-			st.TimeoutSec = st.TimeoutSec
 			steps = append(steps, st)
 		}
 		if preset == "" {

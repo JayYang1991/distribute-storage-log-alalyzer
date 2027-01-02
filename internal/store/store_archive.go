@@ -47,8 +47,13 @@ func (s *Store) SaveArchive(a *model.LogArchive) error {
 			if stats.TotalBytes < 0 {
 				stats.TotalBytes = 0
 			}
-			statsData, _ := json.Marshal(stats)
-			_ = bStats.Put(keyArchiveStats, statsData)
+			statsData, err := json.Marshal(stats)
+			if err != nil {
+				return err
+			}
+			if err := bStats.Put(keyArchiveStats, statsData); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -225,8 +230,13 @@ func (s *Store) DeleteArchive(id, username string, isAdmin bool) error {
 			if stats.TotalBytes < 0 {
 				stats.TotalBytes = 0
 			}
-			statsData, _ := json.Marshal(stats)
-			_ = bStats.Put(keyArchiveStats, statsData)
+			statsData, err := json.Marshal(stats)
+			if err != nil {
+				return err
+			}
+			if err := bStats.Put(keyArchiveStats, statsData); err != nil {
+				return err
+			}
 		}
 		return nil
 	})

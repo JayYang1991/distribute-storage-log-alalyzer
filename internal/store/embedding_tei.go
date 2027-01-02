@@ -19,7 +19,7 @@ func (s *Store) SaveEmbeddingModel(asset *model.EmbeddingModelAsset) error {
 	if asset == nil || asset.ID == "" {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(embeddingModelsBucket)
 		if err != nil {
 			return err
@@ -35,7 +35,7 @@ func (s *Store) SaveEmbeddingModel(asset *model.EmbeddingModelAsset) error {
 // GetEmbeddingModel 按 ID 读取 Embedding 模型资产
 func (s *Store) GetEmbeddingModel(id string) (*model.EmbeddingModelAsset, error) {
 	var out *model.EmbeddingModelAsset
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(embeddingModelsBucket)
 		if b == nil {
 			return nil
@@ -57,7 +57,7 @@ func (s *Store) GetEmbeddingModel(id string) (*model.EmbeddingModelAsset, error)
 // ListEmbeddingModels 列出所有已注册的 Embedding 模型资产（按创建时间倒序）
 func (s *Store) ListEmbeddingModels() ([]*model.EmbeddingModelAsset, error) {
 	var list []*model.EmbeddingModelAsset
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(embeddingModelsBucket)
 		if b == nil {
 			return nil
@@ -81,7 +81,7 @@ func (s *Store) ListEmbeddingModels() ([]*model.EmbeddingModelAsset, error) {
 
 // DeleteEmbeddingModel 删除指定的 Embedding 模型资产记录
 func (s *Store) DeleteEmbeddingModel(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(embeddingModelsBucket)
 		if b == nil {
 			return nil
@@ -95,7 +95,7 @@ func (s *Store) SaveTEIDeployment(dep *model.TEIDeployment) error {
 	if dep == nil || dep.ID == "" {
 		return nil
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b, err := tx.CreateBucketIfNotExists(teiDeploymentsBucket)
 		if err != nil {
 			return err
@@ -111,7 +111,7 @@ func (s *Store) SaveTEIDeployment(dep *model.TEIDeployment) error {
 // GetTEIDeployment 按 ID 读取 TEI 部署实例
 func (s *Store) GetTEIDeployment(id string) (*model.TEIDeployment, error) {
 	var out *model.TEIDeployment
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(teiDeploymentsBucket)
 		if b == nil {
 			return nil
@@ -133,7 +133,7 @@ func (s *Store) GetTEIDeployment(id string) (*model.TEIDeployment, error) {
 // ListTEIDeployments 列出所有 TEI 部署实例
 func (s *Store) ListTEIDeployments() ([]*model.TEIDeployment, error) {
 	var list []*model.TEIDeployment
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(teiDeploymentsBucket)
 		if b == nil {
 			return nil
@@ -157,7 +157,7 @@ func (s *Store) ListTEIDeployments() ([]*model.TEIDeployment, error) {
 
 // DeleteTEIDeployment 删除指定的 TEI 部署记录
 func (s *Store) DeleteTEIDeployment(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(teiDeploymentsBucket)
 		if b == nil {
 			return nil

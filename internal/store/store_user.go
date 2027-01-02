@@ -296,8 +296,13 @@ func (s *Store) DeleteUser(username string) error {
 					if stats.TotalBytes < 0 {
 						stats.TotalBytes = 0
 					}
-					newData, _ := json.Marshal(stats)
-					_ = bStats.Put(keyArchiveStats, newData)
+					newData, err := json.Marshal(stats)
+					if err != nil {
+						return err
+					}
+					if err := bStats.Put(keyArchiveStats, newData); err != nil {
+						return err
+					}
 				}
 			}
 		}

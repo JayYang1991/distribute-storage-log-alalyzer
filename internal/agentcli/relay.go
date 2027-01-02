@@ -20,7 +20,7 @@ import (
 	"dist-log-analyzer/internal/diagnosisclient"
 )
 
-// ClientRoute records routing, telemetry and active state for a downstream client.
+// ClientRoute records routing, telemetry and active state snapshot for a downstream client.
 type ClientRoute struct {
 	ClientID           string    `json:"client_id"`
 	Name               string    `json:"name"`
@@ -38,6 +38,11 @@ type ClientRoute struct {
 	BytesSentToClient  int64     `json:"bytes_sent_to_client"`
 	LastEndpoint       string    `json:"last_endpoint,omitempty"`
 	LastError          string    `json:"last_error,omitempty"`
+}
+
+// clientRouteEntry holds mutable relay state alongside the copyable ClientRoute snapshot.
+type clientRouteEntry struct {
+	ClientRoute
 
 	// Hot-path atomic counters avoid exclusive write locks on high-frequency relays.
 	reqCount         atomic.Int64
@@ -49,16 +54,16 @@ type ClientRoute struct {
 // ForwardingRouter maintains thread-safe forwarding routing state for multiple downstream clients.
 type ForwardingRouter struct {
 	mu            sync.RWMutex
-	routes        map[string]*ClientRoute // clientID -> route
-	tokenToClient map[[32]byte]string     // sha256(token) -> clientID
-	runToClient   map[string]string       // runID -> clientID
-	ipToClient    map[string]string       // clientIP -> clientID
+	routes        map[string]*clientRouteEntry // clientID -> route
+	tokenToClient map[[32]byte]string          // sha256(token) -> clientID
+	runToClient   map[string]string            // runID -> clientID
+	ipToClient    map[string]string            // clientIP -> clientID
 }
 
 // NewForwardingRouter creates an initialized ForwardingRouter.
 func NewForwardingRouter() *ForwardingRouter {
 	return &ForwardingRouter{
-		routes:        make(map[string]*ClientRoute),
+		routes:        make(map[string]*clientRouteEntry),
 		tokenToClient: make(map[[32]byte]string),
 		runToClient:   make(map[string]string),
 		ipToClient:    make(map[string]string),
@@ -71,14 +76,6 @@ func clientTokenKey(token string) ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	return sha256.Sum256([]byte(token)), true
-}
-
-func clientTokenHash(token string) string {
-	key, ok := clientTokenKey(token)
-	if !ok {
-		return ""
-	}
-	return hex.EncodeToString(key[:])
 }
 
 // IdentifyClient attempts to deduce the ClientID and TokenHash from request metadata and body preview.
@@ -165,12 +162,14 @@ func (r *ForwardingRouter) RecordRequest(clientID, remoteAddr, endpoint string, 
 
 	route, exists = r.routes[clientID]
 	if !exists || route == nil {
-		route = &ClientRoute{
-			ClientID:    clientID,
-			Name:        clientID,
-			RemoteAddr:  remoteAddr,
-			FirstSeen:   now,
-			ActiveTasks: []string{},
+		route = &clientRouteEntry{
+			ClientRoute: ClientRoute{
+				ClientID:    clientID,
+				Name:        clientID,
+				RemoteAddr:  remoteAddr,
+				FirstSeen:   now,
+				ActiveTasks: []string{},
+			},
 		}
 		r.routes[clientID] = route
 	}
@@ -351,23 +350,11 @@ func (r *ForwardingRouter) GetRoutes() []ClientRoute {
 		if route == nil {
 			continue
 		}
-		cp := ClientRoute{
-			ClientID:           route.ClientID,
-			Name:               route.Name,
-			RemoteAddr:         route.RemoteAddr,
-			TokenPrefix:        route.TokenPrefix,
-			TokenHash:          route.TokenHash,
-			Platform:           route.Platform,
-			ClientVersion:      route.ClientVersion,
-			FirstSeen:          route.FirstSeen,
-			LastSeen:           route.LastSeen,
-			ActiveTasks:        append([]string(nil), route.ActiveTasks...),
-			RequestCount:       route.reqCount.Load(),
-			BytesSentToManager: route.bytesToManager.Load(),
-			BytesSentToClient:  route.bytesToClient.Load(),
-			LastEndpoint:       route.LastEndpoint,
-			LastError:          route.LastError,
-		}
+		cp := route.ClientRoute
+		cp.ActiveTasks = append([]string(nil), route.ActiveTasks...)
+		cp.RequestCount = route.reqCount.Load()
+		cp.BytesSentToManager = route.bytesToManager.Load()
+		cp.BytesSentToClient = route.bytesToClient.Load()
 		if ns := route.lastSeenUnixNano.Load(); ns > 0 {
 			t := time.Unix(0, ns).UTC()
 			if t.After(cp.LastSeen) {

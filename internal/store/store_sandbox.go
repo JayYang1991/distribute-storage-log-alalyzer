@@ -18,7 +18,7 @@ func (s *Store) SaveSandboxImage(rec *model.SandboxImageRecord) error {
 	if rec == nil || rec.ID == "" {
 		return errors.New("sandbox image id is required")
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return errors.New("sandbox_images bucket missing")
@@ -34,7 +34,7 @@ func (s *Store) SaveSandboxImage(rec *model.SandboxImageRecord) error {
 // GetSandboxImage loads a single SandboxImageRecord by ID.
 func (s *Store) GetSandboxImage(id string) (*model.SandboxImageRecord, error) {
 	var rec model.SandboxImageRecord
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return ErrSandboxImageNotFound
@@ -54,7 +54,7 @@ func (s *Store) GetSandboxImage(id string) (*model.SandboxImageRecord, error) {
 // ListSandboxImages returns all uploaded sandbox images ordered newest first.
 func (s *Store) ListSandboxImages() ([]*model.SandboxImageRecord, error) {
 	items := []*model.SandboxImageRecord{}
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return nil
@@ -82,7 +82,7 @@ func (s *Store) ListSandboxImages() ([]*model.SandboxImageRecord, error) {
 
 // DeleteSandboxImage removes a sandbox image record by ID.
 func (s *Store) DeleteSandboxImage(id string) error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return ErrSandboxImageNotFound
@@ -97,7 +97,7 @@ func (s *Store) DeleteSandboxImage(id string) error {
 // SetDefaultSandboxImage marks the specified image as default and clears IsDefault on others.
 func (s *Store) SetDefaultSandboxImage(id string) (*model.SandboxImageRecord, error) {
 	var target *model.SandboxImageRecord
-	err := s.db.Update(func(tx *bolt.Tx) error {
+	err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return ErrSandboxImageNotFound
@@ -153,7 +153,7 @@ func (s *Store) UpdateSandboxImageNodeStatus(id, nodeID string, st model.Sandbox
 	if st.UpdatedAt.IsZero() {
 		st.UpdatedAt = time.Now().UTC()
 	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	return s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucketSandboxImages)
 		if b == nil {
 			return ErrSandboxImageNotFound

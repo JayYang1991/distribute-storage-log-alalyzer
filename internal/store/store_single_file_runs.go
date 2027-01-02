@@ -296,7 +296,9 @@ func (s *Store) RecoverInterruptedSingleFileRuns() (int, error) {
 
 					newData, mErr := json.Marshal(&item)
 					if mErr == nil {
-						_ = b.Put(k, newData)
+						if err := b.Put(k, newData); err != nil {
+							return err
+						}
 						recovered++
 					}
 				}
