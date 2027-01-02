@@ -148,3 +148,119 @@ func TestChatPipelineSweeperConcurrentTimeoutAndCancel(t *testing.T) {
 		t.Fatalf("terminal status changed from %s to %s on subsequent sweep", final.Status, after.Status)
 	}
 }
+
+func TestChatPipelineSweeperSuppressesStaleAndWaitingConfirmTimeoutNotifications(t *testing.T) {
+	srv, _, _ := newPipelineTestServer(t)
+	now := time.Now().UTC()
+
+	cases := []struct {
+		name      string
+		pipeline  *model.ChatPipelineRun
+		wantCount int
+	}{
+		{
+			name: "stale_overdue_silent",
+			pipeline: &model.ChatPipelineRun{
+				ID:               "pipe-stale-overdue",
+				Owner:            "admin",
+				Channel:          "wecom",
+				GroupID:          "grp-stale",
+				Status:           "waiting_event",
+				CurrentStepIndex: 0,
+				Steps: []model.ChatPipelineStep{
+					{
+						ID:         "s1",
+						Type:       "run_squad",
+						Status:     "waiting_event",
+						StartedAt:  now.Add(-7 * time.Hour),
+						TimeoutSec: 60,
+					},
+				},
+				CreatedAt: now.Add(-7 * time.Hour),
+				UpdatedAt: now.Add(-7 * time.Hour),
+			},
+			wantCount: 0,
+		},
+		{
+			name: "waiting_confirm_abandoned_silent",
+			pipeline: &model.ChatPipelineRun{
+				ID:               "pipe-confirm-abandoned",
+				Owner:            "admin",
+				Channel:          "wecom",
+				GroupID:          "grp-confirm",
+				Status:           "waiting_confirm",
+				CurrentStepIndex: 0,
+				Steps: []model.ChatPipelineStep{
+					{
+						ID:         "s1",
+						Type:       "run_squad",
+						Status:     "waiting_confirm",
+						StartedAt:  now.Add(-5 * time.Minute),
+						TimeoutSec: 60,
+					},
+				},
+				CreatedAt: now.Add(-5 * time.Minute),
+				UpdatedAt: now.Add(-5 * time.Minute),
+			},
+			wantCount: 0,
+		},
+		{
+			name: "fresh_timeout_notifies",
+			pipeline: &model.ChatPipelineRun{
+				ID:               "pipe-fresh-timeout",
+				Owner:            "admin",
+				Channel:          "wecom",
+				GroupID:          "grp-fresh",
+				Status:           "waiting_event",
+				CurrentStepIndex: 0,
+				Steps: []model.ChatPipelineStep{
+					{
+						ID:         "s1",
+						Type:       "run_squad",
+						Status:     "waiting_event",
+						StartedAt:  now.Add(-5 * time.Minute),
+						TimeoutSec: 60,
+					},
+				},
+				CreatedAt: now.Add(-5 * time.Minute),
+				UpdatedAt: now.Add(-5 * time.Minute),
+			},
+			wantCount: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		if err := srv.store.SaveChatPipeline(tc.pipeline); err != nil {
+			t.Fatalf("%s: SaveChatPipeline: %v", tc.name, err)
+		}
+	}
+
+	srv.sweepChatPipelines()
+
+	events, err := srv.store.ListChatOutboundEventsAfter(0, "wecom", 100)
+	if err != nil {
+		t.Fatalf("ListChatOutboundEventsAfter: %v", err)
+	}
+
+	for _, tc := range cases {
+		got, err := srv.store.GetChatPipeline(tc.pipeline.ID)
+		if err != nil {
+			t.Fatalf("%s: GetChatPipeline: %v", tc.name, err)
+		}
+		if got.Status != "timed_out" || !got.NotifiedDone {
+			t.Fatalf("%s: expected timed_out with NotifiedDone=true, got status=%s notified=%v", tc.name, got.Status, got.NotifiedDone)
+		}
+		var matched []model.ChatOutboundEvent
+		for _, ev := range events {
+			if ev.PipelineID == tc.pipeline.ID {
+				matched = append(matched, ev)
+			}
+		}
+		if len(matched) != tc.wantCount {
+			t.Fatalf("%s: expected %d outbound events, got %d", tc.name, tc.wantCount, len(matched))
+		}
+		if tc.wantCount == 1 && matched[0].Status != "pipeline_failed" {
+			t.Fatalf("%s: expected outbound event status pipeline_failed, got %s", tc.name, matched[0].Status)
+		}
+	}
+}

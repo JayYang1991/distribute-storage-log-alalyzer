@@ -24,6 +24,11 @@ const (
 	defaultPipelineUploadTimeoutSec   = 900
 	defaultPipelineReportTimeoutSec   = 600
 	defaultPipelineDiagnoseTimeoutSec = 43200 // 12h, aligned with DiagnosisConfig job_timeout_hours default
+	// defaultPipelineSilentTimeoutGrace is the maximum overdue duration past a step's
+	// timeout deadline for which a group-chat timeout notification is still emitted.
+	// Pipelines overdue beyond this window are expired silently to avoid spamming old
+	// group chats after an upgrade or prolonged downtime.
+	defaultPipelineSilentTimeoutGrace = 6 * time.Hour
 	maxPipelineWebhookBodyBytes       = 4096
 )
 
@@ -1090,6 +1095,25 @@ func formatChatPipelineStatus(p *model.ChatPipelineRun) string {
 	return strings.Join(lines, "\n")
 }
 
+// shouldSuppressChatPipelineTimeoutNotify reports whether a timed-out pipeline should
+// expire silently without posting a notification to the original group chat.
+func shouldSuppressChatPipelineTimeoutNotify(p *model.ChatPipelineRun, step *model.ChatPipelineStep, now time.Time) (bool, string) {
+	if p == nil || step == nil {
+		return true, "nil_pipeline_or_step"
+	}
+	if strings.EqualFold(strings.TrimSpace(step.Status), "waiting_confirm") || strings.EqualFold(strings.TrimSpace(p.Status), "waiting_confirm") {
+		return true, "waiting_confirm_abandoned"
+	}
+	if !step.StartedAt.IsZero() && step.TimeoutSec > 0 {
+		deadline := step.StartedAt.Add(time.Duration(step.TimeoutSec) * time.Second)
+		overdue := now.Sub(deadline)
+		if overdue > defaultPipelineSilentTimeoutGrace {
+			return true, fmt.Sprintf("stale_overdue_%s", overdue.Truncate(time.Second))
+		}
+	}
+	return false, ""
+}
+
 // sweepChatPipelines recovers missed events after restarts/HA failovers and enforces per-step timeouts.
 func (s *Server) sweepChatPipelines() {
 	if s.store == nil {
@@ -1168,17 +1192,23 @@ func (s *Server) sweepChatPipelines() {
 			}
 			// Enforce step timeout.
 			if !step.StartedAt.IsZero() && step.TimeoutSec > 0 && now.Sub(step.StartedAt) > time.Duration(step.TimeoutSec)*time.Second {
+				suppressNotify, suppressReason := shouldSuppressChatPipelineTimeoutNotify(p, step, now)
 				step.Status = "timed_out"
 				step.Error = fmt.Sprintf("步骤超时（>%ds）", step.TimeoutSec)
 				step.FinishedAt = now
 				p.Status = "timed_out"
 				p.LastError = step.Error
 				p.FinishedAt = now
-				s.savePipelineAndReturn(p)
-				if !p.NotifiedDone {
+				if suppressNotify {
+					p.NotifiedDone = true
+					s.savePipelineAndReturn(p)
+					log.Printf("[ChatPipeline] silently timed out pipeline %s (step=%s reason=%s)", p.ID, firstNonEmpty(step.Label, step.Type), suppressReason)
+				} else if !p.NotifiedDone {
 					p.NotifiedDone = true
 					s.savePipelineAndReturn(p)
 					s.emitChatPipelineEvent(p, "pipeline_failed", "流水线超时", fmt.Sprintf("⏱️ 流水线 [%s] 在步骤「%s」超时（>%ds）。", p.ID, firstNonEmpty(step.Label, step.Type), step.TimeoutSec), "")
+				} else {
+					s.savePipelineAndReturn(p)
 				}
 			}
 		})
