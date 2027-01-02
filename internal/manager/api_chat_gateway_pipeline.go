@@ -847,6 +847,22 @@ func (s *Server) checkPipelineArchivesReady(archiveIDs []string) (ready bool, wa
 	return true, false, ""
 }
 
+// withLockedChatPipeline serializes mutations on a single pipeline ID and reloads the latest
+// persisted state under the lock so concurrent sweeper ticks and event handlers never overwrite
+// terminal states (such as cancellation) or emit duplicate completion notifications.
+func (s *Server) withLockedChatPipeline(pipelineID string, fn func(p *model.ChatPipelineRun)) {
+	if s.store == nil || strings.TrimSpace(pipelineID) == "" || fn == nil {
+		return
+	}
+	unlock := s.chatPipelineMu.Lock(pipelineID)
+	defer unlock()
+	p, err := s.store.GetChatPipeline(pipelineID)
+	if err != nil || p == nil || store.IsChatPipelineTerminal(p.Status) {
+		return
+	}
+	fn(p)
+}
+
 func (s *Server) onChatPipelineArchiveReady(archive *model.LogArchive) {
 	if s.store == nil || archive == nil {
 		return
@@ -856,30 +872,31 @@ func (s *Server) onChatPipelineArchiveReady(archive *model.LogArchive) {
 		return
 	}
 	for i := range pipelines {
-		p := &pipelines[i]
-		if p.CurrentStepIndex >= len(p.Steps) {
-			continue
-		}
-		step := &p.Steps[p.CurrentStepIndex]
-		if step.Type == "upload_files" || ((step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event") {
-			if isArchiveTerminalFailure(archive) {
+		s.withLockedChatPipeline(pipelines[i].ID, func(p *model.ChatPipelineRun) {
+			if p.CurrentStepIndex >= len(p.Steps) {
+				return
+			}
+			step := &p.Steps[p.CurrentStepIndex]
+			if step.Type == "upload_files" || ((step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event") {
+				if isArchiveTerminalFailure(archive) {
+					msg := strings.TrimSpace(archive.ErrorMsg)
+					if msg == "" {
+						msg = "归档解压或处理失败"
+					}
+					s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", archive.ID, msg))
+					return
+				}
+				s.advanceChatPipeline(p, nil)
+				return
+			}
+			if step.Type == "wait_archive_report" && isArchiveTerminalFailure(archive) {
 				msg := strings.TrimSpace(archive.ErrorMsg)
 				if msg == "" {
-					msg = "归档解压或处理失败"
+					msg = "归档解压或规则诊断失败"
 				}
 				s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", archive.ID, msg))
-				continue
 			}
-			s.advanceChatPipeline(p, nil)
-			continue
-		}
-		if step.Type == "wait_archive_report" && isArchiveTerminalFailure(archive) {
-			msg := strings.TrimSpace(archive.ErrorMsg)
-			if msg == "" {
-				msg = "归档解压或规则诊断失败"
-			}
-			s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", archive.ID, msg))
-		}
+		})
 	}
 }
 
@@ -887,18 +904,20 @@ func (s *Server) onChatPipelineUploadComplete(actionID string, archiveIDs []stri
 	if s.store == nil || strings.TrimSpace(actionID) == "" {
 		return
 	}
-	p, err := s.store.FindChatPipelineByUploadAction(actionID)
-	if err != nil || p == nil {
+	initial, err := s.store.FindChatPipelineByUploadAction(actionID)
+	if err != nil || initial == nil {
 		return
 	}
-	if strings.TrimSpace(errMsg) != "" {
-		if p.CurrentStepIndex < len(p.Steps) {
-			s.failChatPipelineStep(p, &p.Steps[p.CurrentStepIndex], errMsg)
+	s.withLockedChatPipeline(initial.ID, func(p *model.ChatPipelineRun) {
+		if strings.TrimSpace(errMsg) != "" {
+			if p.CurrentStepIndex < len(p.Steps) {
+				s.failChatPipelineStep(p, &p.Steps[p.CurrentStepIndex], errMsg)
+			}
+			return
 		}
-		return
-	}
-	p.ArchiveIDs = dedupNonEmptyStrings(append(p.ArchiveIDs, archiveIDs...))
-	s.advanceChatPipeline(p, nil)
+		p.ArchiveIDs = dedupNonEmptyStrings(append(p.ArchiveIDs, archiveIDs...))
+		s.advanceChatPipeline(p, nil)
+	})
 }
 
 func (s *Server) onChatPipelineArchiveReportReady(archive *model.LogArchive, report *model.DiagnosisReport) {
@@ -910,10 +929,11 @@ func (s *Server) onChatPipelineArchiveReportReady(archive *model.LogArchive, rep
 		return
 	}
 	for i := range pipelines {
-		p := &pipelines[i]
-		if p.CurrentStepIndex < len(p.Steps) && p.Steps[p.CurrentStepIndex].Type == "wait_archive_report" {
-			s.advanceChatPipeline(p, report)
-		}
+		s.withLockedChatPipeline(pipelines[i].ID, func(p *model.ChatPipelineRun) {
+			if p.CurrentStepIndex < len(p.Steps) && p.Steps[p.CurrentStepIndex].Type == "wait_archive_report" {
+				s.advanceChatPipeline(p, report)
+			}
+		})
 	}
 }
 
@@ -928,41 +948,42 @@ func (s *Server) onChatPipelineJobEvent(job *model.DiagnosisJob, status string, 
 	status = strings.ToLower(strings.TrimSpace(status))
 	notifiedByPipeline := false
 	for i := range pipelines {
-		p := &pipelines[i]
-		if p.CurrentStepIndex >= len(p.Steps) {
-			continue
-		}
-		step := &p.Steps[p.CurrentStepIndex]
-		if step.Type != "run_solo" && step.Type != "run_squad" {
-			continue
-		}
-		now := time.Now().UTC()
-		switch status {
-		case "done", "succeeded":
-			step.Status = "succeeded"
-			step.FinishedAt = now
-			step.OutputSummary = "诊断任务已完成: " + job.ID
-			p.CurrentStepIndex++
-			s.advanceChatPipeline(p, nil)
-			if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
-				notifiedByPipeline = true
+		s.withLockedChatPipeline(pipelines[i].ID, func(p *model.ChatPipelineRun) {
+			if p.CurrentStepIndex >= len(p.Steps) {
+				return
 			}
-		case "failed":
-			reason := "诊断任务失败"
-			if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
-				reason = truncateChatText(job.Issues[0].Error, 300)
+			step := &p.Steps[p.CurrentStepIndex]
+			if step.Type != "run_solo" && step.Type != "run_squad" {
+				return
 			}
-			s.failChatPipelineStep(p, step, reason)
-			if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
-				notifiedByPipeline = true
+			now := time.Now().UTC()
+			switch status {
+			case "done", "succeeded":
+				step.Status = "succeeded"
+				step.FinishedAt = now
+				step.OutputSummary = "诊断任务已完成: " + job.ID
+				p.CurrentStepIndex++
+				s.advanceChatPipeline(p, nil)
+				if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
+					notifiedByPipeline = true
+				}
+			case "failed":
+				reason := "诊断任务失败"
+				if len(job.Issues) > 0 && strings.TrimSpace(job.Issues[0].Error) != "" {
+					reason = truncateChatText(job.Issues[0].Error, 300)
+				}
+				s.failChatPipelineStep(p, step, reason)
+				if p.NotifiedDone && strings.TrimSpace(p.GroupID) != "" {
+					notifiedByPipeline = true
+				}
+			case "cancelled":
+				step.Status = "cancelled"
+				step.FinishedAt = now
+				p.Status = "cancelled"
+				p.FinishedAt = now
+				s.savePipelineAndReturn(p)
 			}
-		case "cancelled":
-			step.Status = "cancelled"
-			step.FinishedAt = now
-			p.Status = "cancelled"
-			p.FinishedAt = now
-			s.savePipelineAndReturn(p)
-		}
+		})
 	}
 	return notifiedByPipeline
 }
@@ -971,14 +992,18 @@ func (s *Server) cancelChatPipeline(u *model.User, pipelineID string) (*model.Ch
 	if s.store == nil {
 		return nil, errors.New("store unavailable")
 	}
+	unlock := s.chatPipelineMu.Lock(pipelineID)
 	p, err := s.store.GetChatPipeline(pipelineID)
 	if err != nil || p == nil {
+		unlock()
 		return nil, errors.New("未找到指定的流水线")
 	}
 	if u != nil && u.Role != "admin" && p.Owner != u.Username {
+		unlock()
 		return nil, errors.New("无权取消他人的流水线")
 	}
 	if store.IsChatPipelineTerminal(p.Status) {
+		unlock()
 		return p, nil
 	}
 	now := time.Now().UTC()
@@ -992,8 +1017,12 @@ func (s *Server) cancelChatPipeline(u *model.User, pipelineID string) (*model.Ch
 		_ = s.store.DeleteChatDraft(p.DraftID)
 	}
 	_ = s.store.SaveChatPipeline(p)
-	if p.JobID != "" {
-		if job, jErr := s.store.GetDiagnosis(p.JobID); jErr == nil && job != nil {
+	jobID := p.JobID
+	unlock()
+	// Release chatPipelineMu before cancelling the linked job because publishChatJobEvent
+	// re-enters onChatPipelineJobEvent.
+	if jobID != "" {
+		if job, jErr := s.store.GetDiagnosis(jobID); jErr == nil && job != nil {
 			s.cancelDiagnosisJobBestEffort(job)
 		}
 	}
@@ -1072,80 +1101,87 @@ func (s *Server) sweepChatPipelines() {
 	}
 	now := time.Now().UTC()
 	for i := range active {
-		p := &active[i]
-		if p.CurrentStepIndex >= len(p.Steps) {
-			s.advanceChatPipeline(p, nil)
-			continue
-		}
-		step := &p.Steps[p.CurrentStepIndex]
-		// Self-heal missed archive ready/failed event for upload_files waiting on extraction.
-		if step.Type == "upload_files" && len(p.ArchiveIDs) > 0 {
-			ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
-			if failMsg != "" {
-				s.failChatPipelineStep(p, step, failMsg)
-				continue
-			}
-			if ready && !waiting {
-				s.advanceChatPipeline(p, nil)
-				continue
-			}
-		}
-		// Self-heal missed archive report event (or terminal archive failure).
-		if step.Type == "wait_archive_report" && len(p.ArchiveIDs) > 0 {
-			if arc, aErr := s.store.GetArchive(p.ArchiveIDs[0]); aErr == nil && arc != nil {
-				if isArchiveTerminalFailure(arc) {
-					msg := strings.TrimSpace(arc.ErrorMsg)
-					if msg == "" {
-						msg = "归档解压或规则诊断失败"
-					}
-					s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", arc.ID, msg))
-					continue
-				}
-				if arc.HasReport {
-					if rep, rErr := s.store.GetReport(p.ArchiveIDs[0]); rErr == nil && rep != nil {
-						s.advanceChatPipeline(p, rep)
+		id := active[i].ID
+		// Self-heal missed job terminal event outside chatPipelineMu because onChatPipelineJobEvent acquires it.
+		initial := &active[i]
+		if initial.CurrentStepIndex < len(initial.Steps) {
+			initStep := &initial.Steps[initial.CurrentStepIndex]
+			if (initStep.Type == "run_solo" || initStep.Type == "run_squad") && initial.JobID != "" {
+				if job, jErr := s.store.GetDiagnosis(initial.JobID); jErr == nil && job != nil && len(job.Issues) > 0 {
+					st := strings.ToLower(strings.TrimSpace(job.Issues[0].Status))
+					if st == "done" || st == "failed" || st == "cancelled" {
+						s.onChatPipelineJobEvent(job, st, nil)
 						continue
 					}
 				}
 			}
 		}
-		// Self-heal diagnose step waiting for archive readiness (JobID not created yet).
-		if (step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event" && len(p.ArchiveIDs) > 0 {
-			ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
-			if failMsg != "" {
-				s.failChatPipelineStep(p, step, failMsg)
-				continue
-			}
-			if ready && !waiting {
+
+		s.withLockedChatPipeline(id, func(p *model.ChatPipelineRun) {
+			if p.CurrentStepIndex >= len(p.Steps) {
 				s.advanceChatPipeline(p, nil)
-				continue
+				return
 			}
-		}
-		// Self-heal missed job terminal event.
-		if (step.Type == "run_solo" || step.Type == "run_squad") && p.JobID != "" {
-			if job, jErr := s.store.GetDiagnosis(p.JobID); jErr == nil && job != nil && len(job.Issues) > 0 {
-				st := strings.ToLower(strings.TrimSpace(job.Issues[0].Status))
-				if st == "done" || st == "failed" || st == "cancelled" {
-					s.onChatPipelineJobEvent(job, st, nil)
-					continue
+			step := &p.Steps[p.CurrentStepIndex]
+			// Self-heal missed archive ready/failed event for upload_files waiting on extraction.
+			if step.Type == "upload_files" && len(p.ArchiveIDs) > 0 {
+				ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
+				if failMsg != "" {
+					s.failChatPipelineStep(p, step, failMsg)
+					return
+				}
+				if ready && !waiting {
+					s.advanceChatPipeline(p, nil)
+					return
 				}
 			}
-		}
-		// Enforce step timeout.
-		if !step.StartedAt.IsZero() && step.TimeoutSec > 0 && now.Sub(step.StartedAt) > time.Duration(step.TimeoutSec)*time.Second {
-			step.Status = "timed_out"
-			step.Error = fmt.Sprintf("步骤超时（>%ds）", step.TimeoutSec)
-			step.FinishedAt = now
-			p.Status = "timed_out"
-			p.LastError = step.Error
-			p.FinishedAt = now
-			s.savePipelineAndReturn(p)
-			if !p.NotifiedDone {
-				p.NotifiedDone = true
-				s.savePipelineAndReturn(p)
-				s.emitChatPipelineEvent(p, "pipeline_failed", "流水线超时", fmt.Sprintf("⏱️ 流水线 [%s] 在步骤「%s」超时（>%ds）。", p.ID, firstNonEmpty(step.Label, step.Type), step.TimeoutSec), "")
+			// Self-heal missed archive report event (or terminal archive failure).
+			if step.Type == "wait_archive_report" && len(p.ArchiveIDs) > 0 {
+				if arc, aErr := s.store.GetArchive(p.ArchiveIDs[0]); aErr == nil && arc != nil {
+					if isArchiveTerminalFailure(arc) {
+						msg := strings.TrimSpace(arc.ErrorMsg)
+						if msg == "" {
+							msg = "归档解压或规则诊断失败"
+						}
+						s.failChatPipelineStep(p, step, fmt.Sprintf("归档 %s 处理失败：%s", arc.ID, msg))
+						return
+					}
+					if arc.HasReport {
+						if rep, rErr := s.store.GetReport(p.ArchiveIDs[0]); rErr == nil && rep != nil {
+							s.advanceChatPipeline(p, rep)
+							return
+						}
+					}
+				}
 			}
-		}
+			// Self-heal diagnose step waiting for archive readiness (JobID not created yet).
+			if (step.Type == "run_solo" || step.Type == "run_squad") && p.JobID == "" && step.Status == "waiting_event" && len(p.ArchiveIDs) > 0 {
+				ready, waiting, failMsg := s.checkPipelineArchivesReady(p.ArchiveIDs)
+				if failMsg != "" {
+					s.failChatPipelineStep(p, step, failMsg)
+					return
+				}
+				if ready && !waiting {
+					s.advanceChatPipeline(p, nil)
+					return
+				}
+			}
+			// Enforce step timeout.
+			if !step.StartedAt.IsZero() && step.TimeoutSec > 0 && now.Sub(step.StartedAt) > time.Duration(step.TimeoutSec)*time.Second {
+				step.Status = "timed_out"
+				step.Error = fmt.Sprintf("步骤超时（>%ds）", step.TimeoutSec)
+				step.FinishedAt = now
+				p.Status = "timed_out"
+				p.LastError = step.Error
+				p.FinishedAt = now
+				s.savePipelineAndReturn(p)
+				if !p.NotifiedDone {
+					p.NotifiedDone = true
+					s.savePipelineAndReturn(p)
+					s.emitChatPipelineEvent(p, "pipeline_failed", "流水线超时", fmt.Sprintf("⏱️ 流水线 [%s] 在步骤「%s」超时（>%ds）。", p.ID, firstNonEmpty(step.Label, step.Type), step.TimeoutSec), "")
+				}
+			}
+		})
 	}
 }
 

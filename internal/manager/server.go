@@ -17,6 +17,7 @@ import (
 	"dist-log-analyzer/internal/config"
 	"dist-log-analyzer/internal/console"
 	"dist-log-analyzer/internal/embeddingruntime"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/loghub"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/rules"
@@ -97,6 +98,7 @@ type Server struct {
 	chatRPCPending           map[string]chan model.ChatBridgeRPCReply
 	chatRPCSubs              map[string]map[chan model.ChatBridgeRPCRequest]struct{}
 	chatGroupSlotMu          sync.Mutex
+	chatPipelineMu           fsutil.KeyedMutex
 	chatActiveUploads        map[string][]chatActiveUploadEntry
 	clientReleaseCacheMu     sync.RWMutex
 	clientReleaseCache       map[string]cachedClientRelease
