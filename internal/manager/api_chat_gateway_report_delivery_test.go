@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -400,4 +401,165 @@ func TestIMRegenerateReport_BoundSlashAndExplicitTask(t *testing.T) {
 	if !foundOther {
 		t.Fatalf("timed out waiting for cross-group report_ready outbound event")
 	}
+}
+
+func TestMCPSendTaskReportAndListArchiveChatMedia(t *testing.T) {
+	srv, _, _ := newGroupArchiveTestServer(t, "mcp-sr-media-secret")
+	extractDir := filepath.Join(srv.cfg.DataDir, "users", "alice", "extracted", "arc-mcp-media-1")
+	manifestPath := filepath.Join(extractDir, filepath.FromSlash(model.ChatMediaManifestRelPath))
+	if err := os.MkdirAll(filepath.Dir(manifestPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	manifest := model.ChatMediaManifest{
+		Version:   model.ChatMediaSchemaVersion,
+		ArchiveID: "arc-mcp-media-1",
+		UpdatedAt: time.Now().UTC(),
+		Items: []model.ChatMediaItem{
+			{
+				ImageID:       "img-001",
+				RelPath:       "_chat_context/images/shot1.png",
+				OriginalName:  "shot1.png",
+				MimeType:      "image/png",
+				SizeBytes:     2048,
+				SenderName:    "Alice",
+				SentAt:        time.Now().UTC(),
+				ContextText:   "OSD latency spike",
+				VisionSummary: "Graph shows 900ms tail latency",
+			},
+		},
+	}
+	rawManifest, _ := json.Marshal(manifest)
+	if err := os.WriteFile(manifestPath, rawManifest, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.store.SaveArchive(&model.LogArchive{
+		ID:            "arc-mcp-media-1",
+		Username:      "alice",
+		Filename:      "media.tar.gz",
+		ExtractPath:   extractDir,
+		StorageNodeID: "manager_primary",
+		Status:        "ready",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	job := &model.DiagnosisJob{
+		ID:        "task-mcp-sr-1",
+		Owner:     "alice",
+		Kind:      "solo",
+		ArchiveID: "arc-mcp-media-1",
+		Symptom:   "MCP send report test",
+		Config: model.DiagnosisConfig{
+			ResolvedReportDelivery: &model.ReportDeliveryPolicy{
+				Enabled:         true,
+				IMDeliveryMode:  "file_attachment",
+				MaxIMFileSizeMB: 20,
+				Formats:         []string{"docx", "md"},
+			},
+		},
+		Issues: []model.DiagnosisIssue{{
+			ID:     "i-solo",
+			Status: "done",
+			Result: &model.DiagnosisFinding{
+				Summary: "Disk stall confirmed",
+				Report:  "# Formal Report\n\nDisk stall confirmed.\n",
+			},
+		}},
+		CreatedAt: time.Now().UTC(),
+		UpdatedAt: time.Now().UTC(),
+	}
+	if err := srv.store.CreateDiagnosis(job); err != nil {
+		t.Fatal(err)
+	}
+
+	alice, _ := srv.store.GetUserByUsername("alice")
+	bob := &model.User{ID: "guest_bob", Username: "bob", Role: "guest", Status: "active"}
+
+	// 1. list_archive_chat_media denies unauthorized user and returns manifest items for owner.
+	if _, err := srv.executeMCPTool(context.Background(), bob, "list_archive_chat_media", map[string]interface{}{"archive_id": "arc-mcp-media-1"}); err == nil {
+		t.Fatal("expected unauthorized user denied list_archive_chat_media")
+	}
+	mediaRes, err := srv.executeMCPTool(context.Background(), alice, "list_archive_chat_media", map[string]interface{}{"archive_id": "arc-mcp-media-1"})
+	if err != nil {
+		t.Fatalf("list_archive_chat_media failed: %v", err)
+	}
+	mediaMap := mediaRes.(map[string]interface{})
+	if mediaMap["total"] != 1 {
+		t.Fatalf("expected 1 chat media item, got %+v", mediaMap)
+	}
+	rawMediaJSON, _ := json.Marshal(mediaMap)
+	if !bytesContains(rawMediaJSON, "img-001") || !bytesContains(rawMediaJSON, "900ms tail latency") {
+		t.Fatalf("unexpected chat media payload: %s", rawMediaJSON)
+	}
+
+	// 2. send_task_report outside IM session deterministically hydrates and returns artifact links.
+	directRes, err := srv.executeMCPTool(context.Background(), alice, "send_task_report", map[string]interface{}{
+		"job_id": job.ID,
+		"format": "docx",
+	})
+	if err != nil {
+		t.Fatalf("direct send_task_report failed: %v", err)
+	}
+	directMap := directRes.(map[string]interface{})
+	if directMap["ok"] != true || directMap["artifact"] == nil {
+		t.Fatalf("unexpected direct send_task_report result: %+v", directMap)
+	}
+
+	// 3. send_task_report inside IM MCP session emits report_ready outbound event with DeliverToIM=true
+	//    and keeps root diagnosis untouched.
+	sess := &chatEphemeralMCPSession{
+		InboundReq: model.ChatInboundRequest{
+			Channel:   "welink",
+			GroupID:   "grp-mcp-sr",
+			MessageID: "m-mcp-sr-1",
+			SenderID:  "alice",
+			Text:      "发 docx 报告",
+		},
+	}
+	imCtx := withChatMCPSession(context.Background(), sess)
+	imRes, err := srv.executeMCPTool(imCtx, alice, "send_task_report", map[string]interface{}{
+		"job_id": job.ID,
+		"format": "docx",
+	})
+	if err != nil {
+		t.Fatalf("IM session send_task_report failed: %v", err)
+	}
+	imMap := imRes.(map[string]interface{})
+	if imMap["ok"] != true || imMap["action"] != "send_report" {
+		t.Fatalf("unexpected IM send_task_report result: %+v", imMap)
+	}
+	evs, _ := srv.store.ListChatOutboundEventsAfter(0, "welink", 20)
+	if len(evs) == 0 {
+		t.Fatal("expected outbound report_ready event from IM send_task_report")
+	}
+	last := evs[len(evs)-1]
+	if last.Status != "report_ready" || last.GroupID != "grp-mcp-sr" || len(last.Artifacts) != 1 || !last.Artifacts[0].DeliverToIM {
+		t.Fatalf("unexpected outbound event: %+v", last)
+	}
+	dlReq := httptest.NewRequest(http.MethodGet, "/api/chat/v1/jobs/"+job.ID+"/artifacts/"+last.Artifacts[0].ArtifactID, nil)
+	dlReq.Header.Set("X-Chat-Gateway-Secret", "mcp-sr-media-secret")
+	dlReq.Header.Set("X-Chat-Channel", "welink")
+	dlReq.Header.Set("X-Chat-Group-ID", "grp-mcp-sr")
+	dlRec := httptest.NewRecorder()
+	srv.handleChatJobSubroute(dlRec, dlReq)
+	if dlRec.Code != http.StatusOK {
+		t.Fatalf("expected 200 downloading artifact sent via MCP, got %d: %s", dlRec.Code, dlRec.Body.String())
+	}
+	fresh, _ := srv.store.GetDiagnosis(job.ID)
+	if fresh.Issues[0].Status != "done" || fresh.Issues[0].Result.Summary != "Disk stall confirmed" {
+		t.Fatalf("root diagnosis mutated by send_task_report: %+v", fresh.Issues[0])
+	}
+}
+
+func bytesContains(b []byte, sub string) bool {
+	return len(sub) == 0 || (len(b) >= len(sub) && stringContains(string(b), sub))
+}
+
+func stringContains(s, sub string) bool {
+	for i := 0; i+len(sub) <= len(s); i++ {
+		if s[i:i+len(sub)] == sub {
+			return true
+		}
+	}
+	return false
 }

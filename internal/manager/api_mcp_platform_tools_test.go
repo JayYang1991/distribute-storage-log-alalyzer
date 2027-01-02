@@ -183,6 +183,67 @@ func TestMCPPlatformToolsArchivesRuntimesBindingsAndRBAC(t *testing.T) {
 	if txt, isErr := callMCPToolTest(t, srv, adminTok, "list_rules", nil); isErr || !strings.Contains(txt, `"rules"`) {
 		t.Fatalf("list_rules failed: err=%v txt=%s", isErr, txt)
 	}
+	// 7. upsert_squad configures report delivery fields & preserves them on partial update.
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "upsert_squad", map[string]interface{}{
+		"id":                   "sq-1",
+		"name":                 "Squad 1",
+		"leader_agent_id":      "lead",
+		"member_ids":           []string{"lead"},
+		"report_template":      "## Custom Report Template",
+		"report_delivery_mode": "custom",
+		"report_delivery": map[string]interface{}{
+			"enabled":           true,
+			"reporter_agent_id": "lead",
+			"formats":           []string{"docx", "md"},
+			"im_delivery_mode":  "file_attachment",
+		},
+	}); isErr || !strings.Contains(txt, `"report_delivery_mode":"custom"`) || !strings.Contains(txt, `## Custom Report Template`) {
+		t.Fatalf("upsert_squad report delivery config failed: err=%v txt=%s", isErr, txt)
+	}
+	// Partial update omitting report fields must preserve existing report configuration.
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "upsert_squad", map[string]interface{}{
+		"id":              "sq-1",
+		"name":            "Squad 1 Renamed",
+		"leader_agent_id": "lead",
+		"member_ids":      []string{"lead"},
+	}); isErr || !strings.Contains(txt, `"report_delivery_mode":"custom"`) || !strings.Contains(txt, `## Custom Report Template`) || !strings.Contains(txt, `"im_delivery_mode":"file_attachment"`) {
+		t.Fatalf("partial upsert_squad wiped report delivery fields: err=%v txt=%s", isErr, txt)
+	}
+
+	// 8. get_report_policy / update_report_policy RBAC, partial merge, validation, and list_agents_and_squads exposure.
+	if _, isErr := callMCPToolTest(t, srv, bobTok, "update_report_policy", map[string]interface{}{"style_instructions": "unauthorized"}); !isErr {
+		t.Fatal("bob must be denied update_report_policy")
+	}
+	if _, isErr := callMCPToolTest(t, srv, adminTok, "update_report_policy", map[string]interface{}{
+		"solo_delivery": map[string]interface{}{
+			"enabled":           true,
+			"reporter_agent_id": "nonexistent-agent",
+		},
+	}); !isErr {
+		t.Fatal("expected update_report_policy to reject invalid reporter_agent_id")
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "update_report_policy", map[string]interface{}{
+		"style_instructions": "concise SRE style",
+		"summary_max_chars":  600,
+		"solo_delivery": map[string]interface{}{
+			"enabled":           true,
+			"reporter_agent_id": "lead",
+			"formats":           []string{"md"},
+		},
+	}); isErr || !strings.Contains(txt, `"concise SRE style"`) || !strings.Contains(txt, `"summary_max_chars":600`) {
+		t.Fatalf("update_report_policy failed: err=%v txt=%s", isErr, txt)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "update_report_policy", map[string]interface{}{
+		"summary_guidance": "highlight root cause first",
+	}); isErr || !strings.Contains(txt, `"concise SRE style"`) || !strings.Contains(txt, `"highlight root cause first"`) {
+		t.Fatalf("partial update_report_policy failed to merge: err=%v txt=%s", isErr, txt)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "get_report_policy", nil); isErr || !strings.Contains(txt, `"concise SRE style"`) || !strings.Contains(txt, `"reporter_agent_id":"lead"`) {
+		t.Fatalf("get_report_policy failed: err=%v txt=%s", isErr, txt)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "list_agents_and_squads", nil); isErr || !strings.Contains(txt, `"report_policy"`) || !strings.Contains(txt, `"concise SRE style"`) {
+		t.Fatalf("list_agents_and_squads must include report_policy: err=%v txt=%s", isErr, txt)
+	}
 	// Ensure context parameter isn't flagged unused if expanded later.
 	_ = context.Background()
 }

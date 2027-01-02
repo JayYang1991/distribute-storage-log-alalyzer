@@ -84,13 +84,13 @@ func classifyIMNonQueryMCPTool(name string) (string, bool) {
 		return "upload", true
 	case "submit_chat_pipeline", "cancel_chat_pipeline":
 		return "pipeline", true
-	case "create_squad_task", "create_solo_task", "send_solo_turn", "upload_task_artifact", "post_task_comment", "rerun_task", "regenerate_task_report", "answer_blocking_question":
+	case "create_squad_task", "create_solo_task", "send_solo_turn", "upload_task_artifact", "post_task_comment", "rerun_task", "regenerate_task_report", "send_task_report", "answer_blocking_question":
 		return "diagnosis", true
 	case "cancel_task", "delete_task":
 		return "control", true
 	case "delete_archive", "update_archive_meta", "pin_archive", "rediagnose_archive", "reextract_archive", "create_share_link",
 		"update_runtime", "delete_runtime", "bind_agent_executor", "clean_runtime_storage", "bind_chat_gateway_executor",
-		"upsert_squad", "manage_alarm", "set_node_maintenance", "switch_ai_config", "toggle_rule",
+		"upsert_squad", "update_report_policy", "manage_alarm", "set_node_maintenance", "switch_ai_config", "toggle_rule",
 		"trigger_autopilot", "manage_autopilot", "mark_inbox_read", "import_system_config":
 		return "mcp_write", true
 	default:

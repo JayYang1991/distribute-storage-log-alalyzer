@@ -46,6 +46,7 @@ var chatGatewayCoreTools = []string{
 	"send_solo_turn",
 	"rerun_task",
 	"regenerate_task_report",
+	"send_task_report",
 	"get_system_health",
 	"search_logkb",
 }
@@ -53,6 +54,7 @@ var chatGatewayCoreTools = []string{
 var chatGatewayToolDomains = map[string][]string{
 	"archives_ops": {
 		"list_archive_files",
+		"list_archive_chat_media",
 		"read_log_by_time",
 		"compare_archives",
 		"delete_archive",
@@ -72,6 +74,9 @@ var chatGatewayToolDomains = map[string][]string{
 		"post_task_comment",
 		"rerun_task",
 		"regenerate_task_report",
+		"send_task_report",
+		"get_report_policy",
+		"update_report_policy",
 		"delete_task",
 		"list_agents_and_squads",
 		"list_skills",

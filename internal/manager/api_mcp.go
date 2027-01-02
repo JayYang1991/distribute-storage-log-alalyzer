@@ -232,6 +232,18 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "send_task_report",
+			Description: "Send an existing formal report file of a completed (done) task directly into the current IM chat (hydrating deterministically on demand if needed; never triggers re-diagnosis). Outside IM sessions, ensures the report artifact exists and returns its download links.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id"},
+				"properties": map[string]interface{}{
+					"job_id": map[string]interface{}{"type": "string"},
+					"format": map[string]interface{}{"type": "string", "enum": []string{"docx", "md", "html"}},
+				},
+			},
+		},
+		{
 			Name:        "list_agents_and_squads",
 			Description: "List agents and squads visible to the authenticated user (including A2A policies).",
 			InputSchema: map[string]interface{}{"type": "object"},
@@ -297,6 +309,18 @@ func mcpToolDefinitions() []mcpToolDef {
 				"properties": map[string]interface{}{
 					"archive_id": map[string]interface{}{"type": "string"},
 					"pattern":    map[string]interface{}{"type": "string"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "list_archive_chat_media",
+			Description: "List group chat images/screenshots bundled inside a log archive (_chat_context/images/), including image_id, original_name, sender, sent_at, context_text, and vision_summary.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"archive_id"},
+				"properties": map[string]interface{}{
+					"archive_id": map[string]interface{}{"type": "string"},
 					"limit":      map[string]interface{}{"type": "integer"},
 				},
 			},
@@ -1387,6 +1411,95 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			"artifacts":           created,
 			"warnings":            warnings,
 		}, nil
+	case "send_task_report":
+		jobID := mcpArgString(args, "job_id")
+		normFmt, fErr := normalizeReportFormat(mcpArgString(args, "format"))
+		if fErr != nil {
+			return nil, fErr
+		}
+		job, err := s.store.GetDiagnosis(jobID)
+		if err != nil || job == nil {
+			if err == nil {
+				err = errors.New("任务不存在")
+			}
+			return nil, err
+		}
+		if !s.canViewDiagnosis(u, job) {
+			return nil, errors.New("无任务访问权限")
+		}
+		if len(job.Issues) == 0 || job.Issues[0].Status != "done" {
+			return nil, errors.New("仅诊断完成（done）的任务支持发送或导出正式报告（不会触发重新诊断）")
+		}
+		webURL := s.chatWebURL("job", job.ID)
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			s.refreshJobChatOrigin(job.ID, sess.InboundReq)
+			s.bindChatJobToMCPSession(sess, u, job)
+			binding := &model.ChatBindingRecord{
+				ID:       diagnosis.ID("cbind-"),
+				Channel:  sess.InboundReq.Channel,
+				GroupID:  sess.InboundReq.GroupID,
+				ThreadID: sess.InboundReq.ThreadID,
+				JobID:    job.ID,
+				Owner:    job.Owner,
+			}
+			resp := s.handleSendReportReply(ctx, sess.InboundReq, job, binding, "done", normFmt, "", webURL)
+			if resp.Action == "error" {
+				return nil, errors.New(resp.ReplyText)
+			}
+			return map[string]interface{}{
+				"ok":      resp.Action == "send_report",
+				"action":  resp.Action,
+				"job_id":  job.ID,
+				"message": resp.ReplyText,
+				"web_url": resp.WebURL,
+			}, nil
+		}
+		chosen := s.selectPreferredReportLink(job, normFmt)
+		if chosen == nil {
+			skeleton := ""
+			repIssueID := job.Issues[0].ID
+			for idx := range job.Issues {
+				if job.Issues[idx].Kind == model.IssueKindReporter && job.Issues[idx].Result != nil && strings.TrimSpace(job.Issues[idx].Result.Report) != "" {
+					skeleton = job.Issues[idx].Result.Report
+					repIssueID = job.Issues[idx].ID
+					break
+				}
+			}
+			if skeleton == "" && job.Issues[0].Result != nil {
+				skeleton = strings.TrimSpace(job.Issues[0].Result.Report)
+				if skeleton == "" {
+					skeleton = strings.TrimSpace(job.Issues[0].Result.Summary)
+				}
+			}
+			if skeleton == "" {
+				return nil, errors.New("任务尚无可用于导出的报告内容")
+			}
+			pol := job.Config.ResolvedReportDelivery.Clone()
+			if pol == nil {
+				pol = &model.ReportDeliveryPolicy{}
+			}
+			if normFmt != "" {
+				pol.Formats = []string{normFmt}
+			} else {
+				pol.Formats = []string{"docx", "md"}
+			}
+			if _, _, _, hErr := s.hydrateAndPersistJobReports(ctx, job, repIssueID, skeleton, pol); hErr != nil {
+				return nil, hErr
+			}
+			if fresh, gErr := s.store.GetDiagnosis(job.ID); gErr == nil && fresh != nil {
+				job = fresh
+			}
+			chosen = s.selectPreferredReportLink(job, normFmt)
+		}
+		if chosen == nil {
+			return nil, errors.New("任务尚无可用于导出的报告内容")
+		}
+		return map[string]interface{}{
+			"ok":       true,
+			"job_id":   job.ID,
+			"artifact": chosen,
+			"web_url":  webURL,
+		}, nil
 	case "list_agents_and_squads":
 		cfg, err := s.store.GetDiagnosisConfig()
 		if err != nil {
@@ -1394,8 +1507,9 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		}
 		filtered := diagnosis.FilterDiagnosisConfigForUser(cfg, u)
 		return map[string]interface{}{
-			"agents": filtered.Agents,
-			"squads": filtered.Squads,
+			"agents":        filtered.Agents,
+			"squads":        filtered.Squads,
+			"report_policy": cfg.ReportPolicy,
 		}, nil
 	case "get_system_health":
 		return s.agentGetSystemHealth(u)
@@ -1417,6 +1531,64 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 		return s.agentGetArchive(u, mcpArgString(args, "archive_id"))
 	case "list_archive_files":
 		return s.agentListArchiveFiles(ctx, u, mcpArgString(args, "archive_id"), mcpArgString(args, "pattern"), mcpArgInt(args, "limit", 100))
+	case "list_archive_chat_media":
+		archiveID := strings.TrimSpace(mcpArgString(args, "archive_id"))
+		if archiveID == "" {
+			return nil, errors.New("archive_id is required")
+		}
+		if !s.canUserAccessArchive(u, archiveID) {
+			return nil, errors.New("无归档访问权限或归档不存在")
+		}
+		arc, err := s.store.GetArchive(archiveID)
+		if err != nil || arc == nil {
+			if err == nil {
+				err = errors.New("归档不存在")
+			}
+			return nil, err
+		}
+		manifest, mErr := s.loadArchiveChatMediaManifest(ctx, arc)
+		if mErr != nil || manifest == nil || len(manifest.Items) == 0 {
+			return map[string]interface{}{
+				"archive_id": archiveID,
+				"total":      0,
+				"truncated":  false,
+				"items":      []interface{}{},
+			}, nil
+		}
+		limit := mcpArgInt(args, "limit", 50)
+		if limit <= 0 {
+			limit = 50
+		}
+		if limit > 200 {
+			limit = 200
+		}
+		count := len(manifest.Items)
+		truncated := false
+		if count > limit {
+			count = limit
+			truncated = true
+		}
+		items := make([]map[string]interface{}, 0, count)
+		for i := 0; i < count; i++ {
+			it := manifest.Items[i]
+			items = append(items, map[string]interface{}{
+				"image_id":       it.ImageID,
+				"rel_path":       it.RelPath,
+				"original_name":  it.OriginalName,
+				"mime_type":      it.MimeType,
+				"size_bytes":     it.SizeBytes,
+				"sender_name":    it.SenderName,
+				"sent_at":        it.SentAt,
+				"context_text":   it.ContextText,
+				"vision_summary": it.VisionSummary,
+			})
+		}
+		return map[string]interface{}{
+			"archive_id": archiveID,
+			"total":      len(manifest.Items),
+			"truncated":  truncated,
+			"items":      items,
+		}, nil
 	case "get_archive_report":
 		return s.agentGetArchiveReport(u, mcpArgString(args, "archive_id"), mcpArgString(args, "severity"), mcpArgInt(args, "limit", 50))
 	case "search_logs":

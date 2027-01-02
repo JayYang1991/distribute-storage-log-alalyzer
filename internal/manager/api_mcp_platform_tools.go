@@ -233,6 +233,9 @@ func platformMCPToolDefinitions() []mcpToolDef {
 					"dispatch_policy":        map[string]interface{}{"type": "object"},
 					"routing_rules":          map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
 					"stage_blueprints":       map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "object"}},
+					"report_template":        map[string]interface{}{"type": "string", "description": "Optional Markdown report template override for this squad"},
+					"report_delivery_mode":   map[string]interface{}{"type": "string", "enum": []string{"", "inherit", "custom", "disabled"}, "description": "Report delivery mode: inherit (default), custom, or disabled"},
+					"report_delivery":        map[string]interface{}{"type": "object", "description": "Custom ReportDeliveryPolicy when report_delivery_mode=custom (enabled, reporter_agent_id, formats, include_evidence, include_chat_images, im_delivery_mode, max_im_file_size_mb, writer_instructions)"},
 				},
 			},
 		},
@@ -380,6 +383,30 @@ func platformMCPToolDefinitions() []mcpToolDef {
 			Name:        "list_users",
 			Description: "List platform users with roles, status, and permissions (admin only, password hashes redacted).",
 			InputSchema: map[string]interface{}{"type": "object"},
+		},
+		{
+			Name:        "get_report_policy",
+			Description: "Inspect global report output templates, style instructions, IM summary cap, and default solo_delivery / squad_delivery reporter policies.",
+			InputSchema: map[string]interface{}{"type": "object"},
+		},
+		{
+			Name:        "update_report_policy",
+			Description: "Update global report output templates, style instructions, IM summary cap, and default solo_delivery / squad_delivery reporter policies (partial merge; requires diagnosis:manage).",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"style_instructions":    map[string]interface{}{"type": "string"},
+					"solo_prompt_override":  map[string]interface{}{"type": "string"},
+					"solo_report_template":  map[string]interface{}{"type": "string"},
+					"squad_leader_template": map[string]interface{}{"type": "string"},
+					"squad_leader_style":    map[string]interface{}{"type": "string"},
+					"squad_member_template": map[string]interface{}{"type": "string"},
+					"summary_guidance":      map[string]interface{}{"type": "string"},
+					"summary_max_chars":     map[string]interface{}{"type": "integer"},
+					"solo_delivery":         map[string]interface{}{"type": "object"},
+					"squad_delivery":        map[string]interface{}{"type": "object"},
+				},
+			},
 		},
 	}
 }
@@ -1126,12 +1153,21 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 				sq.DispatchPolicy = old.DispatchPolicy
 				sq.RoutingRules = old.RoutingRules
 				sq.StageBlueprints = old.StageBlueprints
+				sq.ReportTemplate = old.ReportTemplate
+				sq.ReportDeliveryMode = old.ReportDeliveryMode
+				sq.ReportDelivery = old.ReportDelivery.Clone()
 				replaced = true
 				break
 			}
 		}
 		if _, ok := args["instructions"]; ok {
 			sq.Instructions = mcpArgString(args, "instructions")
+		}
+		if _, ok := args["report_template"]; ok {
+			sq.ReportTemplate = mcpArgString(args, "report_template")
+		}
+		if _, ok := args["report_delivery_mode"]; ok {
+			sq.ReportDeliveryMode = mcpArgString(args, "report_delivery_mode")
 		}
 		if _, ok := args["max_concurrent_members"]; ok {
 			sq.MaxConcurrentMembers = mcpArgInt(args, "max_concurrent_members", sq.MaxConcurrentMembers)
@@ -1164,6 +1200,13 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		}
 		if err := decodeArg("stage_blueprints", &sq.StageBlueprints); err != nil {
 			return nil, true, err
+		}
+		if rawRD, hasRD := args["report_delivery"]; hasRD {
+			if rawRD == nil {
+				sq.ReportDelivery = nil
+			} else if err := decodeArg("report_delivery", &sq.ReportDelivery); err != nil {
+				return nil, true, err
+			}
 		}
 		if replaced {
 			for i := range cfg.Squads {
@@ -1564,6 +1607,94 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 			})
 		}
 		return map[string]interface{}{"count": len(out), "users": out}, true, nil
+
+	case "get_report_policy":
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			return nil, true, err
+		}
+		pol := cfg.ReportPolicy
+		if pol == nil {
+			pol = &model.ReportOutputPolicy{}
+		}
+		return map[string]interface{}{"report_policy": pol}, true, nil
+
+	case "update_report_policy":
+		if !u.HasPermission(model.PermDiagnosisManage) {
+			return nil, true, errors.New("缺少管理 Agent 与小队配置权限 (diagnosis:manage)")
+		}
+		s.diagnosisMu.Lock()
+		defer s.diagnosisMu.Unlock()
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			return nil, true, err
+		}
+		pol := &model.ReportOutputPolicy{}
+		if cfg.ReportPolicy != nil {
+			cp := *cfg.ReportPolicy
+			cp.SoloDelivery = cfg.ReportPolicy.SoloDelivery.Clone()
+			cp.SquadDelivery = cfg.ReportPolicy.SquadDelivery.Clone()
+			pol = &cp
+		}
+		if _, ok := args["style_instructions"]; ok {
+			pol.StyleInstructions = mcpArgString(args, "style_instructions")
+		}
+		if _, ok := args["solo_prompt_override"]; ok {
+			pol.SoloPromptOverride = mcpArgString(args, "solo_prompt_override")
+		}
+		if _, ok := args["solo_report_template"]; ok {
+			pol.SoloReportTemplate = mcpArgString(args, "solo_report_template")
+		}
+		if _, ok := args["squad_leader_template"]; ok {
+			pol.SquadLeaderTemplate = mcpArgString(args, "squad_leader_template")
+		}
+		if _, ok := args["squad_leader_style"]; ok {
+			pol.SquadLeaderStyle = mcpArgString(args, "squad_leader_style")
+		}
+		if _, ok := args["squad_member_template"]; ok {
+			pol.SquadMemberTemplate = mcpArgString(args, "squad_member_template")
+		}
+		if _, ok := args["summary_guidance"]; ok {
+			pol.SummaryGuidance = mcpArgString(args, "summary_guidance")
+		}
+		if _, ok := args["summary_max_chars"]; ok {
+			pol.SummaryMaxChars = mcpArgInt(args, "summary_max_chars", pol.SummaryMaxChars)
+		}
+		decodeDelivery := func(key string, dst **model.ReportDeliveryPolicy) error {
+			rawVal, ok := args[key]
+			if !ok {
+				return nil
+			}
+			if rawVal == nil {
+				*dst = nil
+				return nil
+			}
+			b, e := json.Marshal(rawVal)
+			if e != nil {
+				return fmt.Errorf("invalid %s: %w", key, e)
+			}
+			var next model.ReportDeliveryPolicy
+			if e := json.Unmarshal(b, &next); e != nil {
+				return fmt.Errorf("invalid %s: %w", key, e)
+			}
+			*dst = &next
+			return nil
+		}
+		if err := decodeDelivery("solo_delivery", &pol.SoloDelivery); err != nil {
+			return nil, true, err
+		}
+		if err := decodeDelivery("squad_delivery", &pol.SquadDelivery); err != nil {
+			return nil, true, err
+		}
+		cfg.ReportPolicy = pol
+		if err := diagnosis.ValidateConfig(cfg); err != nil {
+			return nil, true, err
+		}
+		if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
+			return nil, true, err
+		}
+		s.RecordAuditLog(nil, u, "diagnosis", "update_report_policy", "report_policy", "报告策略", "MCP 更新全局报告交付策略", "success", "", 0)
+		return map[string]interface{}{"ok": true, "report_policy": cfg.ReportPolicy}, true, nil
 
 	default:
 		return nil, false, nil
