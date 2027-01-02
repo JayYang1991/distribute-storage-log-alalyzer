@@ -487,6 +487,11 @@ func (s *Server) claimExecutionModelLocked(rt model.DiagnosisRuntime) (*diagnosi
 func (s *Server) claimRuntimeTask(rt model.DiagnosisRuntime) (*diagnosis.Task, error) {
 	s.diagnosisMu.Lock()
 	defer s.diagnosisMu.Unlock()
+	if repTask, err := s.claimRemoteReporterLocked(rt); err != nil {
+		return nil, err
+	} else if repTask != nil {
+		return repTask, nil
+	}
 	if s.runtimeDiagnosisNext == nil {
 		s.runtimeDiagnosisNext = make(map[string]bool)
 	}

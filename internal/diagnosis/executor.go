@@ -90,6 +90,7 @@ type Task struct {
 	ConfiguredFiles         []string                           `json:"configured_files,omitempty"`
 	LocalInputs             []model.MaterializationManifest    `json:"local_inputs,omitempty"`
 	UnmaterializedFiles     []string                           `json:"unmaterialized_files,omitempty"`
+	ReporterContext         *model.ReporterContextPayload      `json:"reporter_context,omitempty"`
 	NativeLocalShell        bool                               `json:"-"`
 	SkillRoot               string                             `json:"-"`
 }
@@ -551,9 +552,10 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		}
 		data, _ = json.Marshal(soloPayload)
 	} else {
-		// Avoid duplicating SoloHistory in raw JSON when rendered cleanly in Markdown.
+		// Avoid duplicating SoloHistory or ReporterContext (written to inputs/report_context.json) in raw JSON.
 		jsonTask := modelTask
 		jsonTask.SoloHistory = nil
+		jsonTask.ReporterContext = nil
 		data, _ = json.Marshal(jsonTask)
 	}
 
@@ -576,6 +578,18 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 		} else {
 			instructions = BuildRoleInstructions("squad_member", t.ReportPolicy, t.SquadReportTemplate, t.Agent.ReportTemplate)
 		}
+	} else if t.Kind == "reporter" {
+		baseName := "diagnosis_report"
+		if t.ReporterContext != nil && strings.TrimSpace(t.ReporterContext.BaseFilename) != "" {
+			baseName = strings.TrimSpace(t.ReporterContext.BaseFilename)
+		}
+		instructions = ReporterSystemPrompt +
+			"\n\n【远程报告工作区说明】\n" +
+			"1. 平台已在工作区 `../inputs/report_context.json` 中提供结构化诊断结论、小队成员阶段报告、已校验证据全文（含 SHA256）、群聊截图索引（`rel_path` / `vision_summary`）、报告模板、写作要求与输出格式清单。\n" +
+			"2. 无需重复搬运日志包：原始日志与群聊截图可通过现有只读挂载目录（如 `/inputs/` 或 `../inputs/`）直接读取，或调用只读工具 `read_evidence`、`find_evidence`、`list_chat_media`、`read_chat_image` 获取。\n" +
+			"3. 优先使用内置报告排版技能（若已注入 `$TASK_SKILLS/builtin-word-report-renderer/scripts/render_report.py`）：撰写使用 `{{evidence:<id>}}` / `{{image:<image_id>}}` 占位符的 Markdown 草稿后，由脚本确定性生成高质量 `.docx` 到 `../outputs/" + baseName + ".docx`。\n" +
+			"4. 产物生成完成后，请调用 `submit_analysis_artifact` 上传（`source_path`: `outputs/" + baseName + ".<ext>`，`file_type`: `\"report\"`，`description`: 说明文档内容），并在最终 JSON 的 `result.report` 中保留完整 Markdown 骨架正文（不要编造任何证据或日志）。\n" +
+			"5. 最终请返回合法 JSON 对象：`{\"result\":{\"summary\":\"...\",\"report\":\"...\"}}`。"
 	}
 	if FindTool(t.Tools, "append_memory") != nil {
 		instructions += "\n\n【结构化记忆协议】\n结构化记忆通过 read_memory 分页读取，通过 append_memory 追加。fact 必须引用已登记证据；记录遗漏不会删除旧记忆。supersedes 表示替代关系，不能改变任务契约。read_memory 默认仅返回当前有效记录，query=history 可审计失效或未验证历史。阶段交付 result 应包含 memory_records 数组（最多 32 条），每条结构为 {\"id\":\"唯一短ID(<=160B)\",\"kind\":\"fact|hypothesis|excluded|decision|todo|unknown\",\"content\":\"精炼内容(非空且<=8000B，长篇详述请放入 report)\",\"evidence_ids\":[...](<=32)}；使用 source_issue_ids(<=64) 声明额外来源，memory_references:[{issue_id,record_id}](<=64) 声明所依赖的有效记忆。来源版本由平台生成；task.squad.memory 的文本摘要也带 status，旧版摘要为 unverified。stale/unverified/superseded 记录不能作为已确认依据，需重新核验后以新 ID 显式替代。"

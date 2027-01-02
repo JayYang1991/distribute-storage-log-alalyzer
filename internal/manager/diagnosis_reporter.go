@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +10,8 @@ import (
 	"log"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -16,9 +20,387 @@ import (
 	"dist-log-analyzer/internal/model"
 )
 
-const reporterStageTimeout = 10 * time.Minute
+const (
+	reporterStageTimeout        = 10 * time.Minute
+	reporterRuntimeOnlineWindow = 90 * time.Second
+	reporterRunLeaseDuration    = 90 * time.Second
+)
 
-var errReporterAlreadyRunning = errors.New("报告专家正在生成中，请稍候")
+var (
+	errReporterAlreadyRunning  = errors.New("报告专家正在生成中，请稍候")
+	remoteReporterClaimTimeout = 30 * time.Second
+)
+
+type remoteReporterOutcome struct {
+	Result    model.DiagnosisFinding
+	Usage     model.DiagnosisUsage
+	RuntimeID string
+	Error     string
+}
+
+type remoteReporterRequest struct {
+	jobID     string
+	issueID   string
+	runID     string
+	agent     model.DiagnosisAgent
+	task      diagnosis.Task
+	claimed   bool
+	runtimeID string
+	claimedCh chan struct{}
+	done      chan remoteReporterOutcome
+}
+
+// ValidateDOCXBytes verifies that data is a well-formed ZIP/OOXML container containing a non-empty word/document.xml entry.
+func ValidateDOCXBytes(data []byte) error {
+	if len(data) < 22 {
+		return errors.New("docx payload too small or empty")
+	}
+	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if err != nil {
+		return fmt.Errorf("invalid docx zip container: %w", err)
+	}
+	for _, f := range zr.File {
+		if f.Name == "word/document.xml" {
+			if f.UncompressedSize64 == 0 {
+				return errors.New("docx word/document.xml is empty")
+			}
+			return nil
+		}
+	}
+	return errors.New("docx missing word/document.xml")
+}
+
+func runtimeMatchesReporterAgent(rt model.DiagnosisRuntime, agent model.DiagnosisAgent) bool {
+	if !rt.Approved {
+		return false
+	}
+	matched := false
+	for _, id := range agent.RuntimeIDs {
+		if strings.TrimSpace(id) == rt.ID {
+			matched = true
+			break
+		}
+	}
+	if !matched && strings.TrimSpace(agent.RuntimeGroup) != "" {
+		wantGroup := strings.TrimSpace(agent.RuntimeGroup)
+		for _, g := range rt.AllGroups() {
+			if strings.EqualFold(strings.TrimSpace(g), wantGroup) {
+				matched = true
+				break
+			}
+		}
+	}
+	if !matched {
+		return false
+	}
+	if execID := strings.TrimSpace(agent.ExecutorID); execID != "" {
+		found := false
+		for _, cap := range rt.Agents {
+			if cap.ID == execID && cap.Available {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Server) hasEligibleOnlineReporterRuntime(agent model.DiagnosisAgent) bool {
+	if s.store == nil {
+		return false
+	}
+	runtimes, err := s.store.ListDiagnosisRuntimes()
+	if err != nil {
+		return false
+	}
+	now := time.Now().UTC()
+	for _, rt := range runtimes {
+		if rt.LastSeen.IsZero() || now.Sub(rt.LastSeen) > reporterRuntimeOnlineWindow {
+			continue
+		}
+		if runtimeMatchesReporterAgent(rt, agent) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) hasRemoteReporterRun(runID string) bool {
+	if runID == "" {
+		return false
+	}
+	s.remoteReporterMu.Lock()
+	_, ok := s.remoteReporterByRun[runID]
+	s.remoteReporterMu.Unlock()
+	return ok
+}
+
+func (s *Server) finishRemoteReporterRun(runID string, outcome remoteReporterOutcome) bool {
+	if runID == "" {
+		return false
+	}
+	s.remoteReporterMu.Lock()
+	req, ok := s.remoteReporterByRun[runID]
+	if ok {
+		delete(s.remoteReporterByRun, runID)
+	}
+	s.remoteReporterMu.Unlock()
+	if !ok || req == nil {
+		return false
+	}
+	select {
+	case req.done <- outcome:
+	default:
+	}
+	return true
+}
+
+// claimRemoteReporterLocked pops the first pending remote reporter task eligible for rt.
+// Caller must hold s.diagnosisMu (lock order: diagnosisMu -> remoteReporterMu).
+func (s *Server) claimRemoteReporterLocked(rt model.DiagnosisRuntime) (*diagnosis.Task, error) {
+	s.remoteReporterMu.Lock()
+	defer s.remoteReporterMu.Unlock()
+	if len(s.remoteReporterQueue) == 0 {
+		return nil, nil
+	}
+	var chosenIdx = -1
+	for idx, req := range s.remoteReporterQueue {
+		if req != nil && !req.claimed && runtimeMatchesReporterAgent(rt, req.agent) {
+			chosenIdx = idx
+			break
+		}
+	}
+	if chosenIdx < 0 {
+		return nil, nil
+	}
+	req := s.remoteReporterQueue[chosenIdx]
+	req.claimed = true
+	req.runtimeID = rt.ID
+	s.remoteReporterQueue = append(s.remoteReporterQueue[:chosenIdx], s.remoteReporterQueue[chosenIdx+1:]...)
+
+	now := time.Now().UTC()
+	var fencingEpoch uint64
+	if active, epoch := s.isSchedulerActive(); active {
+		fencingEpoch = epoch
+	}
+	if s.store != nil {
+		if err := s.store.UpdateDiagnosis(req.jobID, func(j *model.DiagnosisJob) error {
+			for idx := range j.Runs {
+				if j.Runs[idx].ID == req.runID {
+					j.Runs[idx].RuntimeID = rt.ID
+					j.Runs[idx].LeaseUntil = now.Add(reporterRunLeaseDuration)
+					if fencingEpoch > 0 {
+						j.Runs[idx].FencingEpoch = fencingEpoch
+					}
+					return nil
+				}
+			}
+			return diagnosis.ErrConflict
+		}); err != nil {
+			delete(s.remoteReporterByRun, req.runID)
+			select {
+			case req.done <- remoteReporterOutcome{RuntimeID: rt.ID, Error: err.Error()}:
+			default:
+			}
+			return nil, nil
+		}
+	}
+	taskCopy := req.task
+	taskCopy.Run.RuntimeID = rt.ID
+	taskCopy.Run.LeaseUntil = now.Add(reporterRunLeaseDuration)
+	if fencingEpoch > 0 {
+		taskCopy.Run.FencingEpoch = fencingEpoch
+	}
+	close(req.claimedCh)
+	return &taskCopy, nil
+}
+
+func (s *Server) enqueueRemoteReporter(req *remoteReporterRequest) {
+	s.remoteReporterMu.Lock()
+	if s.remoteReporterByRun == nil {
+		s.remoteReporterByRun = make(map[string]*remoteReporterRequest)
+	}
+	s.remoteReporterByRun[req.runID] = req
+	s.remoteReporterQueue = append(s.remoteReporterQueue, req)
+	s.remoteReporterMu.Unlock()
+}
+
+func (s *Server) dequeueRemoteReporter(req *remoteReporterRequest) {
+	s.remoteReporterMu.Lock()
+	delete(s.remoteReporterByRun, req.runID)
+	for idx, cur := range s.remoteReporterQueue {
+		if cur == req {
+			s.remoteReporterQueue = append(s.remoteReporterQueue[:idx], s.remoteReporterQueue[idx+1:]...)
+			break
+		}
+	}
+	s.remoteReporterMu.Unlock()
+}
+
+func (s *Server) runReporterViaRemoteExecutor(
+	ctx context.Context,
+	job *model.DiagnosisJob,
+	issue *model.DiagnosisIssue,
+	agent *model.DiagnosisAgent,
+	runID string,
+	mediaItems []model.ChatMediaItem,
+	policy *model.ReportDeliveryPolicy,
+	baseFilename string,
+) (artifacts []model.AnalysisArtifact, fallbackSkeleton string, warnings []string, usage model.DiagnosisUsage, runtimeID string, err error) {
+	now := time.Now().UTC()
+	deadline := now.Add(reporterStageTimeout)
+	if dl, ok := ctx.Deadline(); ok && dl.Before(deadline) {
+		deadline = dl
+	}
+	skills := diagnosis.ResolveTaskSkills(job, issue, *agent)
+	repCtx := diagnosis.BuildReporterContextPayload(job, issue, mediaItems, policy, baseFilename)
+	task := diagnosis.Task{
+		Kind:            "reporter",
+		JobID:           job.ID,
+		Issue:           *issue,
+		Agent:           *agent,
+		Symptom:         job.Symptom,
+		ReportPolicy:    job.Config.ReportPolicy,
+		Skills:          skills,
+		Tools:           diagnosis.ReporterToolCatalog(),
+		RemoteSandbox:   job.Config.UsesRemoteSandboxDefault(),
+		ReporterContext: repCtx,
+		Run: model.DiagnosisRun{
+			ID:        runID,
+			IssueID:   issue.ID,
+			Status:    "running",
+			StartedAt: now,
+			Deadline:  deadline,
+		},
+	}
+	if job.Squad != nil {
+		task.SquadReportTemplate = job.Squad.ReportTemplate
+	}
+	if job.ArchiveID != "" && s.store != nil {
+		if arc, aErr := s.store.GetArchive(job.ArchiveID); aErr == nil && arc != nil {
+			task.SoftwareVersion = arc.SoftwareVersion
+			task.DetectedVersions = arc.DetectedVersions
+			if task.RemoteSandbox {
+				if defImg, _ := s.store.GetDefaultSandboxImage(); defImg != nil {
+					task.RemoteSandboxImage = defImg.RepoTag
+				}
+			}
+		}
+	}
+
+	req := &remoteReporterRequest{
+		jobID:     job.ID,
+		issueID:   issue.ID,
+		runID:     runID,
+		agent:     *agent,
+		task:      task,
+		claimedCh: make(chan struct{}),
+		done:      make(chan remoteReporterOutcome, 1),
+	}
+	s.enqueueRemoteReporter(req)
+	defer s.dequeueRemoteReporter(req)
+	s.notifyTaskAvailable()
+
+	claimTimer := time.NewTimer(remoteReporterClaimTimeout)
+	select {
+	case <-req.claimedCh:
+		claimTimer.Stop()
+	case <-claimTimer.C:
+		return nil, "", nil, usage, "", fmt.Errorf("remote reporter runtime claim timeout (%s)", remoteReporterClaimTimeout)
+	case <-ctx.Done():
+		claimTimer.Stop()
+		return nil, "", nil, usage, "", ctx.Err()
+	}
+
+	var outcome remoteReporterOutcome
+	select {
+	case outcome = <-req.done:
+	case <-ctx.Done():
+		return nil, "", nil, usage, "", ctx.Err()
+	}
+	usage = outcome.Usage
+	runtimeID = outcome.RuntimeID
+	if strings.TrimSpace(outcome.Error) != "" {
+		return nil, "", nil, usage, runtimeID, errors.New(strings.TrimSpace(outcome.Error))
+	}
+
+	// Materialize any inline OutputFiles that weren't materialized during HTTP complete callback (e.g., direct test calls).
+	if len(outcome.Result.OutputFiles) > 0 && s.store != nil {
+		if latest, gErr := s.store.GetDiagnosis(job.ID); gErr == nil && latest != nil {
+			s.materializeFindingOutputFiles(latest, runID, issue.ID, runtimeID, &outcome.Result)
+		}
+	}
+
+	freshJob, gErr := s.store.GetDiagnosis(job.ID)
+	if gErr != nil || freshJob == nil {
+		return nil, strings.TrimSpace(outcome.Result.Report), warnings, usage, runtimeID, errors.New("failed reloading job after remote reporter completion")
+	}
+
+	var badArtifactIDs []string
+	var validArtifacts []model.AnalysisArtifact
+	hasValidDOCX := false
+	for _, art := range freshJob.Artifacts {
+		if art.RunID != runID || (art.Status != "finalized" && art.Status != "verified") {
+			continue
+		}
+		if strings.EqualFold(filepath.Ext(art.Filename), ".docx") {
+			data, rErr := os.ReadFile(s.artifactDataPath(art.ID))
+			if rErr != nil {
+				warnings = append(warnings, fmt.Sprintf("读取远程报告 %s 失败: %v", art.Filename, rErr))
+				badArtifactIDs = append(badArtifactIDs, art.ID)
+				continue
+			}
+			if vErr := ValidateDOCXBytes(data); vErr != nil {
+				warnings = append(warnings, fmt.Sprintf("远程报告 %s 格式校验未通过（已剔除）: %v", art.Filename, vErr))
+				badArtifactIDs = append(badArtifactIDs, art.ID)
+				continue
+			}
+			hasValidDOCX = true
+		}
+		validArtifacts = append(validArtifacts, art)
+	}
+	if len(badArtifactIDs) > 0 && s.store != nil {
+		badSet := make(map[string]bool, len(badArtifactIDs))
+		for _, id := range badArtifactIDs {
+			badSet[id] = true
+			_ = os.Remove(s.artifactDataPath(id))
+			s.artifactJobIndex.Delete(id)
+		}
+		_ = s.store.UpdateDiagnosis(job.ID, func(j *model.DiagnosisJob) error {
+			kept := make([]model.AnalysisArtifact, 0, len(j.Artifacts))
+			for _, a := range j.Artifacts {
+				if badSet[a.ID] {
+					continue
+				}
+				kept = append(kept, a)
+			}
+			j.Artifacts = kept
+			return nil
+		})
+	}
+
+	wantDOCX := false
+	for _, f := range policy.EffectiveFormats() {
+		if f == "docx" {
+			wantDOCX = true
+			break
+		}
+	}
+	skeleton := strings.TrimSpace(outcome.Result.Report)
+	if len(validArtifacts) > 0 && (!wantDOCX || hasValidDOCX) {
+		return validArtifacts, skeleton, warnings, usage, runtimeID, nil
+	}
+	if skeleton != "" {
+		if wantDOCX && !hasValidDOCX {
+			warnings = append(warnings, "远程报告专家未产出有效 .docx 文件，已使用其 Markdown 骨架通过内置渲染器生成")
+		}
+		return nil, skeleton, warnings, usage, runtimeID, nil
+	}
+	return nil, "", warnings, usage, runtimeID, errors.New("remote reporter returned neither valid report artifacts nor markdown content")
+}
 
 func normalizeReportFormat(raw string) (string, error) {
 	f := strings.ToLower(strings.TrimSpace(raw))
@@ -336,28 +718,79 @@ func (s *Server) runReporterIssue(ctx context.Context, jobID, issueID string, po
 		}
 	}
 
-	prompt := diagnosis.BuildReporterPrompt(job, issue, mediaItems, policy)
-	systemPrompt := diagnosis.ReporterSystemPrompt
-
+	var extraWarnings []string
 	var skeletonMD string
 	var usage model.DiagnosisUsage
 	var llmErr error
-	if s.reporterCompleter != nil {
-		skeletonMD, usage, llmErr = s.reporterCompleter(ctx, job.Owner, &agent, systemPrompt, prompt)
-	} else if s.aiSvc != nil {
-		selector := ai.ModelSelector{
-			ModelGroup: agent.ModelGroup,
-			ModelIDs:   append([]string(nil), agent.ModelIDs...),
+
+	if agent.Executor == "remote" {
+		if !s.hasEligibleOnlineReporterRuntime(agent) {
+			extraWarnings = append(extraWarnings, "绑定的远程报告执行器当前无在线节点，已自动降级为内置报告渲染")
+			log.Printf("[Reporter] job=%s issue=%s remote agent=%s has no online runtime; falling back to built-in", jobID, issueID, agent.ID)
+		} else {
+			baseFilename := "diagnosis_report_" + sanitizeReportFilenameToken(job.ID)
+			remArts, remSkeleton, remWarnings, remUsage, remRT, remErr := s.runReporterViaRemoteExecutor(ctx, job, issue, &agent, runID, mediaItems, policy, baseFilename)
+			usage.PromptTokens += remUsage.PromptTokens
+			usage.CompletionTokens += remUsage.CompletionTokens
+			usage.TotalTokens += remUsage.TotalTokens
+			extraWarnings = append(extraWarnings, remWarnings...)
+			if remErr == nil && len(remArts) > 0 {
+				_ = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {
+					now := time.Now().UTC()
+					for idx := range j.Runs {
+						if j.Runs[idx].ID == runID {
+							j.Runs[idx].Status = "done"
+							if remRT != "" {
+								j.Runs[idx].RuntimeID = remRT
+							}
+							j.Runs[idx].CompletedAt = now
+							j.Runs[idx].Usage = usage
+							break
+						}
+					}
+					diagnosis.CompleteReporterIssue(j, issueID, remSkeleton, extraWarnings, len(remArts), now)
+					return nil
+				})
+				if updatedJob, e := s.store.GetDiagnosis(jobID); e == nil && updatedJob != nil {
+					s.notifyChatReportReadyTo(updatedJob, remArts, extraWarnings, nil, notifyOrigin)
+				}
+				return remArts, extraWarnings, nil
+			}
+			if remErr == nil && strings.TrimSpace(remSkeleton) != "" {
+				skeletonMD = remSkeleton
+			} else {
+				reason := "remote reporter returned empty output"
+				if remErr != nil {
+					reason = remErr.Error()
+				}
+				extraWarnings = append(extraWarnings, fmt.Sprintf("远程报告执行器未完成（%s），已自动降级为内置报告渲染", reason))
+				log.Printf("[Reporter] job=%s issue=%s remote agent=%s failed (%s); falling back to built-in", jobID, issueID, agent.ID, reason)
+			}
 		}
-		var u ai.TokenUsage
-		skeletonMD, _, u, llmErr = s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, job.Owner, selector, systemPrompt, prompt, nil)
-		usage = model.DiagnosisUsage{
-			PromptTokens:     u.PromptTokens,
-			CompletionTokens: u.CompletionTokens,
-			TotalTokens:      u.TotalTokens,
+	}
+
+	if strings.TrimSpace(skeletonMD) == "" {
+		prompt := diagnosis.BuildReporterPrompt(job, issue, mediaItems, policy)
+		systemPrompt := diagnosis.ReporterSystemPrompt
+		if s.reporterCompleter != nil {
+			var u model.DiagnosisUsage
+			skeletonMD, u, llmErr = s.reporterCompleter(ctx, job.Owner, &agent, systemPrompt, prompt)
+			usage.PromptTokens += u.PromptTokens
+			usage.CompletionTokens += u.CompletionTokens
+			usage.TotalTokens += u.TotalTokens
+		} else if s.aiSvc != nil {
+			selector := ai.ModelSelector{
+				ModelGroup: agent.ModelGroup,
+				ModelIDs:   append([]string(nil), agent.ModelIDs...),
+			}
+			var u ai.TokenUsage
+			skeletonMD, _, u, llmErr = s.aiSvc.CompleteDiagnosisStreamWithSelector(ctx, job.Owner, selector, systemPrompt, prompt, nil)
+			usage.PromptTokens += u.PromptTokens
+			usage.CompletionTokens += u.CompletionTokens
+			usage.TotalTokens += u.TotalTokens
+		} else {
+			llmErr = errors.New("no AI service configured for reporter stage")
 		}
-	} else {
-		llmErr = errors.New("no AI service configured for reporter stage")
 	}
 
 	if llmErr != nil || strings.TrimSpace(skeletonMD) == "" {
@@ -391,6 +824,9 @@ func (s *Server) runReporterIssue(ctx context.Context, jobID, issueID string, po
 		return nil, nil, gErr
 	}
 	created, warnings, refImageIDs, hErr := s.hydrateAndPersistJobReports(ctx, freshJob, issueID, skeletonMD, policy)
+	if len(extraWarnings) > 0 {
+		warnings = append(extraWarnings, warnings...)
+	}
 	if hErr != nil {
 		log.Printf("[Reporter] job=%s issue=%s hydration failed: %v", jobID, issueID, hErr)
 		_ = s.store.UpdateDiagnosis(jobID, func(j *model.DiagnosisJob) error {

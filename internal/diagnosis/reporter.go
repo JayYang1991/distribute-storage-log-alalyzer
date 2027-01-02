@@ -265,3 +265,137 @@ func FailReporterIssue(j *model.DiagnosisJob, issueID, reason string, now time.T
 	iss.Error = strings.TrimSpace(reason)
 	Event(j, iss.ID, "reporter.failed", fmt.Sprintf("报告撰写失败，已保留原诊断报告: %s", iss.Error))
 }
+
+const reporterMaxContextEvidenceBytes = 256 * 1024
+
+// ReporterToolCatalog returns the read-only tool definitions permitted for the reporter stage
+// plus submit_analysis_artifact so remote reporters can publish rendered documents.
+func ReporterToolCatalog() []ToolDefinition {
+	catalog := make(map[string]ToolDefinition)
+	for _, d := range ToolCatalog() {
+		catalog[d.Name] = d
+	}
+	for _, d := range SquadToolCatalog() {
+		if _, ok := catalog[d.Name]; !ok {
+			catalog[d.Name] = d
+		}
+	}
+	names := append([]string(nil), ReporterAllowedTools()...)
+	names = append(names, "read_skill", "read_skill_file", "submit_analysis_artifact")
+	out := make([]ToolDefinition, 0, len(names))
+	seen := make(map[string]bool, len(names))
+	for _, name := range names {
+		if seen[name] {
+			continue
+		}
+		if def, ok := catalog[name]; ok {
+			seen[name] = true
+			out = append(out, def)
+		}
+	}
+	return out
+}
+
+// BuildReporterContextPayload builds the lightweight JSON payload written to inputs/report_context.json
+// for a remote reporter task. Verified evidence contents are capped at reporterMaxEvidenceList entries
+// and reporterMaxContextEvidenceBytes total bytes.
+func BuildReporterContextPayload(j *model.DiagnosisJob, issue *model.DiagnosisIssue, mediaItems []model.ChatMediaItem, policy *model.ReportDeliveryPolicy, baseFilename string) *model.ReporterContextPayload {
+	if j == nil {
+		return nil
+	}
+	var reporterAgent *model.DiagnosisAgent
+	if issue != nil {
+		if ag := Agent(j, issue.AgentID); ag.ID != "" {
+			reporterAgent = &ag
+		}
+	}
+	title := strings.TrimSpace(j.Symptom)
+	if title == "" {
+		title = "诊断报告 " + j.ID
+	}
+	p := &model.ReporterContextPayload{
+		JobID:          j.ID,
+		ArchiveID:      j.ArchiveID,
+		Symptom:        strings.TrimSpace(j.Symptom),
+		Title:          title,
+		ReportTemplate: EffectiveReporterTemplate(j, reporterAgent),
+		Formats:        policy.EffectiveFormats(),
+		BaseFilename:   strings.TrimSpace(baseFilename),
+	}
+	if policy != nil {
+		p.WriterInstructions = strings.TrimSpace(policy.WriterInstructions)
+	}
+	if reporterAgent != nil {
+		p.AgentInstructions = strings.TrimSpace(reporterAgent.Instructions)
+	}
+	if len(j.Issues) > 0 && j.Issues[0].Result != nil {
+		r := j.Issues[0].Result
+		p.RootCauseComponent = strings.TrimSpace(r.RootCauseComponent)
+		p.RootSummary = strings.TrimSpace(r.Summary)
+		p.RootReport = strings.TrimSpace(r.Report)
+	}
+	if !j.IsSolo() {
+		for idx := range j.Issues {
+			st := j.Issues[idx]
+			if st.Kind != "squad_member" || st.Result == nil {
+				continue
+			}
+			p.MemberReports = append(p.MemberReports, model.ReporterMemberReport{
+				IssueID:   st.ID,
+				Title:     strings.TrimSpace(st.Title),
+				Component: strings.TrimSpace(st.Component),
+				Status:    st.Status,
+				Summary:   strings.TrimSpace(st.Result.Summary),
+				Report:    strings.TrimSpace(st.Result.Report),
+			})
+		}
+	}
+	totalBytes := 0
+	for _, ev := range j.Evidence {
+		if !ev.Verified || ev.ID == "" {
+			continue
+		}
+		if len(p.Evidence) >= reporterMaxEvidenceList {
+			break
+		}
+		content := ev.Content
+		if remaining := reporterMaxContextEvidenceBytes - totalBytes; remaining <= 0 {
+			content = ""
+		} else if len(content) > remaining {
+			content = content[:remaining]
+		}
+		totalBytes += len(content)
+		shaShort := strings.TrimSpace(ev.SHA256)
+		if len(shaShort) > 12 {
+			shaShort = shaShort[:12]
+		}
+		p.Evidence = append(p.Evidence, model.ReporterEvidenceItem{
+			ID:          ev.ID,
+			File:        ev.File,
+			LineStart:   ev.LineStart,
+			LineEnd:     ev.LineEnd,
+			SHA256Short: shaShort,
+			Content:     content,
+		})
+	}
+	for _, m := range mediaItems {
+		if m.ImageID == "" {
+			continue
+		}
+		sentAt := ""
+		if !m.SentAt.IsZero() {
+			sentAt = m.SentAt.Format("2006-01-02 15:04:05")
+		}
+		p.MediaItems = append(p.MediaItems, model.ReporterMediaItem{
+			ImageID:       m.ImageID,
+			RelPath:       m.RelPath,
+			OriginalName:  m.OriginalName,
+			MimeType:      m.MimeType,
+			SenderName:    strings.TrimSpace(m.SenderName),
+			SentAt:        sentAt,
+			ContextText:   strings.TrimSpace(m.ContextText),
+			VisionSummary: strings.TrimSpace(m.VisionSummary),
+		})
+	}
+	return p
+}

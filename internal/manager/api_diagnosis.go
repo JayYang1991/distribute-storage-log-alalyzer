@@ -2154,6 +2154,7 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	if parts[0] == "heartbeat" {
 		updateFn = s.updateDiagnosisBatchedWithProblems
 	}
+	isReporterRun := s.hasRemoteReporterRun(body.RunID)
 	err = updateFn(body.JobID, func(j *model.DiagnosisJob) error {
 		if len(j.Issues) > 0 {
 			prevRootStatus = j.Issues[0].Status
@@ -2161,6 +2162,9 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		for _, run := range j.Runs {
 			if run.ID == body.RunID {
 				completedIssueID = run.IssueID
+				if !isReporterRun && diagnosis.IsReporterIssue(diagnosis.Issue(j, run.IssueID)) {
+					isReporterRun = true
+				}
 				break
 			}
 		}
@@ -2190,6 +2194,26 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 		case "complete":
 			if body.SessionID != "" {
 				diagnosis.RecordRunSession(j, body.RunID, rt.ID, body.SessionID, body.ExecutorKind)
+			}
+			if isReporterRun {
+				if body.Usage.PromptTokens < 0 || body.Usage.CompletionTokens < 0 || body.Usage.TotalTokens < 0 || body.Usage.TotalTokens > 100000000 {
+					return errors.New("invalid token usage")
+				}
+				for n := range j.Runs {
+					if j.Runs[n].ID == body.RunID {
+						if j.Runs[n].RuntimeID != rt.ID {
+							return diagnosis.ErrConflict
+						}
+						if j.Runs[n].Usage.TotalTokens == 0 {
+							j.Runs[n].Usage = body.Usage
+						}
+						if body.Timing != nil {
+							j.Runs[n].Timing = sanitizeRunTiming(body.Timing, j.Runs[n].QueueWaitMs)
+						}
+						break
+					}
+				}
+				return nil
 			}
 			if j.Kind != "squad" && !j.IsSolo() {
 				body.Result.Report = diagnosisReport(&body.Result)
@@ -2285,6 +2309,26 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 				return errors.New("error too long")
 			}
 			now := time.Now()
+			if isReporterRun {
+				for n := range j.Runs {
+					if j.Runs[n].ID == body.RunID {
+						if j.Runs[n].RuntimeID != rt.ID {
+							return diagnosis.ErrConflict
+						}
+						if body.Error != "" {
+							if j.Runs[n].Output != "" && !strings.HasSuffix(j.Runs[n].Output, "\n") {
+								j.Runs[n].Output += "\n"
+							}
+							j.Runs[n].Output += console.TimestampText("[ERROR] "+body.Error+"\n", now, true)
+						}
+						if body.Timing != nil {
+							j.Runs[n].Timing = sanitizeRunTiming(body.Timing, j.Runs[n].QueueWaitMs)
+						}
+						break
+					}
+				}
+				return nil
+			}
 			s.recordJobLog("ERROR", "executor", rt.ID, body.JobID, body.RunID, fmt.Sprintf("远程执行器任务失败 (%s): %s", firstNonEmpty(body.ExecutorKind, "agent-cli"), body.Error), "")
 			for n := range j.Runs {
 				if j.Runs[n].ID == body.RunID {
@@ -2306,6 +2350,20 @@ func (s *Server) handleDiagnosisClient(w http.ResponseWriter, r *http.Request, p
 	})
 	if err != nil {
 		diagnosisError(w, err)
+		return
+	}
+	if isReporterRun && (parts[0] == "complete" || parts[0] == "fail") {
+		outcome := remoteReporterOutcome{
+			Result:    body.Result,
+			Usage:     body.Usage,
+			RuntimeID: rt.ID,
+		}
+		if parts[0] == "fail" {
+			outcome.Error = body.Error
+		}
+		s.finishRemoteReporterRun(body.RunID, outcome)
+		s.notifyTaskAvailable()
+		diagnosisJSON(w, 200, map[string]interface{}{"ok": true, "terminal": true})
 		return
 	}
 	if parts[0] == "complete" || parts[0] == "fail" {

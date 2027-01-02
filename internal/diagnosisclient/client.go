@@ -1383,11 +1383,33 @@ func (c *Client) execute(parent context.Context, t diagnosis.Task) {
 		envCheckMs = time.Since(eStart).Milliseconds()
 	}()
 
-	// Branch C: Remote sandbox IPC proxy OR local log pre-materialization
+	// Branch C: Remote reporter context, remote sandbox IPC proxy, OR local log pre-materialization
 	go func() {
 		defer prepWG.Done()
 		lStart := time.Now()
-		if t.RemoteSandbox {
+		if t.Kind == "reporter" {
+			echo("[STEP 5/5 报告上下文] 专职报告阶段跳过日志包预下载，仅写入轻量结构化上下文 inputs/report_context.json...\n")
+			if t.ReporterContext != nil {
+				ctxPath := filepath.Join(ws.InputsDir, "report_context.json")
+				if raw, mErr := json.MarshalIndent(t.ReporterContext, "", "  "); mErr == nil {
+					if wErr := os.WriteFile(ctxPath, raw, 0644); wErr != nil {
+						echo(fmt.Sprintf("  • [WARN] 写入 report_context.json 失败: %v\n", wErr))
+					} else {
+						echo(fmt.Sprintf("  • 已写入 %s (%d 字节)\n", ctxPath, len(raw)))
+					}
+				} else {
+					echo(fmt.Sprintf("  • [WARN] 序列化 report_context.json 失败: %v\n", mErr))
+				}
+			}
+			if t.RemoteSandbox {
+				if sp, spErr := c.startSandboxProxy(ws, t.JobID, t.Run.ID); spErr == nil {
+					sandboxProxy = sp
+					echo("  • 已启动本地沙箱 IPC 代理 (复用只读挂载访问日志与截图)\n")
+				} else {
+					echo(fmt.Sprintf("  • [WARN] 本地沙箱代理启动失败: %v\n", spErr))
+				}
+			}
+		} else if t.RemoteSandbox {
 			echo("[STEP 5/5 日志准备] 已启用远端 Docker 沙箱模式 (remote_sandbox)：零日志下载，授权日志目录已在目标节点 /inputs 只读挂载。\n")
 			if sp, spErr := c.startSandboxProxy(ws, t.JobID, t.Run.ID); spErr == nil {
 				sandboxProxy = sp

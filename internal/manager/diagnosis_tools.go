@@ -38,6 +38,11 @@ func (s *Server) diagnosisTool(ctx context.Context, jobID, runID, runtime string
 	if err != nil {
 		return nil, err
 	}
+	if iss := diagnosis.Issue(j, r.IssueID); diagnosis.IsReporterIssue(iss) {
+		if !diagnosis.IsReporterToolAllowed(req.Name) && req.Name != "read_skill" && req.Name != "read_skill_file" && req.Name != "submit_analysis_artifact" {
+			return nil, fmt.Errorf("reporter stage forbids tool %q (read-only + artifact submit only)", req.Name)
+		}
+	}
 	u, err := s.diagnosisOwner(j)
 	if err != nil {
 		return nil, err

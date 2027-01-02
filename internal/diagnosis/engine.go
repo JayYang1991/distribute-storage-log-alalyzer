@@ -593,9 +593,17 @@ func RecordRunSession(j *model.DiagnosisJob, runID, runtime, sessionID, executor
 }
 
 func ActiveRun(j *model.DiagnosisJob, runID, runtime string, now time.Time) (*model.DiagnosisRun, error) {
+	if j == nil || len(j.Issues) == 0 {
+		return nil, ErrConflict
+	}
 	for i := range j.Runs {
 		r := &j.Runs[i]
-		if r.ID == runID && r.RuntimeID == runtime && r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) && j.Issues[0].Status == "in_progress" {
+		if r.ID == runID && r.RuntimeID == runtime && r.Status == "running" && now.Before(r.LeaseUntil) && now.Before(r.Deadline) {
+			iss := Issue(j, r.IssueID)
+			rootOK := j.Issues[0].Status == "in_progress" || (IsReporterIssue(iss) && j.Issues[0].Status == "done" && iss.Status == "in_progress")
+			if !rootOK {
+				continue
+			}
 			if r.FencingEpoch > 0 && j.LastFencingEpoch > 0 && r.FencingEpoch < j.LastFencingEpoch {
 				return nil, ErrConflict
 			}

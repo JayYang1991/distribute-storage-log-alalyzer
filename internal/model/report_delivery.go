@@ -194,3 +194,56 @@ func (p *ReportDeliveryPolicy) Validate(label string) error {
 	}
 	return nil
 }
+
+// ReporterMemberReport captures a completed squad member stage report for the reporter workspace.
+type ReporterMemberReport struct {
+	IssueID   string `json:"issue_id"`
+	Title     string `json:"title,omitempty"`
+	Component string `json:"component,omitempty"`
+	Status    string `json:"status,omitempty"`
+	Summary   string `json:"summary,omitempty"`
+	Report    string `json:"report,omitempty"`
+}
+
+// ReporterEvidenceItem carries verified log evidence metadata and verbatim content.
+type ReporterEvidenceItem struct {
+	ID          string `json:"id"`
+	File        string `json:"file,omitempty"`
+	LineStart   int64  `json:"line_start,omitempty"`
+	LineEnd     int64  `json:"line_end,omitempty"`
+	SHA256Short string `json:"sha256_short,omitempty"`
+	Content     string `json:"content,omitempty"`
+}
+
+// ReporterMediaItem indexes an archived group chat screenshot without duplicating image bytes.
+type ReporterMediaItem struct {
+	ImageID       string `json:"image_id"`
+	RelPath       string `json:"rel_path,omitempty"`
+	OriginalName  string `json:"original_name,omitempty"`
+	MimeType      string `json:"mime_type,omitempty"`
+	SenderName    string `json:"sender_name,omitempty"`
+	SentAt        string `json:"sent_at,omitempty"`
+	ContextText   string `json:"context_text,omitempty"`
+	VisionSummary string `json:"vision_summary,omitempty"`
+}
+
+// ReporterContextPayload is written to inputs/report_context.json in a remote reporter task workspace.
+// It conveys only Manager-owned structured state (conclusions, verified evidences, templates, and
+// screenshot indices) so remote executors reuse existing read-only archive mounts instead of copying logs.
+type ReporterContextPayload struct {
+	JobID              string                 `json:"job_id"`
+	ArchiveID          string                 `json:"archive_id,omitempty"`
+	Symptom            string                 `json:"symptom,omitempty"`
+	Title              string                 `json:"title,omitempty"`
+	RootCauseComponent string                 `json:"root_cause_component,omitempty"`
+	RootSummary        string                 `json:"root_summary,omitempty"`
+	RootReport         string                 `json:"root_report,omitempty"`
+	MemberReports      []ReporterMemberReport `json:"member_reports,omitempty"`
+	Evidence           []ReporterEvidenceItem `json:"evidence,omitempty"`
+	MediaItems         []ReporterMediaItem    `json:"media_items,omitempty"`
+	ReportTemplate     string                 `json:"report_template,omitempty"`
+	WriterInstructions string                 `json:"writer_instructions,omitempty"`
+	AgentInstructions  string                 `json:"agent_instructions,omitempty"`
+	Formats            []string               `json:"formats,omitempty"`
+	BaseFilename       string                 `json:"base_filename,omitempty"`
+}
