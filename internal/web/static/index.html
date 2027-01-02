@@ -20,7 +20,7 @@
       } catch (e) {}
     })();
   </script>
-  <link rel="stylesheet" href="/css/style.css?v=20261024-shared-workbench">
+  <link rel="stylesheet" href="/css/style.css?v=20270102-ui-polish">
 </head>
 <body>
   <!-- 全局非阻塞 Toast 浮动消息容器 -->
@@ -34,7 +34,7 @@
         <div class="brand-text">
           <div class="brand-title" style="display: flex; align-items: center; justify-content: space-between; gap: 6px;">
             <span>DistLog Analyzer</span>
-            <span class="brand-version" id="app-brand-version" onclick="event.stopPropagation(); app.openAboutModal();" title="点击查看系统版本与构建信息" style="cursor: pointer; font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: rgba(99, 102, 241, 0.2); color: #818cf8; border: 1px solid rgba(99, 102, 241, 0.35); font-family: monospace;">v1.1.6</span>
+            <span class="brand-version" id="app-brand-version" onclick="event.stopPropagation(); app.openAboutModal();" title="点击查看系统版本与构建信息">v1.1.6</span>
           </div>
           <div class="brand-subtitle">分布式系统日志与诊断系统</div>
         </div>
@@ -175,11 +175,11 @@
             <span>收件箱</span>
             <span class="badge badge-danger" id="inbox-top-badge" style="display: none; font-size: 11px; padding: 1px 6px;">0</span>
           </div>
-          <div id="alarm-top-indicator" data-role="admin" onclick="app.switchTab('alarms')" style="cursor: pointer; display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 10px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);" title="点击查看活跃告警中心">
+          <div id="alarm-top-indicator" class="top-status-pill" data-role="admin" onclick="app.switchTab('alarms')" title="点击查看活跃告警中心">
             <span>🚨</span>
             <span id="alarm-top-text">告警: 正常</span>
           </div>
-          <div id="ha-top-indicator" data-role="admin" style="display: flex; align-items: center; gap: 6px; font-size: 13px; margin-right: 12px; padding: 4px 10px; border-radius: 20px; background: var(--bg-card); border: 1px solid var(--border-color);">
+          <div id="ha-top-indicator" class="top-status-pill" data-role="admin">
             <span class="status-dot online"></span>
             <span id="ha-top-text">HA: 检测中</span>
           </div>
