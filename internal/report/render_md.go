@@ -19,14 +19,26 @@ func RenderMarkdown(doc *Document) string {
 			if lvl < 1 {
 				lvl = 1
 			}
-			if lvl > 4 {
-				lvl = 4
+			if lvl > 6 {
+				lvl = 6
 			}
 			b.WriteString(strings.Repeat("#", lvl) + " " + blk.Text + "\n\n")
 		case BlockParagraph:
 			b.WriteString(blk.Text + "\n\n")
 		case BlockBullet:
-			b.WriteString("- " + blk.Text + "\n")
+			indent := strings.Repeat("  ", blk.Level)
+			b.WriteString(indent + "- " + blk.Text + "\n")
+		case BlockOrderedItem:
+			indent := strings.Repeat("  ", blk.Level)
+			num := blk.OrderNum
+			if num <= 0 {
+				num = 1
+			}
+			b.WriteString(fmt.Sprintf("%s%d. %s\n", indent, num, blk.Text))
+		case BlockQuote:
+			b.WriteString("> " + blk.Text + "\n\n")
+		case BlockHR:
+			b.WriteString("---\n\n")
 		case BlockCode:
 			b.WriteString("```" + blk.Lang + "\n")
 			b.WriteString(blk.Text)

@@ -65,16 +65,16 @@ func RenderHTML(doc *Document) string {
 		b.WriteString(fmt.Sprintf(`<div class="meta">任务编号：%s</div>`+"\n", html.EscapeString(doc.JobID)))
 	}
 
-	inList := false
+	listTag := ""
 	closeList := func() {
-		if inList {
-			b.WriteString("</ul>\n")
-			inList = false
+		if listTag != "" {
+			b.WriteString("</" + listTag + ">\n")
+			listTag = ""
 		}
 	}
 
 	for _, blk := range doc.Blocks {
-		if blk.Kind != BlockBullet {
+		if blk.Kind != BlockBullet && blk.Kind != BlockOrderedItem {
 			closeList()
 		}
 		switch blk.Kind {
@@ -83,18 +83,38 @@ func RenderHTML(doc *Document) string {
 			if lvl < 1 {
 				lvl = 1
 			}
-			if lvl > 4 {
-				lvl = 4
+			if lvl > 6 {
+				lvl = 6
 			}
 			b.WriteString(fmt.Sprintf("<h%d>%s</h%d>\n", lvl, renderInlineHTML(blk.Text), lvl))
 		case BlockParagraph:
 			b.WriteString("<p>" + renderInlineHTML(blk.Text) + "</p>\n")
 		case BlockBullet:
-			if !inList {
+			if listTag != "ul" {
+				closeList()
 				b.WriteString("<ul>\n")
-				inList = true
+				listTag = "ul"
 			}
-			b.WriteString("<li>" + renderInlineHTML(blk.Text) + "</li>\n")
+			styleAttr := ""
+			if blk.Level > 0 {
+				styleAttr = fmt.Sprintf(` style="margin-left:%dpx"`, blk.Level*18)
+			}
+			b.WriteString("<li" + styleAttr + ">" + renderInlineHTML(blk.Text) + "</li>\n")
+		case BlockOrderedItem:
+			if listTag != "ol" {
+				closeList()
+				b.WriteString("<ol>\n")
+				listTag = "ol"
+			}
+			styleAttr := ""
+			if blk.Level > 0 {
+				styleAttr = fmt.Sprintf(` style="margin-left:%dpx"`, blk.Level*18)
+			}
+			b.WriteString("<li" + styleAttr + ">" + renderInlineHTML(blk.Text) + "</li>\n")
+		case BlockQuote:
+			b.WriteString(`<blockquote style="margin:8px 0;padding:8px 12px;border-left:4px solid #3b82f6;background:#f8fafc;color:#475569;">` + renderInlineHTML(blk.Text) + "</blockquote>\n")
+		case BlockHR:
+			b.WriteString(`<hr style="border:none;border-top:1px solid #cbd5e1;margin:14px 0;">` + "\n")
 		case BlockCode:
 			b.WriteString("<pre><code>" + html.EscapeString(blk.Text) + "</code></pre>\n")
 		case BlockTable:

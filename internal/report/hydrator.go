@@ -8,6 +8,7 @@ import (
 	"image/jpeg"
 	"image/png"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"dist-log-analyzer/internal/model"
@@ -16,19 +17,25 @@ import (
 const (
 	MaxReportImageWidth = 1280
 	// Block kinds inside a hydrated Document.
-	BlockHeading   = "heading"
-	BlockParagraph = "paragraph"
-	BlockBullet    = "bullet"
-	BlockCode      = "code"
-	BlockTable     = "table"
-	BlockEvidence  = "evidence"
-	BlockImage     = "image"
+	BlockHeading     = "heading"
+	BlockParagraph   = "paragraph"
+	BlockBullet      = "bullet"
+	BlockOrderedItem = "ordered_item"
+	BlockQuote       = "quote"
+	BlockHR          = "hr"
+	BlockCode        = "code"
+	BlockTable       = "table"
+	BlockEvidence    = "evidence"
+	BlockImage       = "image"
 )
 
 var (
 	placeholderRe = regexp.MustCompile(`\{\{\s*(evidence|image)\s*:\s*([^{}\s]+)\s*\}\}`)
-	headingRe     = regexp.MustCompile(`^(#{1,4})\s+(.*)$`)
-	bulletRe      = regexp.MustCompile(`^[-*]\s+(.*)$`)
+	headingRe     = regexp.MustCompile(`^(#{1,6})\s+(.*)$`)
+	bulletRe      = regexp.MustCompile(`^(\s*)[-*+]\s+(.*)$`)
+	orderedRe     = regexp.MustCompile(`^(\s*)(\d+)[.)]\s+(.*)$`)
+	quoteRe       = regexp.MustCompile(`^>\s?(.*)$`)
+	hrRe          = regexp.MustCompile(`^([-*_]\s*){3,}$`)
 )
 
 // HydratedEvidence holds a verified verbatim evidence snippet ready for rendering.
@@ -59,7 +66,8 @@ type HydratedImage struct {
 // Block represents one structural block in a hydrated report document.
 type Block struct {
 	Kind     string
-	Level    int // heading level 1..4
+	Level    int // heading level 1..6, or list nesting depth 0..2
+	OrderNum int // item number for BlockOrderedItem
 	Text     string
 	Lang     string
 	Rows     [][]string
@@ -311,7 +319,7 @@ func Hydrate(in HydrateInput) *Document {
 			continue
 		}
 
-		appendTextBlock(doc, trimmed)
+		appendTextBlock(doc, rawLine)
 	}
 	if inCode && len(codeBuf) > 0 {
 		doc.Blocks = append(doc.Blocks, Block{Kind: BlockCode, Lang: codeLang, Text: strings.Join(codeBuf, "\n")})
@@ -320,7 +328,24 @@ func Hydrate(in HydrateInput) *Document {
 	return doc
 }
 
-func appendTextBlock(doc *Document, trimmed string) {
+func listIndentDepth(ws string) int {
+	spaces := len(strings.ReplaceAll(ws, "\t", "  "))
+	depth := spaces / 2
+	if depth > 2 {
+		depth = 2
+	}
+	return depth
+}
+
+func appendTextBlock(doc *Document, rawLine string) {
+	trimmed := strings.TrimSpace(rawLine)
+	if trimmed == "" {
+		return
+	}
+	if hrRe.MatchString(trimmed) {
+		doc.Blocks = append(doc.Blocks, Block{Kind: BlockHR})
+		return
+	}
 	if hm := headingRe.FindStringSubmatch(trimmed); len(hm) == 3 {
 		doc.Blocks = append(doc.Blocks, Block{
 			Kind:  BlockHeading,
@@ -329,10 +354,31 @@ func appendTextBlock(doc *Document, trimmed string) {
 		})
 		return
 	}
-	if bm := bulletRe.FindStringSubmatch(trimmed); len(bm) == 2 {
+	if qm := quoteRe.FindStringSubmatch(trimmed); len(qm) == 2 {
 		doc.Blocks = append(doc.Blocks, Block{
-			Kind: BlockBullet,
-			Text: strings.TrimSpace(bm[1]),
+			Kind: BlockQuote,
+			Text: strings.TrimSpace(qm[1]),
+		})
+		return
+	}
+	if bm := bulletRe.FindStringSubmatch(rawLine); len(bm) == 3 {
+		doc.Blocks = append(doc.Blocks, Block{
+			Kind:  BlockBullet,
+			Level: listIndentDepth(bm[1]),
+			Text:  strings.TrimSpace(bm[2]),
+		})
+		return
+	}
+	if om := orderedRe.FindStringSubmatch(rawLine); len(om) == 4 {
+		num, _ := strconv.Atoi(om[2])
+		if num <= 0 {
+			num = 1
+		}
+		doc.Blocks = append(doc.Blocks, Block{
+			Kind:     BlockOrderedItem,
+			Level:    listIndentDepth(om[1]),
+			OrderNum: num,
+			Text:     strings.TrimSpace(om[3]),
 		})
 		return
 	}

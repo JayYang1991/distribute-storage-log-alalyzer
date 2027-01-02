@@ -7024,6 +7024,12 @@
       if (enabled && agentID && leaderID && agentID === leaderID) {
         msgs.push("提示：报告员与队长为同一智能体，建议使用独立报告员以保持结论与写作分离。");
       }
+      if (enabled && agentID) {
+        const repAgent = (this.multiAgentConfig?.agents || []).find(a => a && a.id === agentID);
+        if (repAgent && repAgent.executor !== "remote") {
+          msgs.push("建议：高质量 Word (.docx) 报告（含企业级排版与图表）推荐将报告专家绑定到远程执行器（agent-cli）；当前使用内置网关基础渲染。");
+        }
+      }
       if (enabled && incImg) {
         msgs.push("提示：若报告员模型不支持看图，将仅依据截图文字摘要决定引用位置，原图仍会由平台确定性嵌入。");
       }

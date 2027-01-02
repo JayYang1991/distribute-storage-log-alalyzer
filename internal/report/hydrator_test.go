@@ -109,3 +109,51 @@ func TestHydrate_PlaceholdersValidationTruncationAndResize(t *testing.T) {
 		t.Fatalf("unexpected markdown output:\n%s", md)
 	}
 }
+
+func TestHydrate_ExtendedBlockSyntax(t *testing.T) {
+	skeleton := `##### 五级标题
+> 重要引用说明
+
+---
+
+- 一级项
+  - 二级项
+1. 步骤一
+  2. 子步骤二
+`
+	doc := Hydrate(HydrateInput{
+		Title:      "Extended Syntax",
+		SkeletonMD: skeleton,
+	})
+	var got []string
+	for _, blk := range doc.Blocks {
+		got = append(got, blk.Kind)
+	}
+	want := []string{BlockHeading, BlockQuote, BlockHR, BlockBullet, BlockBullet, BlockOrderedItem, BlockOrderedItem}
+	if len(got) != len(want) {
+		t.Fatalf("expected block kinds %v, got %v", want, got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("block %d: expected %q, got %q", i, want[i], got[i])
+		}
+	}
+	if doc.Blocks[0].Level != 5 {
+		t.Fatalf("expected H5 level=5, got %d", doc.Blocks[0].Level)
+	}
+	if doc.Blocks[4].Level != 1 {
+		t.Fatalf("expected nested bullet level=1, got %d", doc.Blocks[4].Level)
+	}
+	if doc.Blocks[5].OrderNum != 1 || doc.Blocks[6].OrderNum != 2 || doc.Blocks[6].Level != 1 {
+		t.Fatalf("unexpected ordered items: %+v %+v", doc.Blocks[5], doc.Blocks[6])
+	}
+
+	md := RenderMarkdown(doc)
+	if !strings.Contains(md, "##### 五级标题") || !strings.Contains(md, "> 重要引用说明") || !strings.Contains(md, "---") || !strings.Contains(md, "  - 二级项") || !strings.Contains(md, "  2. 子步骤二") {
+		t.Fatalf("unexpected rendered markdown:\n%s", md)
+	}
+	htmlOut := RenderHTML(doc)
+	if !strings.Contains(htmlOut, "<ol>") || !strings.Contains(htmlOut, "<blockquote") || !strings.Contains(htmlOut, "<hr") {
+		t.Fatalf("unexpected rendered html:\n%s", htmlOut)
+	}
+}
