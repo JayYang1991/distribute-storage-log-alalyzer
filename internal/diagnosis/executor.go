@@ -587,7 +587,7 @@ func execute(ctx context.Context, t Task, complete CompleteFunc, tool ToolFunc, 
 			"\n\n【远程报告工作区说明】\n" +
 			"1. 平台已在工作区 `../inputs/report_context.json` 中提供结构化诊断结论、小队成员阶段报告、已校验证据全文（含 SHA256）、群聊截图索引（`rel_path` / `vision_summary`）、报告模板、写作要求与输出格式清单。\n" +
 			"2. 无需重复搬运日志包：原始日志与群聊截图可通过现有只读挂载目录（如 `/inputs/` 或 `../inputs/`）直接读取，或调用只读工具 `read_evidence`、`find_evidence`、`list_chat_media`、`read_chat_image` 获取。\n" +
-			"3. 优先使用内置报告排版技能（若已注入 `$TASK_SKILLS/builtin-word-report-renderer/scripts/render_report.py`）：撰写使用 `{{evidence:<id>}}` / `{{image:<image_id>}}` 占位符的 Markdown 草稿后，由脚本确定性生成高质量 `.docx` 到 `../outputs/" + baseName + ".docx`。\n" +
+			"3. 请优先使用当前智能体已绑定或宿主机本地已有的报告生成 Skill 与工具链，基于 `../inputs/report_context.json` 和只读挂载内容直接生成目标格式报告（如 `../outputs/" + baseName + ".docx`）；如未生成有效 `.docx`，平台会使用 `result.report` 中的 Markdown 骨架兜底渲染。\n" +
 			"4. 产物生成完成后，请调用 `submit_analysis_artifact` 上传（`source_path`: `outputs/" + baseName + ".<ext>`，`file_type`: `\"report\"`，`description`: 说明文档内容），并在最终 JSON 的 `result.report` 中保留完整 Markdown 骨架正文（不要编造任何证据或日志）。\n" +
 			"5. 最终请返回合法 JSON 对象：`{\"result\":{\"summary\":\"...\",\"report\":\"...\"}}`。"
 	}
