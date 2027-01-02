@@ -63,7 +63,7 @@ func parseRegenerateReportCommand(text string) (format string, ok bool) {
 // messages referring to uploads, archives, or new analysis/diagnosis tasks are never hijacked.
 func isUnboundHistoricalTaskReportRequest(text string) bool {
 	t := strings.TrimSpace(text)
-	if t == "" {
+	if t == "" || hasQuestionOrNegationCue(t) {
 		return false
 	}
 	low := strings.ToLower(t)

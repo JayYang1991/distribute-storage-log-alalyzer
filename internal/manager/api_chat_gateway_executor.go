@@ -845,17 +845,61 @@ func (s *Server) routeViaBoundExecutor(
 }
 
 // matchChatDeterministicL0 mirrors handleNewChatRequest's zero-LLM L0 shortcuts for dry-run simulation.
-func matchChatDeterministicL0(text string, hasDirectUploadable bool) (matched bool, action string, reply string) {
+func matchChatDeterministicL0(text string, hasDirectUploadable bool, llmDriven bool) (matched bool, action string, reply string) {
 	clean := stripLeadingMentions(text)
 	if clean == "" {
+		if hasDirectUploadable {
+			return true, "upload_archive", "命中 L0 纯附件直传，将直接规划上传日志包。"
+		}
 		return true, "help", "消息为空，将返回帮助说明。"
 	}
 	low := strings.ToLower(clean)
+	if llmDriven {
+		switch {
+		case low == "/new" || low == "/reset" || clean == "/新话题" || clean == "/清空记忆":
+			return true, "session_reset", "命中 L0 /new 指令，清空当前会话记忆。"
+		case low == "/archive rotate" || low == "/archive new" || low == "/archive reset" || clean == "/新归档" || clean == "/重置归档":
+			return true, "archive_rotate", "命中 L0 /archive rotate 指令，开启本群新归档包。"
+		case low == "/help":
+			return true, "help", "命中 L0 /help 指令，零 Token 直接返回帮助说明。"
+		case low == "/health":
+			return true, "quick_query", "命中 L0 /health 指令，直接查询集群与运行端状态。"
+		case low == "/tasks" || clean == "/任务列表":
+			return true, "list_tasks", "命中 L0 /tasks 指令，列出最近任务并保存编号表。"
+		case strings.HasPrefix(low, "/status"):
+			return true, "task_control", "命中 L0 /status 指令，直接查询任务状态。"
+		case strings.HasPrefix(low, "/cancel "):
+			return true, "task_control", "命中 L0 /cancel 指令，直接校验权限并取消任务。"
+		case strings.HasPrefix(low, "/squad "):
+			return true, "create_squad_task", "命中 L0 /squad 指令，直接校验权限并创建专家小队任务。"
+		case strings.HasPrefix(low, "/solo "):
+			return true, "create_solo_task", "命中 L0 /solo 指令，直接校验权限并创建 Solo 专家任务。"
+		case strings.HasPrefix(low, "/reply") || strings.HasPrefix(low, "/answer") || strings.HasPrefix(low, "/followup") ||
+			strings.HasPrefix(clean, "/回复") || strings.HasPrefix(clean, "/追问") ||
+			strings.HasPrefix(low, "/steer") || strings.HasPrefix(low, "/clue") ||
+			strings.HasPrefix(clean, "/纠偏") || strings.HasPrefix(clean, "/补充") ||
+			strings.HasPrefix(low, "/retry") || strings.HasPrefix(clean, "/重试") ||
+			strings.HasPrefix(low, "/report") || strings.HasPrefix(low, "/regen-report") ||
+			strings.HasPrefix(clean, "/生成报告") || strings.HasPrefix(clean, "/重写报告"):
+			return true, "task_command", "命中 L0 任务斜杠指令，直接执行对应操作。"
+		case low == "/summary" || strings.HasPrefix(low, "/summary "):
+			return true, "summarize_incident", "命中 L0 /summary 指令，直接提取群聊故障摘要。"
+		case low == "/runtimes" || low == "/alarms" || low == "/nodes" || low == "/ha" ||
+			low == "/logs" || strings.HasPrefix(low, "/logs ") ||
+			low == "/autopilots" || low == "/inbox" || low == "/noise" || strings.HasPrefix(low, "/delete "):
+			return true, "mcp_tool", "命中 L0 运维斜杠指令，直接调用对应 MCP 工具。"
+		case hasDirectUploadable && isExactUploadCommand(clean):
+			return true, "upload_archive", "命中 L0 纯附件直传，将直接规划上传日志包。"
+		}
+		return false, "", ""
+	}
 	switch {
 	case low == "/help" || low == "help" || clean == "帮助":
 		return true, "help", "命中 L0 帮助指令，零 Token 直接返回帮助说明。"
 	case low == "/health" || clean == "系统状态" || clean == "健康检查":
 		return true, "quick_query", "命中 L0 健康检查快捷指令，直接查询集群与运行端状态。"
+	case low == "/tasks" || clean == "/任务列表" || clean == "任务列表":
+		return true, "list_tasks", "命中 L0 任务列表快捷指令，直接列出最近任务。"
 	case strings.HasPrefix(low, "/status"):
 		return true, "task_control", "命中 L0 /status 指令，直接查询任务状态。"
 	case strings.HasPrefix(low, "/cancel "):
@@ -1025,7 +1069,7 @@ func (s *Server) handleChatGatewaySimulate(w http.ResponseWriter, r *http.Reques
 
 	cleanText := stripLeadingMentions(req.Text)
 	hasDirectUploadable := len(filterUploadableRefs(fileRefs)) > 0
-	l0Matched, l0Action, l0Reply := matchChatDeterministicL0(req.Text, hasDirectUploadable)
+	l0Matched, l0Action, l0Reply := matchChatDeterministicL0(req.Text, hasDirectUploadable, isChatGatewayLLMDrivenConfig(simCfg))
 
 	// In agentic MCP modes, upload intents without local files defer so the agent can call bridge RPC.
 	if l0Matched && l0Action == "upload_archive" && !hasDirectUploadable &&

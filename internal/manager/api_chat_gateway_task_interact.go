@@ -533,6 +533,7 @@ func (s *Server) deleteDuplicatePendingDrafts(draft *model.ChatPendingDraft) {
 
 func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundRequest, text string) (binding *model.ChatBindingRecord, autoMatched bool, disambiguate *model.ChatInboundResponse) {
 	now := time.Now().UTC()
+	llmDriven := s.isChatGatewayLLMDrivenMode()
 
 	// Tier 1: exact quote-reply bot message binding.
 	if req.ReplyToMessageID != "" && s.store != nil {
@@ -615,7 +616,7 @@ func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundReque
 					}
 				}
 			}
-			if b.JobID != "" {
+			if !llmDriven && b.JobID != "" {
 				if job, gErr := s.store.GetDiagnosis(b.JobID); gErr == nil && job != nil && s.canViewDiagnosis(u, job) {
 					st := ""
 					if len(job.Issues) > 0 {
@@ -686,7 +687,8 @@ func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundReque
 	}
 
 	// Tier 4b: direct @bot message auto-match against user's pending blocked tasks in the same group.
-	if req.Mentioned && req.ReplyToMessageID == "" && text != "" && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
+	// Skipped in LLM-driven modes so natural-language questions are never hijacked by unrelated blocked tasks.
+	if !llmDriven && req.Mentioned && req.ReplyToMessageID == "" && text != "" && !isGlobalChatShortcut(text) && len(req.Attachments) == 0 && len(req.FileRefs) == 0 && s.store != nil {
 		if looksLikeNewChatTaskOrQuery(text) {
 			return nil, false, nil
 		}

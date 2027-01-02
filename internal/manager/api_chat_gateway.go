@@ -1118,7 +1118,13 @@ func stripLeadingMentions(text string) string {
 	for strings.HasPrefix(t, "@") {
 		rest := t[1:]
 		idx := strings.IndexFunc(rest, isChatMentionSpace)
-		if idx <= 0 {
+		if idx < 0 {
+			if rest != "" && !strings.ContainsRune(rest, '@') {
+				return ""
+			}
+			break
+		}
+		if idx == 0 {
 			break
 		}
 		if strings.ContainsRune(rest[:idx], '@') {
@@ -1741,17 +1747,20 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	directUploadable := append(append([]model.ChatFileRef(nil), currUploadable...), qUploadable...)
 
 	low := strings.ToLower(text)
+	llmDriven := s.isChatGatewayLLMDrivenMode()
 	// Fast deterministic shortcuts (zero LLM cost).
+	// In LLM-driven modes (llm_gateway_mcp / configured executor_mcp), only explicit "/" slash
+	// commands and pure direct-attachment uploads bypass the LLM.
 	switch {
-	case low == "/new" || low == "/reset" || text == "/新话题" || text == "/清空记忆" || text == "开启新话题" || text == "重置上下文" || text == "清空记忆":
+	case low == "/new" || low == "/reset" || text == "/新话题" || text == "/清空记忆" || (!llmDriven && (text == "开启新话题" || text == "重置上下文" || text == "清空记忆")):
 		return s.handleChatSessionReset(u, req)
-	case low == "/archive rotate" || low == "/archive new" || low == "/archive reset" || text == "/新归档" || text == "/重置归档" || text == "开启新归档":
+	case low == "/archive rotate" || low == "/archive new" || low == "/archive reset" || text == "/新归档" || text == "/重置归档" || (!llmDriven && text == "开启新归档"):
 		return s.handleChatArchiveRotate(u, req)
-	case low == "/help" || low == "help" || text == "帮助":
+	case low == "/help" || (!llmDriven && (low == "help" || text == "帮助")):
 		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
-	case low == "/health" || text == "系统状态" || text == "健康检查":
+	case low == "/health" || (!llmDriven && (text == "系统状态" || text == "健康检查")):
 		return s.executeChatQuickQuery(ctx, u, req, "health", "", "")
-	case low == "/tasks" || text == "/任务列表" || text == "任务列表":
+	case low == "/tasks" || text == "/任务列表" || (!llmDriven && text == "任务列表"):
 		return s.executeChatListTasks(u, req)
 	case strings.HasPrefix(low, "/status"):
 		return s.executeChatTaskControl(u, req, "status", strings.TrimSpace(text[len("/status"):]))
@@ -1793,25 +1802,25 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.handleChatJobSlashCommand(ctx, u, req, "report", strings.TrimSpace(strings.TrimPrefix(text, "/重写报告")))
 	case low == "/summary" || strings.HasPrefix(low, "/summary "):
 		return s.executeChatIncidentSummary(ctx, u, req, false, false, nil, nil)
-	case low == "/runtimes" || text == "运行端列表" || text == "执行器列表":
+	case low == "/runtimes" || (!llmDriven && (text == "运行端列表" || text == "执行器列表")):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_runtimes", nil, true)
-	case low == "/alarms" || text == "告警列表" || text == "系统告警":
+	case low == "/alarms" || (!llmDriven && (text == "告警列表" || text == "系统告警")):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_alarms", map[string]interface{}{"status": "active"}, true)
-	case low == "/nodes" || text == "集群节点":
+	case low == "/nodes" || (!llmDriven && text == "集群节点"):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_nodes", nil, true)
-	case low == "/ha" || text == "主备状态" || strings.EqualFold(text, "ha状态"):
+	case low == "/ha" || (!llmDriven && (text == "主备状态" || strings.EqualFold(text, "ha状态"))):
 		return s.executeChatMCPToolAction(ctx, u, req, "get_ha_status", nil, true)
-	case low == "/logs" || strings.HasPrefix(low, "/logs ") || text == "系统日志":
+	case low == "/logs" || strings.HasPrefix(low, "/logs ") || (!llmDriven && text == "系统日志"):
 		q := ""
 		if strings.HasPrefix(low, "/logs ") {
 			q = strings.TrimSpace(text[len("/logs "):])
 		}
 		return s.executeChatMCPToolAction(ctx, u, req, "query_system_logs", map[string]interface{}{"q": q, "limit": 20}, true)
-	case low == "/autopilots" || text == "巡检列表":
+	case low == "/autopilots" || (!llmDriven && text == "巡检列表"):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_autopilots", nil, true)
-	case low == "/inbox" || text == "站内信":
+	case low == "/inbox" || (!llmDriven && text == "站内信"):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_inbox", map[string]interface{}{"limit": 15}, true)
-	case low == "/noise" || text == "消噪提案":
+	case low == "/noise" || (!llmDriven && text == "消噪提案"):
 		return s.executeChatMCPToolAction(ctx, u, req, "list_noise_proposals", map[string]interface{}{"status": "pending", "limit": 15}, true)
 	case strings.HasPrefix(low, "/delete "):
 		archiveID := strings.TrimSpace(text[len("/delete "):])
@@ -1819,7 +1828,10 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: "用法：/delete <archive_id>", MentionUserIDs: []string{req.SenderID}}
 		}
 		return s.executeChatMCPToolAction(ctx, u, req, "delete_archive", map[string]interface{}{"archive_id": archiveID}, false)
-	case isUploadOnlyIntent(text) || (len(qUploadable) > 0 && isShortQuotedUploadIntent(text)) || (len(currUploadable) > 0 && isShortQuotedUploadIntent(text)):
+	case llmDriven && len(currUploadable) > 0 && isExactUploadCommand(text):
+		mergeHint := strings.Contains(low, "合并") || strings.Contains(low, "merge")
+		return s.planChatFileUpload(u, req, currUploadable, mergeHint, "", "", "", "", nil, "")
+	case !llmDriven && (isUploadOnlyIntent(text) || (len(qUploadable) > 0 && isShortQuotedUploadIntent(text)) || (len(currUploadable) > 0 && isShortQuotedUploadIntent(text))):
 		if attachedArchiveID != "" {
 			webURL := s.chatWebURL("archive", attachedArchiveID)
 			reply := fmt.Sprintf("✅ 日志包已上传成功（归档 ID：%s）。\n你可以直接发送“查看报告 %s”，或使用 /squad <小队ID> <问题描述> 开始分析。", attachedArchiveID, attachedArchiveID)
@@ -1842,12 +1854,6 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			}
 			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 		}
-		gwCfg := s.effectiveChatGatewayConfig()
-		if gwCfg.RoutingMode == "llm_gateway_mcp" ||
-			(gwCfg.RoutingMode == "executor_mcp" &&
-				(strings.TrimSpace(gwCfg.ExecutorRuntimeID) != "" || strings.TrimSpace(gwCfg.ExecutorRuntimeGroup) != "")) {
-			return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
-		}
 		return model.ChatInboundResponse{
 			OK:             true,
 			Action:         "missing_attachment",
@@ -1857,8 +1863,9 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	}
 
 	// Deterministic unbound shortcuts for generating/sending a historical task's formal report.
-	// Never intercept messages that attach or reference uploads/archives for new analysis.
-	if attachedArchiveID == "" && len(directUploadable) == 0 && len(directRefs) == 0 {
+	// Active only in builtin mode; in LLM-driven modes, let the LLM map task numbers and call
+	// regenerate_task_report / send_task_report directly.
+	if !llmDriven && attachedArchiveID == "" && len(directUploadable) == 0 && len(directRefs) == 0 {
 		if reqFmt, ok := parseRegenerateReportCommand(text); ok {
 			if m := regexp.MustCompile(`task-[a-zA-Z0-9_-]+`).FindString(text); m != "" {
 				binding := &model.ChatBindingRecord{
@@ -1871,6 +1878,13 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 				return s.handleBoundJobReply(ctx, u, req, binding, text, false)
 			}
 			if isUnboundHistoricalTaskReportRequest(text) {
+				if idx, _, hasIdx := extractTaskIndexFromReply(text); hasIdx {
+					arg := strconv.Itoa(idx)
+					if reqFmt != "" {
+						arg += " " + reqFmt
+					}
+					return s.handleChatJobSlashCommand(ctx, u, req, "report", arg)
+				}
 				return s.handleChatJobSlashCommand(ctx, u, req, "report", reqFmt)
 			}
 		}
@@ -1888,6 +1902,13 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 			lowText := strings.ToLower(text)
 			if isUnboundHistoricalTaskReportRequest(text) &&
 				(strings.Contains(lowText, "任务") || strings.Contains(lowText, "历史") || strings.Contains(lowText, "最近") || strings.Contains(lowText, "最新") || strings.Contains(lowText, "上次")) {
+				if idx, _, hasIdx := extractTaskIndexFromReply(text); hasIdx {
+					arg := strconv.Itoa(idx)
+					if reqFmt != "" {
+						arg += " " + reqFmt
+					}
+					return s.handleChatJobSlashCommand(ctx, u, req, "send_report", arg)
+				}
 				return s.handleChatJobSlashCommand(ctx, u, req, "send_report", reqFmt)
 			}
 		}
@@ -1897,11 +1918,46 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 	return s.routeChatIntent(ctx, u, req, text, attachedArchiveID)
 }
 
-func isUploadOnlyIntent(text string) bool {
-	low := strings.ToLower(strings.TrimSpace(text))
-	if low == "" {
+func isChatGatewayLLMDrivenConfig(cfg model.ChatGatewayConfig) bool {
+	mode := strings.ToLower(strings.TrimSpace(cfg.RoutingMode))
+	if mode == "llm_gateway_mcp" {
+		return true
+	}
+	if mode == "executor_mcp" && (strings.TrimSpace(cfg.ExecutorRuntimeID) != "" || strings.TrimSpace(cfg.ExecutorRuntimeGroup) != "") {
+		return true
+	}
+	return false
+}
+
+func (s *Server) isChatGatewayLLMDrivenMode() bool {
+	return isChatGatewayLLMDrivenConfig(s.effectiveChatGatewayConfig())
+}
+
+func isExactUploadCommand(text string) bool {
+	switch strings.ToLower(strings.TrimSpace(text)) {
+	case "上传", "upload", "合并上传", "上传合并", "上传文件", "上传日志", "上传日志包":
+		return true
+	default:
 		return false
 	}
+}
+
+func hasQuestionOrNegationCue(text string) bool {
+	low := strings.ToLower(strings.TrimSpace(text))
+	for _, cue := range []string{"?", "？", "吗", "为什么", "为何", "怎么", "如何", "哪些", "能否", "可以吗", "能不能", "别上传", "不要上传", "不用上传", "取消上传"} {
+		if strings.Contains(low, cue) {
+			return true
+		}
+	}
+	return false
+}
+
+func isUploadOnlyIntent(text string) bool {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" || hasQuestionOrNegationCue(trimmed) || len([]rune(trimmed)) > 40 {
+		return false
+	}
+	low := strings.ToLower(trimmed)
 	hasUpload := strings.Contains(low, "上传") || strings.Contains(low, "upload")
 	if !hasUpload {
 		return false
