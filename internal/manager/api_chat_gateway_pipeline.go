@@ -1160,6 +1160,9 @@ func (s *Server) startChatPipelineSweeper(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if active, _ := s.isSchedulerActive(); !active {
+				continue
+			}
 			s.sweepChatPipelines()
 		}
 	}

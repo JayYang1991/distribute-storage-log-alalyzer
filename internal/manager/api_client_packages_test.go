@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"dist-log-analyzer/internal/fsutil"
 )
 
 func TestClientPackagesListDownloadUpload(t *testing.T) {
@@ -162,7 +164,7 @@ func TestSyncClientPackagesFromUpgradeAndBundled(t *testing.T) {
 	// Inject candidate directory
 	s.cfg.DataDir = filepath.Join(bundledDir, "test-data")
 	_ = os.MkdirAll(filepath.Join(bundledDir, "test-data", "packages", "agent-cli"), 0755)
-	_ = copyFile(filepath.Join(bundledDir, "agent-cli-windows-arm64.zip"), filepath.Join(bundledDir, "packages", "agent-cli", "agent-cli-windows-arm64.zip"))
+	_ = fsutil.CopyFile(filepath.Join(bundledDir, "agent-cli-windows-arm64.zip"), filepath.Join(bundledDir, "packages", "agent-cli", "agent-cli-windows-arm64.zip"), 0755)
 
 	// Test syncBundledClientPackages doesn't crash and returns valid sync count
 	_ = s.syncBundledClientPackages()

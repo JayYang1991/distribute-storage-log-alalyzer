@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -460,7 +461,11 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, fmt.Sprintf("写入升级程序失败: %v", err), http.StatusInternalServerError)
 		return
 	}
-	_ = os.Chmod(tmpBin, 0755)
+	if err := os.Chmod(tmpBin, 0755); err != nil {
+		_ = os.Remove(tmpBin)
+		http.Error(w, fmt.Sprintf("设置升级程序权限失败: %v", err), http.StatusInternalServerError)
+		return
+	}
 
 	// 探针自检新二进制合法性
 	testCmd := exec.Command(tmpBin, "--help")
@@ -470,22 +475,13 @@ func (a *Agent) handleUpgrade(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 备份旧版本
+	// 原子备份并替换为新版本
 	binBak := currentBin + ".bak"
-	if _, err := os.Stat(currentBin); err == nil {
-		_ = os.Rename(currentBin, binBak)
-	}
-
-	// 原子替换为新版本
-	if err := os.Rename(tmpBin, currentBin); err != nil {
-		if _, statErr := os.Stat(binBak); statErr == nil {
-			_ = os.Rename(binBak, currentBin)
-		}
+	if err := fsutil.SwapBinaryAtomic(tmpBin, currentBin, binBak); err != nil {
 		_ = os.Remove(tmpBin)
 		http.Error(w, fmt.Sprintf("原子覆盖新版本程序失败: %v", err), http.StatusInternalServerError)
 		return
 	}
-	_ = os.Chmod(currentBin, 0755)
 
 	log.Printf("[Worker Agent] 节点 %s 成功接收并升级了主程序二进制 (目标: %s)，准备平滑重启", a.nodeID, currentBin)
 

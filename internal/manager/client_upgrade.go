@@ -11,6 +11,7 @@ import (
 
 	"dist-log-analyzer/internal/clientupdate"
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 )
 
@@ -472,7 +473,7 @@ func (s *Server) freezeClientRelease(source string, release model.ClientRelease)
 	name := temp.Name()
 	temp.Close()
 	defer os.Remove(name)
-	if err = copyFile(source, name); err != nil {
+	if err = fsutil.CopyFile(source, name, 0755); err != nil {
 		return err
 	}
 	digest, _, err := clientupdate.Digest(name)

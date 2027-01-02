@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/indexer"
 	"dist-log-analyzer/internal/model"
 )
@@ -396,14 +397,13 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 	tmpBin := filepath.Join(binDir, fmt.Sprintf(".dist-log-analyzer.upgrade.%d", time.Now().UnixNano()))
 
 	// 先将目标二进制写入同目录临时文件
-	if err := copyFile(targetBin, tmpBin); err != nil {
+	if err := fsutil.CopyFile(targetBin, tmpBin, 0755); err != nil {
 		_ = os.Remove(tmpBin)
 		_ = os.RemoveAll(tempDir)
 		s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename, "写入目标程序", "写入程序失败: "+err.Error(), "failed", err.Error(), time.Since(startTime).Milliseconds())
 		http.Error(w, "写入目标程序目录失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_ = os.Chmod(tmpBin, 0755)
 
 	// 升级前安全护栏：自动对当前 bbolt 核心数据库进行只读一致性事务热快照备份
 	backupDir := filepath.Join(s.store.GetDataDir(), "backups")
@@ -415,23 +415,14 @@ func (s *Server) handleSystemUpgrade(w http.ResponseWriter, r *http.Request) {
 		log.Printf("✔ [System Upgrade] 升级前核心数据库已安全热备份至: %s", dbBackupPath)
 	}
 
-	// 备份当前旧版本至 .bak (通过 rename 或 copy)
-	if _, err := os.Stat(currentBin); err == nil {
-		_ = os.Rename(currentBin, binBak)
-	}
-
 	// 原子覆盖为新版本 (同文件系统 rename 彻底避免 Linux text file busy 问题)
-	if err := os.Rename(tmpBin, currentBin); err != nil {
-		if _, statErr := os.Stat(binBak); statErr == nil {
-			_ = os.Rename(binBak, currentBin)
-		}
+	if err := fsutil.SwapBinaryAtomic(tmpBin, currentBin, binBak); err != nil {
 		_ = os.Remove(tmpBin)
 		_ = os.RemoveAll(tempDir)
 		s.RecordAuditLog(r, currentUser, "系统升级", "平滑升级系统", header.Filename, "原子替换程序", "原子替换失败: "+err.Error(), "failed", err.Error(), time.Since(startTime).Milliseconds())
 		http.Error(w, "原子替换目标程序文件失败: "+err.Error(), http.StatusInternalServerError)
 		return
 	}
-	_ = os.Chmod(currentBin, 0755)
 
 	log.Printf("[System Upgrade] 管理员 %s 成功上传并更新了 Manager 本地程序版本 (来源: %s, 目标: %s)，准备协同分发升级各 Worker 节点",
 		currentUser.Username, header.Filename, currentBin)
@@ -1051,24 +1042,6 @@ func getSystemInstallBinPath() string {
 		}
 	}
 	return "/opt/dist-log-analyzer/bin/dist-log-analyzer"
-}
-
-func copyFile(src, dst string) error {
-	in, err := os.Open(src)
-	if err != nil {
-		return err
-	}
-	defer in.Close()
-
-	_ = os.MkdirAll(filepath.Dir(dst), 0755)
-	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0755)
-	if err != nil {
-		return err
-	}
-	defer out.Close()
-
-	_, err = io.Copy(out, in)
-	return err
 }
 
 // ================= 管理员文本预处理定制与变量掩码规则 =================

@@ -23,6 +23,7 @@ import (
 	"golang.org/x/text/encoding/simplifiedchinese"
 
 	"dist-log-analyzer/internal/config"
+	"dist-log-analyzer/internal/fsutil"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/store"
 )
@@ -938,7 +939,7 @@ func TestManager_DeployerAndConfigHelpers(t *testing.T) {
 	defer os.Remove(srcFile)
 	defer os.Remove(dstFile)
 	_ = os.WriteFile(srcFile, []byte("copy-payload"), 0644)
-	if err := copyFile(srcFile, dstFile); err != nil {
+	if err := fsutil.CopyFile(srcFile, dstFile, 0755); err != nil {
 		t.Errorf("copyFile failed: %v", err)
 	}
 	content, _ := os.ReadFile(dstFile)

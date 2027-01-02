@@ -2,6 +2,7 @@ package manager
 
 import (
 	"dist-log-analyzer/internal/clientupdate"
+	"dist-log-analyzer/internal/fsutil"
 	"fmt"
 	"io"
 	"net/http"
@@ -114,7 +115,7 @@ func (s *Server) syncClientPackagesFromUpgrade(upgradeTempDir string) int {
 		if strings.HasPrefix(name, "agent-cli-") || name == "SHA256SUMS" || name == "agent-cli-SHA256SUMS.txt" {
 			if strings.HasSuffix(name, ".zip") || strings.HasSuffix(name, ".tar.gz") || strings.HasSuffix(name, ".txt") || name == "SHA256SUMS" {
 				dst := filepath.Join(targetDir, name)
-				if copyErr := copyFile(path, dst); copyErr == nil {
+				if copyErr := fsutil.CopyFile(path, dst, 0755); copyErr == nil {
 					count++
 				}
 			}
@@ -174,7 +175,7 @@ func (s *Server) syncBundledClientPackages() int {
 			dstInfo, err := os.Stat(dstPath)
 			// Copy if missing or if source file is newer or larger
 			if err != nil || os.IsNotExist(err) || dstInfo.Size() == 0 || srcInfo.ModTime().After(dstInfo.ModTime()) {
-				if copyErr := copyFile(srcPath, dstPath); copyErr == nil {
+				if copyErr := fsutil.CopyFile(srcPath, dstPath, 0755); copyErr == nil {
 					synced++
 				}
 			}
