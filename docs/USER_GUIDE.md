@@ -894,7 +894,6 @@ Linux：
 
 ### 16.2 专题资料
 
-- [归档 Copilot 的动作与隔离说明](ARCHIVE_COPILOT.md)
 - [Agent CLI 安装、命令与配置](AGENT_CLI.md)
 - [LogKB 源码日志向量知识库工具与操作指导](../tools/logkb/docs/USER_GUIDE.md)
 - [LogKB 规范与架构设计](LOGKB_DEVELOPMENT_SPEC.md)
@@ -925,4 +924,4 @@ Linux：
 
 ## v1.1.4 超大文件与本地 Agent 增补
 
-完整扫描、JSONL 导出、Windows 原生确定性分析、缓存/索引复用、AGY 与 OpenCode 配置、覆盖字段以及故障处理步骤见 [超大日志使用与运维说明](AI_LARGE_LOG_USER_GUIDE.md)。该说明含真实模拟浏览器截图，实际性能与已验证边界见 [v1.1.4 验收记录](acceptance/2026-10-26-v1.1.4-large-logs.md)。
+完整扫描、JSONL 导出、Windows 原生确定性分析、缓存/索引复用、AGY 与 OpenCode 配置、覆盖字段以及故障处理步骤见 [超大日志使用与运维说明](AI_LARGE_LOG_USER_GUIDE.md)。
