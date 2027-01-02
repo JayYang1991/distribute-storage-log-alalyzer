@@ -18,17 +18,42 @@
     this.closeMultiAgentCenter();
     this.activeRulesSubTab = tabId;
 
+    const stageMap = {
+      'extract-scripts': { stage: '1', stageLabel: '① 接入与识别', label: '定制解压脚本' },
+      'service-categories': { stage: '1', stageLabel: '① 接入与识别', label: '系统服务定义' },
+      'version-rules': { stage: '1', stageLabel: '① 接入与识别', label: '版本识别规则' },
+      'preprocess': { stage: '2', stageLabel: '② 清洗与诊断', label: '日志清洗与预处理' },
+      'fault-rules': { stage: '2', stageLabel: '② 清洗与诊断', label: '故障匹配特征库' },
+      'noise-shield': { stage: '2', stageLabel: '② 清洗与诊断', label: '误报消噪白名单' },
+      'chart-scripts': { stage: '3', stageLabel: '③ 可视化与工具', label: '时序图表脚本库' },
+      'tools': { stage: '3', stageLabel: '③ 可视化与工具', label: '工具程序库' }
+    };
+    const meta = stageMap[tabId] || stageMap['service-categories'];
+
     validTabs.forEach(t => {
       const btn = document.getElementById(`rules-subtab-btn-${t}`);
       if (btn) {
         btn.classList.toggle('btn-primary', t === tabId);
         btn.classList.toggle('btn-secondary', t !== tabId);
+        if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', String(t === tabId));
       }
       const view = document.getElementById(`rules-view-${t}`);
       if (view) {
         view.style.display = t === tabId ? 'block' : 'none';
       }
     });
+
+    if (typeof document !== 'undefined' && typeof document.querySelectorAll === 'function') {
+      document.querySelectorAll('.rules-pipeline-group[data-pipeline-stage]').forEach(grp => {
+        const isStage = grp.dataset && grp.dataset.pipelineStage === meta.stage;
+        if (grp.classList && typeof grp.classList.toggle === 'function') {
+          grp.classList.toggle('is-active-stage', Boolean(isStage));
+        }
+      });
+    }
+    if (this.activeTab === 'rules' && typeof this.setPageBreadcrumb === 'function') {
+      this.setPageBreadcrumb([meta.stageLabel, meta.label]);
+    }
 
     const pipelineHints = {
       'extract-scripts': '阶段 ① 接入与识别 · 定义自定义解压脚本，处理特殊压缩格式、嵌套归档与目录结构重组。',
@@ -84,13 +109,21 @@
       if (btn) {
         btn.classList.toggle('btn-primary', t === tabId);
         btn.classList.toggle('btn-secondary', t !== tabId);
-        btn.setAttribute('aria-selected', String(t === tabId));
+        if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', String(t === tabId));
       }
       const view = document.getElementById(`rules-view-${t}`);
       if (view) {
         view.style.display = t === tabId ? 'block' : 'none';
       }
     });
+
+    if (this.activeTab === 'ai-center' && typeof this.setPageBreadcrumb === 'function') {
+      if (tabId === 'multi-agent-admin') {
+        this.setPageBreadcrumb(['Agent 与协作', this.activeMultiAgentAdminTab === 'bindings' ? '全局治理与配额' : 'Agent 专家']);
+      } else {
+        this.setPageBreadcrumb(['AI 模型与知识配置']);
+      }
+    }
 
     if (tabId === 'multi-agent-admin') {
       return this.loadMultiAgentAdmin();

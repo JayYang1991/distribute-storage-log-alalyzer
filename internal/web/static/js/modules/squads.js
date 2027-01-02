@@ -1480,6 +1480,17 @@
       };
       const hintEl = el("ma-squad-subview-context-hint");
       if (hintEl) hintEl.textContent = contextHints[target] || contextHints.tasks;
+      const breadcrumbLabels = {
+        tasks: "任务中心",
+        inbox: "收件箱",
+        squads: "小队编排",
+        autopilots: "自动化巡检",
+        analytics: "用量与分析",
+        mcp: "MCP 接入"
+      };
+      if (this.activeTab === "squad-tasks" && typeof this.setPageBreadcrumb === "function") {
+        this.setPageBreadcrumb([breadcrumbLabels[target] || "任务中心"]);
+      }
     },
 
     refreshCurrentSquadSubview() {

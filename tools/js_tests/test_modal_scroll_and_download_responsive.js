@@ -51,7 +51,8 @@ async function run() {
   // 校验诊断中心标题栏具备 flex-wrap 与 margin-left: auto
   const diagHeaderIdx = html.indexOf('id="diag-modal-title"');
   assert.ok(diagHeaderIdx > 0, 'diag-modal-title must exist');
-  const diagHeaderSection = html.slice(diagHeaderIdx - 200, diagHeaderIdx + 800);
+  const diagBodyIdx = html.indexOf('id="diag-modal-body"', diagHeaderIdx);
+  const diagHeaderSection = html.slice(diagHeaderIdx - 200, diagBodyIdx > diagHeaderIdx ? diagBodyIdx : diagHeaderIdx + 1200);
   assert.ok(diagHeaderSection.includes('flex-wrap: wrap;'), 'diagnosis modal-header must allow flex-wrap on title/tabs');
   assert.ok(diagHeaderSection.includes('margin-left: auto;'), 'action buttons in diagnosis header must use margin-left: auto');
 

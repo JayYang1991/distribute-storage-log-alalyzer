@@ -21,10 +21,12 @@
     if (btnMA) {
       btnMA.classList.toggle("btn-primary", !isRules);
       btnMA.classList.toggle("btn-secondary", isRules);
+      if (typeof btnMA.setAttribute === "function") btnMA.setAttribute("aria-selected", String(!isRules));
     }
     if (btnRules) {
       btnRules.classList.toggle("btn-primary", isRules);
       btnRules.classList.toggle("btn-secondary", !isRules);
+      if (typeof btnRules.setAttribute === "function") btnRules.setAttribute("aria-selected", String(isRules));
     }
     if (viewMA) viewMA.style.display = isMA ? "flex" : "none";
     if (viewRules) viewRules.style.display = isRules ? "block" : "none";

@@ -13636,3 +13636,65 @@ textarea:focus-visible {
     scroll-behavior: auto !important;
   }
 }
+
+/* ====== 多层导航心智模型增强（面包屑、活跃流水线阶段、页脚分组与作用域提示） ====== */
+.page-header-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.page-sub-breadcrumb {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: 999px;
+  padding: 2px 9px;
+  white-space: nowrap;
+  max-width: 420px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.rules-pipeline-group.is-active-stage {
+  border-color: var(--primary-border);
+  background: var(--primary-soft);
+}
+
+.rules-pipeline-group.is-active-stage .rules-pipeline-step {
+  color: var(--primary);
+}
+
+.sidebar-footer-divider {
+  width: 1px;
+  height: 18px;
+  background: var(--border-color);
+  margin: 0 2px;
+  flex-shrink: 0;
+}
+
+.sidebar.collapsed .sidebar-footer-divider {
+  display: none !important;
+}
+
+.sidebar-collapse-btn {
+  margin-left: auto;
+}
+
+.sidebar.collapsed .sidebar-collapse-btn {
+  margin-left: 0;
+}
+
+.ma-scope-note {
+  margin: 0 0 12px;
+  padding: 7px 11px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--text-muted);
+  background: var(--bg-subtle);
+  border-left: 3px solid var(--primary);
+}

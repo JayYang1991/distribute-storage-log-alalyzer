@@ -79,8 +79,15 @@
     ["active", "all", "resolved"].forEach(f => {
       const btn = document.getElementById(`btn-alarm-filter-${f}`);
       if (btn) {
-        if (f === filter) btn.classList.add("active");
-        else btn.classList.remove("active");
+        const isActive = f === filter;
+        if (btn.classList && typeof btn.classList.toggle === "function") {
+          btn.classList.toggle("active", isActive);
+          btn.classList.toggle("btn-primary", isActive);
+          btn.classList.toggle("btn-secondary", !isActive);
+        }
+        if (typeof btn.setAttribute === "function") {
+          btn.setAttribute("aria-pressed", String(isActive));
+        }
       }
     });
     this.fetchAlarms();

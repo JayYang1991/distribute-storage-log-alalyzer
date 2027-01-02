@@ -2538,10 +2538,12 @@
       if (btnActive) {
         btnActive.classList.toggle("btn-primary", !isHistory);
         btnActive.classList.toggle("btn-secondary", isHistory);
+        if (typeof btnActive.setAttribute === "function") btnActive.setAttribute("aria-selected", String(!isHistory));
       }
       if (btnHistory) {
         btnHistory.classList.toggle("btn-primary", isHistory);
         btnHistory.classList.toggle("btn-secondary", !isHistory);
+        if (typeof btnHistory.setAttribute === "function") btnHistory.setAttribute("aria-selected", String(isHistory));
       }
       if (paneActive) paneActive.style.display = isHistory ? "none" : "flex";
       if (paneHistory) paneHistory.style.display = isHistory ? "flex" : "none";
@@ -6797,9 +6799,12 @@
         const control = el("ma-tab-" + name);
         if (control) {
           control.classList.toggle("btn-primary", active); control.classList.toggle("btn-secondary", !active);
-          control.setAttribute("aria-selected", String(active));
+          if (typeof control.setAttribute === "function") control.setAttribute("aria-selected", String(active));
         }
       });
+      if (this.activeTab === "ai-center" && typeof this.setPageBreadcrumb === "function") {
+        this.setPageBreadcrumb(["Agent 与协作", tab === "bindings" ? "全局治理与配额" : "Agent 专家"]);
+      }
     },
 
     captureMultiAgentPolicy() {
@@ -7096,7 +7101,10 @@
         const pane = el(`ma-rp-pane-${k}`);
         const btn = el(`ma-rp-tab-${k}`);
         if (pane) pane.style.display = k === target ? "flex" : "none";
-        if (btn) btn.className = k === target ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
+        if (btn) {
+          btn.className = k === target ? "btn btn-primary btn-xs" : "btn btn-secondary btn-xs";
+          if (typeof btn.setAttribute === "function") btn.setAttribute("aria-selected", String(k === target));
+        }
       });
       this.renderReportPolicyPreview();
     },

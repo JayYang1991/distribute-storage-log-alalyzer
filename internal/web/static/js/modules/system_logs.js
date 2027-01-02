@@ -179,6 +179,9 @@
       }
       if (paneSys) paneSys.style.display = this.logsSubTab === "system" ? "flex" : "none";
       if (paneExec) paneExec.style.display = this.logsSubTab === "executors" ? "flex" : "none";
+      if (this.activeTab === "logs" && typeof this.setPageBreadcrumb === "function") {
+        this.setPageBreadcrumb([this.logsSubTab === "executors" ? "执行器实时日志流" : "实时系统日志"]);
+      }
 
       if (this.logsSubTab === "system") {
         this.stopExecutorLogStream();

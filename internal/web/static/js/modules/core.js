@@ -872,15 +872,17 @@ const app = {
       { id: "act-squad-team", group: "AI 协同", icon: "👥", title: "专家小队编排", keywords: "squad team 小队 角色", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("squads"); } },
       { id: "act-autopilot", group: "AI 协同", icon: "⏱️", title: "定时巡检 (Autopilot)", keywords: "autopilot cron 巡检 调度", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("autopilots"); } },
       { id: "act-mcp-connect", group: "AI 协同", icon: "🔌", title: "外部 MCP 接入中心", keywords: "mcp claude codex cursor token stdio", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("mcp"); } },
+      { id: "act-analytics", group: "AI 协同", icon: "📈", title: "AI 用量与执行效率分析", keywords: "analytics usage token cost 用量 分析 成本", action: () => { this.switchTab("squad-tasks"); if (typeof this.switchSquadTasksSubview === "function") this.switchSquadTasksSubview("analytics"); } },
 
       // AI 基础资产
       { id: "nav-skills", group: "AI 基础资产", icon: "🧩", title: "共享技能库", keywords: "skill skills 技能 共享 模板", action: () => this.switchTab("skills") },
-      { id: "nav-ai-center-runtimes", group: "AI 基础资产", icon: "🖥️", title: "执行器与环境", keywords: "runtime executor command codex claude opencode 执行器 客户端", action: () => this.switchTab("runtimes") },
+      { id: "nav-ai-center-runtimes", group: "AI 基础资产", icon: "💻", title: "执行器与环境", keywords: "runtime executor command codex claude opencode 执行器 客户端", action: () => this.switchTab("runtimes") },
       { id: "act-ai-config", group: "AI 基础资产", icon: "🤖", title: "配置 AI 推理模型", keywords: "llm model ollama deepseek openai 模型", action: () => { if (typeof this.openAIConfigModal === "function") this.openAIConfigModal(); } },
       { id: "act-tei-modal", group: "AI 基础资产", icon: "🧬", title: "TEI Embedding 向量模型部署", keywords: "embedding tei huggingface cpu 向量", action: () => { if (typeof this.openEmbeddingTEIModal === "function") this.openEmbeddingTEIModal(); } },
       { id: "act-logkb-modal", group: "AI 基础资产", icon: "📚", title: "LogKB 向量知识库管理", keywords: "logkb knowledge 知识库 检索 召回", action: () => { if (typeof this.openLogKBModal === "function") this.openLogKBModal(); } },
       { id: "nav-ai-center-knowledge", group: "AI 基础资产", icon: "🧠", title: "AI 模型与术语词典配置", keywords: "ai center glossary 词典 知识", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("ai-knowledge"); } },
       { id: "nav-ai-center-agents", group: "AI 基础资产", icon: "⚙️", title: "Agent 与协作策略 (A2A)", keywords: "agent a2a 协作 权限 分工", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("multi-agent-admin"); } },
+      { id: "nav-ai-center-governance", group: "AI 基础资产", icon: "⚡", title: "AI 全局治理、配额与报告规范", keywords: "governance quota timeout budget report 治理 配额 报告 投递", action: () => { this.switchTab("ai-center"); if (typeof this.switchAICenterSubTab === "function") this.switchAICenterSubTab("multi-agent-admin"); if (typeof this.switchMultiAgentAdminTab === "function") this.switchMultiAgentAdminTab("bindings"); } },
 
       // 规则引擎（按流水线顺序）
       { id: "rule-extract", group: "规则引擎", icon: "📦", title: "定制解压脚本 (阶段①)", keywords: "extract 解压 脚本", action: () => { this.switchTab("rules"); if (typeof this.switchRulesSubTab === "function") this.switchRulesSubTab("extract-scripts"); } },
@@ -899,6 +901,8 @@ const app = {
       { id: "nav-logs", group: "平台治理", icon: "📟", title: "系统日志中心", keywords: "logs system stream error 系统日志 实时流 错误", adminOnly: true, action: () => { this.logsSubTab = "system"; this.switchTab("logs"); } },
       { id: "nav-logs-executors", group: "平台治理", icon: "⚡", title: "执行器实时日志流", keywords: "executor runtime stream 执行器 日志流 agent-cli", adminOnly: true, action: () => { this.logsSubTab = "executors"; this.switchTab("logs"); } },
       { id: "nav-audit", group: "平台治理", icon: "📜", title: "运维审计中心", keywords: "audit 审计 日志 升级历史", adminOnly: true, action: () => this.switchTab("audit") },
+      { id: "nav-audit-upgrade", group: "平台治理", icon: "🚀", title: "全集群平滑升级历史记录", keywords: "upgrade history 升级 历史", adminOnly: true, action: () => { this.switchTab("audit"); if (typeof this.switchAuditSubTab === "function") this.switchAuditSubTab("upgrade"); } },
+      { id: "nav-audit-im", group: "平台治理", icon: "💬", title: "IM 动作审计日志", keywords: "im audit chat gateway 聊天 审计", adminOnly: true, action: () => { this.switchTab("audit"); if (typeof this.switchAuditSubTab === "function") this.switchAuditSubTab("im"); } },
       { id: "act-upgrade", group: "平台治理", icon: "⬆️", title: "系统在线平滑升级", keywords: "upgrade 升级 版本", adminOnly: true, action: () => { if (typeof this.openUpgradeModal === "function") this.openUpgradeModal(); } },
       { id: "act-about", group: "平台治理", icon: "ℹ️", title: "查看系统版本与构建信息", keywords: "about version 版本 构建", action: () => { if (typeof this.openAboutModal === "function") this.openAboutModal(); } },
       { id: "act-password", group: "平台治理", icon: "🔑", title: "修改个人登录密码", keywords: "password 密码", action: () => { if (typeof this.openChangePasswordModal === "function") this.openChangePasswordModal(); } },
@@ -1752,6 +1756,19 @@ const app = {
 
   // ================= 导航切换 =================
 
+  setPageBreadcrumb(segments) {
+    const el = document.getElementById("page-sub-breadcrumb");
+    if (!el) return;
+    const clean = Array.isArray(segments) ? segments.map(s => String(s || "").trim()).filter(Boolean) : [];
+    if (clean.length === 0) {
+      el.textContent = "";
+      el.style.display = "none";
+      return;
+    }
+    el.textContent = clean.map(s => `› ${s}`).join(" ");
+    el.style.display = "inline-flex";
+  },
+
   switchTab(tabName) {
     // 权限守卫：非管理员试图访问管理/配置视图时，强制拦截并保留在日志分析视图
     const isAdmin = this.currentUser ? this.currentUser.role === "admin" : false;
@@ -1773,6 +1790,7 @@ const app = {
     clearTimeout(this.globalSquadTimer);
     this.globalSquadLoadSequence = (this.globalSquadLoadSequence || 0) + 1;
     this.activeTab = tabName;
+    if (typeof this.setPageBreadcrumb === "function") this.setPageBreadcrumb([]);
     document.querySelectorAll(".nav-item").forEach(item => {
       item.classList.toggle("active", item.dataset.tab === tabName);
     });
@@ -1786,11 +1804,11 @@ const app = {
       skills: ["共享技能库", "集中管理可复用的诊断与分析技能，由绑定远程执行器的专家创建、审核并共享给兼容智能体"],
       runtimes: ["执行器与环境", "统一管理宿主机 agent-cli 客户端、注册执行器（Codex/Claude/OpenCode/Command/API）、升级分发与分组标签"],
       "ai-center": ["AI 配置中心", "集中管理大语言模型推理配置、领域专有知识术语库、Agent 专家与组件分工策略"],
-      "squad-tasks": ["AI 任务", "一站式 AI 任务中心：独立专家直达执行、多专家小队协同与结果交付"],
+      "squad-tasks": ["AI 任务中心", "一站式 AI 任务中心：独立专家直达执行、多专家小队协同与结果交付"],
       noise: ["误报过滤日志库", "维护良性/偶发错误日志抑制规则，防止误打印干扰智能诊断与异常检测"],
       diff: ["基准差分对比", "双日志包横向对比，全方位定位文件增减、告警激增及全新异常日志模式 (Zero-Shot Patterns)"],
       alarms: ["实时告警中心", "业务计算节点异常自检、硬件磁盘故障、节点失联与系统告警全生命周期监控"],
-      logs: ["系统日志中心", "全平台运行日志、接口异常、执行器实时流式输出与审计历史一站式排障工作台"],
+      logs: ["系统日志中心", "全平台运行日志、接口异常与执行器实时流式输出排障工作台（操作与 IM 审计请前往运维审计中心）"],
       audit: ["运维审计中心", "全面追踪系统用户变更类操作行为与全集群平滑升级历史全生命周期记录"],
     };
 
@@ -1868,34 +1886,70 @@ const app = {
   // ================= 数据刷新 =================
 
   async refreshData() {
-    const isAdmin = this.currentUser && this.currentUser.role === "admin";
-    if (isAdmin) {
-      await Promise.all([
-        this.loadNodes(),
-        this.loadArchives(),
-        this.loadRules(),
-        this.loadPreprocessRules(),
-        this.loadChartScripts(),
-        this.loadExtractScripts(),
-        typeof this.loadVersionRules === "function" ? this.loadVersionRules() : Promise.resolve(),
-        this.loadTools(),
-        this.loadNoiseRules(),
-        this.fetchHAStatus(),
-        this.fetchAlarmSummary(),
-        typeof this.loadInboxSummary === "function" ? this.loadInboxSummary() : Promise.resolve(),
-        this.loadUsers(),
-      ]);
-      if (this.activeTab === "alarms") {
-        await this.fetchAlarms();
+    const btn = document.getElementById("btn-refresh");
+    const origText = btn ? btn.textContent : "";
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "⏳ 刷新中...";
+    }
+    try {
+      const isAdmin = this.currentUser && this.currentUser.role === "admin";
+      if (isAdmin) {
+        await Promise.all([
+          this.loadNodes(),
+          this.loadArchives(),
+          this.loadRules(),
+          this.loadPreprocessRules(),
+          this.loadChartScripts(),
+          this.loadExtractScripts(),
+          typeof this.loadVersionRules === "function" ? this.loadVersionRules() : Promise.resolve(),
+          this.loadTools(),
+          this.loadNoiseRules(),
+          this.fetchHAStatus(),
+          this.fetchAlarmSummary(),
+          typeof this.loadInboxSummary === "function" ? this.loadInboxSummary() : Promise.resolve(),
+          this.loadUsers(),
+        ]);
+        this.updateDashboardStats();
+      } else {
+        // 普通业务用户视图：仅加载归档包列表和规则特征库供分析
+        await Promise.all([
+          this.loadNodes(),
+          this.loadArchives(),
+          this.loadRules(),
+        ]);
       }
-      this.updateDashboardStats();
-    } else {
-      // 普通业务用户视图：仅加载归档包列表和规则特征库供分析
-      await Promise.all([
-        this.loadNodes(),
-        this.loadArchives(),
-        this.loadRules(),
-      ]);
+
+      // 联动刷新当前激活的一级/二级视图，确保顶栏「刷新数据」与用户当前所在页面一致
+      const tab = this.activeTab;
+      if (tab === "alarms" && typeof this.fetchAlarms === "function") {
+        await this.fetchAlarms();
+      } else if (tab === "squad-tasks" && typeof this.refreshCurrentSquadSubview === "function") {
+        await this.refreshCurrentSquadSubview();
+      } else if (tab === "skills" && typeof this.loadSkillsTab === "function") {
+        await this.loadSkillsTab();
+      } else if (tab === "runtimes" && typeof this.refreshMultiAgentRuntimes === "function") {
+        await this.refreshMultiAgentRuntimes();
+      } else if (tab === "ai-center") {
+        if (this.activeAICenterSubTab === "multi-agent-admin") {
+          if (!this.multiAgentConfigDirty && typeof this.loadMultiAgentAdmin === "function") {
+            await this.loadMultiAgentAdmin();
+          }
+        } else if (typeof this.loadAIKnowledgeInline === "function") {
+          await this.loadAIKnowledgeInline();
+        }
+      } else if (tab === "logs" && typeof this.refreshSystemLogSources === "function") {
+        await this.refreshSystemLogSources();
+      } else if (tab === "audit" && typeof this.switchAuditSubTab === "function") {
+        this.switchAuditSubTab(this.activeAuditSubTab || "audit");
+      } else if (tab === "diff" && typeof this.populateDiffArchiveSelects === "function") {
+        this.populateDiffArchiveSelects();
+      }
+    } finally {
+      if (btn) {
+        btn.disabled = false;
+        btn.textContent = origText || "🔄 刷新数据";
+      }
     }
   },
 

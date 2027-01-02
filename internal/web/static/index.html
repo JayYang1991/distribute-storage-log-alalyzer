@@ -42,62 +42,62 @@
 
       <nav class="nav-menu">
         <div class="nav-group-label" aria-hidden="true">日志洞察与排障</div>
-        <div class="nav-item active" data-tab="dashboard" data-role="all">
+        <div class="nav-item active" data-tab="dashboard" data-role="all" title="概览仪表盘" aria-label="概览仪表盘">
           <span class="icon">📊</span>
           <span>概览仪表盘</span>
         </div>
-        <div class="nav-item" data-tab="archives" data-role="all">
+        <div class="nav-item" data-tab="archives" data-role="all" title="日志归档与文件" aria-label="日志归档与文件">
           <span class="icon">📦</span>
           <span>日志归档与文件</span>
         </div>
-        <div class="nav-item" data-tab="diff" data-role="all">
+        <div class="nav-item" data-tab="diff" data-role="all" title="基准差分对比" aria-label="基准差分对比">
           <span class="icon">⚖️</span>
           <span>基准差分对比</span>
         </div>
 
         <div class="nav-group-label" aria-hidden="true">AI 协同与配置</div>
-        <div class="nav-item" data-tab="squad-tasks" data-role="all">
+        <div class="nav-item" data-tab="squad-tasks" data-role="all" title="AI 任务中心" aria-label="AI 任务中心">
           <span class="icon">🚀</span>
           <span>AI 任务中心</span>
           <span class="badge badge-warning" id="nav-squad-attention-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
-        <div class="nav-item" data-tab="skills" id="nav-skills" data-role="all">
+        <div class="nav-item" data-tab="skills" id="nav-skills" data-role="all" title="共享技能库" aria-label="共享技能库">
           <span class="icon">🧩</span>
           <span>共享技能库</span>
         </div>
-        <div class="nav-item" data-tab="runtimes" id="nav-runtimes" data-role="all">
-          <span class="icon">🖥️</span>
+        <div class="nav-item" data-tab="runtimes" id="nav-runtimes" data-role="all" title="执行器与环境（agent-cli 客户端与本地执行器）" aria-label="执行器与环境">
+          <span class="icon">💻</span>
           <span>执行器与环境</span>
         </div>
-        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all">
+        <div class="nav-item" data-tab="ai-center" id="nav-ai-center" data-role="all" title="AI 配置中心" aria-label="AI 配置中心">
           <span class="icon">🧠</span>
           <span>AI 配置中心</span>
         </div>
 
         <div class="nav-group-label" aria-hidden="true">平台与安全治理</div>
-        <div class="nav-item" data-tab="rules" data-role="all">
+        <div class="nav-item" data-tab="rules" data-role="all" title="规则与引擎中心" aria-label="规则与引擎中心">
           <span class="icon">🛡️</span>
           <span>规则与引擎中心</span>
         </div>
-        <div class="nav-item" data-tab="alarms" id="nav-alarms" data-role="admin">
+        <div class="nav-item" data-tab="alarms" id="nav-alarms" data-role="admin" title="实时告警中心" aria-label="实时告警中心">
           <span class="icon">🚨</span>
           <span>实时告警中心</span>
           <span class="badge badge-danger" id="nav-alarm-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
-        <div class="nav-item" data-tab="nodes" data-role="admin">
+        <div class="nav-item" data-tab="nodes" data-role="admin" title="集群节点与安装（Manager/Worker 部署与 HA）" aria-label="集群节点与安装">
           <span class="icon">🖥️</span>
           <span>集群节点与安装</span>
         </div>
-        <div class="nav-item" data-tab="users" id="nav-users" data-role="admin">
+        <div class="nav-item" data-tab="users" id="nav-users" data-role="admin" title="用户与存储空间" aria-label="用户与存储空间">
           <span class="icon">👥</span>
           <span>用户与存储空间</span>
         </div>
-        <div class="nav-item" data-tab="logs" id="nav-logs" data-role="admin">
+        <div class="nav-item" data-tab="logs" id="nav-logs" data-role="admin" title="系统日志中心" aria-label="系统日志中心">
           <span class="icon">📟</span>
           <span>系统日志中心</span>
           <span class="badge badge-danger" id="nav-logs-error-badge" style="display: none; margin-left: auto; font-size: 11px; padding: 2px 6px;">0</span>
         </div>
-        <div class="nav-item" data-tab="audit" id="nav-audit" data-role="admin">
+        <div class="nav-item" data-tab="audit" id="nav-audit" data-role="admin" title="运维审计中心" aria-label="运维审计中心">
           <span class="icon">📜</span>
           <span>运维审计中心</span>
         </div>
@@ -129,13 +129,14 @@
           </select>
         </div>
         <div class="sidebar-footer-actions">
-          <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)">🤖</button>
-          <button class="btn btn-secondary btn-sm" id="btn-sidebar-embedding-tei" onclick="app.openEmbeddingTEIModal()" title="导入 Embedding 模型与 HuggingFace TEI CPU 部署">🧬</button>
-          <button class="btn btn-secondary btn-sm" id="btn-sidebar-logkb" onclick="app.openLogKBModal()" title="组件映射 LogKB 知识库管理与检索测试">📚</button>
-          <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息">ℹ️</button>
-          <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码">🔑</button>
-          <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录">🚪</button>
-          <button class="btn btn-secondary btn-sm" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏">◀</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-ai-config" onclick="app.openAIConfigModal()" title="设置我的专属外部大模型 (Ollama/DeepSeek/OpenAI等)" aria-label="配置外部大模型">🤖</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-embedding-tei" onclick="app.openEmbeddingTEIModal()" title="导入 Embedding 模型与 HuggingFace TEI CPU 部署" aria-label="TEI Embedding 部署">🧬</button>
+          <button class="btn btn-secondary btn-sm" id="btn-sidebar-logkb" onclick="app.openLogKBModal()" title="组件映射 LogKB 知识库管理与检索测试" aria-label="LogKB 知识库管理">📚</button>
+          <span class="sidebar-footer-divider" aria-hidden="true"></span>
+          <button class="btn btn-secondary btn-sm" onclick="app.openAboutModal()" title="查看系统版本与构建信息" aria-label="关于系统">ℹ️</button>
+          <button class="btn btn-secondary btn-sm" onclick="app.openChangePasswordModal()" title="修改登录密码" aria-label="修改密码">🔑</button>
+          <button class="btn btn-secondary btn-sm" id="btn-logout" title="退出登录" aria-label="退出登录">🚪</button>
+          <button class="btn btn-secondary btn-sm sidebar-collapse-btn" id="btn-sidebar-collapse" onclick="app.toggleSidebarCollapse()" title="收起/展开侧边栏" aria-label="收起或展开侧边栏">◀</button>
         </div>
       </div>
     </aside>
@@ -159,7 +160,10 @@
         <div style="display: flex; align-items: center; gap: 10px; min-width: 0;">
           <button class="btn btn-secondary btn-sm mobile-menu-toggle" id="btn-mobile-menu" onclick="app.toggleSidebarCollapse()" title="展开/收起导航" style="display: none; padding: 4px 8px; font-size: 14px;">☰</button>
           <div class="page-header">
-            <h2 id="page-title">概览仪表盘</h2>
+            <div class="page-header-title-row">
+              <h2 id="page-title">概览仪表盘</h2>
+              <span id="page-sub-breadcrumb" class="page-sub-breadcrumb" aria-label="当前子路径" style="display: none;"></span>
+            </div>
             <p id="page-desc">实时监控分布式系统计算节点状态与日志分析全局指标</p>
           </div>
         </div>
@@ -554,39 +558,39 @@
         <!-- 6. 规则与引擎中心 Tab -->
         <section class="tab-pane" id="pane-rules" style="display: none;">
           <!-- 规则与引擎中心 顶部分段子导航（按日志流水线 3 阶段编排） -->
-          <div class="rules-subtab-bar rules-pipeline-bar">
-            <div class="rules-pipeline-group">
+          <div class="rules-subtab-bar rules-pipeline-bar" role="tablist" aria-label="规则与引擎流水线">
+            <div class="rules-pipeline-group is-active-stage" data-pipeline-stage="1">
               <span class="rules-pipeline-step">① 接入与识别</span>
-              <button type="button" id="rules-subtab-btn-extract-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('extract-scripts')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-extract-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('extract-scripts')">
                 📦 定制解压脚本 (<span id="subtab-extract-count">0</span>)
               </button>
-              <button type="button" id="rules-subtab-btn-service-categories" class="btn btn-sm btn-primary rules-subtab-btn" onclick="app.switchRulesSubTab('service-categories')">
+              <button type="button" role="tab" aria-selected="true" id="rules-subtab-btn-service-categories" class="btn btn-sm btn-primary rules-subtab-btn" onclick="app.switchRulesSubTab('service-categories')">
                 🏷️ 系统服务定义 (<span id="subtab-services-count">0</span>)
               </button>
-              <button type="button" id="rules-subtab-btn-version-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('version-rules')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-version-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('version-rules')">
                 🧩 版本识别规则 (<span id="subtab-version-rules-count">0</span>)
               </button>
             </div>
             <span class="rules-pipeline-arrow" aria-hidden="true">→</span>
-            <div class="rules-pipeline-group">
+            <div class="rules-pipeline-group" data-pipeline-stage="2">
               <span class="rules-pipeline-step">② 清洗与诊断</span>
-              <button type="button" id="rules-subtab-btn-preprocess" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('preprocess')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-preprocess" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('preprocess')">
                 ⚙️ 日志清洗与预处理 (<span id="subtab-preprocess-count">0</span>)
               </button>
-              <button type="button" id="rules-subtab-btn-fault-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('fault-rules')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-fault-rules" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('fault-rules')">
                 🎯 故障匹配特征库 (<span id="subtab-fault-rules-count">0</span>)
               </button>
-              <button type="button" id="rules-subtab-btn-noise-shield" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('noise-shield')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-noise-shield" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('noise-shield')">
                 🚫 误报消噪白名单 (<span id="subtab-noise-count">0</span>)
               </button>
             </div>
             <span class="rules-pipeline-arrow" aria-hidden="true">→</span>
-            <div class="rules-pipeline-group">
+            <div class="rules-pipeline-group" data-pipeline-stage="3">
               <span class="rules-pipeline-step">③ 可视化与工具</span>
-              <button type="button" id="rules-subtab-btn-chart-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('chart-scripts')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-chart-scripts" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('chart-scripts')">
                 📈 时序图表脚本库 (<span id="subtab-chart-scripts-count">0</span>)
               </button>
-              <button type="button" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
+              <button type="button" role="tab" aria-selected="false" id="rules-subtab-btn-tools" class="btn btn-sm btn-secondary rules-subtab-btn" onclick="app.switchRulesSubTab('tools')">
                 🛠️ 工具程序库 (<span id="subtab-tools-count">0</span>)
               </button>
             </div>
@@ -1332,7 +1336,7 @@
               <section id="ma-panel-agents" role="tabpanel" aria-labelledby="ma-tab-agents">
                 <div class="card">
                   <div class="card-header"><h4 class="card-title">已配置的 Agent 专家</h4><button class="btn btn-primary btn-sm" id="ma-add-agent" onclick="app.editMultiAgentExpert('')">＋ 新增 Agent</button></div>
-                  <div class="card-body"><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，创建用于小队协作与日志分析的专家智能体。</p></div>
+                  <div class="card-body"><p class="ma-scope-note">新增或编辑 Agent 保存后即刻生效；调整右侧「全局治理与配额」需点击底部「立即同步配置」后对新任务生效。</p><div class="table-responsive"><table id="ma-agent-table"><thead><tr><th>Agent 名称 / ID</th><th>执行方式</th><th>执行环境 / 执行器</th><th>当前分工</th><th>操作</th></tr></thead><tbody id="ma-agent-list"></tbody></table></div><p id="ma-agent-empty" class="ma-empty">尚未添加 Agent。点击“新增 Agent”，创建用于小队协作与日志分析的专家智能体。</p></div>
                 </div>
               </section>
               <section id="ma-panel-bindings" role="tabpanel" aria-labelledby="ma-tab-bindings" hidden>
@@ -1341,7 +1345,7 @@
                   <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid rgba(14, 165, 233, 0.15); flex-wrap: wrap; gap: 8px;">
                     <div style="display: flex; align-items: center; gap: 8px;">
                       <h4 class="card-title" style="margin: 0;">⚡ 全平台运行时限与算力配额治理</h4>
-                      <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 11px;">全局生效 (AI 小队任务)</span>
+                      <span class="badge" style="background: rgba(16, 185, 129, 0.15); color: #34d399; font-size: 11px;">全局生效 (小队与独立专家共用)</span>
                       <span class="badge" style="background: rgba(245, 158, 11, 0.15); color: #f59e0b; font-size: 11px;" id="ma-kpi-governance-summary">全局 12h · 512次</span>
                     </div>
                     <button data-config-permission="diagnosis:manage" type="button" class="btn btn-primary btn-sm" id="btn-save-governance-policy" onclick="app.publishMultiAgentConfig()">💾 保存治理配置</button>
@@ -1598,10 +1602,10 @@
                           <button type="button" class="btn btn-secondary btn-xs" id="btn-preview-report-policy" onclick="app.toggleReportPolicyPreview()">👁 预览拼装 Prompt</button>
                         </div>
                       </div>
-                      <div class="ma-report-policy-tabs" style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap;">
-                        <button type="button" class="btn btn-primary btn-xs" id="ma-rp-tab-general" onclick="app.switchReportPolicyTab('general')">通用风格与摘要</button>
-                        <button type="button" class="btn btn-secondary btn-xs" id="ma-rp-tab-solo" onclick="app.switchReportPolicyTab('solo')">独立专家 (Solo)</button>
-                        <button type="button" class="btn btn-secondary btn-xs" id="ma-rp-tab-squad" onclick="app.switchReportPolicyTab('squad')">AI 小队 (Squad)</button>
+                      <div class="ma-report-policy-tabs" role="tablist" aria-label="报告规范作用域" style="display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap;">
+                        <button type="button" role="tab" aria-selected="true" class="btn btn-primary btn-xs" id="ma-rp-tab-general" onclick="app.switchReportPolicyTab('general')">通用风格与摘要</button>
+                        <button type="button" role="tab" aria-selected="false" class="btn btn-secondary btn-xs" id="ma-rp-tab-solo" onclick="app.switchReportPolicyTab('solo')">独立专家 (Solo)</button>
+                        <button type="button" role="tab" aria-selected="false" class="btn btn-secondary btn-xs" id="ma-rp-tab-squad" onclick="app.switchReportPolicyTab('squad')">AI 小队 (Squad)</button>
                       </div>
                       <div id="ma-rp-pane-general" style="display: flex; flex-direction: column; gap: 8px;">
                         <label class="ma-field" style="margin: 0;">全局报告风格与写作规范（可选，作用于单专家与小队）
@@ -1649,7 +1653,7 @@
                       </div>
                     </div>
 
-                    <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">🛡️ <strong>全平台通用基础设施保护网</strong>：所有 AI 小队任务共同严格继承上述时限与算力配额，防止单任务失控死锁或突发流量过度消耗 API 资源。</p>
+                    <p class="ma-hint" style="margin-top: 12px; margin-bottom: 0;">🛡️ <strong>全平台通用基础设施保护网</strong>：所有 AI 小队与独立专家任务共同严格继承上述时限、算力配额、日志访问模式与报告投递策略，防止单任务失控死锁或突发流量过度消耗 API 资源。</p>
                   </div>
                 </div>
               </section>
@@ -1691,10 +1695,10 @@
             <div class="card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 10px;">
               <div style="display: flex; align-items: center; gap: 10px;">
                 <span class="card-title">🚨 业务组件与系统异常告警监控列表</span>
-                <div class="btn-group" style="display: flex; gap: 6px;">
-                  <button class="btn btn-secondary btn-sm active" id="btn-alarm-filter-active" onclick="app.setAlarmFilter('active')">仅活跃告警</button>
-                  <button class="btn btn-secondary btn-sm" id="btn-alarm-filter-all" onclick="app.setAlarmFilter('all')">全部记录</button>
-                  <button class="btn btn-secondary btn-sm" id="btn-alarm-filter-resolved" onclick="app.setAlarmFilter('resolved')">已解除历史</button>
+                <div class="btn-group" role="group" aria-label="告警状态筛选" style="display: flex; gap: 6px;">
+                  <button type="button" class="btn btn-primary btn-sm active" aria-pressed="true" id="btn-alarm-filter-active" onclick="app.setAlarmFilter('active')">仅活跃告警</button>
+                  <button type="button" class="btn btn-secondary btn-sm" aria-pressed="false" id="btn-alarm-filter-all" onclick="app.setAlarmFilter('all')">全部记录</button>
+                  <button type="button" class="btn btn-secondary btn-sm" aria-pressed="false" id="btn-alarm-filter-resolved" onclick="app.setAlarmFilter('resolved')">已解除历史</button>
                 </div>
               </div>
               <div style="display: flex; gap: 8px;">
@@ -1870,19 +1874,20 @@
         <!-- 9. 运维审计中心 Tab (用户变更审计与平滑升级历史) -->
         <section class="tab-pane" id="pane-audit" style="display: none;">
           <!-- 顶部子标签切换栏 -->
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 10px;">
-            <div class="btn-group" style="display: flex; gap: 8px;">
-              <button type="button" id="btn-subtab-audit-logs" class="btn btn-primary btn-sm active" onclick="app.switchAuditSubTab('audit')">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 12px; flex-wrap: wrap; gap: 10px;">
+            <div class="btn-group" role="tablist" aria-label="运维审计分类" style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button type="button" role="tab" aria-selected="true" id="btn-subtab-audit-logs" class="btn btn-primary btn-sm active" onclick="app.switchAuditSubTab('audit')">
                 📋 用户变更操作审计日志
               </button>
-              <button type="button" data-view-permission="upgrade:view" id="btn-subtab-upgrade-logs" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('upgrade')">
+              <button type="button" role="tab" aria-selected="false" data-view-permission="upgrade:view" id="btn-subtab-upgrade-logs" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('upgrade')">
                 🚀 全集群平滑升级历史记录
               </button>
-              <button type="button" data-view-permission="audit:view" id="btn-subtab-im-audit" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('im')">
+              <button type="button" role="tab" aria-selected="false" data-view-permission="audit:view" id="btn-subtab-im-audit" class="btn btn-secondary btn-sm" onclick="app.switchAuditSubTab('im')">
                 💬 IM 动作审计日志
               </button>
             </div>
           </div>
+          <div id="audit-subtab-context-hint" class="mc-subview-context-hint" role="note">操作审计：追踪平台用户对规则、归档、AI 配置与权限的变更行为。</div>
 
           <!-- 子视图 1: 用户变更操作审计日志 -->
           <div id="audit-subpane-audit">
@@ -1927,11 +1932,12 @@
                   </div>
                 </div>
 
-                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color);">
                   <button type="button" class="btn btn-secondary btn-sm" onclick="app.resetAuditFilters()">🔄 重置条件</button>
                   <button type="button" class="btn btn-primary btn-sm" onclick="app.loadAuditLogs(1)">🔍 检索日志</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-view-permission="audit:export" onclick="app.exportAuditLogs()" title="导出筛选结果为带有 UTF-8 BOM 兼容 Excel 的 CSV 表格">📥 导出 CSV</button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearAuditLogsConfirm()" style="color: #ef4444;" title="清空全部历史审计记录">🧹 清空历史</button>
+                  <span class="syslogs-toolbar-divider" aria-hidden="true"></span>
+                  <button type="button" class="btn btn-secondary btn-sm syslogs-btn-danger" data-config-permission="audit:clear" onclick="app.clearAuditLogsConfirm()" title="清空全部历史审计记录">🧹 清空历史</button>
                 </div>
               </div>
             </div>
@@ -1959,7 +1965,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      <tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 点击检索或切换加载...</td></tr>
+                      <tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 正在加载操作审计记录...</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -2027,7 +2033,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      <tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 点击加载升级记录...</td></tr>
+                      <tr><td colspan="8" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 正在加载集群升级历史...</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -2128,11 +2134,12 @@
                     <input type="datetime-local" class="form-control form-control-sm" id="im-audit-filter-end" />
                   </div>
                 </div>
-                <div style="display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(255,255,255,0.06);">
+                <div style="display: flex; justify-content: flex-end; align-items: center; gap: 8px; margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--border-color);">
                   <button type="button" class="btn btn-secondary btn-sm" onclick="app.resetIMAuditFilters()">🔄 重置条件</button>
                   <button type="button" class="btn btn-primary btn-sm" onclick="app.loadIMActionAudits(1)">🔍 检索 IM 审计</button>
                   <button type="button" class="btn btn-secondary btn-sm" data-view-permission="audit:export" onclick="app.exportIMActionAudits()">📥 导出 CSV</button>
-                  <button type="button" class="btn btn-secondary btn-sm" data-config-permission="audit:clear" onclick="app.clearIMActionAuditsConfirm()" style="color: #ef4444;">🧹 清空 IM 审计</button>
+                  <span class="syslogs-toolbar-divider" aria-hidden="true"></span>
+                  <button type="button" class="btn btn-secondary btn-sm syslogs-btn-danger" data-config-permission="audit:clear" onclick="app.clearIMActionAuditsConfirm()">🧹 清空 IM 审计</button>
                 </div>
               </div>
             </div>
@@ -2159,7 +2166,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      <tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 点击切换或检索加载...</td></tr>
+                      <tr><td colspan="9" style="text-align: center; padding: 24px; color: var(--text-dim);">⏳ 正在加载 IM 动作审计记录...</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -2286,7 +2293,7 @@
                         <tr style="background: var(--bg-secondary); border-bottom: 1px solid var(--border-color); text-align: left;">
                           <th style="padding: 8px 12px; width: 155px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">状态与进度</th>
                           <th style="padding: 8px 12px; min-width: 220px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">任务标题与目标</th>
-                          <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行小队</th>
+                          <th style="padding: 8px 12px; width: 140px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行主体 (小队/专家)</th>
                           <th style="padding: 8px 12px; width: 150px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">关联归档</th>
                           <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">验收进度</th>
                           <th style="padding: 8px 12px; width: 110px; font-weight: 600; color: var(--text-muted); font-size: 11.5px;">执行耗时</th>
@@ -2300,8 +2307,8 @@
                     </table>
                     <div id="ma-squad-tasks-empty" style="display: none; padding: 36px 20px; text-align: center;">
                       <div style="font-size: 28px; margin-bottom: 8px;">🤖</div>
-                      <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无小队任务记录</p>
-                      <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“🚀 ＋ 新建小队任务”发起协同</p>
+                      <p style="font-size: 13px; font-weight: 600; color: var(--text-primary); margin-bottom: 4px;">暂无 AI 任务记录</p>
+                      <p style="font-size: 11.5px; color: var(--text-muted);">点击右上角“⚡ ＋ 新建独立专家任务”或“🚀 ＋ 新建小队任务”发起分析</p>
                     </div>
                     <!-- 表格内置现代化分页工具栏 -->
                     <div id="ma-squad-tasks-pagination" style="display: flex; justify-content: space-between; align-items: center; padding: 8px 14px; border-top: 1px solid var(--border-color); background: var(--bg-secondary); font-size: 12px; flex-wrap: wrap; gap: 8px;">
@@ -4879,9 +4886,9 @@
       <div class="modal-header" style="display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; flex-shrink: 0; flex-wrap: wrap; gap: 8px 12px;" ondblclick="app.toggleDiagnosisMaximize()" title="双击标题栏切换最大化/还原窗口">
         <div style="display: flex; align-items: center; gap: 12px; flex-wrap: wrap; min-width: 0;">
           <h3 class="modal-title" id="diag-modal-title" style="white-space: nowrap;">🛡️ 日志包智能诊断中心</h3>
-          <div class="btn-group" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color); flex-wrap: wrap;">
-            <button type="button" class="btn btn-sm btn-primary" id="diag-tab-btn-rules" onclick="event.stopPropagation(); app.switchDiagnosisTab('rules')">🛡️ 规则特征匹配报告</button>
-            <button type="button" class="btn btn-sm btn-secondary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 Agent 协同工作台</button>
+          <div class="btn-group" role="tablist" aria-label="诊断报告模式" style="display: inline-flex; border-radius: 4px; overflow: hidden; border: 1px solid var(--border-color); flex-wrap: wrap;">
+            <button type="button" role="tab" aria-selected="true" class="btn btn-sm btn-primary" id="diag-tab-btn-rules" onclick="event.stopPropagation(); app.switchDiagnosisTab('rules')">🛡️ 规则特征匹配报告</button>
+            <button type="button" role="tab" aria-selected="false" class="btn btn-sm btn-secondary" id="diag-tab-btn-multi-agent" onclick="event.stopPropagation(); app.switchDiagnosisTab('multi-agent')">🤖 Agent 协同工作台</button>
           </div>
         </div>
         <div style="display: flex; align-items: center; gap: 6px; flex-shrink: 0; margin-left: auto;">
@@ -4908,12 +4915,12 @@
           
           <!-- SRE 工作台内部页签导航 (区别当前推演任务与查询历史任务) -->
           <div class="sre-workbench-subtabs-bar" style="display: flex; justify-content: space-between; align-items: center; border-bottom: 2px solid var(--border-color); margin-bottom: 12px; flex-shrink: 0; background: var(--bg-card); padding: 4px 8px 0 8px; border-radius: var(--radius-sm) var(--radius-sm) 0 0;">
-            <div style="display: flex; gap: 4px; align-items: flex-end;">
-              <button type="button" class="btn btn-sm btn-primary" id="ma-subtab-btn-active" onclick="app.switchWorkbenchSubTab('active')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
+            <div role="tablist" aria-label="工作台任务视图" style="display: flex; gap: 4px; align-items: flex-end;">
+              <button type="button" role="tab" aria-selected="true" class="btn btn-sm btn-primary" id="ma-subtab-btn-active" onclick="app.switchWorkbenchSubTab('active')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 600; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
                 <span>⚡ 当前诊断与推演任务</span>
                 <span class="ma-badge-pill" id="ma-nav-active-pill" style="font-size: 11px; padding: 1px 7px; background: rgba(255, 255, 255, 0.2); color: #fff;">活跃</span>
               </button>
-              <button type="button" class="btn btn-sm btn-secondary" id="ma-subtab-btn-history" onclick="app.switchWorkbenchSubTab('history')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
+              <button type="button" role="tab" aria-selected="false" class="btn btn-sm btn-secondary" id="ma-subtab-btn-history" onclick="app.switchWorkbenchSubTab('history')" style="display: inline-flex; align-items: center; gap: 6px; font-weight: 500; padding: 7px 18px; border-radius: 6px 6px 0 0; border-bottom: none; cursor: pointer;">
                 <span>📜 历史诊断与小队任务查询</span>
                 <span class="badge" id="ma-nav-history-count" style="font-size: 11px; padding: 1px 7px; background: rgba(99, 102, 241, 0.2); color: #818cf8;">0</span>
               </button>
@@ -4947,7 +4954,7 @@
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-share-workbench-job" onclick="app.shareCurrentMultiAgentJob()" title="一键分享当前诊断任务与结论">🔗 分享</button>
                 <button type="button" class="btn btn-secondary btn-sm" onclick="app.refreshMultiAgentWorkbench()" title="刷新当前任务">🔄 刷新</button>
                 <button type="button" class="btn btn-secondary btn-sm" id="btn-ma-shortcut-help" onclick="app.showWorkbenchShortcutsHelp()" title="快捷键: J/K 上下切换任务 · 1~5 切换页签 · Shift+Enter 换行 · Esc 关抽屉" aria-label="查看工作台快捷键">?</button>
-                <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">返回 AI 任务</button>
+                <button type="button" class="btn btn-secondary btn-sm" id="ma-return-squad-tasks" hidden onclick="app.returnToSquadTasks()">← 返回 AI 任务中心</button>
                 <button class="btn btn-danger btn-sm" id="ma-cancel" onclick="app.cancelMultiAgentJob()" style="display: none;">停止任务</button>
               </div>
             </div>

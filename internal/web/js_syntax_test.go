@@ -1323,3 +1323,17 @@ func TestJavaScript_UIAestheticsErgonomics(t *testing.T) {
 	}
 	t.Logf("✔ 全局界面美观与易用性回归测试通过:\n%s", string(output))
 }
+
+// TestJavaScript_UIMentalModelRound3 看护多层导航心智模型修复（侧栏图标与提示、顶栏实时面包屑、上下文感知刷新、告警筛选高亮、审计/任务/AI配置中心层级语义与命令面板深链）
+func TestJavaScript_UIMentalModelRound3(t *testing.T) {
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Skip("Node.js is required for frontend behavior checks")
+	}
+	script := filepath.Join("..", "..", "tools", "js_tests", "test_ui_mental_model_round3.js")
+	output, err := exec.Command(node, script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("❌ 多层导航心智模型 Round 3 回归测试失败: %v\n%s", err, output)
+	}
+	t.Logf("✔ 多层导航心智模型 Round 3 回归测试通过:\n%s", string(output))
+}

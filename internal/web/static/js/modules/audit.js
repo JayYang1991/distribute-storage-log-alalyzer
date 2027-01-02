@@ -57,10 +57,28 @@ Object.assign(window.app, {
       btn.classList.toggle('active', active);
       btn.classList.toggle('btn-primary', active);
       btn.classList.toggle('btn-secondary', !active);
+      if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-selected', String(active));
     };
     toggleBtn(btnAudit, isAudit);
     toggleBtn(btnUpgrade, isUpgrade);
     toggleBtn(btnIM, isIM);
+
+    const hintEl = document.getElementById('audit-subtab-context-hint');
+    const hintMap = {
+      audit: '操作审计：追踪平台用户对规则、归档、AI 配置与权限的变更行为。',
+      upgrade: '升级历史：回溯全集群平滑热升级包、节点状态与结果流水。',
+      im: 'IM 动作审计：独立记录群聊/私聊网关触发的上传、诊断、控制与确认写入动作。'
+    };
+    if (hintEl) hintEl.textContent = hintMap[subTab] || hintMap.audit;
+
+    const labelMap = {
+      audit: '操作审计',
+      upgrade: '升级历史',
+      im: 'IM 动作审计'
+    };
+    if (this.activeTab === 'audit' && typeof this.setPageBreadcrumb === 'function') {
+      this.setPageBreadcrumb([labelMap[subTab] || '操作审计']);
+    }
 
     const paneAudit = document.getElementById('audit-subpane-audit');
     const paneUpgrade = document.getElementById('audit-subpane-upgrade');
