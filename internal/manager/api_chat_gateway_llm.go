@@ -47,6 +47,8 @@ var chatGatewayCoreTools = []string{
 	"rerun_task",
 	"regenerate_task_report",
 	"send_task_report",
+	"escalate_solo_task",
+	"steer_task",
 	"get_system_health",
 	"search_logkb",
 }
@@ -75,11 +77,14 @@ var chatGatewayToolDomains = map[string][]string{
 		"rerun_task",
 		"regenerate_task_report",
 		"send_task_report",
+		"escalate_solo_task",
+		"steer_task",
 		"get_report_policy",
 		"update_report_policy",
 		"delete_task",
 		"list_agents_and_squads",
 		"list_skills",
+		"upsert_agent",
 		"upsert_squad",
 		"get_analytics",
 		"answer_blocking_question",
@@ -99,12 +104,16 @@ var chatGatewayToolDomains = map[string][]string{
 		"list_nodes",
 		"set_node_maintenance",
 		"list_audit_logs",
+		"get_ha_status",
+		"query_system_logs",
 	},
 	"ai_rules_kb": {
 		"get_ai_config",
 		"switch_ai_config",
 		"list_rules",
 		"toggle_rule",
+		"list_noise_proposals",
+		"review_noise_proposal",
 		"list_logkb_bundles",
 	},
 	"autopilot_inbox": {
@@ -259,7 +268,7 @@ func executeDiscoverPlatformTools(allAllowed []mcpToolDef, args map[string]inter
 func isReadOnlyIMMCPTool(name string) bool {
 	low := strings.ToLower(strings.TrimSpace(name))
 	switch low {
-	case chatDiscoverPlatformToolsName, "im_get_context", "im_list_files", "compare_archives", "export_system_config":
+	case chatDiscoverPlatformToolsName, "im_get_context", "im_list_files", "compare_archives", "export_system_config", "query_system_logs":
 		return true
 	}
 	for _, prefix := range []string{"list_", "get_", "search_", "read_"} {

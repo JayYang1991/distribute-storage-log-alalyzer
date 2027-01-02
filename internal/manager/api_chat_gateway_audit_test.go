@@ -36,7 +36,7 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 		}
 	}
 
-	readOnlyTools := []string{"im_get_context", "im_list_files", "list_archives", "get_archive_report", "search_logs", "get_chat_pipeline", "wait_for_task", "list_archive_chat_media", "get_report_policy"}
+	readOnlyTools := []string{"im_get_context", "im_list_files", "list_archives", "get_archive_report", "search_logs", "get_chat_pipeline", "wait_for_task", "list_archive_chat_media", "get_report_policy", "get_ha_status", "query_system_logs", "list_noise_proposals"}
 	for _, tool := range readOnlyTools {
 		if _, ok := classifyIMNonQueryMCPTool(tool); ok {
 			t.Errorf("expected read-only MCP tool %q not to be audited", tool)
@@ -48,9 +48,13 @@ func TestIMActionAuditClassifiers(t *testing.T) {
 		"create_squad_task":      "diagnosis",
 		"regenerate_task_report": "diagnosis",
 		"send_task_report":       "diagnosis",
+		"escalate_solo_task":     "diagnosis",
+		"steer_task":             "diagnosis",
 		"cancel_task":            "control",
 		"delete_archive":         "mcp_write",
+		"upsert_agent":           "mcp_write",
 		"update_report_policy":   "mcp_write",
+		"review_noise_proposal":  "mcp_write",
 		"set_node_maintenance":   "mcp_write",
 	}
 	for tool, wantCat := range nonQueryTools {

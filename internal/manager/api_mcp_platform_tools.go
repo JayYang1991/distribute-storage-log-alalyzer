@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"dist-log-analyzer/internal/diagnosis"
+	"dist-log-analyzer/internal/loghub"
 	"dist-log-analyzer/internal/model"
 	"dist-log-analyzer/internal/worker"
 )
@@ -405,6 +406,75 @@ func platformMCPToolDefinitions() []mcpToolDef {
 					"summary_max_chars":     map[string]interface{}{"type": "integer"},
 					"solo_delivery":         map[string]interface{}{"type": "object"},
 					"squad_delivery":        map[string]interface{}{"type": "object"},
+				},
+			},
+		},
+		{
+			Name:        "upsert_agent",
+			Description: "Create or update a DiagnosisAgent (including dedicated reporter agents, report_template, model_group, skills, and executor settings; partial merge; requires diagnosis:manage).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"id", "name"},
+				"properties": map[string]interface{}{
+					"id":                  map[string]interface{}{"type": "string"},
+					"name":                map[string]interface{}{"type": "string"},
+					"instructions":        map[string]interface{}{"type": "string", "description": "Required when creating a new agent"},
+					"report_template":     map[string]interface{}{"type": "string"},
+					"knowledge":           map[string]interface{}{"type": "string"},
+					"executor":            map[string]interface{}{"type": "string", "enum": []string{"builtin", "remote"}},
+					"executor_id":         map[string]interface{}{"type": "string"},
+					"runtime_group":       map[string]interface{}{"type": "string"},
+					"runtime_ids":         map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"model_group":         map[string]interface{}{"type": "string"},
+					"model_ids":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"skill_ids":           map[string]interface{}{"type": "array", "items": map[string]interface{}{"type": "string"}},
+					"max_concurrent_runs": map[string]interface{}{"type": "integer"},
+					"a2a_policy":          map[string]interface{}{"type": "string", "enum": []string{"", "any_agent", "squad_leaders", "specific_agents", "disabled"}},
+				},
+			},
+		},
+		{
+			Name:        "get_ha_status",
+			Description: "Inspect detailed Active-Standby HA status (role, mode, peer connectivity, last sync time, split-brain state).",
+			InputSchema: map[string]interface{}{"type": "object"},
+		},
+		{
+			Name:        "query_system_logs",
+			Description: "Query recent structured Manager/system/executor runtime logs (requires admin or audit:view).",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"level":      map[string]interface{}{"type": "string", "enum": []string{"DEBUG", "INFO", "WARN", "ERROR"}},
+					"component":  map[string]interface{}{"type": "string"},
+					"source":     map[string]interface{}{"type": "string"},
+					"job_id":     map[string]interface{}{"type": "string"},
+					"runtime_id": map[string]interface{}{"type": "string"},
+					"q":          map[string]interface{}{"type": "string"},
+					"limit":      map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "list_noise_proposals",
+			Description: "List AI noise-shield whitelist proposals (reviewers see all; regular users see their own).",
+			InputSchema: map[string]interface{}{
+				"type": "object",
+				"properties": map[string]interface{}{
+					"status": map[string]interface{}{"type": "string", "enum": []string{"pending", "approved", "rejected"}},
+					"limit":  map[string]interface{}{"type": "integer"},
+				},
+			},
+		},
+		{
+			Name:        "review_noise_proposal",
+			Description: "Approve or reject a pending AI noise-shield proposal (requires admin or noise:review).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"id", "action"},
+				"properties": map[string]interface{}{
+					"id":      map[string]interface{}{"type": "string"},
+					"action":  map[string]interface{}{"type": "string", "enum": []string{"approve", "reject"}},
+					"comment": map[string]interface{}{"type": "string"},
 				},
 			},
 		},
@@ -1695,6 +1765,187 @@ func (s *Server) executePlatformMCPTool(ctx context.Context, u *model.User, name
 		}
 		s.RecordAuditLog(nil, u, "diagnosis", "update_report_policy", "report_policy", "报告策略", "MCP 更新全局报告交付策略", "success", "", 0)
 		return map[string]interface{}{"ok": true, "report_policy": cfg.ReportPolicy}, true, nil
+
+	case "upsert_agent":
+		if !u.HasPermission(model.PermDiagnosisManage) {
+			return nil, true, errors.New("缺少管理 Agent 与小队配置权限 (diagnosis:manage)")
+		}
+		agID := mcpArgString(args, "id")
+		agName := mcpArgString(args, "name")
+		if agID == "" || agName == "" {
+			return nil, true, errors.New("id and name are required")
+		}
+		s.diagnosisMu.Lock()
+		defer s.diagnosisMu.Unlock()
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			return nil, true, err
+		}
+		ag := model.DiagnosisAgent{
+			ID:       agID,
+			Name:     agName,
+			Executor: "builtin",
+			Owner:    u.Username,
+		}
+		replaced := false
+		for i := range cfg.Agents {
+			if cfg.Agents[i].ID == agID {
+				ag = cfg.Agents[i]
+				ag.Name = agName
+				if ag.Owner == "" {
+					ag.Owner = u.Username
+				}
+				replaced = true
+				break
+			}
+		}
+		if _, ok := args["instructions"]; ok {
+			ag.Instructions = mcpArgString(args, "instructions")
+		}
+		if _, ok := args["report_template"]; ok {
+			ag.ReportTemplate = mcpArgString(args, "report_template")
+		}
+		if _, ok := args["knowledge"]; ok {
+			ag.Knowledge = mcpArgString(args, "knowledge")
+		}
+		if _, ok := args["executor"]; ok {
+			ex := mcpArgString(args, "executor")
+			if ex != "" && ex != "builtin" && ex != "remote" {
+				return nil, true, errors.New("executor 仅支持 builtin 或 remote")
+			}
+			if ex != "" {
+				ag.Executor = ex
+			}
+		}
+		if _, ok := args["executor_id"]; ok {
+			ag.ExecutorID = mcpArgString(args, "executor_id")
+		}
+		if _, ok := args["runtime_group"]; ok {
+			ag.RuntimeGroup = mcpArgString(args, "runtime_group")
+		}
+		if _, ok := args["runtime_ids"]; ok {
+			ag.RuntimeIDs = dedupCleanStrings(mcpArgStringSlice(args, "runtime_ids"), 128, 50)
+		}
+		if _, ok := args["model_group"]; ok {
+			ag.ModelGroup = mcpArgString(args, "model_group")
+		}
+		if _, ok := args["model_ids"]; ok {
+			ag.ModelIDs = dedupCleanStrings(mcpArgStringSlice(args, "model_ids"), 128, 50)
+		}
+		if _, ok := args["skill_ids"]; ok {
+			ag.SkillIDs = dedupCleanStrings(mcpArgStringSlice(args, "skill_ids"), 128, 50)
+		}
+		if _, ok := args["max_concurrent_runs"]; ok {
+			ag.MaxConcurrentRuns = mcpArgInt(args, "max_concurrent_runs", ag.MaxConcurrentRuns)
+		}
+		if _, ok := args["a2a_policy"]; ok {
+			ag.A2APolicy = mcpArgString(args, "a2a_policy")
+		}
+		if replaced {
+			for i := range cfg.Agents {
+				if cfg.Agents[i].ID == agID {
+					cfg.Agents[i] = ag
+					break
+				}
+			}
+		} else {
+			cfg.Agents = append(cfg.Agents, ag)
+		}
+		if err := diagnosis.ValidateConfig(cfg); err != nil {
+			return nil, true, err
+		}
+		if err := s.store.SaveDiagnosisConfig(cfg); err != nil {
+			return nil, true, err
+		}
+		s.notifyTaskAvailable()
+		s.RecordAuditLog(nil, u, "diagnosis", "upsert_agent", ag.ID, ag.Name, "MCP 新增/更新智能体", "success", "", 0)
+		return map[string]interface{}{"ok": true, "updated": replaced, "agent": ag}, true, nil
+
+	case "get_ha_status":
+		if s.ha == nil {
+			return map[string]interface{}{"mode": "standalone", "role": "active"}, true, nil
+		}
+		return s.ha.GetStatus(), true, nil
+
+	case "query_system_logs":
+		if u.Role != model.RoleAdmin && !u.HasPermission(model.PermAuditView) {
+			return nil, true, errors.New("缺少查看系统日志权限 (audit:view)")
+		}
+		limit := mcpArgInt(args, "limit", 30)
+		if limit <= 0 {
+			limit = 30
+		}
+		if limit > 200 {
+			limit = 200
+		}
+		entries, stats, err := s.getLogHub().Query(loghub.Filter{
+			Level:     mcpArgString(args, "level"),
+			Component: mcpArgString(args, "component"),
+			Source:    mcpArgString(args, "source"),
+			JobID:     mcpArgString(args, "job_id"),
+			RuntimeID: mcpArgString(args, "runtime_id"),
+			Query:     mcpArgString(args, "q"),
+			Limit:     limit,
+		})
+		if err != nil {
+			return nil, true, err
+		}
+		return map[string]interface{}{
+			"count":      len(entries),
+			"latest_seq": stats.LatestSeq,
+			"stats":      stats,
+			"entries":    entries,
+		}, true, nil
+
+	case "list_noise_proposals":
+		isReviewer := u.Role == model.RoleAdmin || u.HasPermission(model.PermNoiseReview)
+		statusFilter := strings.ToLower(mcpArgString(args, "status"))
+		limit := mcpArgInt(args, "limit", 30)
+		if limit <= 0 {
+			limit = 30
+		}
+		if limit > 100 {
+			limit = 100
+		}
+		proposals, err := s.store.GetAINoiseProposals()
+		if err != nil {
+			return nil, true, err
+		}
+		filtered := make([]model.AINoiseProposal, 0, len(proposals))
+		for _, p := range proposals {
+			if !isReviewer && p.SubmittedBy != u.Username {
+				continue
+			}
+			if statusFilter != "" && !strings.EqualFold(p.Status, statusFilter) {
+				continue
+			}
+			filtered = append(filtered, p)
+			if len(filtered) >= limit {
+				break
+			}
+		}
+		return map[string]interface{}{"count": len(filtered), "proposals": filtered}, true, nil
+
+	case "review_noise_proposal":
+		if u.Role != model.RoleAdmin && !u.HasPermission(model.PermNoiseReview) {
+			return nil, true, errors.New("需要管理员或误报审核权限 (noise:review)")
+		}
+		id := mcpArgString(args, "id")
+		action := strings.ToLower(mcpArgString(args, "action"))
+		comment := mcpArgString(args, "comment")
+		if id == "" || (action != "approve" && action != "reject") {
+			return nil, true, errors.New("id is required and action must be approve or reject")
+		}
+		rule, err := s.store.ReviewAINoiseProposal(id, action == "approve", u.Username, comment)
+		if err != nil {
+			return nil, true, err
+		}
+		if action == "approve" && s.aiSvc != nil {
+			_ = s.aiSvc.ReloadKnowledge()
+		}
+		s.RecordAuditLog(nil, u, "noise", "proposal_review", id, action,
+			fmt.Sprintf("MCP 审核误报工单: %s, 备注: %s", action, comment), "success", "", 0)
+		return map[string]interface{}{"ok": true, "id": id, "action": action, "rule": rule}, true, nil
 
 	default:
 		return nil, false, nil

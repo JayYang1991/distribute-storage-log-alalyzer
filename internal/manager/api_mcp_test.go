@@ -150,15 +150,15 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 		t.Fatalf("ping failed: %d", w.Code)
 	}
 
-	// 4. tools/list contains 72 tools (including upload_task_artifact, report delivery, chat media, IM gateway tools, and full-platform operational tools).
+	// 4. tools/list contains 79 tools (including upload_task_artifact, report delivery, chat media, escalation/steering, agent, HA, log, noise, IM gateway tools, and full-platform operational tools).
 	listW := callMCP(adminTok, map[string]interface{}{"jsonrpc": "2.0", "id": 3, "method": "tools/list"})
 	var listResp struct {
 		Result struct {
 			Tools []struct{ Name string } `json:"tools"`
 		} `json:"result"`
 	}
-	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 72 {
-		t.Fatalf("expected 72 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
+	if err := json.Unmarshal(listW.Body.Bytes(), &listResp); err != nil || len(listResp.Result.Tools) != 79 {
+		t.Fatalf("expected 79 MCP tools, got %d (%s)", len(listResp.Result.Tools), listW.Body.String())
 	}
 	present := make(map[string]bool, len(listResp.Result.Tools))
 	for _, tool := range listResp.Result.Tools {
@@ -171,6 +171,13 @@ func TestMCPServerProtocolToolsAndAuth(t *testing.T) {
 		"list_archive_chat_media",
 		"get_report_policy",
 		"update_report_policy",
+		"escalate_solo_task",
+		"steer_task",
+		"upsert_agent",
+		"get_ha_status",
+		"query_system_logs",
+		"list_noise_proposals",
+		"review_noise_proposal",
 	} {
 		if !present[reqName] {
 			t.Fatalf("expected %s in MCP tools/list", reqName)

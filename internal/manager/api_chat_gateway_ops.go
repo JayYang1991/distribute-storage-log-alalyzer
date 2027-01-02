@@ -392,6 +392,322 @@ func (s *Server) formatChatMCPToolResult(toolName string, res interface{}) (repl
 		act, _ := m["action"].(string)
 		id, _ := m["alarm_id"].(string)
 		return fmt.Sprintf("✅ 告警 %s 已执行操作：%s。", id, act), ""
+	case "regenerate_task_report":
+		id, _ := m["job_id"].(string)
+		agName, _ := m["reporter_agent_name"].(string)
+		link := ""
+		if id != "" {
+			link = s.chatWebURL("job", id)
+		}
+		if async, _ := m["async"].(bool); async {
+			reply := fmt.Sprintf("📝 [%s] 已触发专职报告员【%s】基于既有诊断结论异步重新生成报告（不会触发重新诊断），完成后将自动推送至群聊。", id, firstNonEmpty(agName, "默认报告员"))
+			if link != "" {
+				reply += "\n详情：" + link
+			}
+			return reply, link
+		}
+		cnt := 0
+		if arts, ok := m["artifacts"].([]interface{}); ok {
+			cnt = len(arts)
+		}
+		reply := fmt.Sprintf("📝 [%s] 报告已由【%s】重新生成（共 %d 个文件，未重新诊断）。", id, firstNonEmpty(agName, "默认报告员"), cnt)
+		if link != "" {
+			reply += "\n详情：" + link
+		}
+		return reply, link
+	case "send_task_report":
+		id, _ := m["job_id"].(string)
+		msg, _ := m["message"].(string)
+		link, _ := m["web_url"].(string)
+		if link == "" && id != "" {
+			link = s.chatWebURL("job", id)
+		}
+		if strings.TrimSpace(msg) != "" {
+			return msg, link
+		}
+		reply := fmt.Sprintf("📤 [%s] 正式报告已就绪。", id)
+		if link != "" {
+			reply += "\n详情：" + link
+		}
+		return reply, link
+	case "escalate_solo_task":
+		id, _ := m["job_id"].(string)
+		src, _ := m["source_job_id"].(string)
+		sqName, _ := m["squad_name"].(string)
+		sqID, _ := m["squad_id"].(string)
+		link, _ := m["web_url"].(string)
+		reply := fmt.Sprintf("⬆️ 已将 Solo 任务 %s 升级为小队协同任务 [%s]（小队：%s）。完成后我会在此回传结果。", src, id, firstNonEmpty(sqName, sqID))
+		if link != "" {
+			reply += "\n详情：" + link
+		}
+		return reply, link
+	case "steer_task":
+		id, _ := m["job_id"].(string)
+		stID, _ := m["stage_id"].(string)
+		mode, _ := m["mode"].(string)
+		link, _ := m["web_url"].(string)
+		label := "已追加引导线索"
+		if mode == "preempt" {
+			label = "已抢占纠偏并重启阶段"
+		} else if mode == "inject" {
+			label = "已注入定向排查阶段"
+		}
+		reply := fmt.Sprintf("🎯 [%s] %s（阶段：%s）。", id, label, firstNonEmpty(stID, "根阶段"))
+		if link != "" {
+			reply += "\n详情：" + link
+		}
+		return reply, link
+	case "list_archive_chat_media":
+		arcID, _ := m["archive_id"].(string)
+		total, _ := m["total"].(float64)
+		items, _ := m["items"].([]interface{})
+		if len(items) == 0 {
+			return fmt.Sprintf("归档 %s 中未包含群聊截图附件。", arcID), s.chatWebURL("archive", arcID)
+		}
+		lines := []string{fmt.Sprintf("🖼️ 归档 %s 群聊截图（共 %.0f 张）：", arcID, total)}
+		for i, rawIt := range items {
+			if i >= 10 {
+				lines = append(lines, fmt.Sprintf("... 其余 %d 张省略", len(items)-10))
+				break
+			}
+			it, _ := rawIt.(map[string]interface{})
+			name, _ := it["original_name"].(string)
+			imgID, _ := it["image_id"].(string)
+			vis, _ := it["vision_summary"].(string)
+			line := fmt.Sprintf("- %s（%s）", firstNonEmpty(name, imgID), imgID)
+			if strings.TrimSpace(vis) != "" {
+				line += "：" + truncateChatText(strings.TrimSpace(vis), 80)
+			}
+			lines = append(lines, line)
+		}
+		return strings.Join(lines, "\n"), s.chatWebURL("archive", arcID)
+	case "get_report_policy":
+		rp, _ := m["report_policy"].(map[string]interface{})
+		if len(rp) == 0 {
+			return "当前未配置自定义全局报告策略（使用系统默认值）。", ""
+		}
+		lines := []string{"📋 全局报告交付策略："}
+		for _, pair := range [][2]string{{"solo_delivery", "独立专家默认"}, {"squad_delivery", "小队默认"}} {
+			if d, ok := rp[pair[0]].(map[string]interface{}); ok && len(d) > 0 {
+				en, _ := d["enabled"].(bool)
+				repID, _ := d["reporter_agent_id"].(string)
+				imMode, _ := d["im_delivery_mode"].(string)
+				lines = append(lines, fmt.Sprintf("- %s：启用=%v，报告员=%s，IM 投递=%s", pair[1], en, firstNonEmpty(repID, "未绑定"), firstNonEmpty(imMode, "link_only")))
+			}
+		}
+		if maxC, ok := rp["summary_max_chars"].(float64); ok && maxC > 0 {
+			lines = append(lines, fmt.Sprintf("- IM 摘要字数上限：%.0f", maxC))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "update_report_policy":
+		return "✅ 已更新全局报告交付策略。", ""
+	case "upsert_agent":
+		ag, _ := m["agent"].(map[string]interface{})
+		id, _ := ag["id"].(string)
+		name, _ := ag["name"].(string)
+		upd, _ := m["updated"].(bool)
+		verb := "创建"
+		if upd {
+			verb = "更新"
+		}
+		return fmt.Sprintf("✅ 已%s智能体：%s（%s）。", verb, firstNonEmpty(name, id), id), ""
+	case "upsert_squad":
+		sq, _ := m["squad"].(map[string]interface{})
+		id, _ := sq["id"].(string)
+		name, _ := sq["name"].(string)
+		upd, _ := m["updated"].(bool)
+		verb := "创建"
+		if upd {
+			verb = "更新"
+		}
+		return fmt.Sprintf("✅ 已%s专家小队：%s（%s）。", verb, firstNonEmpty(name, id), id), ""
+	case "list_agents_and_squads":
+		ags, _ := m["agents"].([]interface{})
+		sqs, _ := m["squads"].([]interface{})
+		lines := []string{fmt.Sprintf("👥 智能体 %d 个 / 专家小队 %d 个：", len(ags), len(sqs))}
+		for i, rawSq := range sqs {
+			if i >= 10 {
+				break
+			}
+			sq, _ := rawSq.(map[string]interface{})
+			lines = append(lines, fmt.Sprintf("- [小队] %s（%s）", sq["name"], sq["id"]))
+		}
+		for i, rawAg := range ags {
+			if i >= 10 {
+				break
+			}
+			ag, _ := rawAg.(map[string]interface{})
+			lines = append(lines, fmt.Sprintf("- [专家] %s（%s）", ag["name"], ag["id"]))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "get_ha_status":
+		mode, _ := m["mode"].(string)
+		role, _ := m["role"].(string)
+		peer, _ := m["peer_url"].(string)
+		peerAlive, hasPeer := m["peer_alive"].(bool)
+		lines := []string{fmt.Sprintf("🛡️ HA 状态：模式=%s，当前角色=%s", firstNonEmpty(mode, "standalone"), firstNonEmpty(role, "active"))}
+		if peer != "" {
+			lines = append(lines, fmt.Sprintf("- 对端节点：%s（存活=%v）", peer, hasPeer && peerAlive))
+		}
+		if reason, _ := m["last_role_reason"].(string); strings.TrimSpace(reason) != "" {
+			lines = append(lines, "- 最近状态原因："+reason)
+		}
+		return strings.Join(lines, "\n"), ""
+	case "query_system_logs":
+		cnt, _ := m["count"].(float64)
+		entries, _ := m["entries"].([]interface{})
+		if len(entries) == 0 {
+			return "未查到匹配的系统运行日志。", ""
+		}
+		lines := []string{fmt.Sprintf("📜 系统运行日志（返回 %.0f 条）：", cnt)}
+		for i, rawE := range entries {
+			if i >= 12 {
+				lines = append(lines, fmt.Sprintf("... 其余 %d 条省略", len(entries)-12))
+				break
+			}
+			em, _ := rawE.(map[string]interface{})
+			lvl, _ := em["level"].(string)
+			comp, _ := em["component"].(string)
+			msg, _ := em["message"].(string)
+			lines = append(lines, fmt.Sprintf("- [%s/%s] %s", lvl, firstNonEmpty(comp, "sys"), truncateChatText(msg, 120)))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "list_noise_proposals":
+		cnt, _ := m["count"].(float64)
+		props, _ := m["proposals"].([]interface{})
+		if len(props) == 0 {
+			return "当前没有匹配的误报消噪提案。", ""
+		}
+		lines := []string{fmt.Sprintf("🧹 误报消噪提案（共 %.0f 条）：", cnt)}
+		for i, rawP := range props {
+			if i >= 10 {
+				lines = append(lines, fmt.Sprintf("... 其余 %d 条省略", len(props)-10))
+				break
+			}
+			pm, _ := rawP.(map[string]interface{})
+			id, _ := pm["id"].(string)
+			st, _ := pm["status"].(string)
+			pat := ""
+			if rule, ok := pm["rule"].(map[string]interface{}); ok {
+				pat, _ = rule["pattern"].(string)
+			}
+			lines = append(lines, fmt.Sprintf("- [%s] %s：%s", st, id, truncateChatText(pat, 80)))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "review_noise_proposal":
+		id, _ := m["id"].(string)
+		act, _ := m["action"].(string)
+		label := "已驳回"
+		if act == "approve" {
+			label = "已批准生效"
+		}
+		return fmt.Sprintf("✅ 误报消噪提案 %s %s。", id, label), ""
+	case "compare_archives":
+		summary, _ := m["summary"].(string)
+		if strings.TrimSpace(summary) != "" {
+			return "📊 双归档对比摘要：\n" + truncateChatText(summary, 1200), ""
+		}
+		return "📊 双归档对比已完成：\n" + truncateChatText(string(raw), 1000), ""
+	case "list_autopilots":
+		var list []interface{}
+		_ = json.Unmarshal(raw, &list)
+		if len(list) == 0 {
+			return "当前没有已配置的自动化巡检任务。", ""
+		}
+		lines := []string{fmt.Sprintf("⏱️ 自动化巡检任务（共 %d 个）：", len(list))}
+		for i, item := range list {
+			if i >= 12 {
+				break
+			}
+			am, _ := item.(map[string]interface{})
+			en, _ := am["enabled"].(bool)
+			lines = append(lines, fmt.Sprintf("- %s（%s）：启用=%v", am["name"], am["id"], en))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "trigger_autopilot":
+		id, _ := m["autopilot_id"].(string)
+		if id == "" {
+			id, _ = m["id"].(string)
+		}
+		return fmt.Sprintf("🚀 已手动触发自动化巡检 %s。", id), ""
+	case "list_inbox":
+		var list []interface{}
+		if items, ok := m["items"].([]interface{}); ok {
+			list = items
+		} else {
+			_ = json.Unmarshal(raw, &list)
+		}
+		if len(list) == 0 {
+			return "📬 当前收件箱没有通知消息。", ""
+		}
+		lines := []string{fmt.Sprintf("📬 站内信通知（共 %d 条）：", len(list))}
+		for i, item := range list {
+			if i >= 10 {
+				break
+			}
+			im, _ := item.(map[string]interface{})
+			title, _ := im["title"].(string)
+			id, _ := im["id"].(string)
+			lines = append(lines, fmt.Sprintf("- %s（%s）", firstNonEmpty(title, id), id))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "get_analytics":
+		total, _ := m["total_jobs"].(float64)
+		done, _ := m["done_jobs"].(float64)
+		rate, _ := m["success_rate"].(float64)
+		tokens, _ := m["total_tokens"].(float64)
+		rng, _ := m["range"].(string)
+		return fmt.Sprintf("📈 诊断分析统计（%s）：总任务 %.0f，完成 %.0f，成功率 %.1f%%，总 Token %.0f。", firstNonEmpty(rng, "7d"), total, done, rate*100, tokens), ""
+	case "list_skills":
+		sks, _ := m["skills"].([]interface{})
+		lines := []string{fmt.Sprintf("🧰 共享诊断技能（共 %d 个）：", len(sks))}
+		for i, item := range sks {
+			if i >= 15 {
+				break
+			}
+			sm, _ := item.(map[string]interface{})
+			lines = append(lines, fmt.Sprintf("- %s（%s）", sm["name"], sm["id"]))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "list_rules":
+		cnt, _ := m["count"].(float64)
+		return fmt.Sprintf("📏 故障特征规则查询完成，共匹配 %.0f 条规则。", cnt), ""
+	case "list_logkb_bundles":
+		var list []interface{}
+		if b, ok := m["bundles"].([]interface{}); ok {
+			list = b
+		}
+		return fmt.Sprintf("📚 已加载 LogKB 源码知识包：%d 个。", len(list)), ""
+	case "list_audit_logs":
+		logs, _ := m["logs"].([]interface{})
+		if len(logs) == 0 {
+			return "未查到匹配的平台审计日志。", ""
+		}
+		lines := []string{fmt.Sprintf("🧾 平台审计日志（返回 %d 条）：", len(logs))}
+		for i, item := range logs {
+			if i >= 10 {
+				break
+			}
+			lm, _ := item.(map[string]interface{})
+			lines = append(lines, fmt.Sprintf("- [%s] %s %s/%s（%s）", lm["status"], lm["username"], lm["module"], lm["action"], lm["target_name"]))
+		}
+		return strings.Join(lines, "\n"), ""
+	case "get_ai_config":
+		sysProf, _ := m["system_active_model_id"].(string)
+		usrProf, _ := m["user_active_model_id"].(string)
+		return fmt.Sprintf("🤖 当前 AI 模型配置：系统生效=%s，个人生效=%s（密钥已脱敏）。", firstNonEmpty(sysProf, "默认"), firstNonEmpty(usrProf, "跟随系统")), ""
+	case "list_users":
+		cnt, _ := m["count"].(float64)
+		users, _ := m["users"].([]interface{})
+		lines := []string{fmt.Sprintf("👤 平台用户（共 %.0f 人）：", cnt)}
+		for i, item := range users {
+			if i >= 15 {
+				break
+			}
+			um, _ := item.(map[string]interface{})
+			lines = append(lines, fmt.Sprintf("- %s（角色：%s，状态：%s）", um["username"], um["role"], um["status"]))
+		}
+		return strings.Join(lines, "\n"), ""
 	default:
 		return fmt.Sprintf("✅ 操作 `%s` 已完成：\n%s", toolName, truncateChatText(string(raw), 1200)), ""
 	}
@@ -459,13 +775,38 @@ func (s *Server) executeChatMCPToolAction(ctx context.Context, u *model.User, re
 	actionName := "mcp_tool"
 	jobID := ""
 	bindingID := ""
-	if lowerTool := strings.ToLower(toolName); lowerTool == "create_solo_task" || lowerTool == "create_squad_task" {
+	lowerTool := strings.ToLower(toolName)
+	switch lowerTool {
+	case "create_solo_task", "create_squad_task", "escalate_solo_task":
 		_, _, jobID, bindingID = activeSess.snapshotSideEffects()
+		if jobID == "" {
+			if rm, ok := res.(map[string]interface{}); ok {
+				jobID, _ = rm["job_id"].(string)
+			}
+		}
 		if jobID != "" {
 			actionName = "task_created"
 			if webURL == "" {
 				webURL = s.chatWebURL("job", jobID)
 			}
+		}
+	case "regenerate_task_report", "send_task_report", "steer_task":
+		_, _, jobID, bindingID = activeSess.snapshotSideEffects()
+		if jobID == "" {
+			if rm, ok := res.(map[string]interface{}); ok {
+				jobID, _ = rm["job_id"].(string)
+			}
+		}
+		switch lowerTool {
+		case "regenerate_task_report":
+			actionName = "report_regenerating"
+		case "send_task_report":
+			actionName = "send_report"
+		case "steer_task":
+			actionName = "task_steered"
+		}
+		if webURL == "" && jobID != "" {
+			webURL = s.chatWebURL("job", jobID)
 		}
 	}
 	return model.ChatInboundResponse{

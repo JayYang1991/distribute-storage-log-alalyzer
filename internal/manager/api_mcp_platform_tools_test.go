@@ -244,6 +244,122 @@ func TestMCPPlatformToolsArchivesRuntimesBindingsAndRBAC(t *testing.T) {
 	if txt, isErr := callMCPToolTest(t, srv, adminTok, "list_agents_and_squads", nil); isErr || !strings.Contains(txt, `"report_policy"`) || !strings.Contains(txt, `"concise SRE style"`) {
 		t.Fatalf("list_agents_and_squads must include report_policy: err=%v txt=%s", isErr, txt)
 	}
+
+	// 9. upsert_agent RBAC, creation, and partial update preservation.
+	if _, isErr := callMCPToolTest(t, srv, bobTok, "upsert_agent", map[string]interface{}{"id": "ag-rep-new", "name": "Denied"}); !isErr {
+		t.Fatal("bob must be denied upsert_agent")
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "upsert_agent", map[string]interface{}{
+		"id":              "ag-rep-new",
+		"name":            "Reporter New",
+		"instructions":    "Write concise SRE reports",
+		"report_template": "## Summary\n## Evidence",
+		"model_group":     "fast",
+	}); isErr || !strings.Contains(txt, `"model_group":"fast"`) || !strings.Contains(txt, `## Summary`) {
+		t.Fatalf("upsert_agent create failed: err=%v txt=%s", isErr, txt)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "upsert_agent", map[string]interface{}{
+		"id":   "ag-rep-new",
+		"name": "Reporter Renamed",
+	}); isErr || !strings.Contains(txt, `"model_group":"fast"`) || !strings.Contains(txt, `## Summary`) || !strings.Contains(txt, `"Write concise SRE reports"`) || !strings.Contains(txt, `"Reporter Renamed"`) {
+		t.Fatalf("partial upsert_agent wiped existing fields: err=%v txt=%s", isErr, txt)
+	}
+
+	// 10. get_ha_status and query_system_logs (with RBAC check).
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "get_ha_status", nil); isErr || !strings.Contains(txt, `"role"`) {
+		t.Fatalf("get_ha_status failed: err=%v txt=%s", isErr, txt)
+	}
+	srv.recordSystemLog("ERROR", "manager", "test", "synthetic mcp log check", "")
+	if _, isErr := callMCPToolTest(t, srv, bobTok, "query_system_logs", map[string]interface{}{"q": "synthetic"}); !isErr {
+		t.Fatal("bob must be denied query_system_logs")
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "query_system_logs", map[string]interface{}{"q": "synthetic", "level": "ERROR"}); isErr || !strings.Contains(txt, "synthetic mcp log check") {
+		t.Fatalf("query_system_logs failed: err=%v txt=%s", isErr, txt)
+	}
+
+	// 11. list_noise_proposals & review_noise_proposal (with RBAC check).
+	if err := st.SaveSingleAINoiseProposal(model.AINoiseProposal{
+		ID:          "prop-mcp-1",
+		SubmittedBy: "bob",
+		Status:      "pending",
+		Rule:        model.AINoiseRule{Pattern: "benign retry heartbeat", MatchType: "exact"},
+		CreatedAt:   time.Now().UTC(),
+		UpdatedAt:   time.Now().UTC(),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, bobTok, "list_noise_proposals", map[string]interface{}{"status": "pending"}); isErr || !strings.Contains(txt, "prop-mcp-1") {
+		t.Fatalf("list_noise_proposals failed for submitter: err=%v txt=%s", isErr, txt)
+	}
+	if _, isErr := callMCPToolTest(t, srv, bobTok, "review_noise_proposal", map[string]interface{}{"id": "prop-mcp-1", "action": "approve"}); !isErr {
+		t.Fatal("bob must be denied review_noise_proposal")
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "review_noise_proposal", map[string]interface{}{"id": "prop-mcp-1", "action": "approve", "comment": "lgtm"}); isErr || !strings.Contains(txt, `"action":"approve"`) {
+		t.Fatalf("review_noise_proposal failed: err=%v txt=%s", isErr, txt)
+	}
+
+	// 12. escalate_solo_task & steer_task.
+	soloJob, _, err := srv.agentCreateTask(
+		&model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"},
+		agentCreateTaskRequest{Kind: "solo", AgentID: "lead", Title: "Solo Escalate Test"},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	escTxt, isErr := callMCPToolTest(t, srv, adminTok, "escalate_solo_task", map[string]interface{}{
+		"job_id":   soloJob.ID,
+		"squad_id": "sq-1",
+		"guidance": "Need full squad",
+	})
+	if isErr || !strings.Contains(escTxt, `"squad_id":"sq-1"`) {
+		t.Fatalf("escalate_solo_task failed: err=%v txt=%s", isErr, escTxt)
+	}
+	var escResp struct {
+		JobID string `json:"job_id"`
+	}
+	_ = json.Unmarshal([]byte(escTxt), &escResp)
+	if escResp.JobID == "" {
+		t.Fatalf("expected escalated job_id in %s", escTxt)
+	}
+	if txt, isErr := callMCPToolTest(t, srv, adminTok, "steer_task", map[string]interface{}{
+		"job_id":   escResp.JobID,
+		"guidance": "Check nvme0 latency",
+	}); isErr || !strings.Contains(txt, `"mode":"steer"`) {
+		t.Fatalf("steer_task failed: err=%v txt=%s", isErr, txt)
+	}
+
+	// 13. formatChatMCPToolResult returns clean Chinese summaries (no raw JSON dumps).
+	summaryChecks := []struct {
+		tool string
+		res  interface{}
+		want string
+	}{
+		{"regenerate_task_report", map[string]interface{}{"job_id": "task-1", "async": true, "reporter_agent_name": "Rep"}, "已触发专职报告员"},
+		{"send_task_report", map[string]interface{}{"job_id": "task-1", "message": "已发送"}, "已发送"},
+		{"escalate_solo_task", map[string]interface{}{"job_id": "task-2", "source_job_id": "task-1", "squad_name": "SQ"}, "升级为小队协同任务"},
+		{"steer_task", map[string]interface{}{"job_id": "task-2", "stage_id": "i1", "mode": "preempt"}, "已抢占纠偏"},
+		{"get_ha_status", map[string]interface{}{"mode": "standalone", "role": "active"}, "HA 状态"},
+		{"query_system_logs", map[string]interface{}{"count": float64(1), "entries": []interface{}{map[string]interface{}{"level": "ERROR", "component": "mgr", "message": "boom"}}}, "系统运行日志"},
+		{"list_noise_proposals", map[string]interface{}{"count": float64(1), "proposals": []interface{}{map[string]interface{}{"id": "p1", "status": "pending", "rule": map[string]interface{}{"pattern": "ok"}}}}, "误报消噪提案"},
+		{"compare_archives", map[string]interface{}{"summary": "diff ok"}, "双归档对比摘要"},
+	}
+	for _, sc := range summaryChecks {
+		out, _ := srv.formatChatMCPToolResult(sc.tool, sc.res)
+		if strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, sc.want) {
+			t.Errorf("formatChatMCPToolResult(%s) = %q, want clean summary containing %q", sc.tool, out, sc.want)
+		}
+	}
+
+	// 14. IM slash shortcuts (/ha, /logs, /autopilots, /inbox, /noise) work deterministically.
+	adminUser := &model.User{Username: "admin", Role: model.RoleAdmin, Status: "active"}
+	for _, cmd := range []string{"/ha", "/logs synthetic", "/autopilots", "/inbox", "/noise"} {
+		resp := srv.handleNewChatRequest(context.Background(), adminUser, model.ChatInboundRequest{
+			Channel: "welink", GroupID: "grp-ops", MessageID: "m-" + cmd, SenderID: "admin", Text: cmd,
+		}, cmd)
+		if !resp.OK || resp.Action == "error" || resp.Action == "forbidden" {
+			t.Errorf("slash shortcut %q failed: %+v", cmd, resp)
+		}
+	}
 	// Ensure context parameter isn't flagged unused if expanded later.
 	_ = context.Background()
 }

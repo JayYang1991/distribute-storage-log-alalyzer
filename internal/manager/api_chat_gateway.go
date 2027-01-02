@@ -1769,6 +1769,20 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return s.executeChatMCPToolAction(ctx, u, req, "list_alarms", map[string]interface{}{"status": "active"}, true)
 	case low == "/nodes" || text == "集群节点":
 		return s.executeChatMCPToolAction(ctx, u, req, "list_nodes", nil, true)
+	case low == "/ha" || text == "主备状态" || strings.EqualFold(text, "ha状态"):
+		return s.executeChatMCPToolAction(ctx, u, req, "get_ha_status", nil, true)
+	case low == "/logs" || strings.HasPrefix(low, "/logs ") || text == "系统日志":
+		q := ""
+		if strings.HasPrefix(low, "/logs ") {
+			q = strings.TrimSpace(text[len("/logs "):])
+		}
+		return s.executeChatMCPToolAction(ctx, u, req, "query_system_logs", map[string]interface{}{"q": q, "limit": 20}, true)
+	case low == "/autopilots" || text == "巡检列表":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_autopilots", nil, true)
+	case low == "/inbox" || text == "站内信":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_inbox", map[string]interface{}{"limit": 15}, true)
+	case low == "/noise" || text == "消噪提案":
+		return s.executeChatMCPToolAction(ctx, u, req, "list_noise_proposals", map[string]interface{}{"status": "pending", "limit": 15}, true)
 	case strings.HasPrefix(low, "/delete "):
 		archiveID := strings.TrimSpace(text[len("/delete "):])
 		if archiveID == "" {
@@ -2066,12 +2080,12 @@ func (s *Server) routeChatIntentBuiltin(ctx context.Context, u *model.User, req 
 9. "clarify": 关键参数缺失或有歧义（如找不到归档/有多个可选小队或文件），填 question 和最多 5 个 options[{label,kind(squad|solo|archive|file),value,archive_id,file_ref_id}]。
 10. "help": 闲聊或无法识别。
 11. "mcp_tool": 调用平台全量运维/管理能力，填 tool_name 和 tool_args 对象。可用 tool_name 包括：
-- 归档与媒体管理：delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)、list_archive_chat_media(archive_id, limit?)
+- 归档/日志/对比/媒体：list_archive_files(archive_id, pattern?, limit?)、read_log_lines(archive_id, path, start_line?, limit?)、read_log_by_time(archive_id, path, timestamp, window_sec?, query?)、compare_archives(archive_id_a, archive_id_b, sub_path_a?, sub_path_b?)、list_archive_chat_media(archive_id, limit?)、delete_archive(archive_id, force_unpin?)、update_archive_meta(archive_id, tags?, remark?, software_version?)、pin_archive(archive_id, pinned)、rediagnose_archive(archive_id)、reextract_archive(archive_id, ...)、create_share_link(archive_id, expires_hours?)
 - 正式报告生成与投递：regenerate_task_report(job_id, format?, reporter_agent_id?, mode?)（调用绑定报告专家重新生成正式报告并回传文件，不触发重诊断）、send_task_report(job_id, format?)（发送已有正式报告文件到当前会话）、get_report_policy()、update_report_policy(...)
 - 执行器与绑定：list_runtimes()、update_runtime(runtime_id, approved?, groups?, name?)、delete_runtime(runtime_id)、bind_agent_executor(agent_id, executor, executor_id?, runtime_group?)、clean_runtime_storage(runtime_id)、get_chat_gateway_config()、bind_chat_gateway_executor(routing_mode?, gateway_model_id?, gateway_model_group?, gateway_max_steps?, executor_runtime_id?, executor_runtime_group?, executor_id?, executor_fallback_to_builtin?, custom_system_prompt?)
-- 任务/技能/小队/分析：delete_task(job_id)、list_skills()、upsert_squad(...)、get_analytics(days?)
-- 告警/节点/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、list_audit_logs(limit?, action?, username?)
-- AI/规则/LogKB/巡检/收件箱/用户：get_ai_config()、switch_ai_config(active_model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_logkb_bundles()、manage_autopilot(action, id?, ...) 、mark_inbox_read(id?, mark_all?)、list_users()
+- 任务/智能体/小队/技能/分析/流水线：search_tasks(q?, status?, kind?, limit?)、list_task_runs(job_id)、get_run_messages(job_id, issue_id?, run_id?, limit?)、list_agents_and_squads()、escalate_solo_task(job_id, squad_id?, guidance?)、steer_task(job_id, guidance, stage_id?, preempt?, target_agent_id?)、upsert_agent(id, name, ...) 、upsert_squad(...)、delete_task(job_id)、list_skills()、get_analytics(range?, scope?)、list_chat_pipelines(status?, limit?)、cancel_chat_pipeline(pipeline_id)
+- 告警/节点/HA/日志/审计：list_alarms(status?)、manage_alarm(action, alarm_id?)、list_nodes()、set_node_maintenance(node_id, maintenance)、get_ha_status()、query_system_logs(level?, component?, q?, limit?)、list_audit_logs(limit?, action?, username?)
+- AI/规则/消噪/LogKB/巡检/收件箱/配置/用户：get_ai_config()、switch_ai_config(model_id, scope?)、list_rules()、toggle_rule(rule_id, enabled)、list_noise_proposals(status?, limit?)、review_noise_proposal(id, action, comment?)、list_logkb_bundles()、list_autopilots()、trigger_autopilot(id, payload?)、manage_autopilot(action, id?)、list_inbox(status?, limit?)、mark_inbox_read(id, read?)、export_system_config(mode?)、list_users()
 约束：squad_id / agent_id / archive_id / runtime_id / target_ref_ids 只能从输入上下文中选择，禁止编造 ID。若用户刚上传了附件 attached_archive_id，优先使用它。涉及高危操作（如 delete_archive、delete_task、delete_runtime、set_node_maintenance(true)、manage_autopilot(delete)、manage_alarm(delete/clear_resolved)）且目标明确时直接返回 mcp_tool（系统会自动弹出二次确认草稿）；若目标不明确则选 clarify。注意识别否定语气（如“不用分析，只上传”必须选 upload_archive）。也可额外输出 intents[], need_summary, need_upload, need_diagnose, confidence(0~1)。`
 
 	var raw string
@@ -3130,7 +3144,7 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/health、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/delete <archive_id>。\n" +
+		"也支持快捷指令：/health、/ha、/logs [关键词]、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/autopilots、/inbox、/noise、/delete <archive_id>。\n" +
 		"群聊附件默认持续追加到同一归档包（以 群名_群ID 命名）；私聊无需 @我 且不会自动生成标签（可随消息附带 `标签:xxx`、`tag:xxx` 或 `#xxx`）。\n" +
 		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }

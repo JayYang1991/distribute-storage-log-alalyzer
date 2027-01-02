@@ -244,6 +244,34 @@ func mcpToolDefinitions() []mcpToolDef {
 			},
 		},
 		{
+			Name:        "escalate_solo_task",
+			Description: "Escalate an existing standalone Solo task into a full multi-agent Squad diagnosis task (preserving history and archive binding).",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id"},
+				"properties": map[string]interface{}{
+					"job_id":   map[string]interface{}{"type": "string"},
+					"squad_id": map[string]interface{}{"type": "string", "description": "Optional target squad ID"},
+					"guidance": map[string]interface{}{"type": "string", "description": "Optional extra instruction for the squad"},
+				},
+			},
+		},
+		{
+			Name:        "steer_task",
+			Description: "Dynamically steer a squad diagnosis task with new clues/guidance, optionally preempting the active stage or injecting a targeted member agent stage.",
+			InputSchema: map[string]interface{}{
+				"type":     "object",
+				"required": []string{"job_id", "guidance"},
+				"properties": map[string]interface{}{
+					"job_id":          map[string]interface{}{"type": "string"},
+					"guidance":        map[string]interface{}{"type": "string"},
+					"stage_id":        map[string]interface{}{"type": "string", "description": "Optional target stage/issue ID (defaults to root/leader issue)"},
+					"preempt":         map[string]interface{}{"type": "boolean", "description": "Interrupt active run on target stage before applying guidance"},
+					"target_agent_id": map[string]interface{}{"type": "string", "description": "Optional member agent ID to inject as a new targeted stage"},
+				},
+			},
+		},
+		{
 			Name:        "list_agents_and_squads",
 			Description: "List agents and squads visible to the authenticated user (including A2A policies).",
 			InputSchema: map[string]interface{}{"type": "object"},
@@ -1499,6 +1527,115 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			"job_id":   job.ID,
 			"artifact": chosen,
 			"web_url":  webURL,
+		}, nil
+	case "escalate_solo_task":
+		jobID := mcpArgString(args, "job_id")
+		if jobID == "" {
+			return nil, errors.New("job_id is required")
+		}
+		job, err := s.store.GetDiagnosis(jobID)
+		if err != nil || job == nil {
+			if err == nil {
+				err = errors.New("任务不存在")
+			}
+			return nil, err
+		}
+		if !s.canViewDiagnosis(u, job) || !canManageSquadTask(u, job) {
+			return nil, errors.New("无权升级此任务")
+		}
+		cfg, err := s.store.GetDiagnosisConfig()
+		if err != nil {
+			return nil, err
+		}
+		escalated, err := diagnosis.EscalateSoloToSquadJob(job, u.Username, mcpArgString(args, "squad_id"), mcpArgString(args, "guidance"), cfg, time.Now().UTC())
+		if err != nil {
+			return nil, err
+		}
+		if err := s.store.CreateDiagnosis(escalated); err != nil {
+			return nil, err
+		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			s.refreshJobChatOrigin(escalated.ID, sess.InboundReq)
+			s.bindChatJobToMCPSession(sess, u, escalated)
+		}
+		s.notifyTaskAvailable()
+		sqID, sqName := "", ""
+		if escalated.Squad != nil {
+			sqID = escalated.Squad.ID
+			sqName = escalated.Squad.Name
+		}
+		return map[string]interface{}{
+			"ok":            true,
+			"job_id":        escalated.ID,
+			"source_job_id": job.ID,
+			"squad_id":      sqID,
+			"squad_name":    sqName,
+			"web_url":       s.chatWebURL("job", escalated.ID),
+		}, nil
+	case "steer_task":
+		jobID := mcpArgString(args, "job_id")
+		guidance := strings.TrimSpace(mcpArgString(args, "guidance"))
+		if jobID == "" || guidance == "" {
+			return nil, errors.New("job_id and guidance are required")
+		}
+		stageID := strings.TrimSpace(mcpArgString(args, "stage_id"))
+		preempt := mcpArgBool(args, "preempt")
+		targetAgentID := strings.TrimSpace(mcpArgString(args, "target_agent_id"))
+		resolvedStageID := ""
+		mode := "steer"
+		err := s.store.UpdateDiagnosis(jobID, func(job *model.DiagnosisJob) error {
+			if !s.canViewDiagnosis(u, job) || !canManageSquadTask(u, job) {
+				return errors.New("无权操作此任务")
+			}
+			if job.IsSolo() {
+				return errors.New("Solo 任务请使用 send_solo_turn 追问或 escalate_solo_task 升级为小队任务")
+			}
+			if len(job.Issues) == 0 {
+				return errors.New("任务状态异常，缺少根阶段")
+			}
+			now := time.Now().UTC()
+			if targetAgentID != "" {
+				injected, iErr := diagnosis.InjectSquadStage(job, model.SquadInjectStageRequest{
+					AgentID:      targetAgentID,
+					Title:        truncateChatText(guidance, 60),
+					Instructions: guidance,
+				}, now)
+				if iErr != nil {
+					return iErr
+				}
+				resolvedStageID = injected.ID
+				mode = "inject"
+				return nil
+			}
+			if stageID == "" {
+				stageID = job.Issues[0].ID
+			}
+			if sErr := diagnosis.SteerSquadStage(job, stageID, guidance, preempt, now, u.Username); sErr != nil {
+				return sErr
+			}
+			resolvedStageID = stageID
+			if preempt {
+				mode = "preempt"
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			if updated, gErr := s.store.GetDiagnosis(jobID); gErr == nil && updated != nil {
+				s.refreshJobChatOrigin(jobID, sess.InboundReq)
+				s.bindChatJobToMCPSession(sess, u, updated)
+			}
+		}
+		s.notifyTaskAvailable()
+		return map[string]interface{}{
+			"ok":       true,
+			"job_id":   jobID,
+			"stage_id": resolvedStageID,
+			"mode":     mode,
+			"preempt":  preempt,
+			"web_url":  s.chatWebURL("job", jobID),
 		}, nil
 	case "list_agents_and_squads":
 		cfg, err := s.store.GetDiagnosisConfig()
