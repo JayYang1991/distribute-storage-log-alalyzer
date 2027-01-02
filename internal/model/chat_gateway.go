@@ -619,19 +619,30 @@ type ChatSessionTurn struct {
 	CreatedAt        time.Time `json:"created_at"`
 }
 
+// ChatTaskListEntry records one numbered diagnosis task shown to an IM chat session.
+type ChatTaskListEntry struct {
+	Index    int       `json:"index"`
+	JobID    string    `json:"job_id"`
+	Title    string    `json:"title,omitempty"`
+	Kind     string    `json:"kind,omitempty"`
+	Status   string    `json:"status,omitempty"`
+	ListedAt time.Time `json:"listed_at,omitempty"`
+}
+
 // ChatSessionState persists per-session IM working state, rolling summary, and recent hot turns in bbolt.
 type ChatSessionState struct {
-	SessionKey       string            `json:"session_key"`
-	Channel          string            `json:"channel"`
-	GroupID          string            `json:"group_id"`
-	ThreadID         string            `json:"thread_id,omitempty"`
-	ActiveArchiveID  string            `json:"active_archive_id,omitempty"`
-	ActiveJobID      string            `json:"active_job_id,omitempty"`
-	ActivePipelineID string            `json:"active_pipeline_id,omitempty"`
-	IncidentSummary  string            `json:"incident_summary,omitempty"`
-	RollingSummary   string            `json:"rolling_summary,omitempty"`
-	CompactedTurns   int               `json:"compacted_turns,omitempty"`
-	Turns            []ChatSessionTurn `json:"turns,omitempty"`
-	UpdatedAt        time.Time         `json:"updated_at"`
-	ResetAt          time.Time         `json:"reset_at,omitempty"`
+	SessionKey       string              `json:"session_key"`
+	Channel          string              `json:"channel"`
+	GroupID          string              `json:"group_id"`
+	ThreadID         string              `json:"thread_id,omitempty"`
+	ActiveArchiveID  string              `json:"active_archive_id,omitempty"`
+	ActiveJobID      string              `json:"active_job_id,omitempty"`
+	ActivePipelineID string              `json:"active_pipeline_id,omitempty"`
+	IncidentSummary  string              `json:"incident_summary,omitempty"`
+	RollingSummary   string              `json:"rolling_summary,omitempty"`
+	CompactedTurns   int                 `json:"compacted_turns,omitempty"`
+	Turns            []ChatSessionTurn   `json:"turns,omitempty"`
+	LastListedTasks  []ChatTaskListEntry `json:"last_listed_tasks,omitempty"`
+	UpdatedAt        time.Time           `json:"updated_at"`
+	ResetAt          time.Time           `json:"reset_at,omitempty"`
 }

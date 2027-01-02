@@ -404,6 +404,63 @@ func (s *Server) compactChatSessionWithLLM(ctx context.Context, username, prevSu
 	return strings.TrimSpace(out), err
 }
 
+func (s *Server) recordChatSessionTaskList(channel, groupID, threadID string, entries []model.ChatTaskListEntry) {
+	if s.store == nil || strings.TrimSpace(groupID) == "" || len(entries) == 0 {
+		return
+	}
+	const maxListed = 20
+	now := time.Now().UTC()
+	cleaned := make([]model.ChatTaskListEntry, 0, len(entries))
+	for _, e := range entries {
+		jid := strings.TrimSpace(e.JobID)
+		if jid == "" {
+			continue
+		}
+		listedAt := e.ListedAt
+		if listedAt.IsZero() {
+			listedAt = now
+		}
+		idx := e.Index
+		if idx <= 0 {
+			idx = len(cleaned) + 1
+		}
+		cleaned = append(cleaned, model.ChatTaskListEntry{
+			Index:    idx,
+			JobID:    jid,
+			Title:    truncateChatText(strings.TrimSpace(e.Title), 60),
+			Kind:     strings.TrimSpace(e.Kind),
+			Status:   strings.TrimSpace(e.Status),
+			ListedAt: listedAt,
+		})
+		if len(cleaned) >= maxListed {
+			break
+		}
+	}
+	if len(cleaned) == 0 {
+		return
+	}
+	sessKey := store.ChatSessionKey(channel, groupID, threadID)
+	unlock := s.chatSessionMu.Lock(sessKey)
+	defer unlock()
+	sess, err := s.store.GetChatSession(channel, groupID, threadID)
+	if err != nil {
+		log.Printf("[ChatSession] load for task list failed key=%s err=%v", sessKey, err)
+		return
+	}
+	if sess == nil {
+		sess = &model.ChatSessionState{
+			SessionKey: sessKey,
+			Channel:    normalizeChatChannel(channel),
+			GroupID:    strings.TrimSpace(groupID),
+			ThreadID:   strings.TrimSpace(threadID),
+		}
+	}
+	sess.LastListedTasks = cleaned
+	if err := s.store.SaveChatSession(sess); err != nil {
+		log.Printf("[ChatSession] save task list failed key=%s err=%v", sessKey, err)
+	}
+}
+
 func formatChatSessionMemoryBlock(sess *model.ChatSessionState) string {
 	if sess == nil {
 		return ""
@@ -417,6 +474,25 @@ func formatChatSessionMemoryBlock(sess *model.ChatSessionState) string {
 	}
 	if sess.ActivePipelineID != "" {
 		lines = append(lines, "- 当前活跃流水线："+sess.ActivePipelineID)
+	}
+	if len(sess.LastListedTasks) > 0 {
+		lines = append(lines, "- 最近展示的任务编号表（用户按编号操作时请直接映射为真实 job_id）：")
+		limit := len(sess.LastListedTasks)
+		if limit > 10 {
+			limit = 10
+		}
+		for i := 0; i < limit; i++ {
+			e := sess.LastListedTasks[i]
+			statusPart := ""
+			if e.Status != "" {
+				statusPart = " [" + e.Status + "]"
+			}
+			titlePart := ""
+			if e.Title != "" {
+				titlePart = " " + e.Title
+			}
+			lines = append(lines, fmt.Sprintf("  %d. %s%s%s", e.Index, e.JobID, statusPart, titlePart))
+		}
 	}
 	if strings.TrimSpace(sess.IncidentSummary) != "" {
 		lines = append(lines, "- 故障背景摘要："+strings.TrimSpace(sess.IncidentSummary))
@@ -463,7 +539,7 @@ func compactChatSessionMemoryData(sess *model.ChatSessionState) map[string]inter
 	}
 	if sess.ActiveArchiveID == "" && sess.ActiveJobID == "" && sess.ActivePipelineID == "" &&
 		strings.TrimSpace(sess.IncidentSummary) == "" && strings.TrimSpace(sess.RollingSummary) == "" &&
-		len(sess.Turns) == 0 {
+		len(sess.Turns) == 0 && len(sess.LastListedTasks) == 0 {
 		return nil
 	}
 	m := map[string]interface{}{}
@@ -475,6 +551,19 @@ func compactChatSessionMemoryData(sess *model.ChatSessionState) map[string]inter
 	}
 	if sess.ActivePipelineID != "" {
 		m["active_pipeline_id"] = sess.ActivePipelineID
+	}
+	if len(sess.LastListedTasks) > 0 {
+		tasks := make([]map[string]interface{}, 0, len(sess.LastListedTasks))
+		for _, e := range sess.LastListedTasks {
+			tasks = append(tasks, map[string]interface{}{
+				"index":  e.Index,
+				"job_id": e.JobID,
+				"title":  e.Title,
+				"status": e.Status,
+				"kind":   e.Kind,
+			})
+		}
+		m["recent_task_list"] = tasks
 	}
 	if strings.TrimSpace(sess.IncidentSummary) != "" {
 		m["incident_summary"] = strings.TrimSpace(sess.IncidentSummary)

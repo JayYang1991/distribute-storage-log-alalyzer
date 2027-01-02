@@ -1096,7 +1096,7 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 	}
 	switch name {
 	case "search_tasks":
-		return s.searchDiagnosisTasks(u, taskSearchOptions{
+		res, err := s.searchDiagnosisTasks(u, taskSearchOptions{
 			Query:     mcpArgString(args, "q"),
 			Status:    mcpArgString(args, "status"),
 			Kind:      mcpArgString(args, "kind"),
@@ -1108,6 +1108,33 @@ func (s *Server) executeMCPTool(ctx context.Context, u *model.User, name string,
 			Limit:     mcpArgInt(args, "limit", 50),
 			Offset:    mcpArgInt(args, "offset", 0),
 		})
+		if err != nil {
+			return nil, err
+		}
+		if sess := chatMCPSessionFromContext(ctx); sess != nil {
+			if rawItems, ok := res["items"].([]map[string]interface{}); ok && len(rawItems) > 0 {
+				entries := make([]model.ChatTaskListEntry, 0, len(rawItems))
+				for i, item := range rawItems {
+					item["display_index"] = i + 1
+					if i >= 20 {
+						continue
+					}
+					jid, _ := item["id"].(string)
+					title, _ := item["title"].(string)
+					kind, _ := item["kind"].(string)
+					status, _ := item["status"].(string)
+					entries = append(entries, model.ChatTaskListEntry{
+						Index:  i + 1,
+						JobID:  jid,
+						Title:  title,
+						Kind:   kind,
+						Status: status,
+					})
+				}
+				s.recordChatSessionTaskList(sess.InboundReq.Channel, sess.InboundReq.GroupID, sess.InboundReq.ThreadID, entries)
+			}
+		}
+		return res, nil
 	case "get_task":
 		jobID := mcpArgString(args, "job_id")
 		if jobID == "" {

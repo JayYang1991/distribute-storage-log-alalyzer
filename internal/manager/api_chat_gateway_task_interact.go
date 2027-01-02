@@ -27,6 +27,188 @@ func extractTaskIDFromText(s string) string {
 	return chatTaskIDRe.FindString(strings.TrimSpace(s))
 }
 
+func extractTaskIDsFromText(s string) []string {
+	matches := chatTaskIDRe.FindAllString(strings.TrimSpace(s), -1)
+	if len(matches) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(matches))
+	out := make([]string, 0, len(matches))
+	for _, m := range matches {
+		if _, dup := seen[m]; dup {
+			continue
+		}
+		seen[m] = struct{}{}
+		out = append(out, m)
+	}
+	return out
+}
+
+var (
+	chatTaskTokenRe       = regexp.MustCompile(`^(?:第\s*(\d+)\s*(?:个|项|号)?(?:\s*任务)?|#(\d+)|(\d+)\s*(?:号|个|项)?(?:\s*任务)?)$`)
+	chatTaskLeadNumRe     = regexp.MustCompile(`^(?:(?:第\s*(\d+)\s*(?:个|项|号)(?:任务)?)|(?:第\s*(\d+)\s*(?:任务))|(?:#(\d+)(?:\s*号)?)|(?:(\d+)\s*(?:号|个|项)(?:任务)?)|(\d+))(?:[\s:：,，。.!！;；-]+([\s\S]*)|)$`)
+	chatTaskInlineNumRe   = regexp.MustCompile(`(?:^|[\s给把将看查对删取消重试跑])(第\s*(\d+)\s*(?:个|项|号)(?:任务)?|#(\d+)|(\d+)\s*(?:号|个|项)(?:任务)?|\s(\d+))($|[\s:：,，。.!！;；的生发查状态进度重试取消删])`)
+	chatTaskActionWordRe  = regexp.MustCompile(`(?i)(取消|删除|删掉|终止|停止|重试|重跑|再试|状态|进度|报告|生成|重写|发送|发群|发我|查看|看下|看看|详情|追问|回复|补充|纠偏|升级|cancel|delete|retry|rerun|status|report|send|regen)`)
+	chatQuotedIndexedLine = regexp.MustCompile(`^\s*(?:[-*•]\s*)?(?:\*\*)?(\d+)\s*[.、)）:：\]]`)
+)
+
+func parseTaskNumberToken(tok string) (int, bool) {
+	t := strings.TrimSpace(tok)
+	if t == "" {
+		return 0, false
+	}
+	m := chatTaskTokenRe.FindStringSubmatch(t)
+	if len(m) == 0 {
+		return 0, false
+	}
+	numStr := firstNonEmpty(m[1], m[2], m[3])
+	n, err := strconv.Atoi(numStr)
+	if err != nil || n < 1 || n > 50 {
+		return 0, false
+	}
+	return n, true
+}
+
+func isSafeTaskNumBoundary(s string, start, end int) bool {
+	if start > 0 {
+		prev := s[start-1]
+		if prev == '.' || prev == '-' || prev == '_' || (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') || (prev >= '0' && prev <= '9') {
+			return false
+		}
+	}
+	if end < len(s) {
+		next := s[end]
+		if next == '.' || next == '-' || next == '_' || (next >= 'a' && next <= 'z') || (next >= 'A' && next <= 'Z') || (next >= '0' && next <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func extractTaskIndexFromReply(text string) (idx int, cleaned string, ok bool) {
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return 0, "", false
+	}
+	if m := chatTaskLeadNumRe.FindStringSubmatch(trimmed); len(m) > 0 {
+		numStr := firstNonEmpty(m[1], m[2], m[3], m[4], m[5])
+		n, err := strconv.Atoi(numStr)
+		if err == nil && n >= 1 && n <= 50 {
+			rest := strings.TrimSpace(m[6])
+			// Reject bare leading numbers like "2 nodes" unless pure number or followed by task action.
+			if m[5] != "" && rest != "" && !chatTaskActionWordRe.MatchString(rest) {
+				// Fall through to inline action+number check.
+			} else {
+				return n, rest, true
+			}
+		}
+	}
+	if !chatTaskActionWordRe.MatchString(trimmed) {
+		return 0, "", false
+	}
+	locs := chatTaskInlineNumRe.FindAllStringSubmatchIndex(trimmed, -1)
+	for _, loc := range locs {
+		tokStart, tokEnd := loc[2], loc[3]
+		if tokStart < 0 || tokEnd <= tokStart {
+			continue
+		}
+		// Compute actual digit submatch span.
+		numStr := ""
+		for g := 2; g <= 5; g++ {
+			gs, ge := loc[g*2], loc[g*2+1]
+			if gs >= 0 && ge > gs {
+				numStr = strings.TrimSpace(trimmed[gs:ge])
+				if g == 5 {
+					// Keep leading whitespace out of stripped span.
+					tokStart = gs
+					tokEnd = ge
+				}
+				break
+			}
+		}
+		n, err := strconv.Atoi(numStr)
+		if err != nil || n < 1 || n > 50 {
+			continue
+		}
+		if !isSafeTaskNumBoundary(trimmed, tokStart, tokEnd) {
+			continue
+		}
+		left := trimmed[:tokStart]
+		right := trimmed[tokEnd:]
+		cl := strings.TrimSpace(left + " " + right)
+		cl = strings.Join(strings.Fields(cl), " ")
+		cl = strings.TrimSpace(strings.TrimLeft(cl, ":：,，"))
+		return n, cl, true
+	}
+	return 0, "", false
+}
+
+func extractIndexedTaskFromQuotedText(quoted string, idx int) string {
+	if idx < 1 || strings.TrimSpace(quoted) == "" {
+		return ""
+	}
+	for _, line := range strings.Split(quoted, "\n") {
+		m := chatQuotedIndexedLine.FindStringSubmatch(line)
+		if len(m) != 2 {
+			continue
+		}
+		n, err := strconv.Atoi(m[1])
+		if err != nil || n != idx {
+			continue
+		}
+		if id := extractTaskIDFromText(line); id != "" {
+			return id
+		}
+	}
+	allIDs := extractTaskIDsFromText(quoted)
+	if idx >= 1 && idx <= len(allIDs) {
+		return allIDs[idx-1]
+	}
+	return ""
+}
+
+func (s *Server) resolveChatTaskRef(u *model.User, req model.ChatInboundRequest, rawToken string) (jobID string, isRef bool, errMsg string) {
+	tok := strings.TrimSpace(rawToken)
+	if tok == "" {
+		return "", false, ""
+	}
+	if strings.HasPrefix(tok, "task-") {
+		return tok, true, ""
+	}
+	idx, ok := parseTaskNumberToken(tok)
+	if !ok {
+		return "", false, ""
+	}
+	if req.QuotedMessage != nil {
+		qText := req.QuotedMessage.Text
+		if qText == "" && req.QuotedMessage.ParentQuote != nil {
+			qText = req.QuotedMessage.ParentQuote.Text
+		}
+		if id := extractIndexedTaskFromQuotedText(qText, idx); id != "" {
+			if s.store != nil {
+				if job, err := s.store.GetDiagnosis(id); err == nil && job != nil && s.canViewDiagnosis(u, job) {
+					return job.ID, true, ""
+				}
+			} else {
+				return id, true, ""
+			}
+		}
+	}
+	if s.store != nil {
+		if sess, err := s.store.GetChatSession(req.Channel, req.GroupID, req.ThreadID); err == nil && sess != nil {
+			for _, e := range sess.LastListedTasks {
+				if e.Index == idx && strings.TrimSpace(e.JobID) != "" {
+					if job, jErr := s.store.GetDiagnosis(e.JobID); jErr == nil && job != nil && s.canViewDiagnosis(u, job) {
+						return job.ID, true, ""
+					}
+					return "", true, fmt.Sprintf("编号 %d 对应的任务 %s 已不存在或无权访问。", idx, e.JobID)
+				}
+			}
+		}
+	}
+	return "", true, fmt.Sprintf("未找到编号 %d 对应的任务，请先发送 /tasks 查看当前任务编号列表。", idx)
+}
+
 // extractSquadMemberMention parses a leading "@memberID <instruction>" (skipping any
 // preceding non-member bot mention such as "@bot @worker ...") using the raw IM text
 // so stripLeadingMentions does not erase Squad member routing targets.
@@ -390,12 +572,22 @@ func (s *Server) resolveChatJobBinding(u *model.User, req model.ChatInboundReque
 			}
 		}
 
-		taskID := extractTaskIDFromText(req.QuotedMessage.Text)
-		if taskID == "" && req.QuotedMessage.ParentQuote != nil {
-			taskID = extractTaskIDFromText(req.QuotedMessage.ParentQuote.Text)
+		quotedTaskText := req.QuotedMessage.Text
+		allIDs := extractTaskIDsFromText(quotedTaskText)
+		if len(allIDs) == 0 && req.QuotedMessage.ParentQuote != nil {
+			quotedTaskText = req.QuotedMessage.ParentQuote.Text
+			allIDs = extractTaskIDsFromText(quotedTaskText)
 		}
-		if taskID != "" {
-			if job, err := s.store.GetDiagnosis(taskID); err == nil && job != nil && s.canViewDiagnosis(u, job) {
+		targetTaskID := ""
+		if len(allIDs) == 1 {
+			targetTaskID = allIDs[0]
+		} else if len(allIDs) > 1 {
+			if idx, _, ok := extractTaskIndexFromReply(text); ok {
+				targetTaskID = extractIndexedTaskFromQuotedText(quotedTaskText, idx)
+			}
+		}
+		if targetTaskID != "" {
+			if job, err := s.store.GetDiagnosis(targetTaskID); err == nil && job != nil && s.canViewDiagnosis(u, job) {
 				return &model.ChatBindingRecord{
 					Channel:  req.Channel,
 					GroupID:  req.GroupID,
@@ -669,6 +861,18 @@ func (s *Server) handleBoundJobReply(ctx context.Context, u *model.User, req mod
 		prefix = fmt.Sprintf("（已自动关联任务 %s）\n", job.ID)
 	}
 	webURL := s.chatWebURL("job", job.ID)
+
+	if autoMatched && req.QuotedMessage != nil {
+		qText := req.QuotedMessage.Text
+		if len(extractTaskIDsFromText(qText)) == 0 && req.QuotedMessage.ParentQuote != nil {
+			qText = req.QuotedMessage.ParentQuote.Text
+		}
+		if len(extractTaskIDsFromText(qText)) > 1 {
+			if _, cleaned, ok := extractTaskIndexFromReply(text); ok && cleaned != "" {
+				text = cleaned
+			}
+		}
+	}
 
 	// Live status shortcut.
 	if isStatusWord(text) {
@@ -975,9 +1179,15 @@ func (s *Server) handleChatJobSlashCommand(ctx context.Context, u *model.User, r
 	arg := strings.TrimSpace(rawArg)
 	jobID := ""
 	rest := arg
-	if fields := strings.Fields(arg); len(fields) > 0 && strings.HasPrefix(fields[0], "task-") {
-		jobID = fields[0]
-		rest = strings.TrimSpace(arg[len(fields[0]):])
+	if fields := strings.Fields(arg); len(fields) > 0 {
+		resolvedID, isRef, errMsg := s.resolveChatTaskRef(u, req, fields[0])
+		if isRef {
+			if errMsg != "" {
+				return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: errMsg, MentionUserIDs: []string{req.SenderID}}
+			}
+			jobID = resolvedID
+			rest = strings.TrimSpace(arg[len(fields[0]):])
+		}
 	}
 	if op == "steer" {
 		if r2, ok := stripPrefixAny(rest, "--preempt "); ok {

@@ -1443,11 +1443,23 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 		}
 		if draft.Kind == "clarify" {
 			var chosen *model.ChatClarifyOption
+			replyRest := ""
 			if idx := parseOptionIndex(text); idx > 0 {
 				for i := range draft.Options {
 					if draft.Options[i].Index == idx {
 						chosen = &draft.Options[i]
 						break
+					}
+				}
+			}
+			if chosen == nil {
+				if idx, cleaned, ok := extractTaskIndexFromReply(text); ok {
+					for i := range draft.Options {
+						if draft.Options[i].Index == idx {
+							chosen = &draft.Options[i]
+							replyRest = cleaned
+							break
+						}
 					}
 				}
 			}
@@ -1470,7 +1482,9 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 					MentionUserIDs: []string{req.SenderID},
 				}
 			}
-			_ = s.store.DeleteChatDraft(draft.ID)
+			if !(chosen.Kind == "task_result" && draft.Title == "切换查看分析报告") {
+				_ = s.store.DeleteChatDraft(draft.ID)
+			}
 			reqCopy := req
 			reqCopy.MessageID = draft.MessageID + ":opt:" + strconv.Itoa(chosen.Index)
 			switch chosen.Kind {
@@ -1487,6 +1501,16 @@ func (s *Server) handleBoundChatReplyWithMatch(ctx context.Context, u *model.Use
 				}
 				return s.executeChatQuickQuery(ctx, u, req, "report", chosen.Value, "")
 			case "task_result":
+				if strings.TrimSpace(replyRest) != "" {
+					return s.handleBoundJobReply(ctx, u, req, &model.ChatBindingRecord{
+						ID:       binding.ID,
+						Channel:  req.Channel,
+						GroupID:  req.GroupID,
+						ThreadID: req.ThreadID,
+						JobID:    chosen.Value,
+						Owner:    u.Username,
+					}, replyRest, true)
+				}
 				return s.executeChatQuickQuery(ctx, u, req, "task_result", "", chosen.Value)
 			}
 		}
@@ -1727,6 +1751,8 @@ func (s *Server) handleNewChatRequest(ctx context.Context, u *model.User, req mo
 		return model.ChatInboundResponse{OK: true, Action: "help", ReplyText: chatHelpText(), MentionUserIDs: []string{req.SenderID}}
 	case low == "/health" || text == "系统状态" || text == "健康检查":
 		return s.executeChatQuickQuery(ctx, u, req, "health", "", "")
+	case low == "/tasks" || text == "/任务列表" || text == "任务列表":
+		return s.executeChatListTasks(u, req)
 	case strings.HasPrefix(low, "/status"):
 		return s.executeChatTaskControl(u, req, "status", strings.TrimSpace(text[len("/status"):]))
 	case strings.HasPrefix(low, "/cancel "):
@@ -2445,17 +2471,30 @@ func (s *Server) executeChatLatestReportQuery(ctx context.Context, u *model.User
 	}
 
 	opts := make([]model.ChatClarifyOption, 0, 5)
+	taskEntries := make([]model.ChatTaskListEntry, 0, 5)
 	appendJobOpts := func() {
 		for _, j := range doneJobs {
 			if len(opts) >= 5 {
 				break
 			}
 			label := fmt.Sprintf("[AI诊断] %s (%s)", truncateChatText(firstNonEmpty(j.Symptom, j.ID), 28), j.ID)
+			idx := len(opts) + 1
 			opts = append(opts, model.ChatClarifyOption{
-				Index: len(opts) + 1,
+				Index: idx,
 				Label: label,
 				Kind:  "task_result",
 				Value: j.ID,
+			})
+			st := ""
+			if len(j.Issues) > 0 {
+				st = j.Issues[0].Status
+			}
+			taskEntries = append(taskEntries, model.ChatTaskListEntry{
+				Index:  idx,
+				JobID:  j.ID,
+				Title:  j.Symptom,
+				Kind:   j.Kind,
+				Status: st,
 			})
 		}
 	}
@@ -2480,6 +2519,9 @@ func (s *Server) executeChatLatestReportQuery(ctx context.Context, u *model.User
 	} else {
 		appendArcOpts()
 		appendJobOpts()
+	}
+	if len(taskEntries) > 0 {
+		s.recordChatSessionTaskList(req.Channel, req.GroupID, req.ThreadID, taskEntries)
 	}
 
 	if len(opts) > 1 {
@@ -2790,8 +2832,63 @@ func formatChatLogKBSummary(query string, res map[string]interface{}) string {
 	return strings.Join(lines, "\n")
 }
 
+func (s *Server) executeChatListTasks(u *model.User, req model.ChatInboundRequest) model.ChatInboundResponse {
+	if s.store == nil {
+		return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "存储不可用，无法查询任务列表。", MentionUserIDs: []string{req.SenderID}}
+	}
+	jobs, err := s.store.ListDiagnoses()
+	if err != nil {
+		return model.ChatInboundResponse{OK: true, Action: "error", ReplyText: "查询任务列表失败：" + err.Error(), MentionUserIDs: []string{req.SenderID}}
+	}
+	sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
+	var entries []model.ChatTaskListEntry
+	lines := []string{"📋 最近可访问的诊断任务："}
+	for i := range jobs {
+		j := &jobs[i]
+		if !s.canViewDiagnosis(u, j) {
+			continue
+		}
+		st := ""
+		if len(j.Issues) > 0 {
+			st = j.Issues[0].Status
+		}
+		idx := len(entries) + 1
+		entries = append(entries, model.ChatTaskListEntry{
+			Index:  idx,
+			JobID:  j.ID,
+			Title:  j.Symptom,
+			Kind:   j.Kind,
+			Status: st,
+		})
+		lines = append(lines, fmt.Sprintf("%d. `%s` [%s] %s", idx, j.ID, firstNonEmpty(st, "unknown"), truncateChatText(firstNonEmpty(j.Symptom, j.ID), 40)))
+		if len(entries) >= 10 {
+			break
+		}
+	}
+	if len(entries) == 0 {
+		return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: "当前没有可查看的诊断任务。", MentionUserIDs: []string{req.SenderID}}
+	}
+	s.recordChatSessionTaskList(req.Channel, req.GroupID, req.ThreadID, entries)
+	lines = append(lines, "", "可直接使用编号操作：`/status 2`、`/cancel 2`、`/retry 2`、`/report 2`，或引用本消息回复如 `取消 2`。")
+	return model.ChatInboundResponse{
+		OK:             true,
+		Action:         "list_tasks",
+		ReplyText:      strings.Join(lines, "\n"),
+		MentionUserIDs: []string{req.SenderID},
+	}
+}
+
 func (s *Server) executeChatTaskControl(u *model.User, req model.ChatInboundRequest, op, jobID string) model.ChatInboundResponse {
 	jobID = strings.TrimSpace(jobID)
+	if jobID != "" && !strings.HasPrefix(jobID, "task-") {
+		resolvedID, isRef, errMsg := s.resolveChatTaskRef(u, req, jobID)
+		if isRef {
+			if errMsg != "" {
+				return model.ChatInboundResponse{OK: true, Action: "not_found", ReplyText: errMsg, MentionUserIDs: []string{req.SenderID}}
+			}
+			jobID = resolvedID
+		}
+	}
 	if jobID == "" {
 		jobs, _ := s.store.ListDiagnoses()
 		sort.Slice(jobs, func(i, j int) bool { return jobs[i].UpdatedAt.After(jobs[j].UpdatedAt) })
@@ -3296,7 +3393,7 @@ func chatHelpText() string {
 		"- “用存储专家小队排查刚上传的日志”\n" +
 		"- “删除归档包 arc_xxx”（高危操作会先弹出二次确认）\n" +
 		"- “把 lead 专家绑定到 opencode 执行器”\n" +
-		"也支持快捷指令：/new（开启新话题并清空当前会话记忆）、/health、/ha、/logs [关键词]、/status [job_id]、/cancel <job_id>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id] <答复或追问>、/steer [job_id] [--preempt] <新线索>、/retry [job_id] [线索]、/report [job_id] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/autopilots、/inbox、/noise、/delete <archive_id>。\n" +
+		"也支持快捷指令：/new（开启新话题并清空当前会话记忆）、/tasks（列出最近任务并支持按编号操作，如 /status 2、/cancel 2、/retry 2、/report 2）、/health、/ha、/logs [关键词]、/status [job_id|编号]、/cancel <job_id|编号>、/squad <ID> <描述>、/solo <ID> <描述>、/reply [job_id|编号] <答复或追问>、/steer [job_id|编号] [--preempt] <新线索>、/retry [job_id|编号] [线索]、/report [job_id|编号] [docx|html|md]（重新生成正式报告，不触发重诊断）、/archive rotate（开启本群新归档包）、/runtimes、/alarms、/nodes、/autopilots、/inbox、/noise、/delete <archive_id>。\n" +
 		"群聊附件默认持续追加到同一归档包（以 群名_群ID 命名）；私聊无需 @我 且不会自动生成标签（可随消息附带 `标签:xxx`、`tag:xxx` 或 `#xxx`）。\n" +
 		"引用我的回复消息（或在同一话题内回复）即可直接确认、回复阻塞选项编号（如 1、1,2）、追问、补充新线索、抢占纠偏或 @成员ID 定向排查。"
 }
