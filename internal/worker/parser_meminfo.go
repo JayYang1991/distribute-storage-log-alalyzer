@@ -397,14 +397,6 @@ func parseMeminfoTimestampExtended(tsStr string, defaultDate string, currDate *s
 	return fmt.Sprintf("%s %s", candidateDate, timeStr)
 }
 
-// parseMeminfoTimestamp 从前导字符串中提取标准格式日期时间 "YYYY-MM-DD HH:MM:SS" (保持向后兼容)
-func parseMeminfoTimestamp(tsStr string, defaultDate string) string {
-	cd := defaultDate
-	lh := -1
-	var is12 bool
-	return parseMeminfoTimestampExtended(tsStr, defaultDate, &cd, &lh, &is12)
-}
-
 // tryParseMeminfoHeader 尝试解析表头 (如 "timestamp MemTotal MemFree ...", "20260602231825 MemTotal MemFree ...", "MemTotal MemFree ...")
 func tryParseMeminfoHeader(line string) ([]string, bool) {
 	fields := strings.Fields(line)
@@ -479,23 +471,7 @@ func planMeminfoChunks(
 	initialCols []string,
 	baseDate string,
 ) ([]meminfoChunkPlan, error) {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	if numWorkers <= 1 {
 		return []meminfoChunkPlan{{

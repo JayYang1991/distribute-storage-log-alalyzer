@@ -205,17 +205,6 @@ func (s *Server) saveAnalysisDataset(ctx context.Context, key string, input io.R
 	return os.Rename(tmpPath, path)
 }
 
-func verifyLogDataset(path, expected string) bool {
-	f, e := os.Open(path)
-	if e != nil {
-		return false
-	}
-	defer f.Close()
-	h := sha256.New()
-	_, e = io.Copy(h, f)
-	return e == nil && hex.EncodeToString(h.Sum(nil)) == expected
-}
-
 func (s *Server) queryAnalysisResults(ctx context.Context, j *model.DiagnosisJob, issue model.DiagnosisIssue, runID, runtime string, req diagnosis.ToolRequest) (json.RawMessage, error) {
 	if req.ID == "" {
 		return nil, errors.New("analysis ID required")

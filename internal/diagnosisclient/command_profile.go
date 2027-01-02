@@ -865,10 +865,6 @@ type patternCancelWriter struct {
 	tail   string
 }
 
-func newPatternCancelWriter(target io.Writer, cancel context.CancelCauseFunc, patterns []string) *patternCancelWriter {
-	return &patternCancelWriter{target: target, guard: newPatternCancelGuard(cancel, patterns)}
-}
-
 func newSharedPatternCancelWriter(target io.Writer, guard *patternCancelGuard) *patternCancelWriter {
 	return &patternCancelWriter{target: target, guard: guard}
 }

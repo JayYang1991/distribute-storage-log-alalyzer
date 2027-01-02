@@ -212,23 +212,7 @@ type iostatChunkPlan struct {
 }
 
 func planIostatChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialMetricCols []int) []iostatChunkPlan {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	fallbackPlan := []iostatChunkPlan{{
 		Index:               0,

@@ -160,17 +160,6 @@ func newStreamingOutputDecoder(eff Executor, reporter *streamingReporter, onActi
 	}
 }
 
-func (d *streamingOutputDecoder) usesStreamingResult() bool {
-	if strings.TrimSpace(d.eff.ResultField) != "" {
-		return true
-	}
-	switch d.format {
-	case "claude_stream", "codex_jsonl", "opencode_json", "agy_stream":
-		return true
-	}
-	return false
-}
-
 func (d *streamingOutputDecoder) Write(p []byte) (int, error) {
 	if d == nil || len(p) == 0 {
 		return len(p), nil

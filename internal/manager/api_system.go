@@ -1014,8 +1014,7 @@ func detectPackageVersion(tempDir, targetBin, filename string) string {
 	}
 
 	// 4. 从包文件名尝试提取语义版本正则 (如 v1.1.4-0eb84b4 或 1.1.4)
-	re := regexp.MustCompile(`(v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?)`)
-	if match := re.FindString(filename); match != "" {
+	if match := pkgSemverRe.FindString(filename); match != "" {
 		if !strings.HasPrefix(match, "v") {
 			match = "v" + match
 		}
@@ -1370,39 +1369,9 @@ func (s *Server) handleChartScripts(w http.ResponseWriter, r *http.Request) {
 		}
 
 		// 若为 PUMP 规则，校验服务映射与聚类分组正则表达式合法性
-		for _, m := range rule.ClusterMappings {
-			if m.FilePattern != "" {
-				if _, err := regexp.Compile(m.FilePattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 文件名正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			for _, c := range m.Clusters {
-				if c.Pattern != "" {
-					if _, err := regexp.Compile(c.Pattern); err != nil {
-						http.Error(w, fmt.Sprintf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error()), http.StatusBadRequest)
-						return
-					}
-				}
-			}
-			if m.LatencyPointPattern != "" {
-				if _, err := regexp.Compile(m.LatencyPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 时延点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			if m.BandwidthPointPattern != "" {
-				if _, err := regexp.Compile(m.BandwidthPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 带宽点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			if m.QPSPointPattern != "" {
-				if _, err := regexp.Compile(m.QPSPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 请求数点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
+		if err := validateClusterMappings(rule.ClusterMappings); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 
 		if rule.ID == "" {
@@ -1517,39 +1486,9 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 		existing.ClusterMappings = updated.ClusterMappings
 
 		// 校验更新的 ClusterMappings 中正则合法性
-		for _, m := range existing.ClusterMappings {
-			if m.FilePattern != "" {
-				if _, err := regexp.Compile(m.FilePattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 文件名正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			for _, c := range m.Clusters {
-				if c.Pattern != "" {
-					if _, err := regexp.Compile(c.Pattern); err != nil {
-						http.Error(w, fmt.Sprintf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error()), http.StatusBadRequest)
-						return
-					}
-				}
-			}
-			if m.LatencyPointPattern != "" {
-				if _, err := regexp.Compile(m.LatencyPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 时延点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			if m.BandwidthPointPattern != "" {
-				if _, err := regexp.Compile(m.BandwidthPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 带宽点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
-			if m.QPSPointPattern != "" {
-				if _, err := regexp.Compile(m.QPSPointPattern); err != nil {
-					http.Error(w, fmt.Sprintf("服务映射 [%s] 请求数点位正则不合法: %s", m.ServiceName, err.Error()), http.StatusBadRequest)
-					return
-				}
-			}
+		if err := validateClusterMappings(existing.ClusterMappings); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
 		}
 
 		// 用户修改显式加锁：标记为用户已自定义，后续系统平滑升级绝对禁止覆盖
@@ -1585,6 +1524,41 @@ func (s *Server) handleChartScriptItem(w http.ResponseWriter, r *http.Request) {
 	default:
 		http.Error(w, "Method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+var pkgSemverRe = regexp.MustCompile(`(v?\d+\.\d+\.\d+(?:-[a-zA-Z0-9]+)?)`)
+
+func validateClusterMappings(mappings []model.FileClusterMapping) error {
+	for _, m := range mappings {
+		if m.FilePattern != "" {
+			if _, err := regexp.Compile(m.FilePattern); err != nil {
+				return fmt.Errorf("服务映射 [%s] 文件名正则不合法: %s", m.ServiceName, err.Error())
+			}
+		}
+		for _, c := range m.Clusters {
+			if c.Pattern != "" {
+				if _, err := regexp.Compile(c.Pattern); err != nil {
+					return fmt.Errorf("聚类分组 [%s] 点位正则不合法: %s", c.Name, err.Error())
+				}
+			}
+		}
+		if m.LatencyPointPattern != "" {
+			if _, err := regexp.Compile(m.LatencyPointPattern); err != nil {
+				return fmt.Errorf("服务映射 [%s] 时延点位正则不合法: %s", m.ServiceName, err.Error())
+			}
+		}
+		if m.BandwidthPointPattern != "" {
+			if _, err := regexp.Compile(m.BandwidthPointPattern); err != nil {
+				return fmt.Errorf("服务映射 [%s] 带宽点位正则不合法: %s", m.ServiceName, err.Error())
+			}
+		}
+		if m.QPSPointPattern != "" {
+			if _, err := regexp.Compile(m.QPSPointPattern); err != nil {
+				return fmt.Errorf("服务映射 [%s] 请求数点位正则不合法: %s", m.ServiceName, err.Error())
+			}
+		}
+	}
+	return nil
 }
 
 // ================= AI 大模型分析与领域知识 API =================

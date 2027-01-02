@@ -23,9 +23,7 @@ import (
 )
 
 func diagnosisJSON(w http.ResponseWriter, status int, v interface{}) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	writeJSON(w, status, v)
 }
 func diagnosisDecode(w http.ResponseWriter, r *http.Request, v interface{}) error {
 	return diagnosisDecodeLimit(w, r, v, 256<<10)

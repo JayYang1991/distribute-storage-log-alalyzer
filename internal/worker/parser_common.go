@@ -90,13 +90,12 @@ type FileChunkRange struct {
 	StartLine   int   // 对应物理起始行号 (1-based)
 }
 
-// PlanFileChunkRanges 自适应规划文件多核并发分块切片与起始物理行号
-func PlanFileChunkRanges(filePath string, fileSize int64, chunkSize int64, maxWorkers int) []FileChunkRange {
+// computeChunkWorkers normalizes chunkSize and computes the bounded parallel worker count.
+func computeChunkWorkers(fileSize, chunkSize int64, maxWorkers, defaultMaxWorkers int) (int64, int) {
 	chunkSize = getEffectiveChunkSize(chunkSize)
 	if maxWorkers <= 0 {
-		maxWorkers = 16
+		maxWorkers = defaultMaxWorkers
 	}
-
 	numWorkers := 1
 	if fileSize >= chunkSize*2 {
 		numWorkers = runtime.NumCPU()
@@ -110,6 +109,12 @@ func PlanFileChunkRanges(filePath string, fileSize int64, chunkSize int64, maxWo
 			numWorkers = 1
 		}
 	}
+	return chunkSize, numWorkers
+}
+
+// PlanFileChunkRanges 自适应规划文件多核并发分块切片与起始物理行号
+func PlanFileChunkRanges(filePath string, fileSize int64, chunkSize int64, maxWorkers int) []FileChunkRange {
+	_, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	offsets := make([]int64, numWorkers)
 	step := fileSize / int64(numWorkers)
@@ -138,24 +143,7 @@ func PlanFileChunkRanges(filePath string, fileSize int64, chunkSize int64, maxWo
 // PlanSampleChunkRanges 自适应规划文件多核并发分块切片，优先将分块边界对齐至完整的采样块起始点，
 // 杜绝分块交界处切断单时刻多核心/多设备指标采样，消除数据截断与重复。
 func PlanSampleChunkRanges(filePath string, fileSize int64, chunkSize int64, maxWorkers int, isSampleBoundary func(line []byte) bool) []FileChunkRange {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	if numWorkers <= 1 || isSampleBoundary == nil {
 		return PlanFileChunkRanges(filePath, fileSize, chunkSize, maxWorkers)
@@ -711,14 +699,6 @@ func FastExtractTimestampBytes(b []byte, currDate *string, lastHour *int, is12Ho
 // FastExtractTimestamp 字符串版本
 func FastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
 	return FastExtractTimestampBytes([]byte(line), currDate, lastHour, nil)
-}
-
-func fastExtractTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
-	return FastExtractTimestamp(line, currDate, lastHour)
-}
-
-func fastExtractLinuxDate(line string, currDate *string) bool {
-	return FastExtractLinuxDate(line, currDate)
 }
 
 // IsTimestampInWindow 判定时间戳是否落入指定时间窗口 [startTime, endTime]

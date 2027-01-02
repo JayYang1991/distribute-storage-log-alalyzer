@@ -1905,17 +1905,6 @@ func trieNodeKey(n *trieNode) string {
 	return n.name
 }
 
-// buildFlameGraphResponse 将栈列表聚合为火焰图树与热点函数排行榜 (保留对外公共兼容层)
-func buildFlameGraphResponse(stacks []rawStack, eventName string, ignoredEvents map[string]int) (*model.ChartDataResponse, error) {
-	acc := newPerfAccumulator(2000000)
-	for _, s := range stacks {
-		if err := acc.AddSample(s.frames, s.count); err != nil {
-			return nil, err
-		}
-	}
-	return acc.ToResponse(eventName, ignoredEvents)
-}
-
 func mathRound2(val float64) float64 {
 	return float64(int64(val*100+0.5)) / 100
 }

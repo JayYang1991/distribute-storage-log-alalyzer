@@ -1004,18 +1004,6 @@ func (b *Bridge) reportUploadComplete(ctx context.Context, payload map[string]in
 	}
 }
 
-func (b *Bridge) uploadAttachment(ctx context.Context, senderID, name, localPath string) (string, error) {
-	arcID, _, err := b.uploadFilesStreaming(ctx, uploadOptions{
-		Channel:  b.Channel,
-		SenderID: senderID,
-		Files: []uploadFileSpec{{
-			Name:      name,
-			LocalPath: localPath,
-		}},
-	})
-	return arcID, err
-}
-
 // uploadFilesStreaming streams single or multiple files through io.Pipe with constant memory usage
 // and computes SHA256 digests on-the-fly.
 func (b *Bridge) uploadFilesStreaming(ctx context.Context, opts uploadOptions) (string, []string, error) {

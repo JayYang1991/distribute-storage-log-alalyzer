@@ -123,13 +123,13 @@ func extractMpstatBannerDate(line string, currDate *string) bool {
 		return true
 	}
 	// 2. 其它通用格式 (09/17/26, 2026-09-17)
-	return fastExtractLinuxDate(line, currDate)
+	return FastExtractLinuxDate(line, currDate)
 }
 
 // extractMpstatTimestamp 提取并标准化 mpstat 时间戳，支持标准 24 小时制、12 小时制带 AM/PM、中文 HH时MM分SS秒
 func extractMpstatTimestamp(line string, currDate *string, lastHour *int) (string, bool) {
 	// 先尝试 fastExtractTimestamp
-	if ts, ok := fastExtractTimestamp(line, currDate, lastHour); ok {
+	if ts, ok := FastExtractTimestamp(line, currDate, lastHour); ok {
 		return ts, true
 	}
 
@@ -320,23 +320,7 @@ type mpstatChunkPlan struct {
 }
 
 func planMpstatChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialLayout *mpstatColLayout) []mpstatChunkPlan {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	fallbackPlan := []mpstatChunkPlan{{
 		Index:           0,

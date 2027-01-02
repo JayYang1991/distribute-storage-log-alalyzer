@@ -229,23 +229,7 @@ type sarDevChunkPlan struct {
 }
 
 func planSarDevChunks(ctx context.Context, filePath string, fileSize int64, chunkSize int64, maxWorkers int, defaultDate string, initialMapping *sarDevColMapping) []sarDevChunkPlan {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	fallbackPlan := []sarDevChunkPlan{{
 		Index:         0,
@@ -574,7 +558,7 @@ func parseSarDevChunkRange(
 
 		// 1. 尝试提取基准日期 (Linux 5.15 ... 09/16/2026 ...)
 		if strings.HasPrefix(strings.ToLower(line), "linux") {
-			if fastExtractLinuxDate(line, &currDate) {
+			if FastExtractLinuxDate(line, &currDate) {
 				lastHour = -1
 			}
 			continue
@@ -605,7 +589,7 @@ func parseSarDevChunkRange(
 		// 4. 提取时间戳并校验是否有效
 		// sar 数据行特征: 首字段必须为有效时间戳 (HH:MM:SS 或前两字段为 HH:MM:SS AM/PM)
 		currentPhysicalLine := startLine + linesRead - 1
-		tStr, ok := fastExtractTimestamp(line, &currDate, &lastHour)
+		tStr, ok := FastExtractTimestamp(line, &currDate, &lastHour)
 		if !ok {
 			// 过滤非 sar 时序日志行（如 syslog、系统错误、其他命令输出）
 			continue
@@ -1228,7 +1212,7 @@ func (p *sarDevNativeParser) ParseStream(ctx context.Context, pCtx NativeParseCo
 			line := scanner.Text()
 			lineB := scanner.Bytes()
 			if baseDate == "" {
-				fastExtractLinuxDate(line, &baseDate)
+				FastExtractLinuxDate(line, &baseDate)
 			}
 			if initialMapping == nil {
 				fields := strings.Fields(line)

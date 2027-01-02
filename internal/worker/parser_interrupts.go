@@ -120,15 +120,6 @@ func parseInterruptsHeaderLine(fields []string) (bool, []int) {
 	return false, nil
 }
 
-// isInterruptsHeaderLine 判定是否为 CPU 表头行并返回核心数 (保持向后兼容)
-func isInterruptsHeaderLine(fields []string) (bool, int) {
-	ok, ids := parseInterruptsHeaderLine(fields)
-	if ok {
-		return true, len(ids)
-	}
-	return false, 0
-}
-
 // irqLineParsed 表示一行解析出的中断记录
 type irqLineParsed struct {
 	irqID      string    // 如 "158", "LOC", "RES"
@@ -339,23 +330,7 @@ func planInterruptsChunks(
 	maxWorkers int,
 	baseDate string,
 ) ([]interruptsChunkPlan, error) {
-	chunkSize = getEffectiveChunkSize(chunkSize)
-	if maxWorkers <= 0 {
-		maxWorkers = 16
-	}
-	numWorkers := 1
-	if fileSize >= chunkSize*2 {
-		numWorkers = runtime.NumCPU()
-		if numWorkers > maxWorkers {
-			numWorkers = maxWorkers
-		}
-		if int64(numWorkers) > fileSize/chunkSize {
-			numWorkers = int(fileSize / chunkSize)
-		}
-		if numWorkers < 1 {
-			numWorkers = 1
-		}
-	}
+	chunkSize, numWorkers := computeChunkWorkers(fileSize, chunkSize, maxWorkers, 16)
 
 	if numWorkers <= 1 {
 		return []interruptsChunkPlan{{

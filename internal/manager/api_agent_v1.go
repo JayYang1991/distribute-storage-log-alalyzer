@@ -15,7 +15,7 @@ import (
 )
 
 func writeAgentJSON(w http.ResponseWriter, status int, payload interface{}) {
-	diagnosisJSON(w, status, payload)
+	writeJSON(w, status, payload)
 }
 
 func writeAgentError(w http.ResponseWriter, err error) {

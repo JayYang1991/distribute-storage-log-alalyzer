@@ -22,9 +22,7 @@ import (
 
 // writeToolJSONError 统一输出结构化工具程序错误，方便前端展示行号、堆栈与 SRE 处置方案
 func writeToolJSONError(w http.ResponseWriter, status int, code, msg, details, solution string) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]interface{}{
+	writeJSON(w, status, map[string]interface{}{
 		"code":     code,
 		"error":    msg,
 		"details":  details,
