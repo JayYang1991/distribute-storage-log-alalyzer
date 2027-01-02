@@ -87,7 +87,64 @@ assert.match(app.formatDateTime('2026-06-01T08:09:10Z'), /^\d{4}-\d{2}-\d{2} \d{
   assert.equal(capturedFetch.init.headers['Content-Type'], 'application/json');
   assert.equal(capturedFetch.init.body, '{"hello":"world"}');
 
-  console.log('PASS: core utils hoisting, header immutability, quote-safe escaping, and dedup guards');
+  // 4. CSS syntax guard: ensure style.css has balanced braces (no unclosed/missing '{')
+  // and that mode-events hides #single-ai-col-report properly.
+  const styleCSS = fs.readFileSync(path.join(root, 'internal/web/static/css/style.css'), 'utf8');
+  assert.ok(
+    /\.single-ai-main-grid\.mode-events\s+#single-ai-col-report\s*\{/.test(styleCSS),
+    'style.css must have opening brace on .single-ai-main-grid.mode-events #single-ai-col-report rule'
+  );
+  let braceDepth = 0;
+  let minDepth = 0;
+  let lineNo = 1;
+  let firstNegativeLine = -1;
+  let inComment = false;
+  let quote = '';
+  for (let i = 0; i < styleCSS.length; i++) {
+    const ch = styleCSS[i];
+    const next = styleCSS[i + 1];
+    if (ch === '\n') lineNo++;
+    if (inComment) {
+      if (ch === '*' && next === '/') {
+        inComment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (ch === '\\') {
+        if (next === '\n') lineNo++;
+        i++;
+      } else if (ch === quote) {
+        quote = '';
+      }
+      continue;
+    }
+    if (ch === '/' && next === '*') {
+      inComment = true;
+      i++;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === '{') {
+      braceDepth++;
+    } else if (ch === '}') {
+      braceDepth--;
+      if (braceDepth < minDepth) {
+        minDepth = braceDepth;
+        if (firstNegativeLine === -1) firstNegativeLine = lineNo;
+      }
+    }
+  }
+  assert.equal(inComment, false, 'style.css must not contain an unclosed comment');
+  assert.equal(quote, '', 'style.css must not contain an unclosed string literal');
+  assert.equal(minDepth, 0, `style.css brace depth went negative (${minDepth}) at line ${firstNegativeLine}`);
+  assert.equal(braceDepth, 0, `style.css has unbalanced braces (final depth=${braceDepth})`);
+
+  console.log('PASS: core utils hoisting, header immutability, quote-safe escaping, dedup guards, and CSS brace balance');
 })().catch(err => {
   console.error(err);
   process.exit(1);

@@ -2812,7 +2812,7 @@ tr:hover td {
   flex: 1 !important;
   min-height: 0 !important;
 }
-.single-ai-main-grid.mode-events #single-ai-col-report
+.single-ai-main-grid.mode-events #single-ai-col-report {
   display: none !important;
 }
 
